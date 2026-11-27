@@ -15,11 +15,13 @@ import { cn } from '@/lib/utils'
 import { researchDraftKey, useResearchMapStore, type ResearchMapView } from '@/stores/research-map'
 import { PageHeader, PageSurface } from '../page-ui'
 import { useResearchBackup, type ResearchBackup } from './research-backup'
+import { ResearchExpansionPanel } from './research-expansion-panel'
 import { ResearchGraph } from './research-graph'
 import { ResearchInspector } from './research-inspector'
 import { ResearchOutline } from './research-outline'
 import { ResearchProblems } from './research-problems'
 import { ResearchRuns } from './research-runs'
+import { ResearchStartPanel } from './research-start-panel'
 import { ResearchToolbar } from './research-toolbar'
 import { BUTTON, NOTICE } from './research-ui'
 
@@ -64,6 +66,8 @@ function ReadyContent({ data, backup }: { data: ResearchMapData, backup: Researc
             {/* 兩塊各自捲動：捲大綱時選定節點的動作不會跑掉，也不會蓋住聚焦中的大綱項目。 */}
             <ResearchInspector data={data} className="flex flex-col gap-2 @[36rem]:max-h-[60%] @[36rem]:shrink-0 @[36rem]:overflow-y-auto @[36rem]:p-0.5" />
             <div className="flex flex-col gap-3 @[36rem]:min-h-0 @[36rem]:flex-1 @[36rem]:overflow-y-auto @[36rem]:p-0.5">
+              <ResearchStartPanel data={data} />
+              <ResearchExpansionPanel data={data} />
               {/* 空領域仍列出領域本身：第一個問題要掛在它底下。 */}
               <section className="flex flex-col gap-2">
                 <SectionLabel as="h2" underline>{t('outline.title')}</SectionLabel>

@@ -10174,7 +10174,8 @@
         "question-too-long": "問題超過 500 字，不能拿去搜尋。沒有扣次數。"
       },
       "view": "查看結果",
-      "viewNamed": "查看結果：{name}"
+      "viewNamed": "查看結果：{name}",
+      "notLatest": "上面不是最新一次研究。最新一次的狀態：{status}。"
     },
     "start": {
       "title": "準備研究",

@@ -10108,7 +10108,8 @@
         "question-too-long": "问题超过 500 字，不能用来搜索。没有扣次数。"
       },
       "view": "查看结果",
-      "viewNamed": "查看结果：{name}"
+      "viewNamed": "查看结果：{name}",
+      "notLatest": "上面不是最新一次研究。最新一次的状态：{status}。"
     },
     "start": {
       "title": "准备研究",

@@ -201,12 +201,12 @@ describe('研究頁的研究紀錄', () => {
     expect(within(await records()).getAllByRole('listitem')).toHaveLength(2)
   })
 
-  it('研究模型還沒接上時說明原因，不建 run、不扣次', async () => {
+  it('沒有回答模型時說明原因，不建 run、不扣次', async () => {
     const old = await seedRun('failed')
     researchRuntimeDeps().answer = undefined
     const { user } = await openPage()
     await user.click(await screen.findByRole('button', { name: '重新執行：管線怎麼重跑' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('研究模型還沒接上')
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未設定編輯器模型')
     expect(await repo().listRuns(SCOPE)).toHaveLength(1)
     expect(budget()).toEqual([old.input.requestId])
   })

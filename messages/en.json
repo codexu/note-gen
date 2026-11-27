@@ -10108,7 +10108,8 @@
         "question-too-long": "The question is over 500 characters and cannot be searched. No run was used."
       },
       "view": "View result",
-      "viewNamed": "View result: {name}"
+      "viewNamed": "View result: {name}",
+      "notLatest": "The result above is not the latest run. Latest status: {status}."
     },
     "start": {
       "title": "Ready to research",

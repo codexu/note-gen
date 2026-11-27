@@ -5,7 +5,7 @@
 // 引文比對只說「這段字在哪裡找得到」，任何等級都不能寫成「已查證」。
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import type { ResearchAnswer, ResearchDiagnostic, ResearchEvidence, ResearchRun } from '@/lib/research-map/types'
+import type { ResearchAnswer, ResearchDiagnostic, ResearchEvidence, ResearchRun, ResearchScope } from '@/lib/research-map/types'
 import { BUTTON, NOTICE, TEXT } from './research-ui'
 
 const STANCES = ['supports', 'contradicts', 'uncertain'] as const
@@ -100,8 +100,15 @@ function Answer({ answer, evidence }: { answer: ResearchAnswer, evidence: readon
   )
 }
 
+export async function loadResearchDiagnostic(scope: ResearchScope, id: string): Promise<ResearchDiagnostic | null> {
+  const [{ createResearchRepository }, { researchDbDeps }] = await Promise.all([
+    import('@/lib/research-map/repository'), import('@/db/research-map'),
+  ])
+  return createResearchRepository(researchDbDeps).getDiagnostic(scope, id)
+}
+
 /** 不合格的回覆原文：按了才讀，標明不是研究結果。 */
-function Diagnostic({ load }: { load: () => Promise<ResearchDiagnostic | null> }) {
+export function ModelDiagnostic({ load }: { load: () => Promise<ResearchDiagnostic | null> }) {
   const t = useTranslations('researchMap.result.diagnostic')
   const [state, setState] = useState<{ raw: string } | 'none' | 'failed' | null>(null)
   const show = async () => {
@@ -144,7 +151,7 @@ export function ResearchResultPanel({ run, evidence, outdated, loadDiagnostic }:
       <h3 className={`${HEADING} [overflow-wrap:anywhere]`}>{t('question', { name: run.input.question })}</h3>
       <StateMessage run={run} />
       {outdated && <p className={TEXT}>{t('outdated')}</p>}
-      {run.stopReason === 'invalid-output' && <Diagnostic key={run.id} load={loadDiagnostic} />}
+      {run.stopReason === 'invalid-output' && <ModelDiagnostic key={run.id} load={loadDiagnostic} />}
       {sourceFailures.length > 0 && (
         <div className="flex flex-col gap-1">
           <p className={TEXT}>{t('failures', { count: sourceFailures.length })}</p>

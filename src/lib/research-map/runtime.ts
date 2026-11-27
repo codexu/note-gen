@@ -43,7 +43,7 @@ export async function materialsMatch(scope: ResearchScope, materials: readonly S
 let repository: ResearchRepository | undefined
 const researchRepository = () => repository ??= createResearchRepository(researchDbDeps)
 
-export function isMainWindow(): boolean {
+function isMainWindow(): boolean {
   return isTauri() && getCurrentWindow().label === 'main'
 }
 

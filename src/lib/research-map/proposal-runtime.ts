@@ -1,5 +1,6 @@
 // Fork（almanac ALMNC-96.8／P08）：指揮官提案的預設接線（App 用的那一份依賴）。邏輯在 proposals.ts／outbox.ts；
 // 這裡只決定每個邊界接到哪裡。
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createTranslator } from 'next-intl'
 import { DEFAULT_LOCALE, LANGUAGE_STORAGE_KEY, loadMessagesWithFallback, normalizeLocale } from '@/i18n/config'
 import { ROLE_INSTRUCTIONS } from '@/lib/agents/instructions'
@@ -15,7 +16,7 @@ import { researchContinuationBlock } from './coordinator'
 import { researchProposalKey } from './proposal-adapter'
 import { draftResearchPublication, hasLiveProposal, ResearchProposalRefusedError, type ProposalDeps } from './proposals'
 import type { ResearchPublication, ResearchScope } from './types'
-import { isMainWindow, materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
+import { materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
 import { inspectResearchRoot } from './root'
 import { currentResearchScope, resolveResearchNotes } from './scope'
 import { watchResearchScope } from './scope-watch'
@@ -61,8 +62,8 @@ async function loadLabels(): Promise<void> {
 
 /** 研究範圍快照的預設依賴：身分用 canonical 解析，索引要是同一個根而且掃描完成（和研究圖載入同一套條件）。 */
 const scopeDeps: ResearchScopeDeps = {
-  // 對帳會寫收集項目：和啟動對帳一樣只在主視窗做。
-  available: () => isResearchMapAvailableNow() && isMainWindow(),
+  // 對帳會寫收集項目：只在主視窗做。isResearchMapAvailableNow 成立時一定在桌面 Tauri 裡。
+  available: () => isResearchMapAvailableNow() && getCurrentWindow().label === 'main',
   scope: currentResearchScope,
   indexReady: async () => {
     const root = await inspectResearchRoot()

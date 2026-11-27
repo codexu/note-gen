@@ -59,8 +59,8 @@ const input = (runId: string, over: Partial<FrozenResearchInput> = {}): FrozenRe
   materials: [{ ref: 'n:N-20261127-000000-CCCC', kind: 'note', versionHash: 'v-note', excerpt: '筆記\n\n內文' }], ...over,
 })
 const deps: SourceDeps = { ...defaultSourceDeps, now: () => 7000 }
-const collect = (value: FrozenResearchInput, signal = new AbortController().signal) =>
-  collectResearchEvidence(value, RESEARCH_POLICY, deps, signal)
+const collect = (value: FrozenResearchInput, signal = new AbortController().signal, using = deps) =>
+  collectResearchEvidence(value, RESEARCH_POLICY, using, signal)
 
 /** 資料庫裡每一張表的完整內容。 */
 const snapshot = () => Object.fromEntries(db.rows<{ name: string }>("select name from sqlite_master where type = 'table' order by name")
@@ -116,7 +116,13 @@ afterEach(() => {
 describe('研究證據與既有資料源', () => {
   it('canonical_url_evidence_dedup_preserves_existing_sources', async () => {
     expect(seeded.sources).toContain(EXISTING_URL)
-    const first = await collect(input('run-dedup'))
+    // searchWeb 自己就會先整理一次網址；這裡直接給沒整理過的結果，驗的是 P05 自己的身分與去重。
+    const unnormalized: SourceDeps = {
+      ...deps,
+      search: async query => ({ query, provider: 'tavily', sources: FOUND.map((url, index) => ({ title: `結果 ${index}`, url, snippet: `摘要 ${index}` })) }),
+    }
+    const run = () => collect(input('run-dedup'), undefined, unnormalized)
+    const first = await run()
     if (first.status !== 'collected') throw new Error(`${first.status}/${first.reason}`)
     // 三種寫法是同一頁：只擷取一次、只有一則證據；和既有 S 同網址也照樣是獨立的研究證據，不冒用 S。
     expect(first.evidence.map(item => item.url)).toEqual([undefined, EXISTING_URL, 'https://site2.test/page'])
@@ -126,13 +132,13 @@ describe('研究證據與既有資料源', () => {
     const stored = await repo.listEvidence(scope, 'run-dedup')
 
     // 同一版本再收一次：id 相同，不會多一列。
-    const again = await collect(input('run-dedup'))
+    const again = await run()
     await repo.saveEvidence(scope, again.evidence)
     await expect(repo.listEvidence(scope, 'run-dedup')).resolves.toEqual(stored)
 
     // 頁面改版：同一個網址多一個版本，舊版本原封不動。
     pageVersion = 2
-    const changed = await collect(input('run-dedup'))
+    const changed = await run()
     await repo.saveEvidence(scope, changed.evidence)
     const all = await repo.listEvidence(scope, 'run-dedup')
     expect(all.slice(0, stored.length)).toEqual(stored)

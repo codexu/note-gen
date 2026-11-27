@@ -67,8 +67,12 @@ export interface ResearchNoteVersion { id: string; contentHash: string | null }
 export interface ResearchBaseline { moc: ResearchNoteVersion; notes: ResearchNoteVersion[] }
 export interface ResearchVersionMismatch { id: string; expected: string | null; actual: string | null }
 export interface ResearchWorkspaceConflict { reason: 'version-mismatch' | 'version-unreadable'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
-/** runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。 */
-export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline }
+/**
+ * runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。
+ * verifiedAt（P06）：匯入後第一次讀得到目標庫的啟動，基準版本比對通過的時間。有值就不再比對。
+ * 只是這一庫的本機紀錄，不在備份格式裡。
+ */
+export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline; verifiedAt?: number }
 /** 在上面的 ResearchWorkspace 之外多兩個可選欄位，原欄位形狀不變。 */
 export interface ResearchWorkspace {
   /** 有值就是凍結：不能改工作稿、不能新開 run 或出版。 */

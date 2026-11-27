@@ -50,6 +50,7 @@ const conflict = z.object({
   reason: z.enum(['version-mismatch', 'version-unreadable']), detectedAt: time,
   mismatches: z.array(z.object({ id, expected: z.string().nullable(), actual: z.string().nullable() })),
 })
+// importOrigin.verifiedAt 刻意不在格式裡（P06）：它只代表「在這個筆記庫驗過」，匯出時丟掉，匯到哪裡都要重新驗。
 const importOrigin = z.object({ sourceWorkspaceId: id, sourceVaultIdentity: id, importedAt: time, runIds: z.array(id), baseline: baselineSchema })
 const workspaceSchema = z.object({
   id, schemaVersion: z.literal(1), scope, mocId: id, revision: count,

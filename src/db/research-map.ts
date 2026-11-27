@@ -72,12 +72,32 @@ export const insertWorkspaceStatement = (value: ResearchWorkspace): RecordStatem
 
 export const updateWorkspaceStatement = (value: ResearchWorkspace, expectedRevision: number): RecordStatement => ({
   // 一般儲存：凍結的不能改，也不能藉此加上凍結或改掉匯入資訊。
-  sql: `update research_workspaces set revision = $1, payload = $2, updated_at = $3
+  // importOrigin.verifiedAt 由資料庫保管（markImportVerifiedStatement，不升版本）：手上的副本沒有它照常能存、
+  // 存完沿用資料庫的值；想自己寫或改掉它的儲存改到 0 列。
+  sql: `update research_workspaces set revision = $1,
+      payload = case when json_extract(payload, '$.importOrigin.verifiedAt') is null then $2
+        else json_set($2, '$.importOrigin.verifiedAt', json_extract(payload, '$.importOrigin.verifiedAt')) end,
+      updated_at = $3
     where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8
       and json_extract(payload, '$.conflict') is null and json_extract($2, '$.conflict') is null
-      and json_extract(payload, '$.importOrigin') is json_extract($2, '$.importOrigin')`,
+      and (json_extract($2, '$.importOrigin.verifiedAt') is null
+        or json_extract($2, '$.importOrigin.verifiedAt') is json_extract(payload, '$.importOrigin.verifiedAt'))
+      and json_remove(json_extract(payload, '$.importOrigin'), '$.verifiedAt')
+        is json_remove(json_extract($2, '$.importOrigin'), '$.verifiedAt')`,
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision,
     value.mocId, RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})
+
+/**
+ * 匯入稿的基準版本驗過了（P06）。直接改資料庫現有的 payload、不升版本：開著這份稿的畫面照常能存，
+ * 同時發生的編輯也不會被蓋掉。只對匯入來、沒凍結、還沒驗過的稿生效。
+ */
+export const markImportVerifiedStatement = (vault: string, id: string, verifiedAt: number): RecordStatement => ({
+  sql: `update research_workspaces set payload = json_set(payload, '$.importOrigin.verifiedAt', $1)
+    where vault = $2 and id = $3 and schema_version = $4 and json_extract(payload, '$.importOrigin') is not null
+      and json_extract(payload, '$.importOrigin.verifiedAt') is null and json_extract(payload, '$.conflict') is null`,
+  values: [verifiedAt, vault, id, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
 
@@ -171,12 +191,13 @@ async function hasResearchTable(db: ResearchSqlDb, name: 'research_runs' | 'rese
   return tables.length > 0
 }
 
-/** 有「匯入來的、還沒凍結的」工作稿的筆記庫。 */
+/** 有「匯入來的、沒凍結、也還沒驗過」工作稿的筆記庫。 */
 export async function selectOpenImportVaults(db: ResearchSqlDb): Promise<string[]> {
   if (!await hasResearchTable(db, 'research_workspaces')) return []
   const rows = await db.select<Array<{ vault: string }>>(
     `select distinct vault from research_workspaces
-      where json_extract(payload, '$.importOrigin') is not null and json_extract(payload, '$.conflict') is null order by vault`)
+      where json_extract(payload, '$.importOrigin') is not null and json_extract(payload, '$.importOrigin.verifiedAt') is null
+        and json_extract(payload, '$.conflict') is null order by vault`)
   return rows.map(row => row.vault)
 }
 

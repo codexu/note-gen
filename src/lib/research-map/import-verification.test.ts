@@ -77,6 +77,7 @@ const vaultHas = (files: Record<string, string>, status: 'ready' | 'scanning' = 
   })
 }
 const ORIGINAL = { [MOC_PATH]: MOC, [NOTE_PATH]: NOTE }
+const CHANGED = { ...ORIGINAL, [NOTE_PATH]: NOTE.replace('內文', '匯入之後改過的內文') }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -114,6 +115,18 @@ async function importDraft(scope = SCOPE) {
 }
 const draft = async (id: string, scope = SCOPE) => (await repo.getWorkspace(scope, id))!
 const startup = () => createAppRecovery().run()
+/** 無法判定：沒凍結、也沒記成驗過，下次啟動還會再試。 */
+const expectDeferred = async (id: string) => {
+  const stored = await draft(id)
+  expect(stored.conflict).toBeUndefined()
+  expect(stored.importOrigin!.verifiedAt).toBeUndefined()
+  expect(await repo.listImportedScopes()).toEqual([SCOPE])
+}
+const expectVerified = async (id: string) => {
+  const stored = await draft(id)
+  expect(stored.conflict).toBeUndefined()
+  expect(stored.importOrigin!.verifiedAt).toEqual(expect.any(Number))
+}
 const flush = async () => { for (let i = 0; i < 25; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
 
 describe('啟動重驗匯入稿', () => {
@@ -143,7 +156,8 @@ describe('啟動重驗匯入稿', () => {
     vaultHas({ ...ORIGINAL, [NOTE_PATH]: NOTE.replace('title: 管線\n', 'title: 管線\ndomains:\n  - 資料工程\n') })
     await startup()
     expect(env.reads).toEqual(expect.arrayContaining([MOC_PATH, NOTE_PATH]))
-    expect(await draft(id)).toEqual(before)
+    // 只多了驗過的時間；版本不動，研究圖上開著的稿照常能存。
+    expect(await draft(id)).toEqual({ ...before, importOrigin: { ...before.importOrigin, verifiedAt: expect.any(Number) } })
     await repo.saveWorkspace(SCOPE, { ...before, revision: before.revision + 1 }, before.revision)
     expect(env.write).not.toHaveBeenCalled()
   })
@@ -159,28 +173,144 @@ describe('啟動重驗匯入稿', () => {
     expect((await draft(id)).conflict).toMatchObject({ reason: 'version-mismatch', mismatches: [{ id: failing }] })
   })
 
-  it('檔案讀不出來：保守凍結，原因記成讀不到，之後仍匯得出去', async () => {
+  it('imported_draft_verified_once_then_edits_do_not_freeze', async () => {
     const id = await importDraft()
-    env.unreadable.add(NOTE_PATH)
+    const imported = await draft(id)
+    const startedAt = Date.now()
+    await startup()
+    const verified = await draft(id)
+    expect(verified.importOrigin!.verifiedAt).toBeGreaterThanOrEqual(startedAt)
+    expect(verified).toEqual({ ...imported, importOrigin: { ...imported.importOrigin, verifiedAt: verified.importOrigin!.verifiedAt } })
+
+    // 驗過之後正常改筆記、改 MOC、甚至刪掉引用的筆記：之後的啟動完全不比、不讀。
+    vaultHas({ [MOC_PATH]: `${MOC}\n## 研究後加的章節\n` })
+    env.reads = []
+    await startup()
+    expect(env.reads).toEqual([])
+    expect(await draft(id)).toEqual(verified)
+    expect(await repo.listImportedScopes()).toEqual([])
+
+    // 驗證之前就載入、手上沒有 verifiedAt 的副本照常能存，驗過的紀錄不會被它蓋掉。
+    await repo.saveWorkspace(SCOPE, { ...imported, layout: { 'q:1': { collapsed: true } }, revision: 1 }, 0)
+    expect((await draft(id)).importOrigin!.verifiedAt).toBe(verified.importOrigin!.verifiedAt)
+    // 一般儲存不能自己寫或改「驗過」。
+    const current = await draft(id)
+    await expect(repo.saveWorkspace(SCOPE, { ...current, importOrigin: { ...current.importOrigin!, verifiedAt: 1 }, revision: 2 }, 1))
+      .rejects.toMatchObject({ code: 'INVALID_VALUE' })
+
+    // 同一庫又匯入一份還沒驗過的：只驗新的那份，驗過的照舊跳過。
+    const fresh = await importDraft()
+    const untouched = await draft(id)
+    await startup()
+    expect((await draft(fresh)).conflict).toBeDefined()
+    expect(await draft(id)).toEqual(untouched)
+
+    // 「驗過」是這一庫的本機紀錄：不跟著備份走，匯到別處要重新驗。
+    const bundle = await repo.exportBundle(SCOPE, id, researchBaseline({ id: M1, content: MOC }, [{ id: N1, content: NOTE }]))
+    const text = exportResearchWorkspace(bundle)
+    expect(text).not.toContain('verifiedAt')
+    const again = importResearchWorkspace(text, OTHER, { rebind: true, now: 2, targetVersions: {} })
+    expect(again.workspace.importOrigin).not.toHaveProperty('verifiedAt')
+  })
+
+  it('一般儲存不能替還沒驗過的匯入稿蓋上「驗過」', async () => {
+    const id = await importDraft()
+    const current = await draft(id)
+    await expect(repo.saveWorkspace(SCOPE, { ...current, importOrigin: { ...current.importOrigin!, verifiedAt: 1 }, revision: 1 }, 0))
+      .rejects.toMatchObject({ code: 'INVALID_VALUE' })
+    await expectDeferred(id)
+  })
+
+  it('unready_vault_defers_verification_without_freezing', async () => {
+    const id = await importDraft()
+    // 啟動當下索引還在掃描：先等。最後掃描失敗 → 這次放棄，不擋住研究，也不凍結。
+    vaultHas({}, 'scanning')
+    let finished = false
+    const first = startup().then(() => { finished = true })
+    await flush()
+    expect(finished).toBe(false)
+    await expectDeferred(id)
+    useVaultIndexStore.getState().setStatus('error', 'scan failed')
+    await first
+    await expectDeferred(id)
+
+    // 下一次啟動：索引說好了卻一個檔案都沒有（資料夾還沒掛上之類），當成沒就緒。
+    vaultHas({})
+    await startup()
+    await expectDeferred(id)
+
+    // 再下一次：設定載入失敗。
+    useSettingsHydrationStore.setState({ status: 'error' })
+    vaultHas(CHANGED)
+    await startup()
+    await expectDeferred(id)
+    expect(env.reads).toEqual([])
+
+    // 第一次真的讀得到的啟動才算數。
+    useSettingsHydrationStore.setState({ status: 'ready' })
+    vaultHas(ORIGINAL)
+    await startup()
+    await expectVerified(id)
+  })
+
+  it.each<[string, () => () => void]>([
+    ['讀取丟錯', () => {
+      env.unreadable.add(NOTE_PATH)
+      return () => env.unreadable.delete(NOTE_PATH)
+    }],
+    ['索引裡有、讀的時候檔案不在', () => {
+      env.files.delete(NOTE_PATH)
+      return () => vaultHas(ORIGINAL)
+    }],
+    ['讀到的內容沒有編號（可能寫到一半）', () => {
+      env.files.set(NOTE_PATH, '')
+      return () => vaultHas(ORIGINAL)
+    }],
+    ['同一個編號兩個檔、身分登記表指不出是哪一個', () => {
+      vaultHas({ ...ORIGINAL, '30 筆記/管線（衝突副本）.md': NOTE.replace('內文', '另一份') })
+      env.registry = []
+      return () => vaultHas(ORIGINAL)
+    }],
+  ])('無法判定（%s）：不凍結、不記成驗過，下次啟動再試', async (_name, breakIt) => {
+    const id = await importDraft()
+    const repair = breakIt()
+    await startup()
+    await expectDeferred(id)
+    repair()
+    await startup()
+    await expectVerified(id)
+  })
+
+  it('同一個編號有兩個檔：身分登記表指得出來就以它為準', async () => {
+    const id = await importDraft()
+    vaultHas({ ...ORIGINAL, '30 筆記/管線（衝突副本）.md': NOTE.replace('內文', '另一份') })
+    await startup()
+    await expectVerified(id)
+  })
+
+  it('確定讀到內容、但那個檔已經是另一個身分：凍結成讀不到對應版本，之後仍匯得出去', async () => {
+    const id = await importDraft()
+    // 索引還記著舊的，讀出來卻是別則筆記。
+    env.files.set(NOTE_PATH, NOTE.replace(N1, 'N-20261127-100000-ZZZZ'))
     await startup()
     const frozen = await draft(id)
     expect(frozen.conflict).toEqual({
       reason: 'version-unreadable', detectedAt: expect.any(Number),
       mismatches: [{ id: N1, expected: contentVersion(NOTE), actual: null }],
     })
+    expect(frozen.importOrigin!.verifiedAt).toBeUndefined()
     const bundle = await repo.exportBundle(SCOPE, id, researchBaseline({ id: M1, content: MOC }, [{ id: N1, content: NOTE }]))
     expect(JSON.parse(exportResearchWorkspace(bundle)).workspace.conflict.reason).toBe('version-unreadable')
   })
 
-  it('同一個編號有兩個檔：以身分登記表指的那個為準；登記表指不出來就保守凍結', async () => {
+  it('確定有一項失配、另一項讀不到：照樣凍結，讀不到的也列進去（再匯出不能把它的基準換掉）', async () => {
     const id = await importDraft()
-    const copy = '30 筆記/管線（衝突副本）.md'
-    vaultHas({ ...ORIGINAL, [copy]: NOTE.replace('內文', '另一份') })
+    vaultHas({ ...ORIGINAL, [MOC_PATH]: `${MOC}\n## 改過\n` })
+    env.unreadable.add(NOTE_PATH)
     await startup()
-    expect((await draft(id)).conflict).toBeUndefined()
-    env.registry = []
-    await startup()
-    expect((await draft(id)).conflict).toMatchObject({ reason: 'version-unreadable', mismatches: [{ id: N1, actual: null }] })
+    expect((await draft(id)).conflict).toMatchObject({
+      reason: 'version-mismatch', mismatches: [{ id: M1 }, { id: N1, expected: contentVersion(NOTE), actual: null }],
+    })
   })
 
   it.each([
@@ -199,18 +329,18 @@ describe('啟動重驗匯入稿', () => {
     becomeReady()
     await running
     expect(env.reads.length).toBeGreaterThan(0)
-    expect((await draft(id)).conflict).toBeUndefined()
+    await expectVerified(id)
   })
 
-  it('讀到一半換了筆記庫：不能拿別庫的內容凍結原本的稿', async () => {
+  it.each([['別庫內容對不上', CHANGED], ['別庫內容剛好一樣', ORIGINAL]])('讀到一半換了筆記庫（%s）：不凍結、也不記成驗過', async (_name, files) => {
     const id = await importDraft()
     env.onRead = () => {
       env.onRead = undefined
       env.vaultPath = '/other'
-      vaultHas({})
+      vaultHas(files)
     }
     await startup()
-    expect((await draft(id)).conflict).toBeUndefined()
+    await expectDeferred(id)
   })
 
   it('只驗目前筆記庫裡帶匯入來源、還沒凍結的稿', async () => {
@@ -221,7 +351,7 @@ describe('啟動重驗匯入稿', () => {
     const already = await importDraft()
     await repo.freezeWorkspace(SCOPE, already, { reason: 'version-mismatch', detectedAt: 5, mismatches: [{ id: N1, expected: 'a', actual: null }] }, 0)
     const frozenBefore = await draft(already)
-    vaultHas({})
+    vaultHas(CHANGED)
     await startup()
     expect((await draft(mine)).conflict).toBeDefined()
     expect((await draft(foreign, OTHER)).conflict).toBeUndefined()
@@ -240,7 +370,7 @@ describe('啟動重驗匯入稿', () => {
 
   it('獨立視窗不驗', async () => {
     const id = await importDraft()
-    vaultHas({})
+    vaultHas(CHANGED)
     env.window = 'editor-1'
     await startup()
     expect((await draft(id)).conflict).toBeUndefined()
@@ -251,7 +381,7 @@ describe('啟動重驗匯入稿', () => {
     const id = await importDraft()
     const recovery = createAppRecovery()
     await recovery.run()
-    vaultHas({})
+    vaultHas(CHANGED)
     await recovery.run()
     await recovery.reconcile(SCOPE)
     expect((await draft(id)).conflict).toBeUndefined()
@@ -259,7 +389,7 @@ describe('啟動重驗匯入稿', () => {
 
   it('凍結寫不進去：整個啟動對帳算失敗，重試時只重驗、不再標一次中斷', async () => {
     const id = await importDraft()
-    vaultHas({})
+    vaultHas(CHANGED)
     env.db.fail.statement = sql => sql.includes("json_extract(payload, '$.conflict') is null") ? 'disk I/O error' : undefined
     const recovery = createAppRecovery()
     await expect(recovery.run()).rejects.toMatchObject({ code: 'DB_ERROR' })
@@ -276,7 +406,7 @@ describe('啟動重驗匯入稿', () => {
 
   it('凍結撞上使用者同時編輯：用最新版本再凍結', async () => {
     const id = await importDraft()
-    vaultHas({})
+    vaultHas(CHANGED)
     let edited = false
     const execute = env.db.deps.executeRecordTransaction
     env.db.deps.executeRecordTransaction = async statements => {
@@ -289,5 +419,23 @@ describe('啟動重驗匯入稿', () => {
     }
     await startup()
     expect(await draft(id)).toMatchObject({ revision: 2, layout: { 'q:1': { collapsed: true } }, conflict: { reason: 'version-mismatch' } })
+  })
+
+  it('記「驗過」撞上使用者同時編輯：用最新版本再記，編輯保留', async () => {
+    const id = await importDraft()
+    let edited = false
+    const execute = env.db.deps.executeRecordTransaction
+    env.db.deps.executeRecordTransaction = async statements => {
+      if (!edited && statements[0].sql.includes("'$.importOrigin.verifiedAt', $1")) {
+        edited = true
+        const stored = await draft(id)
+        await repo.saveWorkspace(SCOPE, { ...stored, layout: { 'q:1': { collapsed: true } }, revision: 1 }, 0)
+      }
+      return execute(statements)
+    }
+    await startup()
+    expect(edited).toBe(true)
+    expect(await draft(id)).toMatchObject({ revision: 1, layout: { 'q:1': { collapsed: true } } })
+    await expectVerified(id)
   })
 })

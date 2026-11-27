@@ -1,6 +1,8 @@
-// Fork（almanac ALMNC-96.6／P06 接線 P02-AC5）：啟動時重驗匯入稿。匯入當下版本一致的稿，如果目標庫的 MOC 或引用筆記
-// 後來變了，就凍結成 conflict。凍結沒有解除操作，所以只在確定讀的是「目前這一庫、已掃描完」的內容時才做。
-// 這裡只讀筆記；唯一的寫入是研究庫的凍結。
+// Fork（almanac ALMNC-96.6／P06 接線 P02-AC5）：啟動時重驗匯入稿。匯入基準只比一次：匯入後第一次讀得到目標庫的啟動。
+// 通過就記下 verifiedAt，之後使用者正常改筆記也不會再比；失配就凍結成 conflict。
+// 凍結沒有解除操作，所以只有確定的結果才寫：無法判定（沒就緒、讀不到、換庫）不凍結也不記，下次啟動再試。
+// 這裡只讀筆記；寫的只有研究庫。
+import { readFrontmatter } from '@/lib/migration/id-migration'
 import { contentVersion } from '@/lib/ops/version'
 import { getWorkspaceAbsolutePath } from '@/lib/workspace'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
@@ -18,42 +20,65 @@ export interface OpenedVault {
   locate(id: string): Promise<string[]>
   /** 檔案不存在回 null；讀取失敗丟錯。 */
   read(path: string): Promise<string | null>
-  /** 還是同一個筆記庫、索引沒有重來。讀完之後問；false 代表讀到的東西不能用。 */
+  /** 還是同一個筆記庫、索引仍可讀。讀完之後問；false 代表讀到的東西不能用。 */
   stillCurrent(): Promise<boolean>
 }
 
 export interface ImportVerificationDeps {
-  repository: Pick<ResearchRepository, 'listImportedScopes' | 'listWorkspaces' | 'getWorkspace' | 'freezeWorkspace'>
+  repository: Pick<ResearchRepository, 'listImportedScopes' | 'listWorkspaces' | 'getWorkspace' | 'freezeWorkspace' | 'markImportVerified'>
   currentScope(): Promise<ResearchScope>
-  /** 等到目前筆記庫可以讀（設定載入完、索引掃描完且屬於這一庫）才回傳。 */
-  openVault(): Promise<OpenedVault>
+  /**
+   * 等到目前筆記庫可以讀（設定載入完、索引掃描完且屬於這一庫）才回傳。
+   * 這次確定讀不了（設定或索引失敗、索引裡一個檔案都沒有）回 null。
+   */
+  openVault(): Promise<OpenedVault | null>
   now(): number
 }
 
-type Verdict = Pick<ResearchWorkspaceConflict, 'reason' | 'mismatches'>
+/**
+ * 一個基準項目在目標庫現在的樣子。content：讀到那個編號的內容；missing：掃描完的庫裡沒有任何檔案帶這個編號；
+ * other-identity：讀到的內容帶著另一個編號；unknown：無法判定。
+ */
+interface Reading { state: 'content' | 'missing' | 'other-identity' | 'unknown'; version: string | null }
 
-/** 用目標庫目前的內容比對匯入時帶來的基準。定位得到卻讀不出來、或指不出是哪個檔，記成「讀不到」。 */
-async function compare(baseline: ResearchBaseline, vault: OpenedVault): Promise<Verdict> {
-  const versions: Record<string, string | null> = {}
-  let unreadable = false
-  for (const { id } of [baseline.moc, ...baseline.notes]) {
-    versions[id] = null
-    try {
-      const paths = await vault.locate(id)
-      if (!paths.length) continue
-      const content = paths.length === 1 ? await vault.read(paths[0]) : null
-      if (content === null) unreadable = true
-      versions[id] = contentVersion(content)
-    } catch (error) {
-      console.warn('[research-map] could not read a baseline file:', id, error)
-      unreadable = true
-    }
+const UNKNOWN: Reading = { state: 'unknown', version: null }
+
+async function readCurrent(id: string, vault: OpenedVault): Promise<Reading> {
+  try {
+    const paths = await vault.locate(id)
+    if (!paths.length) return { state: 'missing', version: null }
+    // 多個檔案帶同一個編號又指不出是哪一個（例如同步衝突副本）。
+    if (paths.length > 1) return UNKNOWN
+    const content = await vault.read(paths[0])
+    if (content === null) return UNKNOWN
+    const found = readFrontmatter(content)?.id
+    if (found === id) return { state: 'content', version: contentVersion(content) }
+    // 沒有編號多半是寫到一半或內容還沒到；帶著別的編號才是確定換了身分。
+    return typeof found === 'string' && found ? { state: 'other-identity', version: null } : UNKNOWN
+  } catch (error) {
+    console.warn('[research-map] could not read a baseline file:', id, error)
+    return UNKNOWN
   }
-  return { reason: unreadable ? 'version-unreadable' : 'version-mismatch', mismatches: researchBaselineMismatches(baseline, versions) }
+}
+
+type Freeze = Pick<ResearchWorkspaceConflict, 'reason' | 'mismatches'>
+/** deferred：沒有任何一項確定失配，但也沒辦法全部確認。 */
+type Verdict = 'verified' | 'deferred' | Freeze
+
+async function compare(baseline: ResearchBaseline, vault: OpenedVault): Promise<Verdict> {
+  const readings = new Map<string, Reading>()
+  for (const { id } of [baseline.moc, ...baseline.notes]) readings.set(id, await readCurrent(id, vault))
+  const mismatches = researchBaselineMismatches(
+    baseline, Object.fromEntries([...readings].map(([id, reading]) => [id, reading.version])))
+  if (!mismatches.length) return 'verified'
+  if (mismatches.every(item => readings.get(item.id)!.state === 'unknown')) return 'deferred'
+  // 凍結時把確認不了的項目也列進去：再匯出時它們沿用原基準，不能趁機換成目前版本。
+  const otherIdentity = mismatches.some(item => readings.get(item.id)!.state === 'other-identity')
+  return { reason: otherIdentity ? 'version-unreadable' : 'version-mismatch', mismatches }
 }
 
 /** 使用者可能剛好在編輯這份稿：版本撞到就用最新版本再凍結；已經凍結就不用做了。 */
-async function freeze(workspace: ResearchWorkspace, verdict: Verdict, deps: ImportVerificationDeps): Promise<boolean> {
+async function freeze(workspace: ResearchWorkspace, verdict: Freeze, deps: ImportVerificationDeps): Promise<boolean> {
   let latest: ResearchWorkspace | null = workspace
   for (let attempt = 0; latest && !latest.conflict; attempt++) {
     try {
@@ -70,43 +95,53 @@ async function freeze(workspace: ResearchWorkspace, verdict: Verdict, deps: Impo
 const VAULT_ATTEMPTS = 3
 
 /**
- * 重驗目前筆記庫裡帶匯入來源、還沒凍結的稿，回傳這次凍結的工作稿 id。別的筆記庫的檔案現在讀不到，不碰。
- * 沒有任何匯入稿時立刻結束，不等索引。
+ * 重驗目前筆記庫裡帶匯入來源、沒凍結、還沒驗過的稿，回傳這次凍結的工作稿 id。別的筆記庫的檔案現在讀不到，不碰。
+ * 沒有任何待驗的稿時立刻結束，不等索引。無法判定的稿原樣留著，下次啟動再試。
  */
 export async function verifyImportedWorkspaces(deps: ImportVerificationDeps): Promise<string[]> {
   const pending = new Set((await deps.repository.listImportedScopes()).map(scope => scope.vaultIdentity))
   for (let attempt = 0; attempt < VAULT_ATTEMPTS; attempt++) {
     if (!pending.size || !pending.has((await deps.currentScope()).vaultIdentity)) return []
     const vault = await deps.openVault()
+    if (!vault) return []
     const verdicts: Array<[ResearchWorkspace, Verdict]> = []
     for (const workspace of await deps.repository.listWorkspaces(vault.scope)) {
-      if (!workspace.importOrigin?.baseline || workspace.conflict) continue
-      const verdict = await compare(workspace.importOrigin.baseline, vault)
-      if (verdict.mismatches.length) verdicts.push([workspace, verdict])
+      const origin = workspace.importOrigin
+      if (!origin?.baseline || origin.verifiedAt !== undefined || workspace.conflict) continue
+      verdicts.push([workspace, await compare(origin.baseline, vault)])
     }
-    // 讀的期間換了庫：剛讀到的可能是別庫的內容，一個都不能凍結。
+    // 讀的期間換了庫：剛讀到的可能是別庫的內容，不能凍結，也不能記成驗過。
     if (!await vault.stillCurrent()) continue
     const frozen: string[] = []
     for (const [workspace, verdict] of verdicts) {
-      if (await freeze(workspace, verdict, deps)) frozen.push(workspace.id)
+      if (verdict === 'verified') await deps.repository.markImportVerified(workspace.scope, workspace.id, deps.now())
+      else if (verdict !== 'deferred' && await freeze(workspace, verdict, deps)) frozen.push(workspace.id)
     }
     return frozen
   }
-  throw new Error('RESEARCH_IMPORT_CHECK_UNSTABLE')
+  // 筆記庫一直在換：這次放棄，下次啟動再試。
+  return []
 }
 
 const normalizeRoot = (root: string) => root.replace(/\\/g, '/').replace(/\/+$/, '')
 
-/** 現在就能讀的話回傳目前筆記庫與它的根目錄。索引記的是絕對根，要和絕對根比。 */
-async function readyVault(): Promise<{ scope: ResearchScope; root: string } | null> {
-  if (useSettingsHydrationStore.getState().status !== 'ready' || useVaultIndexStore.getState().status !== 'ready') return null
+/**
+ * 現在就能讀的話回傳目前筆記庫與它的根目錄；還在準備回 'waiting'；這次確定讀不了回 'unavailable'。
+ * 索引記的是絕對根，要和絕對根比。索引說好了卻一個檔案都沒有（資料夾沒掛上之類）不能拿來判定檔案不見了。
+ */
+async function readyVault(): Promise<{ scope: ResearchScope; root: string } | 'waiting' | 'unavailable'> {
+  const settings = useSettingsHydrationStore.getState().status
+  const indexed = useVaultIndexStore.getState().status
+  if (settings === 'error' || indexed === 'error') return 'unavailable'
+  if (settings !== 'ready' || indexed !== 'ready') return 'waiting'
   try {
     const scope = await currentResearchScope()
     const root = normalizeRoot(await getWorkspaceAbsolutePath())
     const index = useVaultIndexStore.getState()
-    return index.status === 'ready' && index.workspace === root ? { scope, root } : null
+    if (index.status !== 'ready' || index.workspace !== root) return 'waiting'
+    return index.notes.size ? { scope, root } : 'unavailable'
   } catch {
-    return null
+    return 'waiting'
   }
 }
 
@@ -126,12 +161,13 @@ function nextVaultChange() {
  * App 的目前筆記庫。不用 MOC 快取：它只在新介面由重建服務填，重建失敗也會標成「載入過」，拿它當依據會把稿誤凍結。
  * 檔案位置看掃描完成的索引（依 frontmatter 的編號），同一編號有多個檔時用身分登記表指的那一個。
  */
-export async function openReadyVault(): Promise<OpenedVault> {
+export async function openReadyVault(): Promise<OpenedVault | null> {
   for (;;) {
     const watch = nextVaultChange()
     try {
       const ready = await readyVault()
-      if (ready) return openedVault(ready.scope, ready.root)
+      if (ready === 'unavailable') return null
+      if (ready !== 'waiting') return openedVault(ready.scope, ready.root)
       await watch.changed
     } finally {
       watch.stop()
@@ -153,7 +189,7 @@ function openedVault(scope: ResearchScope, root: string): OpenedVault {
     read: async path => (await import('@/lib/daily/note-io')).readNote(path),
     stillCurrent: async () => {
       const now = await readyVault()
-      return now?.scope.vaultIdentity === scope.vaultIdentity && now.root === root
+      return typeof now === 'object' && now.scope.vaultIdentity === scope.vaultIdentity && now.root === root
     },
   }
 }

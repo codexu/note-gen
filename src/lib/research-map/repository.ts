@@ -53,8 +53,13 @@ export interface ResearchRepository {
    * saveEvidence 不看這些，研究執行一律走這裡。
    */
   commitRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number, evidence: readonly ResearchEvidence[]): Promise<void>
-  /** P06：有匯入來、還沒凍結的工作稿的筆記庫（啟動時要重驗基準版本）。研究表不存在時回空，不建表。 */
+  /** P06：有匯入來、沒凍結、還沒驗過的工作稿的筆記庫（啟動時要重驗基準版本）。研究表不存在時回空，不建表。 */
   listImportedScopes(): Promise<ResearchScope[]>
+  /**
+   * P06：記下匯入稿的基準版本在目標庫驗過一次了，之後的啟動不再比對。不升版本。
+   * 已經凍結或已經驗過就什麼都不做。
+   */
+  markImportVerified(scope: ResearchScope, id: string, verifiedAt: number): Promise<void>
   /** P06：還有 queued／running run 的筆記庫（啟動對帳要逐一處理）。研究表不存在時回空，不建表。 */
   listUnfinishedScopes(): Promise<ResearchScope[]>
   /** 只把 queued／running 改成 interrupted，回傳改到的 run id；不重新送出任何東西。接線在啟動流程（P06）。 */
@@ -370,6 +375,17 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     listUnfinishedScopes: () => scopesWithoutCreatingTables(sql.selectUnfinishedRunVaults),
 
     listImportedScopes: () => scopesWithoutCreatingTables(sql.selectOpenImportVaults),
+
+    markImportVerified: async (scope, id, verifiedAt) => {
+      const vault = assertScope(scope)
+      if (!Number.isSafeInteger(verifiedAt)) throw new ResearchError('INVALID_VALUE')
+      await transact([sql.markImportVerifiedStatement(vault, id, verifiedAt)], async () => {
+        const stored = await getWorkspace(scope, id)
+        if (!stored) return new ResearchError('NOT_FOUND')
+        if (stored.conflict || stored.importOrigin?.verifiedAt !== undefined) return null
+        return new ResearchError('INVALID_VALUE')
+      })
+    },
 
     markInterrupted: async (scope, now) => {
       const vault = assertScope(scope)

@@ -2,6 +2,7 @@ import { describeDraftTarget, summarizeDraft } from '@/lib/agent-tasks/draft'
 import { extractJson, isValidYmd } from '@/lib/collect/split'
 import { toDateKey } from '@/lib/daily/format'
 import type { FileChange, Proposal } from '@/lib/collect/types'
+import { isResearchProposal, ResearchDecisionUnavailable } from '@/lib/research-map/proposal-adapter'
 import type { CommanderDeps } from './types'
 
 type RevisionDeps = Pick<CommanderDeps, 'ask' | 'roster' | 'agentPrompt' | 'now'>
@@ -70,6 +71,8 @@ export async function reviseProposal(
   input: { original: Proposal, key: string, conversationId: number, note: string, history: readonly { role: string, content: string }[] },
   deps: RevisionDeps,
 ): Promise<{ proposal: Proposal, commanderName: string }> {
+  // Fork（almanac ALMNC-96.8）：研究提案只能走 lib/research-map/proposals 的受控改版；通用欄位改寫會丟掉它的來源與差異。
+  if (isResearchProposal(input.original)) throw new ResearchDecisionUnavailable()
   const commander = (await deps.roster()).find(agent => agent.role === 'commander' && agent.enabled)
   const instructions = await deps.agentPrompt(commander, 'commander')
   const prompt = [

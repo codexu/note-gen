@@ -1,3 +1,4 @@
+import type { Proposal } from '@/lib/collect/types'
 import type { ParsedMoc } from '@/lib/moc/parse'
 export interface ResearchScope { vaultIdentity: string }
 export interface ResolvedResearchNote { id: string; path: string; title: string; contentHash: string }
@@ -21,7 +22,7 @@ export interface ResearchRun { sourceFailures?: ResearchSourceFailure[]; provena
  * 不合格的模型回覆原文（P07），只供本機診斷：另一張表，不是研究結果，不進備份。
  * id：研究是 runId，子題建議是那次扣次數的 requestId。
  */
-export interface ResearchDiagnostic { id: string; kind: 'answer' | 'expand'; code: string; raw: string; model?: ResearchModelInfo; createdAt: number }
+export interface ResearchDiagnostic { id: string; kind: 'answer' | 'expand' | 'proposal'; code: string; raw: string; model?: ResearchModelInfo; createdAt: number }
 export interface ResearchEvidence { id: string; runId: string; sourceId?: string; noteId?: string; versionHash: string; url?: string; title: string; quote: string; checkedAt: number; check: 'selected_note' | 'page_match' | 'metadata_only' | 'unverified' }
 export interface ResearchAnswer { summary: string; claims: Array<{ text: string; stance: 'supports' | 'contradicts' | 'uncertain'; evidenceIds: string[] }>; gaps: string[]; sufficiency: 'sufficient' | 'insufficient' }
 export interface ResearchPolicy { maxSearchRequests: 1; maxNewSources: 3; maxQuestionSuggestions: 5; timeoutMs: 120000; automaticRetries: 0; manualDailyLimit: 10 }
@@ -41,8 +42,77 @@ export type ResearchModelCheck =
   | ({ ok: false; reason: 'input-too-large' } & ResearchInputSize)
   | { ok: false; reason: 'model-unavailable' }
 export interface PublicationRequest { scope: ResearchScope; runId: string; answerRevision: number; requestedTargets: string[]; requestId: string }
-export interface PublicationPlan { steps: unknown[] }
-export interface ResearchModelPort { answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>; expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>; propose(input: PublicationRequest, signal: AbortSignal): Promise<PublicationPlan> }
+// ── P08（ALMNC-96.8）：指揮官的提案。 ──
+/** 既有章節收錄的意圖。首次只提交筆記步驟；收錄步驟由 P09 在接受筆記成功後依這個生成。 */
+export interface ResearchChapterIntent { chapterId: string; relation: string }
+/** 指揮官能提的只有新增筆記與在既有筆記後面補充；沒有任何欄位能表達刪除、搬移、合併、新領域或行程。 */
+export type ResearchPlanStep =
+  | { type: 'note.create'; title: string; body: string; evidenceIds: string[]; chapter?: ResearchChapterIntent }
+  | { type: 'note.edit'; noteId: string; append: string; evidenceIds: string[]; chapter?: ResearchChapterIntent }
+export interface PublicationPlan { steps: ResearchPlanStep[] }
+/** 一則引用的來源。check 是引文比對等級，任何一級都不代表主張成立。 */
+export interface ResearchProposalSource { evidenceId: string; title: string; url?: string; noteId?: string; check: ResearchEvidence['check'] }
+export interface ResearchChapterTarget extends ResearchChapterIntent { mocId: string; mocTitle: string; chapterTitle: string }
+/**
+ * 一個步驟的審核內容。journal 步驟存一份不可編輯的快照；收集卡由它組出來（proposal-adapter.toResearchProposal）。
+ * itemRevision 是收集卡 id 裡的版本：再次討論的新版本比舊版本大。
+ */
+export interface ResearchStepReview {
+  version: 1
+  itemRevision: number
+  title: string
+  /** note.create 是整份內文；note.edit 只有要補上的段落。 */
+  body: string
+  noteId?: string
+  notePath?: string
+  chapter?: ResearchChapterTarget
+  evidenceIds: string[]
+  sources: ResearchProposalSource[]
+  question: string
+  sufficiency: ResearchAnswer['sufficiency']
+  commander: { agentId: string; name: string }
+  researcher?: { agentId: string; name: string }
+  answerModel?: ResearchModelInfo
+  searchProvider?: string
+  /** 產生這個版本的那次發起（扣次數用的 requestId）。 */
+  requestId: string
+  conversationId?: number
+  /** 再次討論：這個版本取代哪一張卡。 */
+  supersedes?: { publicationId: string; stepId: string; proposalKey: string }
+}
+/** 收集卡上的審核內容：步驟的快照加上接受前後的完整內容（before＝null 是新增）。 */
+export interface ResearchProposalReview extends ResearchStepReview { action: ResearchPlanStep['type']; before: string | null; after: string }
+/** P08：指揮官提案時看得到的東西。全部由呼叫端讀好、驗過；模型接點只負責組成文字、呼叫、解析。 */
+export interface ResearchProposalContext {
+  /** 資料段落邊界用的一次性字串。 */
+  nonce: string
+  /** 指揮官的工作指示（含個別記憶）。 */
+  instructions: string
+  question: string
+  answer: ResearchAnswer
+  evidence: ResearchEvidence[]
+  /** 可以補充的筆記（研究看過、版本沒變）。 */
+  notes: Array<{ noteId: string; title: string; content: string }>
+  /** 可以收錄的現有章節。 */
+  chapters: Array<{ chapterId: string; title: string }>
+  /** 有值＝再次討論：只改 previous 這一步的內容。 */
+  revision?: { note: string; history: ReadonlyArray<{ role: string; content: string }>; previous: ResearchPlanStep }
+}
+/** P08：再次討論。只能改待審步驟的文字；種類、目標、章節與證據沿用。conversationId 是這次討論回到的對話。 */
+export interface ResearchRevisionRequest {
+  original: Proposal
+  note: string
+  history: ReadonlyArray<{ role: string; content: string }>
+  requestId: string
+  scope: ResearchScope
+  conversationId?: number
+}
+export interface ResearchModelPort {
+  answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>
+  expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>
+  /** P08 在 P01 的簽章後面多一個 context：模型接點不自己讀研究庫或筆記。 */
+  propose(input: PublicationRequest, signal: AbortSignal, context: ResearchProposalContext): Promise<PublicationPlan>
+}
 export type QuestionEdit = { type: 'add'; question: ResearchQuestion } | { type: 'rename'; id: string; text: string } | { type: 'move'; id: string; parentRef: ResearchQuestion['parentRef'] } | { type: 'remove'; id: string } | { type: 'set-layout'; id: string; layout: ResearchLayout[string] }
 export interface ResearchNode { instanceId: string; refId: string; kind: 'moc' | 'chapter' | 'note' | 'question'; parentRef?: string; title: string; noteId?: string; note?: ResolvedResearchNote; layout?: ResearchLayout[string] }
 export interface ResearchEdge { from: string; to: string }
@@ -61,6 +131,8 @@ export interface ResearchPublicationStep {
   id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
   beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
   opIds: string[]; dependsOn: string[]
+  /** P08：指揮官提案的審核內容。note 步驟一定有。 */
+  review?: ResearchStepReview
   outboxState: ResearchOutboxState
   /** 穩定的收集項目／提案 id；可寫的 journal 一定有，匯入的歷史一定沒有。 */
   collectItemId?: string; proposalId?: string

@@ -38,6 +38,7 @@ export function detectNote(text: string, now: Date): 'task' | 'link' | 'text' | 
 /** viewingLabel：主畫面正在看別天時的日期（例如 11/20）；記一筆永遠記到今天，要在輸入列說清楚。 */
 export function TodayComposer({ viewingLabel = null }: { viewingLabel?: string | null }) {
   const t = useTranslations('todayV3.composer')
+  const blocked = useTranslations('researchMap.proposal.notice')
   const isV3 = useUiV3()
   const rightSidebarChatVisible = useRightSidebarChatVisible()
   const noteOnly = isV3 && rightSidebarChatVisible
@@ -58,6 +59,11 @@ export function TodayComposer({ viewingLabel = null }: { viewingLabel?: string |
     const text = value.trim()
     if (!text) return
     if (mode === 'note') {
+      // Fork（almanac ALMNC-96.8／R5）：收集暫停時不送出，打好的字留著。
+      if (useCollectStore.getState().loadError) {
+        toast.error(blocked('quarantine'))
+        return
+      }
       void useCollectStore.getState().submit({ kind: classifyUnifiedRecordInput(text) === 'link' ? 'link' : 'text', text })
       toast(t('captured'))
       setValue('')

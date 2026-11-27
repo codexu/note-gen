@@ -20,7 +20,11 @@ import { replacedProposalKeys } from '@/lib/proposals/trail'
 import { classifyUnifiedRecordInput } from '@/lib/unified-record-input'
 import { cn } from '@/lib/utils'
 import useArticleStore from '@/stores/article'
-import useCollectStore, { type CaptureItem, type CaptureProposal } from '@/stores/collect'
+import useCollectStore, { isResearchItem, type CaptureItem, type CaptureProposal } from '@/stores/collect'
+import { useResearchProjectionContext } from '@/lib/decide/use-decisions'
+import { openResearchInWorkbench } from '@/lib/research-map/open-workbench'
+import { isResearchCardVisible } from '@/lib/research-map/proposal-adapter'
+import { CollectLoadNotice } from '../decide/collect-load-notice'
 import useInboxStore, { selectUnprocessedRecords } from '@/stores/inbox'
 import useProposalTrailStore from '@/stores/proposals'
 import { getMarkListItemContent } from '../mark/mark-list-item-content'
@@ -171,6 +175,31 @@ function ProposalCard({ item, proposal }: { item: CaptureItem, proposal: Capture
   )
 }
 
+/** Fork（almanac ALMNC-96.8）：研究提案在這裡只列標題與「前往工作台」：不能接受、修改、放棄或移除。 */
+function ResearchEntry({ item }: { item: CaptureItem }) {
+  const t = useTranslations('researchMap.proposal')
+  const name = item.input.name ?? ''
+  const waitingProposals = item.proposals.filter(proposal => proposal.status === 'wait')
+  return (
+    <article aria-label={name} className="grid grid-cols-[72px_minmax(0,1fr)] gap-4 border-b border-line-soft py-4">
+      <span className="pt-0.5 font-mono text-xs text-muted-ink tabular-nums">{clock(item.createdAt)}</span>
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <h3 className="text-ui-emphasis leading-[22px] font-semibold break-words">{item.proposals[0]?.title}</h3>
+        <p className="text-ui-compact text-muted-ink">{name}</p>
+        <p className="text-ui-compact text-muted-foreground">{t('workbenchOnly')}</p>
+        {waitingProposals.map(proposal => (
+          <Button
+            key={proposal.id} size="sm" variant="outline" className="h-7 self-start rounded-(--r) px-2.5"
+            onClick={() => openResearchInWorkbench(`collect:${item.id}:${proposal.id}`)}
+          >
+            {t('openWorkbench')}
+          </Button>
+        ))}
+      </div>
+    </article>
+  )
+}
+
 function Entry({ item }: { item: CaptureItem }) {
   const t = useTranslations('collect')
   const accept = useCollectStore(state => state.accept)
@@ -233,10 +262,14 @@ export function CollectScreen() {
   const visible = useCollectStore(state => state.visible)
   const hide = useCollectStore(state => state.hide)
   const captures = useCollectStore(state => state.items)
+  const loadError = useCollectStore(state => state.loadError)
+  const research = useResearchProjectionContext()
   const trail = useProposalTrailStore(state => visible && isV3 ? state.trail : undefined)
   const items = useMemo(() => {
     const replaced = replacedProposalKeys(captures)
-    return captures.filter(item => !item.proposals.some(proposal => proposal.slot)).map(item => ({
+    return captures.filter(item => !item.proposals.some(proposal => proposal.slot)
+      // Fork（almanac ALMNC-96.8）：研究卡只顯示目前筆記庫、對帳完成、確定存好的。
+      && (!isResearchItem(item) || (!item.held && item.proposals.every(proposal => isResearchCardVisible(proposal, item.id, research))))).map(item => ({
       ...item,
       proposals: item.proposals.filter(proposal => {
         const key = `collect:${item.id}:${proposal.id}`
@@ -244,7 +277,7 @@ export function CollectScreen() {
         return !replaced.has(key) && !entry?.supersededBy && !entry?.discussion
       }),
     }))
-  }, [captures, trail])
+  }, [captures, trail, research])
   const submit = useCollectStore(state => state.submit)
   const records = useInboxStore(state => state.records)
   const processed = useInboxStore(state => state.processed)
@@ -277,13 +310,15 @@ export function CollectScreen() {
   const detected: 'link' | 'task' | 'text' | null = !kind ? null : kind === 'link' ? 'link' : schedule && (schedule.due || schedule.time) ? 'task' : 'text'
 
   function send() {
-    if (!trimmed) return
+    // Fork（almanac ALMNC-96.8／R5）：收集暫停時不送出，打好的字留著。
+    if (!trimmed || loadError) return
     void submit({ kind: classifyUnifiedRecordInput(trimmed) === 'link' ? 'link' : 'text', text: trimmed })
     setText('')
     areaRef.current?.focus()
   }
 
   async function addFiles(files: File[]) {
+    if (loadError) return
     for (const file of files) {
       if (file.size > MAX_FILE_BYTES) {
         toast.error(t('fileTooLarge', { name: file.name }))
@@ -332,6 +367,7 @@ export function CollectScreen() {
   return (
     <PageSurface label={t('title')} onDismiss={hide}>
       <PageHeader title={t('title')} subtitle={t('subtitle')} onBack={hide} tabs={<CollectTabs active="collect" />} />
+      <CollectLoadNotice />
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_300px] lg:overflow-hidden">
         <div className="min-w-0 px-6 py-5 lg:overflow-y-auto">
           <div className="mx-auto max-w-ui-reading">
@@ -367,7 +403,7 @@ export function CollectScreen() {
                   <Button variant="ghost" size="sm" className="h-7 gap-1.5 rounded-(--r) px-2 text-muted-foreground" onClick={() => fileRef.current?.click()}><ImagePlus className="size-3.5" aria-hidden />{t('pickFile')}</Button>
                   <input ref={fileRef} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={event => { void addFiles([...(event.target.files ?? [])]); event.target.value = '' }} />
                 </div>
-                <Button className={cn(V3_BUTTON_SHAPE, 'gap-2 px-3')} onClick={send} disabled={!trimmed}>{t('send')}<Kbd className={KBD_ON_BUTTON}>⌘↵</Kbd></Button>
+                <Button className={cn(V3_BUTTON_SHAPE, 'gap-2 px-3')} onClick={send} disabled={!trimmed || Boolean(loadError)}>{t('send')}<Kbd className={KBD_ON_BUTTON}>⌘↵</Kbd></Button>
               </div>
             </div>
 
@@ -395,7 +431,7 @@ export function CollectScreen() {
 
             {shown.length === 0 ? (
               <EmptyState className="py-4" icon={InboxIcon} text={items.length === 0 ? t('empty') : t('emptyFilter')} />
-            ) : shown.map(item => <Entry key={item.id} item={item} />)}
+            ) : shown.map(item => isResearchItem(item) ? <ResearchEntry key={item.id} item={item} /> : <Entry key={item.id} item={item} />)}
           </div>
         </div>
 
@@ -417,7 +453,7 @@ export function CollectScreen() {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-2 text-ui-compact"
-                      disabled={inQueue}
+                      disabled={inQueue || Boolean(loadError)}
                       onClick={() => void submit({
                         kind: record.type === 'link' ? 'link' : record.type === 'image' || record.type === 'scan' ? 'image' : record.type === 'file' || record.type === 'recording' ? 'file' : 'text',
                         text: recordNoteContent(record),

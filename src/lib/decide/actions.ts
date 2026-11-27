@@ -13,6 +13,7 @@ import useDecideStore from '@/stores/decide'
 import useSettingStore from '@/stores/setting'
 import type { DecideItem, DecideRef } from './project'
 import type { OpContext } from '@/lib/ops/types'
+import { isResearchId, ResearchDecisionUnavailable } from '@/lib/research-map/proposal-adapter'
 
 /** 草稿衝突（檔案在草稿之後被改過）或寫入失敗：不在這裡硬寫，交給任務中心的審核畫面逐條確認。 */
 export class DraftNotApplied extends Error {
@@ -43,6 +44,11 @@ export async function refreshJournal(now: Date = new Date()): Promise<void> {
   }
 }
 
+/** Fork（almanac ALMNC-96.8）：研究卡的決策不走這裡（P09 另接研究自己的流程）。 */
+function assertDecidable(item: DecideItem) {
+  if (item.research || (item.ref.source === 'collect' && isResearchId(item.ref.itemId))) throw new ResearchDecisionUnavailable()
+}
+
 function refs(item: DecideItem): DecideRef[] {
   return [item.ref, ...item.duplicates]
 }
@@ -52,6 +58,7 @@ function refs(item: DecideItem): DecideRef[] {
  * options.ops（ALMNC-69.9）：收集提案的寫入記成這個情境的操作（工作台接受時給；其他路徑照舊）。
  */
 export async function acceptDecision(item: DecideItem, options?: { journalTag?: boolean, ops?: OpContext }): Promise<AcceptOutcome> {
+  assertDecidable(item)
   const { ref } = item
   if (ref.source === 'collect') {
     const store = useCollectStore.getState()
@@ -83,6 +90,7 @@ export async function acceptDecision(item: DecideItem, options?: { journalTag?: 
 }
 
 export async function rejectDecision(item: DecideItem): Promise<void> {
+  assertDecidable(item)
   for (const ref of refs(item)) {
     if (ref.source === 'collect') useCollectStore.getState().reject(ref.itemId, ref.proposalId)
     else if (ref.source === 'job') await jobCenter.act(ref.jobId, ref.stepId, 'reject')

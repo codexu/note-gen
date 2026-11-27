@@ -59,6 +59,9 @@ export const ACTIONS_BY_KIND: Record<CardKind, readonly CardAction[]> = {
   mocBatch: ['accept', 'drop'],
 }
 
+const RESEARCH_ACTIONS: readonly CardAction[] = ['accept', 'discuss']
+const RESEARCH_DISABLED: readonly CardAction[] = ['accept']
+
 /** Fork（almanac ALMNC-54.14）：舊筆記批次卡的按鈕——跑的時候只有「暫停」，否則「開始處理」（處理過一些就是「繼續處理」）。 */
 export function legacyCardActions(batch: Pick<LegacyBatchLike, 'running' | 'processed'>): readonly CardAction[] {
   if (batch.running) return ['pause']
@@ -135,6 +138,8 @@ export interface WorkbenchCard {
   packId?: string
   /** Fork（almanac ALMNC-65.2）：批次卡裡的每一則新知識筆記（依原順序）。 */
   batch?: readonly DecideItem[]
+  /** Fork（almanac ALMNC-96.8）：看得到但現在不能按的按鈕；單鍵也不會觸發。 */
+  disabledActions?: readonly CardAction[]
 }
 
 // —— 投影輸入（結構型別，不綁 store） ——
@@ -275,6 +280,7 @@ function baseName(path: string): string {
 /** 提案的標籤：日程（任務、時段）、知識（領域）、回顧（超過 14 天沒決定）、其他都是筆記。 */
 export function proposalLabel(item: DecideItem, now: number): CardLabel {
   if (now - item.at >= PROPOSAL_STALE_DAYS * DAY_MS) return 'review'
+  if (item.research) return 'knowledge'
   // Fork（almanac ALMNC-54.12）：清理提案（同領域打包＝知識）、確認、每週回顧由提案自己指定標籤。
   if (item.card) return item.card.label
   if (item.kind === 'task' || item.kind === 'event') return 'schedule'
@@ -283,6 +289,7 @@ export function proposalLabel(item: DecideItem, now: number): CardLabel {
 
 /** 提案的動詞（十一個之一）。 */
 export function proposalVerb(item: DecideItem): CardVerb {
+  if (item.researchReview) return item.researchReview.action === 'note.edit' ? 'supplement' : 'add'
   if (item.card) return item.card.verb
   if (item.organizeMerge) return 'merge'
   switch (item.kind) {
@@ -300,9 +307,10 @@ export function proposalVerb(item: DecideItem): CardVerb {
 
 export function proposalCard(item: DecideItem, now: number): WorkbenchCard {
   // Fork（almanac ALMNC-54.12）：自己指定卡片的提案（清理、確認、回顧）標題就是標的物，第二行是第一則筆記的資料夾。
-  const fileLike = !item.card && (item.source === 'draft' || (item.preview.type === 'file' && item.kind !== 'task' && item.kind !== 'event'))
+  // Fork（almanac ALMNC-96.8）：研究卡的標的物就是筆記標題。
+  const fileLike = !item.card && !item.research && (item.source === 'draft' || (item.preview.type === 'file' && item.kind !== 'task' && item.kind !== 'event'))
   const title = item.source === 'draft' ? item.summary || baseName(item.title) : fileLike ? baseName(item.title) : item.title
-  const cardFolder = item.card && item.preview.type === 'file' ? folderOf(item.preview.path) : ''
+  const cardFolder = (item.card || item.research) && item.preview.type === 'file' ? folderOf(item.preview.path) : ''
   const path = item.when || (fileLike ? folderOf(item.preview.type === 'file' ? item.preview.path : item.title) : cardFolder)
   return {
     key: item.key,
@@ -315,7 +323,8 @@ export function proposalCard(item: DecideItem, now: number): WorkbenchCard {
     path: path || undefined,
     summary: item.source === 'draft' ? item.origin : item.summary || item.origin,
     at: item.at,
-    actions: ACTIONS_BY_KIND.proposal,
+    // 研究卡：接受要到逐步發表（P09）才開放；放棄／復原走研究 journal，也在 P09。這一版只能再次討論。
+    ...(item.research ? { actions: RESEARCH_ACTIONS, disabledActions: RESEARCH_DISABLED } : { actions: ACTIONS_BY_KIND.proposal }),
     ...(item.conversationId !== undefined ? { conversationId: item.conversationId } : {}),
     decide: item,
     ...(item.notePaths?.length ? { notePaths: item.notePaths } : {}),
@@ -508,7 +517,7 @@ export function groupCards(cards: readonly WorkbenchCard[]): Array<{ group: Card
 /** 鍵盤：在目前這張卡上找某個單鍵對應的動作。 */
 export function actionForKey(card: WorkbenchCard, key: string): CardAction | undefined {
   const upper = key.toUpperCase()
-  return card.actions.find(action => ACTION_KEY[action] === upper)
+  return card.actions.find(action => ACTION_KEY[action] === upper && !card.disabledActions?.includes(action))
 }
 
 /** 處理完一張後游標移到哪一張：下一張，沒有就上一張。 */

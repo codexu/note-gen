@@ -198,7 +198,7 @@ export const interruptUnfinishedRuns = (db: ResearchSqlDb, vault: string, now: n
   [now, vault, RESEARCH_SCHEMA_VERSION])
 
 /** 啟動對帳用（P06）。研究表是延遲建立的：還沒用過研究的 App 不能因為對帳就建表。 */
-async function hasResearchTable(db: ResearchSqlDb, name: 'research_runs' | 'research_workspaces'): Promise<boolean> {
+async function hasResearchTable(db: ResearchSqlDb, name: 'research_runs' | 'research_workspaces' | 'research_publications'): Promise<boolean> {
   const tables = await db.select<unknown[]>(`select name from sqlite_master where type = 'table' and name = $1`, [name])
   return tables.length > 0
 }
@@ -261,15 +261,25 @@ export const insertPublicationStatement = (value: ResearchPublication): RecordSt
   expectedRows: 1,
 })
 
-/** 放在 insert 之後：run 是匯入的歷史、已取消或過期、或工作稿已凍結，就整筆還原。只管新增，既有提案照常更新。 */
-export const assertPublicationRunOpenStatement = (value: ResearchPublication): RecordStatement => ({
+/**
+ * 放在 insert 之後：只有完成的研究（ready／insufficient，P08）能產生提案；run 是匯入的歷史、沒完成、中斷、失敗、
+ * 取消或過期，或工作稿已凍結，就整筆還原。給 workspaceRevision 時另外要求工作稿還是呼叫端剛驗過問題與材料的那一版。
+ * 只管新增，既有提案照常更新。
+ */
+export const assertPublicationRunOpenStatement = (value: ResearchPublication, workspaceRevision?: number): RecordStatement => ({
   sql: `update research_publications set revision = revision where vault = $1 and id = $2 and exists (
     select 1 from research_runs r join research_workspaces w on w.vault = r.vault and w.id = r.workspace_id
-    where r.vault = $1 and r.id = $3 and r.imported = 0 and r.status not in ('cancelled', 'stale')
-      and json_extract(w.payload, '$.conflict') is null)`,
-  values: [value.scope.vaultIdentity, value.id, value.runId],
+    where r.vault = $1 and r.id = $3 and r.imported = 0 and r.status in ('ready', 'insufficient')
+      and json_extract(w.payload, '$.conflict') is null${workspaceRevision === undefined ? '' : ' and w.revision = $4'})`,
+  values: [value.scope.vaultIdentity, value.id, value.runId, ...(workspaceRevision === undefined ? [] : [workspaceRevision])],
   expectedRows: 1,
 })
+
+/** 研究表還沒建立（沒用過研究）時回空，不因為啟動對帳而建表。 */
+export async function selectPublicationsWithoutCreatingTables(db: ResearchSqlDb, vault: string): Promise<PayloadRow[]> {
+  if (!await hasResearchTable(db, 'research_publications')) return []
+  return selectPublications(db, vault)
+}
 
 export const updatePublicationStatement = (value: ResearchPublication, expectedRevision: number): RecordStatement => ({
   sql: `update research_publications set revision = $1, payload = $2

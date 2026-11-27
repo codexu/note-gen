@@ -6,6 +6,8 @@ import type { DecideItem } from '@/lib/decide/project'
 /** 可以合批的提案：收集來的新增知識筆記、帶著資料源；只貼日誌標籤的卡、指定了卡片的（清理、確認、回顧）、改既有檔案的都不算。 */
 export function isBatchableNewNote(item: DecideItem): boolean {
   return item.source === 'collect'
+    // Fork（almanac ALMNC-96.8）：研究卡不和一般收集提案合批。
+    && !item.research
     && item.status === 'wait'
     && item.kind === 'note'
     && item.preview.type === 'newNote'

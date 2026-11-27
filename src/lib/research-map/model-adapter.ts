@@ -5,10 +5,10 @@ import type { AiConfig } from '@/app/core/setting/config'
 import { estimateTokens } from '@/lib/ai/token-counter'
 import { RESEARCH_POLICY } from './budget'
 import { buildNoteEvidence, EVIDENCE_LIMITS } from './evidence'
-import { buildExpansionPrompt, buildResearchAnswerPrompt } from './prompts'
-import { parseQuestionExpansion, parseResearchAnswer } from './result-schema'
+import { buildExpansionPrompt, buildProposalPrompt, buildResearchAnswerPrompt } from './prompts'
+import { parsePublicationPlan, parseQuestionExpansion, parseResearchAnswer, parseRevisionPlan } from './result-schema'
 import type {
-  FrozenResearchInput, ResearchEvidence, ResearchModelCheck, ResearchModelInfo, ResearchModelPort, ResearchQuestion,
+  FrozenResearchInput, ResearchEvidence, ResearchModelCheck, ResearchModelInfo, ResearchModelPort, ResearchProposalContext, ResearchQuestion,
 } from './types'
 
 export interface ResearchModelDeps {
@@ -24,7 +24,7 @@ export const defaultResearchModelDeps: ResearchModelDeps = {
   ask: async (prompt, signal) => (await import('@/lib/collect/ai')).askCollectModel(prompt, undefined, { silent: true, signal }),
 }
 
-export type ResearchModelErrorCode = 'MODEL_UNAVAILABLE' | 'INPUT_TOO_LARGE' | 'UNSUPPORTED'
+export type ResearchModelErrorCode = 'MODEL_UNAVAILABLE' | 'INPUT_TOO_LARGE'
 
 /** 沒有呼叫模型就停下來的原因。 */
 export class ResearchModelError extends Error {
@@ -92,7 +92,8 @@ export async function checkResearchModel(
   return measure(prompt, config, deps)
 }
 
-export function createResearchModelAdapter(deps: ResearchModelDeps = defaultResearchModelDeps): ResearchModelPort {
+export function createResearchModelAdapter(deps: ResearchModelDeps = defaultResearchModelDeps):
+  ResearchModelPort & { checkProposal(context: ResearchProposalContext): Promise<ResearchModelCheck> } {
   /** 呼叫前再用實際要送的文字檢查一次：排隊期間模型設定可能換過。 */
   const request = async (prompt: string, signal: AbortSignal): Promise<string> => {
     signal.throwIfAborted()
@@ -103,13 +104,24 @@ export function createResearchModelAdapter(deps: ResearchModelDeps = defaultRese
     return deps.ask(prompt, signal)
   }
   return {
+    /** 零網路：指揮官要送出的內容放不放得進編輯器模型（扣次數之前問）。 */
+    checkProposal: async (context: ResearchProposalContext): Promise<ResearchModelCheck> => {
+      const config = await deps.settings()
+      return usable(config) ? measure(buildProposalPrompt(context), config, deps) : { ok: false, reason: 'model-unavailable' }
+    },
     answer: async (input, evidence, signal) => parseResearchAnswer(
       await request(buildResearchAnswerPrompt(input, evidence), signal), new Set(evidence.map(item => item.id))),
     expand: async (input, signal) => parseQuestionExpansion(
       await request(buildExpansionPrompt(input), signal), input.nodeId as ResearchQuestion['parentRef']),
-    // P08 接指揮官提案。
-    propose: async () => {
-      throw new ResearchModelError('UNSUPPORTED')
+    // P08：指揮官的提案與再次討論。和回答一樣只有一段文字、沒有工具、不重試、不修補回覆。
+    propose: async (_input, signal, context) => {
+      const raw = await request(buildProposalPrompt(context), signal)
+      if (context.revision) return parseRevisionPlan(raw, context.revision.previous)
+      return parsePublicationPlan(raw, {
+        evidenceIds: new Set(context.evidence.map(item => item.id)),
+        noteIds: new Set(context.notes.map(note => note.noteId)),
+        chapterIds: new Set(context.chapters.map(chapter => chapter.chapterId)),
+      })
     },
   }
 }

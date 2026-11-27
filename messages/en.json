@@ -10233,6 +10233,68 @@
         "none": "No raw output was saved.",
         "failed": "Could not read the diagnostics."
       }
+    },
+    "proposal": {
+      "origin": "{name} · Research proposal",
+      "handover": "Hand to commander",
+      "handoverNote": "Uses one of today’s manual research runs and asks the commander (editor model) to turn the result into proposals for review. No note is written.",
+      "running": "The commander is drafting…",
+      "cancel": "Stop drafting",
+      "sent": "The commander’s proposal is on the workbench.",
+      "already": "This research was already handed to the commander.",
+      "openWorkbench": "Go to workbench",
+      "workbenchOnly": "Research proposals can only be handled on the workbench.",
+      "acceptLater": "Accepting arrives in a later version. To change the content, use Discuss.",
+      "preview": {
+        "title": "Research proposal preview",
+        "proposer": "Proposed by commander {name}",
+        "researcher": "Researcher: {name}",
+        "question": "Research question: {name}",
+        "model": "Answer model: {provider} / {model}",
+        "search": "Search provider: {provider}",
+        "insufficient": "This research concluded the material is insufficient.",
+        "affected": "Affected notes",
+        "create": "New note “{title}”",
+        "supplement": "Append to “{path}”",
+        "chapter": "After accepting, a separate proposal adds it to chapter “{chapter}” of “{moc}”: {relation}",
+        "diff": "Full changes",
+        "sources": "Cited sources",
+        "noSources": "The commander cited no source.",
+        "unchecked": "Some sources were not checked (search snippet only, or the quote did not match). Do not treat them as facts."
+      },
+      "notice": {
+        "quarantine": "Unreadable research proposals could not be saved to quarantine, so Collect is paused: nothing new is added and your saved data is unchanged.",
+        "reconcile": "Research proposal records could not be reconciled, so research proposals are hidden for now.",
+        "retry": "Retry"
+      },
+      "refused": {
+        "not-found": "Research not found. No run was charged.",
+        "not-finished": "This research did not finish, so it cannot be handed to the commander.",
+        "feature-disabled": "Research is turned off.",
+        "scope-changed": "The vault changed; no proposal was sent.",
+        "stale-input": "The question or materials changed after this research. Run it again.",
+        "commander-disabled": "The commander is disabled. Enable it to get proposals.",
+        "answer-changed": "The result just changed. Check it again.",
+        "already-proposed": "This research already has an undecided proposal.",
+        "invalid-targets": "The notes or chapters that can be changed no longer match the research.",
+        "moc-unavailable": "The chapters of this domain MOC cannot be read.",
+        "materials-changed": "A note used in this research has changed. Run the research again.",
+        "model-unavailable": "No editor model is set up. No run was charged.",
+        "input-too-large": "The content is longer than the editor model can take. No run was charged.",
+        "budget-exhausted": "Today’s manual research runs are used up.",
+        "duplicate-request": "This request was already sent; the model was not called again.",
+        "frozen": "This draft is read-only.",
+        "cancelled": "Cancelled; no proposal was sent.",
+        "timeout": "The commander did not reply within 120 seconds; no proposal was sent.",
+        "model-error": "The model call failed and was not retried.",
+        "invalid-output": "The commander’s reply is not an acceptable proposal (only adding or appending is allowed), so all of it was discarded.",
+        "submit-failed": "The proposal could not be saved, and no card that can be accepted was left behind.",
+        "start-failed": "That did not finish. Try again.",
+        "stale-card": "This card is no longer the latest version.",
+        "needs-repair": "The record of this proposal needs repair; it cannot be changed.",
+        "decided": "This proposal already has a decision; it cannot be changed.",
+        "readonly": "Imported history is read-only."
+      }
     }
   }
 }

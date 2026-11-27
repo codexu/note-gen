@@ -25,6 +25,7 @@ import { NewNoteFields } from './new-note-fields'
 import { ProposalChanges, RiskBadge, ScottPinBadge } from './proposal-risk'
 import { MAX_DOMAINS } from '@/lib/moc/membership'
 import { MocBatchBody } from './moc-batch-body'
+import { ResearchProposalPreview } from '../research-map/research-proposal-preview'
 
 // Fork（almanac ALMNC-56.6，V06）：工作台的按鈕和對話、收集同一個高度與圓角（V3_BUTTON_SHAPE）；
 // 主要按鈕的顏色和 Button 的 default 一樣（V3 的 bg-primary 就是反白），不再手動加 bg-invert。
@@ -160,6 +161,8 @@ function CardBody({ card, onAction }: { card: WorkbenchCard, onAction: (action: 
   const decideT = useTranslations('decide')
   const organizeT = useTranslations('organize')
   const item = card.decide
+  // Fork（almanac ALMNC-96.8）：研究提案有自己的完整預覽（差異、影響筆記、研究員與來源）。
+  if (item?.researchReview) return <ResearchProposalPreview review={item.researchReview} />
   if (card.kind === 'batch') return <BatchBody card={card} onAction={onAction} />
   if (card.kind === 'mocBatch') return <MocBatchBody />
   if (item?.journalTag?.only) {
@@ -371,6 +374,7 @@ export function ReviewCard({ card, now, current, expanded, leaving, onDesk, comm
                 type="button"
                 data-action={action}
                 aria-expanded={action === 'discuss' ? mode === 'discuss' : action === 'schedule' ? mode === 'schedule' : undefined}
+                disabled={card.disabledActions?.includes(action)}
                 className={cn(BTN, index === 0 && !card.choices?.length && BTN_PRIMARY)}
                 onClick={() => click(action)}
               >

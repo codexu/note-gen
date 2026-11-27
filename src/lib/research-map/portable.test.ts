@@ -6,6 +6,7 @@ import { contentVersion } from '@/lib/ops/version'
 import { ResearchError } from './errors'
 import { researchMocFixture } from './fixtures'
 import { createResearchWorkspace } from './model'
+import { commanderPublication, noteStep, reviewFixture } from './proposal.test-data'
 import { without } from './without'
 import {
   exportResearchWorkspace, importResearchWorkspace, previewResearchImport, researchBaseline, researchBaselineMismatches,
@@ -281,7 +282,7 @@ describe('rebind 與唯讀歷史', () => {
       expect(await repo.getPublication(target, 'fresh')).toBeNull()
 
       // 在匯入的工作稿上重新研究是新的 run，照常可寫。
-      await repo.saveRun(target, researchRun(target, 'rerun', bundle.workspace.id), null)
+      await repo.saveRun(target, researchRun(target, 'rerun', bundle.workspace.id, { status: 'ready' }), null)
       await repo.savePublication(target, researchPublication(target, 'fresh', 'rerun'), null)
     }
     expect(await snapshot(sourceRepo, scopeA)).toEqual(sourceBefore)
@@ -418,5 +419,41 @@ describe('基準版本失配', () => {
     await expect(repo.savePublication(scopeA, researchPublication(scopeA, 'fresh', 'r1'), null)).rejects.toThrow('WORKSPACE_FROZEN')
     await repo.savePublication(scopeA, { ...live, revision: 1 }, 0)
     expect(await repo.markInterrupted(scopeA, 9600)).toEqual(['r2'])
+  })
+})
+
+// ALMNC-96.8（P08）：指揮官提案的審核內容跟著備份走，匯入後證據換新 id、指向來源庫卡片的欄位拿掉。
+describe('提案審核內容的匯出入', () => {
+  it('審核內容保留，evidence id 改成匯入後的新 id，supersedes 不帶到別的庫', async () => {
+    const { repo } = await source()
+    const sources = [
+      { evidenceId: 'e1', title: '網頁', url: 'https://example.test/a', check: 'page_match' as const },
+      { evidenceId: 'e2', title: '筆記', noteId: CITED, check: 'selected_note' as const },
+    ]
+    const step = noteStep('p3', 's1', 'note.create', {
+      itemRevision: 0, evidenceIds: ['e1', 'e2'], sources,
+      supersedes: { publicationId: 'p2', stepId: 's1', proposalKey: 'collect:research:p2:s1:r0:research:p2:s1:r0:proposal' },
+    })
+    await repo.savePublication(scopeA, commanderPublication(scopeA, 'p3', 'r1', { createdAt: 1100, steps: [step] }), null)
+    const raw = exportResearchWorkspace(await repo.exportBundle(scopeA, 'w1', baseline))
+    const exported = (JSON.parse(raw) as ResearchBundle).publications.find(item => item.id === 'p3')!
+    expect(exported.steps[0].review).toEqual(step.review)
+
+    const imported = importResearchWorkspace(raw, scopeB, options({ rebind: true }))
+    const copy = imported.publications.find(item => item.historical?.sourcePublicationId === 'p3')!
+    const evidenceIds = imported.evidence.map(item => item.id)
+    const review = copy.steps[0].review!
+    expect(review.evidenceIds).toEqual(evidenceIds)
+    expect(review.sources.map(item => item.evidenceId)).toEqual(evidenceIds)
+    expect(review).not.toHaveProperty('supersedes')
+    expect(review.body).toBe(step.review!.body)
+    expect(() => exportResearchWorkspace(imported)).not.toThrow()
+  })
+
+  it('審核內容格式不對的備份整份拒絕', async () => {
+    const { raw } = await source()
+    const bundle = JSON.parse(raw) as ResearchBundle
+    bundle.publications[0].steps[0].review = { ...reviewFixture(), approval: 'yes' } as never
+    expect(codeOf(() => previewResearchImport(JSON.stringify(bundle), scopeA))).toBe('INVALID_BUNDLE')
   })
 })

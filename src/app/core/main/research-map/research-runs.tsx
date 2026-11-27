@@ -13,6 +13,7 @@ import type { ResearchEvidence, ResearchModelInfo, ResearchRun } from '@/lib/res
 import { researchDraftKey, useResearchMapStore } from '@/stores/research-map'
 import { refusalKey, type ResearchRefusalKey } from './research-refusal'
 import { loadResearchDiagnostic, ResearchResultPanel } from './research-result-panel'
+import { useResearchHandover } from './use-research-handover'
 import { BUTTON, NOTICE, TEXT } from './research-ui'
 
 type Failure = ResearchRefusalKey | 'load'
@@ -66,8 +67,10 @@ function defaultShown(runs: readonly ResearchRun[]): ResearchRun | undefined {
   return runs.find(run => run.answer) ?? runs[0]
 }
 
-function ShownResult({ data, run, latest }: { data: ResearchMapData, run: ResearchRun, latest: ResearchRun }) {
+function ShownResult({ data, run, latest, unsaved }: { data: ResearchMapData, run: ResearchRun, latest: ResearchRun, unsaved: boolean }) {
   const t = useTranslations('researchMap.runs')
+  const outdated = Boolean(run.answer) && !isResearchSubjectCurrent(data.workspace, run.input)
+  const handover = useResearchHandover(data, run, outdated, unsaved)
   const [loaded, setLoaded] = useState<{ runId: string, evidence: ResearchEvidence[] | null } | null>(null)
 
   useEffect(() => {
@@ -91,8 +94,9 @@ function ShownResult({ data, run, latest }: { data: ResearchMapData, run: Resear
     <>
       <ResearchResultPanel
         run={run} evidence={loaded.evidence}
-        outdated={Boolean(run.answer) && !isResearchSubjectCurrent(data.workspace, run.input)}
+        outdated={outdated}
         loadDiagnostic={() => loadResearchDiagnostic(data.scope, run.id)}
+        handover={handover}
       />
       {latest.id !== run.id && <p className={NOTICE}>{t('notLatest', { status: t(`status.${latest.status}`) })}</p>}
     </>
@@ -197,7 +201,7 @@ export function ResearchRuns({ data }: { data: ResearchMapData }) {
         })}
       </ul>
       {!polling && runs.length > 0 && !data.conflict && <RetryModels publicWeb={runs.some(run => run.input.mode === 'public-web')} />}
-      {shown && <ShownResult data={data} run={shown} latest={runs[0]} />}
+      {shown && <ShownResult key={shown.id} data={data} run={shown} latest={runs[0]} unsaved={unsaved} />}
     </section>
   )
 }

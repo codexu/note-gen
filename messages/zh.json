@@ -10233,6 +10233,68 @@
         "none": "没有保存原始输出。",
         "failed": "读不到本机诊断。"
       }
+    },
+    "proposal": {
+      "origin": "{name} · 研究提案",
+      "handover": "交给指挥官",
+      "handoverNote": "点击后扣一次今天的手动研究次数，用编辑器模型请指挥官整理成待审提案；不会写入任何笔记。",
+      "running": "指挥官整理中…",
+      "cancel": "取消整理",
+      "sent": "指挥官的提案已送到工作台。",
+      "already": "这份研究已经交给指挥官。",
+      "openWorkbench": "前往工作台",
+      "workbenchOnly": "研究提案只能在工作台处理。",
+      "acceptLater": "接受要到下一版开放。要改内容请用「再次讨论」。",
+      "preview": {
+        "title": "研究提案预览",
+        "proposer": "提出者：指挥官 {name}",
+        "researcher": "研究员：{name}",
+        "question": "研究问题：{name}",
+        "model": "回答模型：{provider}／{model}",
+        "search": "搜索供应者：{provider}",
+        "insufficient": "这份研究的结论是资料不足。",
+        "affected": "影响笔记",
+        "create": "新增笔记「{title}」",
+        "supplement": "在「{path}」后面补充",
+        "chapter": "接受后另外提出收录到「{moc}」的章节「{chapter}」：{relation}",
+        "diff": "完整差异",
+        "sources": "引用来源",
+        "noSources": "指挥官没有引用任何来源。",
+        "unchecked": "有些来源没有核对过（只有搜索摘要，或引文对不上），不能当成事实。"
+      },
+      "notice": {
+        "quarantine": "读不懂的研究提案没有存进隔离区，收集先暂停：不会送出新的收集，原本的资料没有改动。",
+        "reconcile": "研究提案的送出记录没有对完，研究提案暂时不显示。",
+        "retry": "重试"
+      },
+      "refused": {
+        "not-found": "找不到这份研究。没有扣次数。",
+        "not-finished": "这次研究没有完成，不能交给指挥官。",
+        "feature-disabled": "研究功能目前关闭。",
+        "scope-changed": "笔记库已经换了，没有送出提案。",
+        "stale-input": "研究之后问题或材料改过。请重新研究。",
+        "commander-disabled": "指挥官已停用。启用后才能提案。",
+        "answer-changed": "研究结果刚刚变了，请再看一次。",
+        "already-proposed": "这份研究已经有一份还没决定的提案。",
+        "invalid-targets": "可以补充的笔记或章节和研究时不一样了。",
+        "moc-unavailable": "读不到这个领域的 MOC 章节。",
+        "materials-changed": "研究用过的笔记内容已经改变。请重新研究。",
+        "model-unavailable": "尚未设置编辑器模型。没有扣次数。",
+        "input-too-large": "内容超过编辑器模型可处理的长度。没有扣次数。",
+        "budget-exhausted": "今天的手动研究次数已用完。",
+        "duplicate-request": "这次请求已经送过，没有再调用模型。",
+        "frozen": "这份工作稿是只读的。",
+        "cancelled": "已取消，没有送出提案。",
+        "timeout": "指挥官超过 120 秒没有回复，没有送出提案。",
+        "model-error": "调用模型失败，没有自动重跑。",
+        "invalid-output": "指挥官的回复不是可接受的提案（只能新增或补充），整份丢弃。",
+        "submit-failed": "提案没有存进收集，没有留下可接受的卡片。",
+        "start-failed": "没有完成这个操作，请再试一次。",
+        "stale-card": "这张卡已经不是最新版本。",
+        "needs-repair": "这份提案的记录需要维修，不能再改。",
+        "decided": "这份提案已经有决定，不能再改。",
+        "readonly": "导入的历史记录只能查看。"
+      }
     }
   }
 }

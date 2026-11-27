@@ -5,9 +5,10 @@ import { z } from 'zod'
 import { contentVersion } from '@/lib/ops/version'
 import { isId } from '@/lib/v3-model/identity'
 import { ResearchError } from './errors'
+import { researchStepReviewSchema } from './proposal-adapter'
 import type {
   ResearchBaseline, ResearchBundle, ResearchEvidence, ResearchPublication, ResearchPublicationStep, ResearchQuestion, ResearchRun,
-  ResearchScope, ResearchStepStatus, ResearchVersionMismatch, ResearchWorkspace,
+  ResearchScope, ResearchStepReview, ResearchStepStatus, ResearchVersionMismatch, ResearchWorkspace,
 } from './types'
 import { without } from './without'
 
@@ -89,6 +90,7 @@ const stepSchema = z.object({
   id, type: z.enum(['note.create', 'note.edit', 'moc.entry.add']), targetRef: z.string(), status: stepStatus,
   beforeHash: z.string().nullable(), afterHash: z.string().nullable(), before: z.string().nullable(), after: z.string().nullable(),
   opIds: z.array(z.string()), dependsOn: z.array(id), outboxState: z.enum(['pending', 'submitted', 'withdrawn']),
+  review: researchStepReviewSchema.optional(),
   collectItemId: id.optional(), proposalId: id.optional(),
   submitReceipt: z.object({ collectItemId: id, proposalId: id, submittedAt: time }).optional(),
   tombstone: z.object({ removedAt: time }).optional(),
@@ -221,10 +223,21 @@ function newIds(rows: ReadonlyArray<{ id: string }>, newId: () => string) {
 }
 
 /** 未決的步驟改成 superseded（原狀態留在 importedStatus）；收集 id、回條、ops 與維修標記屬於來源庫，一律拿掉。 */
-function toHistory(step: ResearchPublicationStep): ResearchPublicationStep {
+function toHistory(step: ResearchPublicationStep, evidenceRefs: (refs: string[]) => string[]): ResearchPublicationStep {
   return {
-    ...without(step, 'collectItemId', 'proposalId', 'submitReceipt', 'repairState', 'repairReason'), status: UNDECIDED.has(step.status) ? 'superseded' : step.status,
+    ...without(step, 'collectItemId', 'proposalId', 'submitReceipt', 'repairState', 'repairReason', 'review'),
+    status: UNDECIDED.has(step.status) ? 'superseded' : step.status,
     importedStatus: step.importedStatus ?? step.status, outboxState: 'withdrawn', opIds: [],
+    ...(step.review ? { review: historicalReview(step.review, evidenceRefs) } : {}),
+  }
+}
+
+/** 審核內容保留給人看；證據改用匯入後的新 id，指向來源庫收集卡的 supersedes 拿掉。 */
+function historicalReview(review: ResearchStepReview, evidenceRefs: (refs: string[]) => string[]): ResearchStepReview {
+  return {
+    ...without(review, 'supersedes'),
+    evidenceIds: evidenceRefs(review.evidenceIds),
+    sources: review.sources.map(source => ({ ...source, evidenceId: evidenceRefs([source.evidenceId])[0] })),
   }
 }
 
@@ -258,7 +271,7 @@ export function importResearchWorkspace(raw: string, target: ResearchScope, opti
     const successor = publication.supersededBy === undefined ? undefined : publicationIds.get(publication.supersededBy)
     return {
       ...without(publication, 'supersededBy'), id: publicationIds.get(publication.id)!, runId: runIds.get(publication.runId)!, scope: { ...target },
-      steps: publication.steps.map(toHistory),
+      steps: publication.steps.map(step => toHistory(step, evidenceRefs)),
       ...(successor ? { supersededBy: successor } : {}),
       historical: { sourcePublicationId: publication.id, sourceVaultIdentity, importedAt: options.now },
     }

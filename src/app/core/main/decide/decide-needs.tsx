@@ -9,12 +9,14 @@ import { Button } from '@/components/ui/button'
 import { useDecisions } from '@/lib/decide/use-decisions'
 import useDecideStore from '@/stores/decide'
 import { KIND_ICON, useDecideActions } from './decide-parts'
+import { openResearchInWorkbench } from '@/lib/research-map/open-workbench'
 
 export const HOME_DECIDE_LIMIT = 3
 
 export function DecideNeeds() {
   const t = useTranslations('decide')
   const jobT = useTranslations('jobs')
+  const researchT = useTranslations('researchMap.proposal')
   const items = useDecisions()
   const show = useDecideStore(state => state.show)
   const { busy, accept, reject } = useDecideActions()
@@ -31,7 +33,10 @@ export function DecideNeeds() {
               <div className="truncate text-sm" title={item.title}>{item.source === 'draft' ? item.summary || item.title : item.title}</div>
               <div className="truncate text-xs v3:text-ui-compact text-muted-foreground">{[item.kind === 'job' ? jobT('result') : t(`kind.${item.kind}`), item.when, t('from', { origin: item.origin })].filter(Boolean).join(' · ')}</div>
             </div>
-            {item.source === 'job' ? (
+            {item.research ? (
+              // Fork（almanac ALMNC-96.8）：研究卡只導向工作台。
+              <Button size="sm" className="rounded-(--r)" onClick={() => openResearchInWorkbench(item.key)}>{researchT('openWorkbench')}</Button>
+            ) : item.source === 'job' ? (
               <Button size="sm" className="rounded-(--r)" onClick={() => {
                 show()
                 useDecideStore.getState().select(item.key)

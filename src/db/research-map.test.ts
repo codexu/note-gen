@@ -9,6 +9,8 @@ import { without } from '@/lib/research-map/without'
 import type { ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStatus, ResearchStepStatus, ResearchWorkspace } from '@/lib/research-map/types'
 import { createTestResearchDb, NATIVE_MISMATCH } from './research-map.test-db'
 import { researchEvidence, researchPublication, researchRun, researchStep } from './research-map.test-data'
+import { toResearchProposal } from '@/lib/research-map/proposal-adapter'
+import { commanderPublication, noteStep } from '@/lib/research-map/proposal.test-data'
 
 const scopeA: ResearchScope = { vaultIdentity: '/vault-a' }
 const scopeB: ResearchScope = { vaultIdentity: '/vault-b' }
@@ -78,7 +80,7 @@ describe('工作稿', () => {
     // run／證據／publication 在兩庫用同一組 id。
     for (const scope of [scopeA, scopeB]) {
       const label = scope.vaultIdentity
-      await repo.saveRun(scope, researchRun(scope, 'r1', 'same', { stopReason: label }), null)
+      await repo.saveRun(scope, researchRun(scope, 'r1', 'same', { status: 'ready', stopReason: label }), null)
       await repo.saveEvidence(scope, [researchEvidence('e1', 'r1', { quote: label })])
       await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1', { authorAgentId: label }), null)
     }
@@ -93,7 +95,7 @@ describe('工作稿', () => {
       expect((await repo.listPublications(scope)).map(item => item.authorAgentId)).toEqual([label])
       expect((await repo.getPublication(scope, 'p1'))?.scope).toEqual(scope)
     }
-    expect((await repo.getRun(scopeB, 'r1'))?.status).toBe('running')
+    expect((await repo.getRun(scopeB, 'r1'))?.status).toBe('ready')
     await expect(repo.saveRun(scopeB, researchRun(scopeA, 'r2', 'same'), null)).rejects.toThrow('SCOPE_MISMATCH')
     await expect(repo.savePublication(scopeB, researchPublication(scopeA, 'p2', 'r1'), null)).rejects.toThrow('SCOPE_MISMATCH')
   })
@@ -215,7 +217,8 @@ describe('run 與證據', () => {
 describe('publication journal', () => {
   async function withPublication(steps: ResearchPublicationStep[]) {
     const context = await seeded()
-    await context.repo.saveRun(scopeA, researchRun(scopeA, 'r1', 'w1'), null)
+    // ALMNC-96.8：只有完成的 run 能新增出版。
+    await context.repo.saveRun(scopeA, researchRun(scopeA, 'r1', 'w1', { status: 'ready' }), null)
     const publication = researchPublication(scopeA, 'p1', 'r1', { steps })
     await context.repo.savePublication(scopeA, publication, null)
     return { ...context, publication }
@@ -258,16 +261,19 @@ describe('publication journal', () => {
 
   it('terminal_journal_survives_collect_retention_cleanup', async () => {
     const receipt = (step: string) => ({ collectItemId: `research:p1:${step}:r0`, proposalId: `research:p1:${step}:r0:proposal`, submittedAt: 1000 })
-    const steps = (['applied', 'rejected', 'removed'] as const).map(status => researchStep('p1', status, {
-      status, outboxState: 'submitted', submitReceipt: receipt(status), ...(status === 'removed' ? { tombstone: { removedAt: 2000 } } : {}),
+    const steps: ResearchPublicationStep[] = (['applied', 'rejected', 'removed'] as const).map(status => ({
+      ...noteStep('p1', status), status, outboxState: 'submitted', submitReceipt: receipt(status),
+      ...(status === 'removed' ? { tombstone: { removedAt: 2000 } } : {}),
     }))
     const { db, repo, publication } = await withPublication(steps)
     const values = new Map<string, unknown>()
     const storage: CollectStorage = { get: async key => values.get(key), set: async (key, value) => { values.set(key, value) }, save: async () => {} }
     const now = Date.UTC(2026, 10, 27)
+    // ALMNC-96.8：research: 命名空間的項目一定要是完整的研究卡，否則讀回時會被隔離。
+    const cards = commanderPublication(scopeA, 'p1', 'r1', { steps })
     await saveItems(steps.map(step => ({
       id: step.collectItemId!, createdAt: now, state: 'ready' as const, input: { kind: 'text' as const, text: '研究提案' },
-      proposals: [{ id: step.proposalId!, kind: 'note' as const, title: step.id, body: '', due: '', time: '', tags: [], status: step.status === 'applied' ? 'ok' as const : 'no' as const }],
+      proposals: [{ ...toResearchProposal(cards, step.id), status: step.status === 'applied' ? 'ok' as const : 'no' as const }],
     })), storage)
     expect(await loadItems(now + DECIDED_KEEP_MS, storage)).toHaveLength(3)
 

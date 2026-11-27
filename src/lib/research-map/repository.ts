@@ -72,6 +72,16 @@ export interface ResearchRepository {
   getDiagnostic(scope: ResearchScope, id: string): Promise<ResearchDiagnostic | null>
   getPublication(scope: ResearchScope, id: string): Promise<ResearchPublication | null>
   listPublications(scope: ResearchScope, runId?: string): Promise<ResearchPublication[]>
+  /**
+   * P08：新增一份指揮官提案的 journal。同一個交易裡擋：run 沒完成（含中斷、失敗、取消、過期）或匯入的（RUN_CLOSED／READONLY_HISTORY）、
+   * 問題或材料在研究之後改過（STALE_INPUT）、凍結（WORKSPACE_FROZEN）、同 id（STALE_REVISION）。步驟一定是還沒送出的 pending。
+   * savePublication 不比對研究對象，新提案一律走這裡。
+   */
+  commitPublication(scope: ResearchScope, publication: ResearchPublication): Promise<void>
+  /** 這一庫的出版 journal；研究表還沒建立時回空，不建表（啟動對帳用）。 */
+  listExistingPublications(scope: ResearchScope): Promise<ResearchPublication[]>
+  /** 這個 requestId 有沒有扣過次數：同一個 requestId 只能對應一次實際執行。 */
+  hasReservation(scope: ResearchScope, requestId: string): Promise<boolean>
   /** expectedRevision＝null 是新增。決策轉移是否合法由呼叫端（P09）判斷。 */
   savePublication(scope: ResearchScope, publication: ResearchPublication, expectedRevision: number | null): Promise<void>
   /** R2：只改一個步驟的維修標記（null＝清除），不動決策狀態；publication 版本加一。 */
@@ -94,8 +104,9 @@ function assertRevision(revision: number, above = -1) {
   if (!Number.isSafeInteger(revision) || revision <= above) throw new ResearchError('INVALID_VALUE')
 }
 
-/** 可寫的 journal：步驟 id 不重複，且每一步都有穩定的收集項目與提案 id（先記下才提交）。 */
+/** 可寫的 journal：指揮官寫的、步驟 id 不重複，且每一步都有穩定的收集項目與提案 id（先記下才提交）。 */
 function assertWritableSteps(publication: ResearchPublication) {
+  if (publication.authorRole !== 'commander' || !publication.authorAgentId) throw new ResearchError('INVALID_VALUE')
   const ids = new Set(publication.steps.map(step => step.id))
   if (ids.size !== publication.steps.length || publication.steps.some(step => !step.id || !step.collectItemId || !step.proposalId)) {
     throw new ResearchError('INVALID_VALUE')
@@ -231,7 +242,8 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     const workspace = owner === undefined ? null : await getWorkspace(scope, owner)
     if (workspace?.conflict) return new ResearchError('WORKSPACE_FROZEN')
     const run = runId === null ? null : await getRun(scope, runId)
-    return new ResearchError(run?.status === 'cancelled' || run?.status === 'stale' ? 'RUN_CLOSED' : 'STALE_REVISION')
+    // runId 有值只有新增提案：run 存在但沒完成就是不開放。
+    return new ResearchError(run && run.status !== 'ready' && run.status !== 'insufficient' ? 'RUN_CLOSED' : 'STALE_REVISION')
   }
 
   /** 版本相同卻沒改到：是不可變欄位（所屬工作稿或 run）被換掉。 */
@@ -350,6 +362,38 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     getPublication,
     savePublication,
     getWorkspace,
+
+    listExistingPublications: async scope => {
+      const vault = assertScope(scope)
+      try {
+        return (await sql.selectPublicationsWithoutCreatingTables(await deps.getDb(), vault)).map(row => decode<ResearchPublication>(row))
+      } catch (error) {
+        throw asDbError(error)
+      }
+    },
+
+    hasReservation: async (scope, requestId) => {
+      const vault = assertScope(scope)
+      return (await read(db => sql.selectReservation(db, vault, requestId))).length > 0
+    },
+
+    commitPublication: async (scope, publication) => {
+      const vault = assertOwned(scope, publication.scope)
+      if (publication.historical) throw new ResearchError('READONLY_HISTORY')
+      assertRevision(publication.revision)
+      assertWritableSteps(publication)
+      if (!publication.steps.length || publication.steps.some(step => step.status !== 'pending' || step.outboxState !== 'pending' || step.submitReceipt)) {
+        throw new ResearchError('INVALID_VALUE')
+      }
+      if ((await runState(vault, publication.runId))?.imported) throw new ResearchError('READONLY_HISTORY')
+      const run = await getRun(scope, publication.runId)
+      if (!run) throw new ResearchError('NOT_FOUND')
+      if (run.status !== 'ready' && run.status !== 'insufficient') throw new ResearchError('RUN_CLOSED')
+      // 研究對象以資料庫裡那份凍結輸入為準。
+      await transactOnSubject(scope, run.input,
+        revision => [sql.insertPublicationStatement(publication), sql.assertPublicationRunOpenStatement(publication, revision)],
+        async () => await getPublication(scope, publication.id) ? new ResearchError('STALE_REVISION') : closedFor(scope, publication.runId))
+    },
 
     saveRun: async (scope, run, expectedRevision) => {
       const vault = assertOwned(scope, run.input?.scope)

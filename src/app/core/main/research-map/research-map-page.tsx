@@ -19,6 +19,7 @@ import { ResearchGraph } from './research-graph'
 import { ResearchInspector } from './research-inspector'
 import { ResearchOutline } from './research-outline'
 import { ResearchProblems } from './research-problems'
+import { ResearchRuns } from './research-runs'
 import { ResearchToolbar } from './research-toolbar'
 import { BUTTON, NOTICE } from './research-ui'
 
@@ -69,6 +70,7 @@ function ReadyContent({ data, backup }: { data: ResearchMapData, backup: Researc
                 <ResearchOutline graph={data.graph} scope={data.scope} />
               </section>
               <ResearchProblems graph={data.graph} />
+              <ResearchRuns data={data} />
             </div>
           </aside>
         </div>

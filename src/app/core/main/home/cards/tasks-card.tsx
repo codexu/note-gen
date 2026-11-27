@@ -57,6 +57,13 @@ export function useTaskNeeds(): NeedItem[] {
   const out: NeedItem[] = []
   for (const task of tasks) {
     if (task.kind === 'organize') continue
+    // Fork（almanac ALMNC-96.6）：research 沒有草稿可收，也不能從這裡繼續；沒做完的只帶去任務清單看。
+    if (task.kind === 'research') {
+      if (task.status === 'interrupted' || task.status === 'failed') {
+        out.push({ key: `task:${task.id}`, label: t('unfinished'), tone: 'destructive', text: task.title, action: t('view'), onAction: () => openTasks() })
+      }
+      continue
+    }
     // 新介面：草稿已逐條列在「等你定」，整個任務的待審列不再重複
     if (task.status === 'awaiting_review') {
       if (isV3) continue

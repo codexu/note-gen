@@ -364,6 +364,18 @@ test('flag_off_preserves_accepted_notes_and_exportable_drafts：關掉實驗開�
   await setResearchFlag(page, false)
   await openDomain(page)
   await expect(page.getByRole('button', { name: '研究圖', exact: true })).toHaveCount(0)
+  // 關著的時候從活動紀錄復原研究變更：拒絕並說明要開啟研究功能，不退回一般復原（那會讓檔案和研究 journal 對不上）。
+  await page.getByRole('button', { name: '設定', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '設定' })
+  await settings.getByRole('tab', { name: '常規設定' }).click()
+  const entry = settings.getByRole('list', { name: '活動紀錄' }).getByRole('listitem').filter({ hasText: CREATE_TITLE }).first()
+  await entry.getByRole('button', { name: /復原|撤回/ }).click()
+  await expect(page.getByText('這筆變更來自研究發表，請開啟研究功能並等待載入完成後再復原。')).toBeVisible()
+  expect(mock.readVaultFile(notePath)).toBe(accepted)
+  expect(mock.querySql('select 1 from ops where undone_at is not null')).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
+
   // 研究卡收起來（開著旗標才投影），但資料原封不動。
   await openReview(page)
   await expect(workbench(page).getByRole('button', { name: new RegExp(CREATE_TITLE) })).toHaveCount(0)

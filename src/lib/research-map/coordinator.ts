@@ -258,24 +258,38 @@ export async function retryResearch(
 export interface RecoverySummary { vaultIdentity: string; interruptedRunIds: string[] }
 
 /**
- * 啟動對帳：把上一個程序沒跑完的 run 標成 interrupted。只標記，不重送、不扣次。
- * 每個實例（App 裡就是每次程序啟動）只在主視窗做一次，一次處理所有還有未完成 run 的筆記庫；
- * 之後切庫、開獨立視窗或再呼叫都不會再標，所以執行中的 run 不會被誤標。
- * 這個程序的任何 run 都要等它做完才建立（deps.ready）。
+ * 啟動對帳，兩步：
+ * 1. 把上一個程序沒跑完的 run 標成 interrupted（所有筆記庫）。只標記，不重送、不扣次。
+ * 2. 重驗目前筆記庫的匯入稿（verifyImports）；要等筆記庫可讀，所以可能晚一點才完成。
+ * 每個實例（App 裡就是每次程序啟動）只在主視窗做一次；之後切庫、開獨立視窗或再呼叫都不會再做，
+ * 所以執行中的 run 不會被誤標。這個程序的任何 run 都要等兩步都做完才建立（deps.ready）。
  */
 export function createResearchRecovery(deps: {
   isMainWindow(): boolean
   repository: Pick<ResearchRepository, 'listUnfinishedScopes' | 'markInterrupted'>
+  verifyImports?(): Promise<unknown>
   now(): number
 }) {
   let done: Promise<RecoverySummary[]> | undefined
+  /** 第一步成功就記住：第二步失敗重試時不能再標一次中斷。 */
+  let interrupted: Promise<RecoverySummary[]> | undefined
   let finished = false
 
-  async function recover(): Promise<RecoverySummary[]> {
+  async function markAll(): Promise<RecoverySummary[]> {
     const summaries: RecoverySummary[] = []
     for (const scope of await deps.repository.listUnfinishedScopes()) {
       summaries.push({ vaultIdentity: scope.vaultIdentity, interruptedRunIds: await deps.repository.markInterrupted(scope, deps.now()) })
     }
+    return summaries
+  }
+
+  async function recover(): Promise<RecoverySummary[]> {
+    interrupted ??= markAll().catch(error => {
+      interrupted = undefined
+      throw error
+    })
+    const summaries = await interrupted
+    await deps.verifyImports?.()
     return summaries
   }
 

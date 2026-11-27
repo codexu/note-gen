@@ -47,7 +47,7 @@ const material = z.object({ ref: id, kind: z.enum(['note', 'source']), versionHa
 const noteVersion = z.object({ id, contentHash: z.string().nullable() })
 const baselineSchema = z.object({ moc: noteVersion, notes: z.array(noteVersion) })
 const conflict = z.object({
-  reason: z.literal('version-mismatch'), detectedAt: time,
+  reason: z.enum(['version-mismatch', 'version-unreadable']), detectedAt: time,
   mismatches: z.array(z.object({ id, expected: z.string().nullable(), actual: z.string().nullable() })),
 })
 const importOrigin = z.object({ sourceWorkspaceId: id, sourceVaultIdentity: id, importedAt: time, runIds: z.array(id), baseline: baselineSchema })

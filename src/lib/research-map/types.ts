@@ -66,7 +66,7 @@ export interface ResearchNoteVersion { id: string; contentHash: string | null }
 /** 匯出當時來源庫的 MOC 與引用筆記版本；contentHash 一律用 lib/ops/version 的 contentVersion。 */
 export interface ResearchBaseline { moc: ResearchNoteVersion; notes: ResearchNoteVersion[] }
 export interface ResearchVersionMismatch { id: string; expected: string | null; actual: string | null }
-export interface ResearchWorkspaceConflict { reason: 'version-mismatch'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
+export interface ResearchWorkspaceConflict { reason: 'version-mismatch' | 'version-unreadable'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
 /** runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。 */
 export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline }
 /** 在上面的 ResearchWorkspace 之外多兩個可選欄位，原欄位形狀不變。 */

@@ -14,6 +14,7 @@ import {
   cancelResearchRun, createResearchRecovery, researchTaskCancelled, retryResearch as retryWith, startResearch as startWith,
   type RecoverySummary, type ResearchRuntimeDeps,
 } from './coordinator'
+import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
 import { createResearchRepository, type ResearchRepository } from './repository'
 import { currentResearchScope } from './scope'
@@ -43,10 +44,16 @@ function isMainWindow(): boolean {
   return isTauri() && getCurrentWindow().label === 'main'
 }
 
-let recovery: ReturnType<typeof createResearchRecovery> | undefined
-const processRecovery = () => recovery ??= createResearchRecovery({
+/** App 的啟動對帳接線；每次呼叫是一個新的「程序」（App 只用 processRecovery 那一個）。 */
+export const createAppRecovery = () => createResearchRecovery({
   isMainWindow, repository: researchRepository(), now: () => Date.now(),
+  verifyImports: () => verifyImportedWorkspaces({
+    repository: researchRepository(), currentScope: currentResearchScope, openVault: openReadyVault, now: () => Date.now(),
+  }),
 })
+
+let recovery: ReturnType<typeof createResearchRecovery> | undefined
+const processRecovery = () => recovery ??= createAppRecovery()
 
 /** 主視窗啟動時呼叫；整個程序只會真的對帳一次。 */
 export function startResearchRecovery(): Promise<RecoverySummary[]> {

@@ -19,8 +19,10 @@ touches:
 
 ## Decided
 - `src/lib/research-map/coordinator.ts` / `task-runner.ts`: only winning the queued→running revision CAS allows any external call. A successful budget reservation does not: `reserveBudget` silently returns the old reservation for a replayed requestId, so `claimRun` also refuses already-charged request ids.
-- Results and evidence go through `repository.commitRun` (status running + frozen inputHash + workspace revision in the same UPDATE). `saveEvidence` checks none of these.
-- Staleness is strict workspace revision (same rule as P04 "any edit drops the frozen input"), so even a layout/collapse edit during a run marks it stale. Chosen to follow the ticket literally; relax only in `isResearchInputCurrent` if the PM decides.
+- Results and evidence go through `repository.commitRun`. `saveEvidence` checks none of the run, question or material state.
+- Staleness (PM decision) is question text + material selection only (`selectionHash` on the frozen input), never the workspace revision: layout edits must not stale a run. `inputHash` covers the sent full text, which the draft does not store, so it cannot be recomputed from the draft. SQL cannot compare these either, so `claimRun`/`commitRun` validate in JS and CAS on the revision just read, retrying when only the layout moved.
+- Startup re-check of imported drafts (`src/lib/research-map/import-verification.ts`) locates files in the scanned vault index, not `useMocStore`: that cache is filled only in V3 and is marked loaded even when the rebuild fails, which would freeze every imported draft. Freezing has no undo, so it waits for a ready index of the current vault and re-checks the vault after reading.
+- An imported draft is compared with the baseline it was imported with, so any later edit to its MOC or referenced notes freezes it at the next start (specified behaviour, P02-AC5).
 - `reconcileResearchRuns` can only ever interrupt once per process, main window only; calling it after a vault switch is a no-op on purpose.
 - The task row turns running before the run is claimed and does not change again, so the research page polls runs while any is active.
 

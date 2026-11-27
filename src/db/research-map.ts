@@ -166,9 +166,22 @@ export const interruptUnfinishedRuns = (db: ResearchSqlDb, vault: string, now: n
   [now, vault, RESEARCH_SCHEMA_VERSION])
 
 /** 啟動對帳用（P06）。研究表是延遲建立的：還沒用過研究的 App 不能因為對帳就建表。 */
+async function hasResearchTable(db: ResearchSqlDb, name: 'research_runs' | 'research_workspaces'): Promise<boolean> {
+  const tables = await db.select<unknown[]>(`select name from sqlite_master where type = 'table' and name = $1`, [name])
+  return tables.length > 0
+}
+
+/** 有「匯入來的、還沒凍結的」工作稿的筆記庫。 */
+export async function selectOpenImportVaults(db: ResearchSqlDb): Promise<string[]> {
+  if (!await hasResearchTable(db, 'research_workspaces')) return []
+  const rows = await db.select<Array<{ vault: string }>>(
+    `select distinct vault from research_workspaces
+      where json_extract(payload, '$.importOrigin') is not null and json_extract(payload, '$.conflict') is null order by vault`)
+  return rows.map(row => row.vault)
+}
+
 export async function selectUnfinishedRunVaults(db: ResearchSqlDb): Promise<string[]> {
-  const tables = await db.select<unknown[]>(`select name from sqlite_master where type = 'table' and name = 'research_runs'`)
-  if (!tables.length) return []
+  if (!await hasResearchTable(db, 'research_runs')) return []
   const rows = await db.select<Array<{ vault: string }>>(
     `select distinct vault from research_runs where imported = 0 and status in ('queued', 'running') order by vault`)
   return rows.map(row => row.vault)

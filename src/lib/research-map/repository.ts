@@ -53,6 +53,8 @@ export interface ResearchRepository {
    * saveEvidence 不看這些，研究執行一律走這裡。
    */
   commitRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number, evidence: readonly ResearchEvidence[]): Promise<void>
+  /** P06：有匯入來、還沒凍結的工作稿的筆記庫（啟動時要重驗基準版本）。研究表不存在時回空，不建表。 */
+  listImportedScopes(): Promise<ResearchScope[]>
   /** P06：還有 queued／running run 的筆記庫（啟動對帳要逐一處理）。研究表不存在時回空，不建表。 */
   listUnfinishedScopes(): Promise<ResearchScope[]>
   /** 只把 queued／running 改成 interrupted，回傳改到的 run id；不重新送出任何東西。接線在啟動流程（P06）。 */
@@ -186,6 +188,15 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
 
   async function many<T>(query: (db: ResearchSqlDb) => Promise<sql.PayloadRow[]>): Promise<T[]> {
     return (await read(query)).map(row => decode<T>(row))
+  }
+
+  /** 啟動時的盤點不走 read()：那會順手建表。 */
+  async function scopesWithoutCreatingTables(query: (db: ResearchSqlDb) => Promise<string[]>): Promise<ResearchScope[]> {
+    try {
+      return (await query(await deps.getDb())).map(vaultIdentity => ({ vaultIdentity }))
+    } catch (error) {
+      throw asDbError(error)
+    }
   }
 
   const getRun: ResearchRepository['getRun'] = async (scope, id) => {
@@ -356,13 +367,9 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
         })
     },
 
-    listUnfinishedScopes: async () => {
-      try {
-        return (await sql.selectUnfinishedRunVaults(await deps.getDb())).map(vaultIdentity => ({ vaultIdentity }))
-      } catch (error) {
-        throw asDbError(error)
-      }
-    },
+    listUnfinishedScopes: () => scopesWithoutCreatingTables(sql.selectUnfinishedRunVaults),
+
+    listImportedScopes: () => scopesWithoutCreatingTables(sql.selectOpenImportVaults),
 
     markInterrupted: async (scope, now) => {
       const vault = assertScope(scope)

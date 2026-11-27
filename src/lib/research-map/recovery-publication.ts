@@ -1,5 +1,6 @@
 import { contentVersion } from '@/lib/ops/version'
 import type { OpContext } from '@/lib/ops/types'
+import { undonePublication } from './decision-state'
 import { ResearchError } from './errors'
 import { acceptResearchStep, ensureMocMembershipProposal, type PublicationDeps } from './publication'
 import type { ResearchRepository } from './repository'
@@ -19,14 +20,9 @@ async function reconcileStep(
   outcome: PublicationRecoveryOutcome,
 ): Promise<void> {
   const key = `${publication.id}:${step.id}`
-  const settle = async (status: 'conflict' | 'undone') => {
-    const next = { ...publication, revision: publication.revision + 1,
-      steps: publication.steps.map(item => item.id === step.id ? { ...item, status } : item) }
-    await deps.repository.savePublication(scope, next, publication.revision)
-    return next
-  }
   const markConflict = async () => {
-    await settle('conflict')
+    await deps.repository.savePublication(scope, { ...publication, revision: publication.revision + 1,
+      steps: publication.steps.map(item => item.id === step.id ? { ...item, status: 'conflict' } : item) }, publication.revision)
     outcome.conflicts.push(key)
   }
   const hash = contentVersion(await deps.read(step.preparedPath!, scope))
@@ -36,7 +32,10 @@ async function reconcileStep(
   // 復原做完、journal 沒存到：ops 已標復原而且檔案回到原版本才記成 undone；兩邊對不起來交給人，不自動重做。
   if (records.length && records.every(record => record.undoneAt !== null)) {
     if (hash !== step.beforeHash) return markConflict()
-    await deps.materializeDecision(await settle('undone'), step.id)
+    // 撤回的收錄卡由接著跑的 outbox 對帳拿掉。
+    const { next } = undonePublication(publication, step.id)
+    await deps.repository.savePublication(scope, next, publication.revision)
+    await deps.materializeDecision(next, step.id)
     outcome.undone.push(key)
     return
   }

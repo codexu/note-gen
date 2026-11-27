@@ -55,6 +55,19 @@ const BLOCKS_PARENT_UNDO: ReadonlySet<ResearchStepStatus> = new Set(['applying',
 /** 筆記復原後，這些還沒寫入的收錄步驟一起撤回。 */
 const WITHDRAWN_WITH_PARENT: ReadonlySet<ResearchStepStatus> = new Set(['pending', 'interrupted', 'conflict'])
 
+/**
+ * 把一個步驟記成已復原的下一版 journal：依賴它、還沒寫入的收錄一起撤回。
+ * 正常復原與啟動對帳補記共用；撤回的卡由呼叫端或 outbox 對帳拿掉。
+ */
+export function undonePublication(publication: ResearchPublication, stepId: string): { next: ResearchPublication; withdrawn: string[] } {
+  const withdrawn = publication.steps
+    .filter(item => item.dependsOn.includes(stepId) && !item.tombstone && WITHDRAWN_WITH_PARENT.has(item.status)).map(item => item.id)
+  const next: ResearchPublication = { ...publication, revision: publication.revision + 1, steps: publication.steps.map(item =>
+    item.id === stepId ? { ...item, status: 'undone', membershipPending: false }
+      : withdrawn.includes(item.id) ? { ...item, status: 'superseded', outboxState: 'withdrawn' } : item) }
+  return { next, withdrawn }
+}
+
 export type ResearchDecisionOutcome = { status: 'rejected' | 'pending' | 'removed'; stepId: string }
 
 /** Journal transition precedes every collect view update. */
@@ -129,10 +142,7 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
     if (result.status !== 'undone') return { status: result.status === 'expired' ? 'expired' : result.status === 'conflict' ? 'conflict' : 'not-found', path: step.preparedPath }
     const before = await deps.read(step.preparedPath, scope)
     if (contentVersion(before) !== step.beforeHash) return { status: 'conflict', path: step.preparedPath }
-    const withdrawn = new Set(dependents.filter(item => WITHDRAWN_WITH_PARENT.has(item.status)).map(item => item.id))
-    const next: ResearchPublication = { ...current, revision: current.revision + 1, steps: current.steps.map(item =>
-      item.id === step.id ? { ...item, status: 'undone', membershipPending: false }
-        : withdrawn.has(item.id) ? { ...item, status: 'superseded', outboxState: 'withdrawn' } : item) }
+    const { next, withdrawn } = undonePublication(current, step.id)
     await deps.repository.savePublication(scope, next, current.revision)
     if (step.type === 'moc.entry.add') {
       await deps.rebuildMoc(step.review!.notePath ? [step.review!.notePath] : []).catch(error => console.warn('[research-map] MOC rebuild after undo failed:', error))

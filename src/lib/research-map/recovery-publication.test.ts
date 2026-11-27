@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { OpRecord } from '@/lib/ops/types'
-import { commanderPublication } from './proposal.test-data'
+import { commanderPublication, membershipStep } from './proposal.test-data'
 import { createOpsService } from '@/lib/ops/service'
 import { createMemoryOpsIo, createMemoryOpsStore } from '@/lib/ops/testing'
 import { reconcileResearchScope, type PublicationRecoveryDeps } from './recovery-publication'
@@ -97,6 +97,17 @@ describe('startup publication reconciliation', () => {
     expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ undone: [] })
     expect(h.publication().revision).toBe(revision)
     expect(h.write).not.toHaveBeenCalled()
+  })
+
+  it('recovered_note_undo_also_withdraws_its_undecided_membership_card', async () => {
+    const h = harness(null)
+    h.setStep({ status: 'applied', opIds: ['op-1'], membershipPending: true })
+    h.publication().steps.push(membershipStep('pub'))
+    h.setRecords([h.record(100)])
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ undone: ['pub:s1'] })
+    expect(h.publication().steps[0]).toMatchObject({ status: 'undone', membershipPending: false })
+    expect(h.publication().steps[1]).toMatchObject({ status: 'superseded', outboxState: 'withdrawn' })
+    expect(h.deps.submitStep).not.toHaveBeenCalled()
   })
 
   it('applied_step_edited_after_publication_stays_applied_at_boot', async () => {

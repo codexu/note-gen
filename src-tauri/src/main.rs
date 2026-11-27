@@ -29,6 +29,7 @@ mod ocr_packages;
 mod printing;
 mod record_transaction;
 mod quick_record;
+mod research_scope;
 mod plugins;
 mod plugin_terminal;
 mod remote_skills;
@@ -190,6 +191,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 注册命令处理器
         .invoke_handler(tauri::generate_handler![
+            research_scope::inspect_research_root,
             get_desktop_update_target,
             eink_lan_configure,
             eink_lan_status,

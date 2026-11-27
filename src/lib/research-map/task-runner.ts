@@ -192,7 +192,7 @@ async function execute(
     if (error instanceof ResearchStop) return await conclude(target, error.kind, deps)
     if (error instanceof ModelFailure) {
       // 模型出錯的當下也可能已經換庫、停用或改版：那些原因優先，和晚到的結果一樣處理。
-      const block = await researchBlock(input, deps)
+      const block = await researchBlock(input, deps).catch(() => null)
       if (signal.aborted) return await conclude(target, 'aborted', deps)
       if (block) return await conclude(target, block, deps)
       const cause = error.cause

@@ -10109,7 +10109,8 @@
       },
       "view": "View result",
       "viewNamed": "View result: {name}",
-      "notLatest": "The result above is not the latest run. Latest status: {status}."
+      "notLatest": "The result above is not the latest run. Latest status: {status}.",
+      "retryModels": "Models used by “Run again”"
     },
     "start": {
       "title": "Ready to research",
@@ -10144,7 +10145,8 @@
       "unsaved": "Save the draft before starting.",
       "start": "Start research",
       "suggest": "Suggest sub-questions",
-      "discard": "Discard this confirmation"
+      "discard": "Discard this confirmation",
+      "modelLine": "{label}: {name}"
     },
     "expansion": {
       "title": "Suggested sub-questions",

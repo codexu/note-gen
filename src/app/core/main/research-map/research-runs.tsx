@@ -9,7 +9,7 @@ import { useAgentTaskStore } from '@/lib/agent-tasks'
 import { isActiveResearchStatus } from '@/lib/research-map/coordinator'
 import { isResearchSubjectCurrent } from '@/lib/research-map/freeze'
 import type { ResearchMapData } from '@/lib/research-map/load'
-import type { ResearchEvidence, ResearchRun } from '@/lib/research-map/types'
+import type { ResearchEvidence, ResearchModelInfo, ResearchRun } from '@/lib/research-map/types'
 import { researchDraftKey, useResearchMapStore } from '@/stores/research-map'
 import { refusalKey, type ResearchRefusalKey } from './research-refusal'
 import { loadResearchDiagnostic, ResearchResultPanel } from './research-result-panel'
@@ -28,6 +28,36 @@ async function repository() {
   return createResearchRepository(researchDbDeps)
 }
 
+type Models = { answer: ResearchModelInfo | null, search: ResearchModelInfo | null }
+
+/** 「重新執行」不經過準備面板，按之前要在這裡看得到會用哪個模型；公開研究另外列出搜尋主模型。 */
+function RetryModels({ publicWeb }: { publicWeb: boolean }) {
+  const t = useTranslations('researchMap.start')
+  const [models, setModels] = useState<Models | null>(null)
+  const title = useTranslations('researchMap.runs')('retryModels')
+
+  useEffect(() => {
+    let cancelled = false
+    runtime().then(api => api.describeResearchModels()).then(
+      value => { if (!cancelled) setModels(value) },
+      error => console.warn('[research-map] read models failed:', error),
+    )
+    return () => { cancelled = true }
+  }, [])
+
+  if (!models) return null
+  const line = (label: string, model: ResearchModelInfo | null, missing: string) => (
+    <p className={`${NOTICE} [overflow-wrap:anywhere]`}>{t('modelLine', { label, name: model ? t('model', { ...model }) : missing })}</p>
+  )
+  return (
+    <div role="group" aria-label={title} className="flex flex-col">
+      <p className={NOTICE}>{title}</p>
+      {line(t('answerModel'), models.answer, t('noAnswerModel'))}
+      {publicWeb && line(t('searchModel'), models.search, t('noSearchModel'))}
+    </div>
+  )
+}
+
 /**
  * 沒有指定時顯示最新一次「有結果」的研究：之後取消、失敗或還在跑的那幾次不能把它蓋掉。
  * 一次結果都沒有時顯示最新一次，讓使用者看得到原因。runs 由新到舊。
@@ -38,13 +68,16 @@ function defaultShown(runs: readonly ResearchRun[]): ResearchRun | undefined {
 
 function ShownResult({ data, run, latest }: { data: ResearchMapData, run: ResearchRun, latest: ResearchRun }) {
   const t = useTranslations('researchMap.runs')
-  const [loaded, setLoaded] = useState<{ runId: string, evidence: ResearchEvidence[] } | null>(null)
+  const [loaded, setLoaded] = useState<{ runId: string, evidence: ResearchEvidence[] | null } | null>(null)
 
   useEffect(() => {
     let cancelled = false
     repository().then(repo => repo.listEvidence(data.scope, run.id)).then(
       evidence => { if (!cancelled) setLoaded({ runId: run.id, evidence }) },
-      error => console.warn('[research-map] list evidence failed:', error),
+      error => {
+        console.warn('[research-map] list evidence failed:', error)
+        if (!cancelled) setLoaded({ runId: run.id, evidence: null })
+      },
     )
     return () => { cancelled = true }
     // revision：進行中的研究會先寫證據、再寫結果。
@@ -52,6 +85,8 @@ function ShownResult({ data, run, latest }: { data: ResearchMapData, run: Resear
 
   // 換看另一次研究時，舊的證據不能配上新的結果。
   if (loaded?.runId !== run.id) return null
+  // 讀不到證據時不能顯示結果：引用會全部不見，看起來像「沒有任何證據」。
+  if (!loaded.evidence) return <p role="alert" className={TEXT}>{t('loadFailed')}</p>
   return (
     <>
       <ResearchResultPanel
@@ -161,6 +196,7 @@ export function ResearchRuns({ data }: { data: ResearchMapData }) {
           )
         })}
       </ul>
+      {!polling && runs.length > 0 && !data.conflict && <RetryModels publicWeb={runs.some(run => run.input.mode === 'public-web')} />}
       {shown && <ShownResult data={data} run={shown} latest={runs[0]} />}
     </section>
   )

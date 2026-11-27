@@ -98,7 +98,7 @@ async function expand(input: FrozenResearchInput, deps: ResearchRuntimeDeps, sig
       return { requestId, status: 'ready', suggestions, model }
     } catch (error) {
       if (stopped) return cancelled()
-      const after = await researchBlock(input, deps)
+      const after = await researchBlock(input, deps).catch(() => null)
       if (stopped) return cancelled()
       if (after) return blocked(after)
       if (error instanceof ResearchModelError && error.code === 'MODEL_UNAVAILABLE') {

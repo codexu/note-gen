@@ -17,7 +17,7 @@ import {
 import { cancelExpansions, expandQuestion } from './expansion'
 import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
-import { checkResearchModel, createResearchModelAdapter, researchModelInfo } from './model-adapter'
+import { checkResearchModel, createResearchModelAdapter, currentAnswerModel, researchModelInfo } from './model-adapter'
 import { createResearchRepository, type ResearchRepository } from './repository'
 import { currentResearchScope } from './scope'
 import { defaultSourceDeps, type SearchAvailability } from './source-adapter'
@@ -160,6 +160,12 @@ export async function describeResearchSetup(input: FrozenResearchInput): Promise
     deps.checkModel({ ...input, mode: 'public-web', intent: 'research' }), deps.searchModel(), deps.sources.checkAvailability(),
   ])
   return { selected, publicWeb: { answer, searchModel, search } }
+}
+
+/** 「重新執行」按下去之前要看得到的模型身分。只讀設定。 */
+export async function describeResearchModels(): Promise<{ answer: ResearchModelInfo | null; search: ResearchModelInfo | null }> {
+  const [answer, search] = await Promise.all([currentAnswerModel(), researchRuntimeDeps().searchModel()])
+  return { answer, search }
 }
 
 /** 只回傳建議；寫進工作稿要使用者確認。 */

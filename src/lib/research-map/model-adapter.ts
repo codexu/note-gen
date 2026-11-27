@@ -39,6 +39,12 @@ const usable = (config: AiConfig | undefined): config is AiConfig => Boolean(con
 export const researchModelInfo = (config: AiConfig): ResearchModelInfo =>
   ({ provider: config.title || config.key, model: config.model! })
 
+/** 現在會用哪個編輯器模型回答；沒有可用的就是 null。 */
+export async function currentAnswerModel(deps: ResearchModelDeps = defaultResearchModelDeps): Promise<ResearchModelInfo | null> {
+  const config = await deps.settings()
+  return usable(config) ? researchModelInfo(config) : null
+}
+
 /** 給對話格式與估計誤差留的餘裕（和 wiki 的算法相同）。 */
 const SAFETY_TOKENS = 768
 

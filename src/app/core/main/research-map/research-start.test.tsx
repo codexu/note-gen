@@ -469,6 +469,28 @@ describe('研究紀錄與結果', () => {
     await waitFor(() => expect(result()).toHaveTextContent('針對的是舊版本'))
   })
 
+  it('按「重新執行」之前也看得到會用哪個編輯器模型；公開研究的紀錄另外列出搜尋主模型', async () => {
+    const workspace = (await repo().getWorkspace(SCOPE, 'stored'))!
+    const old = freezeResearchInput(workspace, 'q:1', [])
+    await repo().saveRun(SCOPE, { id: old.runId, revision: 0, input: old, status: 'failed', evidenceIds: [], createdAt: 1, updatedAt: 1 }, null)
+    const view = await openPage()
+    const models = await screen.findByRole('group', { name: '重新執行使用的模型' })
+    expect(models).toHaveTextContent('回答模型（編輯器模型）：供應者甲／writer-1')
+    expect(models).not.toHaveTextContent('searcher-9')
+    expect(budget()).toEqual([])
+    view.unmount()
+    act(() => useResearchMapStore.getState().hide())
+
+    const online = { ...freezeResearchInput(workspace, 'q:1', []), mode: 'public-web' as const }
+    await repo().saveRun(SCOPE, { id: online.runId, revision: 0, input: online, status: 'failed', evidenceIds: [], createdAt: 2, updatedAt: 2 }, null)
+    await openPage()
+    const both = await screen.findByRole('group', { name: '重新執行使用的模型' })
+    await waitFor(() => expect(both).toHaveTextContent('搜尋（主模型）：搜尋供應者／searcher-9'))
+    expect(both).toHaveTextContent('回答模型（編輯器模型）：供應者甲／writer-1')
+    expect(modelRequests()).toEqual([])
+    expect(env.search).not.toHaveBeenCalled()
+  })
+
   it('重開研究圖仍看得到結果，不重跑也不扣次', async () => {
     const { user } = await openPage()
     await research(user)

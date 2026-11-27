@@ -10175,7 +10175,8 @@
       },
       "view": "查看結果",
       "viewNamed": "查看結果：{name}",
-      "notLatest": "上面不是最新一次研究。最新一次的狀態：{status}。"
+      "notLatest": "上面不是最新一次研究。最新一次的狀態：{status}。",
+      "retryModels": "重新執行使用的模型"
     },
     "start": {
       "title": "準備研究",
@@ -10210,7 +10211,8 @@
       "unsaved": "工作稿還沒存好，存好才能開始。",
       "start": "開始研究",
       "suggest": "建議子問題",
-      "discard": "放棄這次確認"
+      "discard": "放棄這次確認",
+      "modelLine": "{label}：{name}"
     },
     "expansion": {
       "title": "子問題建議",

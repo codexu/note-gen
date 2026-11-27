@@ -30,3 +30,52 @@ export interface ResearchProblem { reason: 'missing-note' | 'invalid-parent' | '
 export interface ResearchGraph { nodes: ResearchNode[]; edges: ResearchEdge[]; problems: ResearchProblem[]; moc: ParsedMoc }
 
 export interface ResearchRootInfo { canonicalPath: string; isSymlinkAlias: boolean }
+
+// ── P02（ALMNC-96.2）：出版 journal。P08／P09 沿用，不另造副本。 ──
+export type ResearchStepType = 'note.create' | 'note.edit' | 'moc.entry.add'
+export type ResearchOutboxState = 'pending' | 'submitted' | 'withdrawn'
+export interface ResearchSubmitReceipt { collectItemId: string; proposalId: string; submittedAt: number }
+/** remove 之後留下的墓碑：outbox 不得再補卡。 */
+export interface ResearchTombstone { removedAt: number }
+export interface ResearchPublicationStep {
+  id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
+  beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
+  opIds: string[]; dependsOn: string[]
+  outboxState: ResearchOutboxState
+  /** 穩定的收集項目／提案 id；可寫的 journal 一定有，匯入的歷史一定沒有。 */
+  collectItemId?: string; proposalId?: string
+  submitReceipt?: ResearchSubmitReceipt
+  tombstone?: ResearchTombstone
+  /** R2：維修標記，和決策 status 分開；隔離壞資料只改這兩欄。 */
+  repairState?: 'needs_repair'; repairReason?: string
+  /** 只在匯入的歷史上：來源當時的狀態。 */
+  importedStatus?: ResearchStepStatus
+}
+/** 有這個欄位的 publication 是匯入的唯讀歷史。 */
+export interface ResearchImportedHistory { sourcePublicationId: string; sourceVaultIdentity: string; importedAt: number }
+export interface ResearchPublication {
+  id: string; scope: ResearchScope; runId: string; revision: number
+  authorRole: 'commander'; authorAgentId: string
+  steps: ResearchPublicationStep[]; sourceIds: string[]; supersededBy?: string; createdAt: number
+  historical?: ResearchImportedHistory
+}
+
+// ── P02（ALMNC-96.2）：可攜備份與匯入。 ──
+export interface ResearchNoteVersion { id: string; contentHash: string | null }
+/** 匯出當時來源庫的 MOC 與引用筆記版本；contentHash 一律用 lib/ops/version 的 contentVersion。 */
+export interface ResearchBaseline { moc: ResearchNoteVersion; notes: ResearchNoteVersion[] }
+export interface ResearchVersionMismatch { id: string; expected: string | null; actual: string | null }
+export interface ResearchWorkspaceConflict { reason: 'version-mismatch'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
+/** runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。 */
+export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline }
+/** 在上面的 ResearchWorkspace 之外多兩個可選欄位，原欄位形狀不變。 */
+export interface ResearchWorkspace {
+  /** 有值就是凍結：不能改工作稿、不能新開 run 或出版。 */
+  conflict?: ResearchWorkspaceConflict
+  importOrigin?: ResearchImportOrigin
+}
+export interface ResearchBundle {
+  format: 'almanac-research'; version: 1
+  workspace: ResearchWorkspace; runs: ResearchRun[]; evidence: ResearchEvidence[]; publications: ResearchPublication[]
+  baseline: ResearchBaseline
+}

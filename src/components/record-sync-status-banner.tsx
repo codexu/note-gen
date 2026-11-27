@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { stripRecordErrorCode } from '@/db/record-errors'
 import {
   getAutoDataSyncState,
   retryAutoDataSync,
@@ -185,7 +186,7 @@ export function RecordSyncStatusBanner({
   const tone = getTone(phase, showSuccess)
   const isBusy = phase === 'uploading' || phase === 'downloading'
   const title = getBannerTitle(phase, showSuccess, t)
-  const description = syncState.lastError
+  const description = syncState.lastError && stripRecordErrorCode(syncState.lastError)
 
   return (
     <div

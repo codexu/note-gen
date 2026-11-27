@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getWikiContext } from '@/lib/wiki/context'
 import { initAllDatabases } from '@/db'
+import { stripRecordErrorCode } from '@/db/record-errors'
 import { getWikiSettings } from '@/lib/wiki/settings'
 import { getWikiMeta, getWikiUsage, listWikiJobs, listWikiPages, listWikiSourceStates } from '@/db/wiki'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
@@ -84,7 +85,7 @@ export function useWikiData() {
     } catch (cause) {
       if (isCurrent()) {
         setState(previous => ({ ...(previous.scope === target ? previous : emptyState(target)),
-          error: cause instanceof Error ? cause.message : String(cause), loading: false }))
+          error: stripRecordErrorCode(cause instanceof Error ? cause.message : cause), loading: false }))
       }
     } finally {
       if (isCurrent()) setState(previous => previous.scope === target ? { ...previous, loading: false } : previous)

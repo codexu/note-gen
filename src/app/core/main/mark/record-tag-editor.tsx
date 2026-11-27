@@ -9,6 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { getMarkById, updateRecordTags, type Mark } from '@/db/marks'
+import { stripRecordErrorCode } from '@/db/record-errors'
 import { recordTagIds } from '@/lib/record-tags'
 import useTagStore from '@/stores/tag'
 import useMarkStore from '@/stores/mark'
@@ -71,7 +72,7 @@ export function RecordTagEditor({ mark, onSaved }: { mark: Mark; onSaved?: (mark
         console.error('Record tags saved but refresh failed:', error)
       }
     } catch (error) {
-      toast({ title: common('error'), description: String(error), variant: 'destructive' })
+      toast({ title: common('error'), description: stripRecordErrorCode(error), variant: 'destructive' })
     } finally { saving.current = false; setBusy(false) }
   }
 

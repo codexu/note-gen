@@ -69,23 +69,28 @@ export async function acceptResearchStep(
     if (step.outboxState !== 'submitted' || !step.submitReceipt) throw new ResearchError('INVALID_VALUE')
     if (!ops.batchId || !ops.proposalId || ops.proposalId !== `collect:${step.collectItemId}:${step.proposalId}`) throw new ResearchError('INVALID_VALUE')
     if (step.status === 'applied') {
+      // 已經寫好的步驟不改 journal；之後的編輯只回報衝突，也不重寫。卡片上次沒存到時這裡補鏡像。
       if (!step.preparedPath || contentVersion(await deps.read(step.preparedPath, scope)) !== step.afterHash) {
-        await saveStep(scope, publication, { ...step, status: 'conflict' }, deps)
         return { status: 'conflict', path: step.preparedPath, opIds: step.opIds }
       }
+      await deps.materializeDecision(publication, stepId)
       return { status: 'applied', path: step.preparedPath, opIds: step.opIds }
     }
     if (!['pending', 'applying', 'partial', 'interrupted'].includes(step.status)) throw new ResearchError('STALE_REVISION')
+    const parents = step.dependsOn.map(id => publication!.steps.find(item => item.id === id))
+    if (parents.some(parent => parent?.status !== 'applied')) throw new ResearchError('STALE_REVISION')
     if (step.type !== 'note.create' && step.type !== 'note.edit' && step.type !== 'moc.entry.add') throw new ResearchError('INVALID_VALUE')
 
     if (!step.preparedPath) {
       const reserved = step.type === 'note.create' ? await deps.reserveNote(step.review!.title, scope) : null
       const path = reserved?.path ?? (step.type === 'moc.entry.add' ? step.review!.mocPath : step.review!.notePath)
       if (!path || step.after === null) throw new ResearchError('INVALID_VALUE')
-      const previousSources = step.before ? parseV3Note(step.before).fields.sources : []
-      const after = reserved || publication.sourceIds.length
+      // MOC 是領域頁，不是研究的產出：不加來源 frontmatter。
+      const sourceIds = step.type === 'moc.entry.add' ? [] : publication.sourceIds
+      const previousSources = sourceIds.length && step.before ? parseV3Note(step.before).fields.sources : []
+      const after = reserved || sourceIds.length
         ? writeV3NoteFields(step.after, { ...(reserved ? { id: reserved.id } : {}),
-          sources: [...new Set([...previousSources, ...publication.sourceIds])] })
+          ...(sourceIds.length ? { sources: [...new Set([...previousSources, ...sourceIds])] } : {}) })
         : step.after
       step = { ...step, status: 'applying', preparedPath: path, reviewedAfter: step.after, ...(reserved ? { preparedNoteId: reserved.id } : {}),
         beforeHash: contentVersion(step.before), after, afterHash: contentVersion(after), batchId: ops.batchId }
@@ -162,14 +167,33 @@ export async function acceptResearchStep(
       }
       publication = await saveStep(scope, publication, { ...step, status: 'applied', metadataPending: false,
         ...(step.type !== 'moc.entry.add' && step.review?.chapter ? { membershipPending: true } : {}) }, deps)
-      await deps.materializeDecision(publication, stepId)
-      if (step.type === 'moc.entry.add') await deps.rebuildMoc()
-      return { status: 'applied', path, opIds: step.opIds }
     } catch (error) {
       await saveStep(scope, publication, { ...step, status: 'partial', metadataPending: true }, deps).catch(() => undefined)
       throw error
     }
+    // 到這裡寫入與紀錄都完成了：之後的失敗不能把步驟改回 partial。重建可重跑（索引變動時也會跑）；
+    // 卡片鏡像失敗就往外丟，重按或下次啟動對帳會補上。
+    if (step.type === 'moc.entry.add') {
+      await deps.rebuildMoc().catch(error => console.warn('[research-map] MOC rebuild after publication failed:', error))
+    }
+    await deps.materializeDecision(publication, stepId)
+    return { status: 'applied', path, opIds: step.opIds }
   })
+}
+
+/**
+ * 工作台那一次接受：寫一個步驟；寫好的是筆記步驟時，再送出另一張收錄提案。收錄提案出不來只記下來——
+ * 筆記已經寫好（未歸屬），journal 的 membershipPending 留著，下次啟動對帳補送。
+ */
+export async function publishResearchStep(
+  scope: ResearchScope, publicationId: string, stepId: string, expectedRevision: number, ops: OpContext, deps: PublicationDeps,
+): Promise<ResearchStepOutcome> {
+  const outcome = await acceptResearchStep(scope, publicationId, stepId, expectedRevision, ops, deps)
+  if (outcome.status === 'applied') {
+    await ensureMocMembershipProposal(scope, publicationId, stepId, deps)
+      .catch(error => console.warn('[research-map] MOC proposal still needs repair:', error))
+  }
+  return outcome
 }
 
 /** After the note is reconciled, make a separate reviewable MOC step. The note stays applied if this fails. */
@@ -181,7 +205,9 @@ export async function ensureMocMembershipProposal(
     if (!publication) throw new ResearchError('NOT_FOUND')
     await assertWritable(scope, publication, deps)
     const note = findStep(publication, noteStepId)
-    if (note.status !== 'applied' || !note.preparedPath || !note.review?.chapter || !note.preparedNoteId && note.type === 'note.create') return null
+    // 收錄步驟沿用筆記步驟的審核內容（含章節）：不能再從它生出下一張收錄提案。
+    if (note.type === 'moc.entry.add' || note.status !== 'applied' || !note.preparedPath || !note.review?.chapter
+      || (!note.preparedNoteId && note.type === 'note.create')) return null
     const existing = publication.steps.find(step => step.type === 'moc.entry.add' && step.dependsOn.includes(noteStepId))
     if (existing) return existing.status === 'pending' && existing.outboxState === 'pending' ? existing.id : null
     const chapter = note.review.chapter

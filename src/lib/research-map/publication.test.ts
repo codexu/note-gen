@@ -4,8 +4,9 @@ import { contentVersion } from '@/lib/ops/version'
 import { commanderPublication, noteStep } from './proposal.test-data'
 import { parseV3Note } from '@/lib/v3-model/note'
 import { toResearchProposal } from './proposal-adapter'
-import { acceptResearchStep, ensureMocMembershipProposal, type PublicationDeps } from './publication'
+import { acceptResearchStep, ensureMocMembershipProposal, publishResearchStep, type PublicationDeps } from './publication'
 import type { ResearchPublication, ResearchScope } from './types'
+import { serializeMocChange } from '@/lib/moc/runtime'
 
 const scope: ResearchScope = { vaultIdentity: 'vault' }
 
@@ -57,7 +58,7 @@ function harness() {
         : step) }
     }),
   }
-  return { deps, files, ops, reserveNote, write, recordOps, linkSources, markMutation, publication: () => publication,
+  return { deps, files, ops, reserveNote, write, recordOps, linkSources, markMutation, submitStep: deps.submitStep, publication: () => publication,
     setStoredOps: (value: OpRecord[]) => { storedOps.splice(0, storedOps.length, ...value) },
     setWorkspace: (value: Record<string, unknown>) => { workspace = value },
     setChapter: () => { publication.steps[0].review!.chapter = { mocId: 'M-20261127-000000-AAAA', mocTitle: 'Domain', chapterId: 'C-20261127-000000-AAAA', chapterTitle: 'Chapter', relation: 'supports' } },
@@ -70,6 +71,11 @@ function harness() {
     },
   }
 }
+
+const DOMAIN = '---\nkind: domain\n---\n# Domain\n\n## ③ 章節\n\n### Chapter\n<!-- C-20261127-000000-AAAA -->\n'
+const mocOps = (step: ResearchPublication['steps'][number]): OpContext => ({
+  actor: 'commander', batchId: 'moc-batch', proposalId: `collect:${step.collectItemId}:${step.proposalId}`,
+})
 
 describe('research publication note step', () => {
   it('double_accept_creates_exactly_one_note', async () => {
@@ -84,13 +90,94 @@ describe('research publication note step', () => {
 
   it('edited_target_invalidates_previous_acceptance_revision', async () => {
     const h = harness()
+    h.setEdit('---\nid: N-20261127-000000-CCCC\n---\n# Research\n')
+    h.files.set('筆記/步行筆記.md', 'edited before acceptance')
+    expect((await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).status).toBe('conflict')
+    expect(h.publication().steps[0].status).toBe('conflict')
+    expect(h.files.get('筆記/步行筆記.md')).toBe('edited before acceptance')
+    expect(h.write).not.toHaveBeenCalled()
+    // 衝突之後同一個版本再按一次也不會寫。
+    await expect(acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).rejects.toMatchObject({ code: 'STALE_REVISION' })
+    expect(h.write).not.toHaveBeenCalled()
+  })
+
+  it('applied_step_edited_later_stays_applied_and_reports_conflict', async () => {
+    const h = harness()
     await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
     h.files.set('Inbox/research.md', 'A later archive rewrite')
-    const outcome = await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
-    expect(outcome.status).toBe('conflict')
-    expect(h.publication().steps[0].status).toBe('conflict')
+    expect((await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).status).toBe('conflict')
+    // 寫入已經完成：journal 不能改口說沒套用。
+    expect(h.publication().steps[0].status).toBe('applied')
     expect(h.files.get('Inbox/research.md')).toBe('A later archive rewrite')
     expect(h.write).toHaveBeenCalledOnce()
+  })
+
+  it('rebuild_failure_after_applied_does_not_downgrade_the_step', async () => {
+    const h = harness()
+    h.setChapter()
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+    h.deps.rebuildMoc = vi.fn(async () => { throw new Error('REBUILD_FAILED') })
+    const step = h.publication().steps[1]
+    const result = await acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)
+    expect(result.status).toBe('applied')
+    expect(h.publication().steps[1]).toMatchObject({ status: 'applied', metadataPending: false })
+  })
+
+  it('card_save_failure_after_applied_does_not_downgrade_and_retry_rematerializes', async () => {
+    const h = harness()
+    const materialize = vi.fn(async () => undefined)
+    materialize.mockRejectedValueOnce(new Error('COLLECT_SAVE_FAILED'))
+    h.deps.materializeDecision = materialize
+    await expect(acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).rejects.toThrow('COLLECT_SAVE_FAILED')
+    expect(h.publication().steps[0]).toMatchObject({ status: 'applied' })
+    expect((await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).status).toBe('applied')
+    expect(materialize).toHaveBeenCalledTimes(2)
+    expect(h.write).toHaveBeenCalledOnce()
+  })
+
+  it('accepted_membership_step_never_spawns_another_membership_proposal', async () => {
+    const h = harness()
+    h.setChapter()
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+    const step = h.publication().steps[1]
+    await acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)
+    expect(await ensureMocMembershipProposal(scope, 'pub', step.id, h.deps)).toBeNull()
+    expect(h.publication().steps).toHaveLength(2)
+  })
+
+  it('membership_cannot_be_accepted_once_its_note_is_no_longer_applied', async () => {
+    const h = harness()
+    h.setChapter()
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+    h.publication().steps[0] = { ...h.publication().steps[0], status: 'undone' }
+    const step = h.publication().steps[1]
+    await expect(acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)).rejects.toMatchObject({ code: 'STALE_REVISION' })
+    expect(h.files.get('Domain.md')).toBe(DOMAIN)
+  })
+
+  it('membership_write_never_adds_source_frontmatter_to_the_moc', async () => {
+    const h = harness()
+    h.setChapter()
+    h.publication().sourceIds.push('S-20261127-000000-AAAA')
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+    // restore 清掉 preparedPath 之後再接受的情況。
+    h.publication().steps[1] = { ...h.publication().steps[1], preparedPath: undefined }
+    const step = h.publication().steps[1]
+    await acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)
+    expect(h.files.get('Domain.md')).not.toContain('sources:')
+    expect(h.linkSources).toHaveBeenCalledOnce()
   })
 
   it('note_edit_preserves_related_and_deduplicates_sources', async () => {
@@ -243,6 +330,24 @@ describe('research publication note step', () => {
     await expect(ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)).rejects.toThrow('NOT_FOUND')
     expect(h.files.has('Inbox/research.md')).toBe(true)
     expect(h.publication().steps[0]).toMatchObject({ status: 'applied', membershipPending: true })
+    // 工作台那一次接受：筆記寫好就是成功，收錄提案出不來只留待補，不能回報整次失敗。
+    expect(await publishResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)).toMatchObject({ status: 'applied' })
+    expect(h.publication().steps).toHaveLength(1)
+    expect(h.publication().steps[0]).toMatchObject({ status: 'applied', membershipPending: true })
+  })
+
+  it('workbench_publish_creates_one_membership_card_and_accepting_it_creates_no_more', async () => {
+    const h = harness()
+    h.setChapter()
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await publishResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    expect(h.publication().steps.map(step => step.type)).toEqual(['note.create', 'moc.entry.add'])
+    expect(h.files.get('Domain.md')).toBe(DOMAIN)
+    const step = h.publication().steps[1]
+    await publishResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)
+    expect(h.publication().steps).toHaveLength(2)
+    expect(h.submitStep).toHaveBeenCalledOnce()
   })
 
   it('moc_chapter_add_records_ops_and_rebuilds_domains', async () => {
@@ -264,15 +369,20 @@ describe('research publication note step', () => {
   it('moc_rebuild_does_not_reenter_same_queue', async () => {
     const h = harness()
     h.setChapter()
-    h.files.set('Domain.md', '---\nkind: domain\n---\n# Domain\n\n## ③ 章節\n\n### Chapter\n<!-- C-20261127-000000-AAAA -->\n')
+    h.files.set('Domain.md', DOMAIN)
     h.deps.mocPath = async () => 'Domain.md'
     await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
     await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
-    let insideQueue = false
-    h.deps.withMocChange = async operation => { insideQueue = true; try { return await operation() } finally { insideQueue = false } }
-    h.deps.rebuildMoc = vi.fn(async () => { expect(insideQueue).toBe(false) })
+    // 真的佇列：重建和 runMocRebuild 一樣會再排進 serializeMocChange；在佇列裡 await 它會自己等自己。
+    const rebuilt = vi.fn(async () => undefined)
+    h.deps.withMocChange = serializeMocChange
+    h.deps.rebuildMoc = () => serializeMocChange(rebuilt)
     const step = h.publication().steps[1]
-    await acceptResearchStep(scope, 'pub', step.id, 0, { actor: 'commander', batchId: 'moc-batch', proposalId: `collect:${step.collectItemId}:${step.proposalId}` }, h.deps)
-    expect(h.deps.rebuildMoc).toHaveBeenCalledOnce()
+    const outcome = await Promise.race([
+      acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps),
+      new Promise<'deadlock'>(resolve => setTimeout(() => resolve('deadlock'), 500)),
+    ])
+    expect(outcome).toMatchObject({ status: 'applied' })
+    expect(rebuilt).toHaveBeenCalledOnce()
   })
 })

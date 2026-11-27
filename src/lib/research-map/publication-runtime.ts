@@ -14,7 +14,7 @@ import useMocStore from '@/stores/moc'
 import useDailySettingsStore from '@/stores/daily-settings'
 import { materializeResearchCollectStep, materializeResearchDecision } from '@/stores/collect'
 import { withResearchEditorMutation, markResearchEditorMutation } from './editor-safety'
-import { acceptResearchStep, ensureMocMembershipProposal, type PublicationDeps } from './publication'
+import { publishResearchStep } from './publication'
 import type { PublicationRecoveryDeps } from './recovery-publication'
 import { actOnResearchStep, undoResearchStep, type DecisionDeps } from './decision-state'
 import { researchProposalDeps } from './proposal-runtime'
@@ -122,9 +122,8 @@ export async function removeResearchCard(ref: ResearchProposalRef): Promise<void
 /** Only acceptDecision's workbench branch calls this; collect's public API stays closed. */
 export async function acceptResearchCard(ref: ResearchProposalRef, ops: OpContext): Promise<{ path?: string; undo?: () => Promise<boolean> }> {
   const deps = appPublicationDeps()
-  const outcome = await acceptResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, deps)
+  const outcome = await publishResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, deps)
   if (outcome.status !== 'applied') throw new Error(`RESEARCH_${outcome.status.toUpperCase()}`)
-  await ensureMocMembershipProposal(ref.scope, ref.publicationId, ref.stepId, deps)
   return { path: outcome.path, undo: async () => (await undoResearchStep(ref.scope,
     { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, appDecisionDeps())).status === 'undone' }
 }

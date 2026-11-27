@@ -10375,7 +10375,8 @@
         "undoConflict": "之後又改過，沒有復原。",
         "undoExpired": "超過可以復原的期限，沒有復原。",
         "undoDependent": "請先復原這則筆記的收錄，再復原筆記。",
-        "undoMissing": "找不到可以復原的寫入紀錄。"
+        "undoMissing": "找不到可以復原的寫入紀錄。",
+        "undoUnavailable": "這筆變更來自研究發表，請開啟研究功能並等待載入完成後再復原。"
       }
     }
   }

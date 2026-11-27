@@ -10309,7 +10309,8 @@
         "undoConflict": "The file changed afterwards. Nothing was undone.",
         "undoExpired": "The undo window has passed. Nothing was undone.",
         "undoDependent": "Undo this note's domain entry first, then undo the note.",
-        "undoMissing": "No recorded write was found to undo."
+        "undoMissing": "No recorded write was found to undo.",
+        "undoUnavailable": "This change came from a research publication. Enable Research and wait for it to finish loading before undoing."
       }
     }
   }

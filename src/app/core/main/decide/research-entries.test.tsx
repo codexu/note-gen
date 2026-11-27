@@ -1,6 +1,6 @@
 // ALMNC-96.8／P09：研究卡在畫面上的樣子。工作台有完整預覽與逐步決策；其他頁面只有「前往工作台」。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderV3, screen, waitFor, within } from '@/test/render-v3'
+import { act, renderV3, screen, waitFor, within } from '@/test/render-v3'
 import { projectDecisions } from '@/lib/decide/project'
 import { commanderPublication, noteStep, researchCollectItem } from '@/lib/research-map/proposal.test-data'
 import { buildReviewCards } from '@/lib/workbench/cards'
@@ -14,7 +14,10 @@ import { CollectLoadNotice } from './collect-load-notice'
 import { DecideNeeds } from './decide-needs'
 import { ReviewCard } from './review-card'
 
-const env = vi.hoisted(() => ({ values: new Map<string, string>(), failSave: false }))
+const env = vi.hoisted(() => ({ values: new Map<string, string>(), failSave: false, reconcile: vi.fn(async () => {}) }))
+vi.mock('@/lib/research-map/proposal-runtime', async original => ({
+  ...await original<typeof import('@/lib/research-map/proposal-runtime')>(), retryResearchReconcile: env.reconcile,
+}))
 vi.mock('@tauri-apps/plugin-store', () => ({
   Store: {
     load: async () => ({
@@ -46,6 +49,7 @@ const cardsFor = (items: ReturnType<typeof create>[]) => buildReviewCards({
 beforeEach(() => {
   env.values.clear()
   env.failSave = false
+  env.reconcile.mockClear()
   useSettingStore.setState({ workspacePath: '/vault', almanacResearchMapV1: true })
   useResearchMapStore.setState({
     ...useResearchMapStore.getInitialState(),
@@ -174,10 +178,15 @@ describe('收集沒有就緒時的提示（R5）', () => {
     expect(alert).toHaveTextContent('讀不懂的研究提案沒有存進隔離區')
     expect(alert).toHaveTextContent('原本的資料沒有改動')
     await user.click(within(alert).getByRole('button', { name: '重試' }))
-    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    // 按鈕重新可按＝這次重試整個跑完了。
+    await waitFor(() => expect(screen.getByRole('button', { name: '重試' })).toBeEnabled())
+    expect(env.reconcile).not.toHaveBeenCalled()
     env.failSave = false
     await user.click(screen.getByRole('button', { name: '重試' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    // 提示消失時重試還沒做完：等到收集恢復後的那次對帳也結束，測試才能收工。
+    await waitFor(() => expect(env.reconcile).toHaveBeenCalledOnce())
+    await act(async () => { await env.reconcile.mock.results[0].value })
     expect(JSON.parse(env.values.get('researchQuarantineV1')!)).toHaveLength(1)
   })
 

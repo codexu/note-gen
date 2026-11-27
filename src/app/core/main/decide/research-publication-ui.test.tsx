@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderV3, screen, waitFor, within } from '@/test/render-v3'
 import { projectDecisions, type DecideItem } from '@/lib/decide/project'
 import { commanderPublication, membershipStep, researchCollectItem } from '@/lib/research-map/proposal.test-data'
-import { ResearchEditorBusy, ResearchPublishRefused, ResearchTargetReadonly, ResearchUndoRefused } from '@/lib/research-map/publication-errors'
+import { ResearchEditorBusy, ResearchPublishRefused, ResearchTargetReadonly, ResearchUndoRefused, ResearchUndoUnavailable } from '@/lib/research-map/publication-errors'
 import { ResearchError } from '@/lib/research-map/errors'
 import { actionForKey, buildReviewCards, type WorkbenchCard } from '@/lib/workbench/cards'
 import useWorkbenchStore from '@/stores/workbench'
@@ -98,6 +98,15 @@ describe('研究卡沒成功時的說明', () => {
     const { user } = renderV3(<Probe target={card()} />)
     await user.click(screen.getByRole('button', { name: '執行復原' }))
     await waitFor(() => expect(fake.toastError).toHaveBeenCalledWith(message))
+    expect(fake.toast).not.toHaveBeenCalled()
+  })
+
+  it('unavailable_research_undo_is_explained_in_workbench_toast', async () => {
+    useWorkbenchStore.getState().pushUndo({ message: 'x', undo: async () => { throw new ResearchUndoUnavailable() } })
+    const { user } = renderV3(<Probe target={card()} />)
+    await user.click(screen.getByRole('button', { name: '執行復原' }))
+    await waitFor(() => expect(fake.toastError).toHaveBeenCalledWith('這筆變更來自研究發表，請開啟研究功能並等待載入完成後再復原。'))
+    expect(fake.toastError).toHaveBeenCalledOnce()
     expect(fake.toast).not.toHaveBeenCalled()
   })
 

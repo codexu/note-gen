@@ -1,12 +1,13 @@
 // ALMNC-96.8（P08）：指揮官提案——只有按下去才提、只准新增與補充、journal 先行、收集卡持久送出、失敗不留可接受的卡。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectDecisions } from '@/lib/decide/project'
-import { researchProposalId, toResearchProposal } from './proposal-adapter'
+import { researchItemId, researchProposalId, toResearchProposal } from './proposal-adapter'
 import { commanderPublication, noteStep } from './proposal.test-data'
 import { CHAPTER_ID, createProposalHarness, MOC_ID, NOTE_ID, NOTE_PATH, NOTE_RAW, type ProposalHarness } from './proposals.test-harness'
 import { NOTE, OTHER_SCOPE, SCOPE } from './lifecycle.test-harness'
 import { reconcileResearchOutbox, type ResearchCollectItem } from './outbox'
 import { checkResearchStepForAction, draftResearchPublication } from './proposals'
+import { materializeResearchDecision } from '@/stores/collect'
 
 const store = vi.hoisted(() => ({
   values: new Map<string, string>(), failSave: 0, onSave: undefined as undefined | (() => void | Promise<void>),
@@ -49,6 +50,37 @@ const visible = () => projectDecisions({
 const refusal = (reason: string) => expect.objectContaining({ reason })
 
 describe('draftResearchPublication', () => {
+  it('direct_collect_undo_cannot_bypass_research_journal', async () => {
+    const publication = await draft()
+    const step = publication.steps[0]
+    const collect = useCollectStore.getState()
+    await expect(collect.accept(step.collectItemId!, step.proposalId!)).rejects.toThrow('RESEARCH_DECISION_UNAVAILABLE')
+    expect(await collect.undo(step.collectItemId!, step.proposalId!)).toBe(false)
+    collect.reject(step.collectItemId!, step.proposalId!)
+    collect.reopen(step.collectItemId!, step.proposalId!)
+    collect.restore(step.collectItemId!, step.proposalId!)
+    collect.remove(step.collectItemId!)
+    expect((await p.h.repo.getPublication(SCOPE, publication.id))!.steps[0].status).toBe('pending')
+    expect(useCollectStore.getState().items.find(item => item.id === step.collectItemId)?.proposals[0].status).toBe('wait')
+  })
+
+  it('restore_crash_before_collect_save_reconciles_at_boot', async () => {
+    const publication = await draft()
+    const step = publication.steps[0]
+    const rejected = { ...publication, revision: publication.revision + 1,
+      steps: [{ ...step, status: 'rejected' as const }] }
+    await p.h.repo.savePublication(SCOPE, rejected, publication.revision)
+    await materializeResearchDecision(rejected, step.id)
+    const itemId = researchItemId(publication.id, step.id, step.review!.itemRevision + 1)
+    const restored = { ...rejected, revision: rejected.revision + 1,
+      steps: [{ ...step, status: 'pending' as const, outboxState: 'pending' as const, submitReceipt: undefined,
+        collectItemId: itemId, proposalId: researchProposalId(itemId), review: { ...step.review!, itemRevision: step.review!.itemRevision + 1 } }] }
+    await p.h.repo.savePublication(SCOPE, restored, rejected.revision)
+    await reconcileResearchOutbox(SCOPE, p.deps)
+    expect((await p.h.repo.getPublication(SCOPE, publication.id))!.steps[0]).toMatchObject({ status: 'pending', outboxState: 'submitted', collectItemId: itemId })
+    expect(useCollectStore.getState().items.find(item => item.id === itemId)?.proposals[0].status).toBe('wait')
+    expect(useCollectStore.getState().items.find(item => item.id === step.collectItemId)?.proposals[0].status).toBe('no')
+  })
   it('research_ready_alone_does_not_submit_a_proposal', async () => {
     // 研究跑完（任務中心也收工了），沒有按「交給指揮官」：沒有提案、沒有卡、沒有多扣次數、沒有問指揮官。
     expect(p.run.status).toBe('ready')

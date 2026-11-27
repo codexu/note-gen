@@ -59,8 +59,7 @@ export const ACTIONS_BY_KIND: Record<CardKind, readonly CardAction[]> = {
   mocBatch: ['accept', 'drop'],
 }
 
-const RESEARCH_ACTIONS: readonly CardAction[] = ['accept', 'discuss']
-const RESEARCH_DISABLED: readonly CardAction[] = ['accept']
+const RESEARCH_ACTIONS: readonly CardAction[] = ['accept', 'discuss', 'drop']
 
 /** Fork（almanac ALMNC-54.14）：舊筆記批次卡的按鈕——跑的時候只有「暫停」，否則「開始處理」（處理過一些就是「繼續處理」）。 */
 export function legacyCardActions(batch: Pick<LegacyBatchLike, 'running' | 'processed'>): readonly CardAction[] {
@@ -324,7 +323,7 @@ export function proposalCard(item: DecideItem, now: number): WorkbenchCard {
     summary: item.source === 'draft' ? item.origin : item.summary || item.origin,
     at: item.at,
     // 研究卡：接受要到逐步發表（P09）才開放；放棄／復原走研究 journal，也在 P09。這一版只能再次討論。
-    ...(item.research ? { actions: RESEARCH_ACTIONS, disabledActions: RESEARCH_DISABLED } : { actions: ACTIONS_BY_KIND.proposal }),
+    ...(item.research ? { actions: RESEARCH_ACTIONS } : { actions: ACTIONS_BY_KIND.proposal }),
     ...(item.conversationId !== undefined ? { conversationId: item.conversationId } : {}),
     decide: item,
     ...(item.notePaths?.length ? { notePaths: item.notePaths } : {}),

@@ -17,6 +17,7 @@ const INPUT = cn(V3_BUTTON_SHAPE, 'w-full min-w-0 border border-line bg-bg px-2 
 /** 不是可以改的新增筆記（或提案已經不在）時顯示 fallback（原本的「接受後寫入：…」）。 */
 export function NewNoteFields({ itemId, proposalId, fallback }: { itemId: string, proposalId: string, fallback?: ReactNode }) {
   const t = useTranslations('workbench.newNote')
+  const researchT = useTranslations('researchMap.proposal')
   const id = useId()
   const proposal = useCollectStore(state => state.items.find(item => item.id === itemId)?.proposals.find(entry => entry.id === proposalId))
   const inboxFolder = useDailySettingsStore(state => state.inboxFolder)
@@ -32,6 +33,7 @@ export function NewNoteFields({ itemId, proposalId, fallback }: { itemId: string
     setFolder(target.folder)
   }, [target?.title, target?.folder]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (proposal?.research) return <p>{researchT('acceptLater')}</p>
   if (!target) return <>{fallback}</>
   const checked = checkNewNoteEdit({ title, folder })
   const commit = () => {

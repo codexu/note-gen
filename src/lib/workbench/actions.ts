@@ -291,6 +291,11 @@ function collectRefs(item: DecideItem): Array<{ itemId: string, proposalId: stri
 export async function dropCard(card: WorkbenchCard): Promise<Undo> {
   if (card.decide) {
     const item = card.decide
+    if (item.research) {
+      const { rejectResearchCard, restoreResearchCard } = await import('@/lib/research-map/publication-runtime')
+      await rejectResearchCard(item.research)
+      return async () => restoreResearchCard(item.research!)
+    }
     await rejectDecision(item)
     const refs = collectRefs(item)
     if (refs.length !== 1 + item.duplicates.length) return undefined

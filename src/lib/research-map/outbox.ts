@@ -56,7 +56,7 @@ export function withOutboxLock<T>(scope: ResearchScope, operation: () => Promise
   return result
 }
 
-const isNoteStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit'
+const isNoteStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit' || step.type === 'moc.entry.add'
 /** 卡片不該再存在。 */
 const isRetired = (step: ResearchPublicationStep) =>
   step.outboxState === 'withdrawn' || step.status === 'superseded' || step.status === 'removed' || Boolean(step.tombstone)
@@ -227,6 +227,15 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
           continue
         }
         if (step.status !== 'pending') {
+          if (card && step.review && researchContentHash(card) !== researchContentHash(toResearchProposal(publication, stepId))) {
+            deps.cards.hold(step.collectItemId)
+            await repair(publication.id, stepId, 'card-conflict')
+            continue
+          }
+          if (step.outboxState === 'submitted' && !card) {
+            await repair(publication.id, stepId, 'card-missing')
+            continue
+          }
           if (['applied', 'rejected', 'undone'].includes(step.status) && card && deps.cards.materializeDecision) {
             await deps.cards.materializeDecision(publication, stepId)
           }
@@ -244,7 +253,10 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
         }
         if (!step.review) continue
         // 還沒送完：研究對象仍成立才補送，否則撤回。換庫或功能關閉是暫時的，整次對帳停下來。
-        const block = await researchContinuationBlock(scope, publication.runId, deps)
+        const parent = step.type === 'moc.entry.add' ? publication.steps.find(item => step.dependsOn.includes(item.id)) : undefined
+        const block = step.type === 'moc.entry.add'
+          ? (parent?.status === 'applied' ? null : 'stale-input')
+          : await researchContinuationBlock(scope, publication.runId, deps)
         if (block === 'scope-changed' || block === 'feature-disabled') throw new ResearchError('SCOPE_MISMATCH', block)
         if (block) {
           await abandonResearchStep(scope, publication.id, stepId, deps)

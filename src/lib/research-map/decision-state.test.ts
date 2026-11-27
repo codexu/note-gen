@@ -91,4 +91,13 @@ describe('research journal decisions', () => {
     expect(h.submitStep).not.toHaveBeenCalled()
     expect(h.markMutation).toHaveBeenCalledWith('notes/a.md')
   })
+
+  it('undo_file_mutation_is_marked_even_when_ops_finalization_fails', async () => {
+    const h = harness()
+    h.setApplied()
+    h.undoBatch.mockImplementationOnce(async () => { h.file.delete('notes/a.md'); throw new Error('OPS_MARK_UNDONE_FAILED') })
+    await expect(undoResearchStep(scope, ref, h.deps)).rejects.toThrow('OPS_MARK_UNDONE_FAILED')
+    expect(h.markMutation).toHaveBeenCalledWith('notes/a.md')
+    expect(h.publication().steps[0].status).toBe('applied')
+  })
 })

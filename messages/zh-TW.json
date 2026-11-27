@@ -10310,7 +10310,7 @@
       "already": "這份研究已經交給指揮官。",
       "openWorkbench": "前往工作台",
       "workbenchOnly": "研究提案只能在工作台處理。",
-      "acceptLater": "接受要到下一版開放。要改內容請用「再次討論」。",
+      "acceptLater": "接受後會逐步發表；要改內容請用「再次討論」提出新版。",
       "preview": {
         "title": "研究提案預覽",
         "proposer": "提出者：指揮官 {name}",

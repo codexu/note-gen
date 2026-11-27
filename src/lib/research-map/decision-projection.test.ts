@@ -85,14 +85,14 @@ describe('研究卡的投影', () => {
     const mixed = buildReviewCards({ proposals: forged, now: 2000 }).find(card => card.kind === 'batch')!
     expect(mixed.batch?.map(item => item.key)).toEqual(['collect:capture-1:a', 'collect:capture-1:b'])
 
-    // 工作台上的研究卡：新增／補充，這一版接受不能按、也沒有放棄；只能再次討論。
+    // 工作台上的研究卡：逐步接受、再次討論或放棄，由研究 journal 決定。
     expect(single.map(card => card.verb)).toEqual(['add', 'supplement'])
     for (const card of single) {
       expect(card.label).toBe('knowledge')
-      expect(card.actions).toEqual(['accept', 'discuss'])
-      expect(card.disabledActions).toEqual(['accept'])
-      expect(actionForKey(card, 'A')).toBeUndefined()
-      expect(actionForKey(card, 'X')).toBeUndefined()
+      expect(card.actions).toEqual(['accept', 'discuss', 'drop'])
+      expect(card.disabledActions).toBeUndefined()
+      expect(actionForKey(card, 'A')).toBe('accept')
+      expect(actionForKey(card, 'X')).toBe('drop')
       expect(actionForKey(card, 'D')).toBe('discuss')
     }
     // 投影帶著研究參照與完整審核內容，預覽不必再讀資料庫。

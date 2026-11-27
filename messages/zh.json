@@ -10244,7 +10244,7 @@
       "already": "这份研究已经交给指挥官。",
       "openWorkbench": "前往工作台",
       "workbenchOnly": "研究提案只能在工作台处理。",
-      "acceptLater": "接受要到下一版开放。要改内容请用「再次讨论」。",
+      "acceptLater": "接受后会逐步发表；要改内容请用「再次讨论」提出新版。",
       "preview": {
         "title": "研究提案预览",
         "proposer": "提出者：指挥官 {name}",

@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Proposal } from '@/lib/collect/types'
 import { checkNewNoteEdit, newNoteChanges, newNoteChangesNote, newNoteTarget, normalizeFolder, retargetNewNote } from './new-note'
+import { toResearchProposal } from '@/lib/research-map/proposal-adapter'
+import { commanderPublication } from '@/lib/research-map/proposal.test-data'
 
 const INBOX = '00 Inbox'
 const note: Proposal = { id: 'p1', kind: 'note', title: '會議紀錄', body: '內文', due: '', time: '', tags: [] }
@@ -11,6 +13,11 @@ const create: Proposal = {
 }
 
 describe('new note proposals', () => {
+  it('research_new_note_fields_are_readonly_and_offer_discussion', () => {
+    const research = toResearchProposal(commanderPublication({ vaultIdentity: 'vault' }, 'pub', 'run'), 's1')
+    expect(newNoteTarget(research, INBOX)).toBeNull()
+    expect(retargetNewNote(research, { title: '改題', folder: INBOX }, INBOX)).toBe(research)
+  })
   it('shows the suggested title and folder (inbox by default; the file path for a commander create)', () => {
     expect(newNoteTarget(note, INBOX)).toEqual({ title: '會議紀錄', folder: '00 Inbox' })
     expect(newNoteTarget({ ...note, folder: '' }, INBOX)).toEqual({ title: '會議紀錄', folder: '' })

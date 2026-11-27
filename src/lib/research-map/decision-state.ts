@@ -89,9 +89,18 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
     if (step.status !== 'applied' || !step.preparedPath || !step.batchId || !step.opIds.length) throw new ResearchError('STALE_REVISION')
     const records = await deps.listBatch(step.batchId)
     if (records.length !== step.opIds.length || records.some(record => !step.opIds.includes(record.id))) return { status: 'conflict', path: step.preparedPath }
-    const result = await deps.withResearchEditorMutation(scope, [step.preparedPath], () => deps.undoBatch(step.batchId!))
+    const result = await deps.withResearchEditorMutation(scope, [step.preparedPath], async () => {
+      if (contentVersion(await deps.read(step.preparedPath!, scope)) !== step.afterHash) {
+        return { status: 'conflict' as const, ops: [], files: [] }
+      }
+      try {
+        return await deps.undoBatch(step.batchId!)
+      } finally {
+        // The inverse may finish its file write before marking the ops undone.
+        if (contentVersion(await deps.read(step.preparedPath!, scope)) === step.beforeHash) deps.markMutation(step.preparedPath!)
+      }
+    })
     if (result.status !== 'undone') return { status: result.status === 'expired' ? 'expired' : result.status === 'conflict' ? 'conflict' : 'not-found', path: step.preparedPath }
-    deps.markMutation(step.preparedPath)
     const before = await deps.read(step.preparedPath, scope)
     if (contentVersion(before) !== step.beforeHash) return { status: 'conflict', path: step.preparedPath }
     const next = await save(scope, current, { ...step, status: 'undone' }, deps)

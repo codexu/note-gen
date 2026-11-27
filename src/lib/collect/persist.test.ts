@@ -275,12 +275,13 @@ describe('研究提案的保存（ALMNC-96.8）', () => {
   })
 })
 
-// ALMNC-96.8：記錄目前行為。serializeItems 的欄位白名單沒有寫出 related（ALMNC-90 既有缺陷，不在本票範圍）；
-// parseItems 則會保留已經在檔案裡的 related。P08 的改動前後兩邊都一樣。
-describe('Proposal.related 的保存現況（ALMNC-90，P08 未改變）', () => {
+// ALMNC-90 回歸（ALMNC-96.9）：研究決策會立刻整批 persist()；萃取提案連回紀錄筆記的 related 不能在存檔時掉。
+describe('Proposal.related 的保存（ALMNC-90）', () => {
   const related = { ...base, id: 'p1', kind: 'note' as const, title: '萃取', related: ['[[紀錄]]'], status: 'wait' as const }
-  it('serializeItems 不寫出 related', () => {
-    expect(serializeItems([item({ proposals: [related] })])[0].proposals[0]).not.toHaveProperty('related')
+  it('serialize_keeps_extraction_related_links', () => {
+    const [saved] = serializeItems([item({ proposals: [related] })])
+    expect(saved.proposals[0].related).toEqual(['[[紀錄]]'])
+    expect(parseItems(JSON.parse(JSON.stringify([saved])), NOW)[0].proposals[0].related).toEqual(['[[紀錄]]'])
   })
   it('parseItems 保留檔案裡已有的 related', () => {
     const [restored] = parseItems([{ ...item(), proposals: [related] }], NOW)

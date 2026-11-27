@@ -65,6 +65,7 @@ export interface ResearchStepReview {
   body: string
   noteId?: string
   notePath?: string
+  mocPath?: string
   chapter?: ResearchChapterTarget
   evidenceIds: string[]
   sources: ResearchProposalSource[]
@@ -81,7 +82,7 @@ export interface ResearchStepReview {
   supersedes?: { publicationId: string; stepId: string; proposalKey: string }
 }
 /** 收集卡上的審核內容：步驟的快照加上接受前後的完整內容（before＝null 是新增）。 */
-export interface ResearchProposalReview extends ResearchStepReview { action: ResearchPlanStep['type']; before: string | null; after: string }
+export interface ResearchProposalReview extends ResearchStepReview { action: ResearchStepType; before: string | null; after: string }
 /** P08：指揮官提案時看得到的東西。全部由呼叫端讀好、驗過；模型接點只負責組成文字、呼叫、解析。 */
 export interface ResearchProposalContext {
   /** 資料段落邊界用的一次性字串。 */
@@ -131,6 +132,12 @@ export interface ResearchPublicationStep {
   id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
   beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
   opIds: string[]; dependsOn: string[]
+  /** P09: fixed before the first file write; survives a restart. */
+  preparedNoteId?: string; preparedPath?: string; batchId?: string
+  /** 卡片審核時的快照；實際準備寫入的 before／after 和它不同時才有（收錄會依目前的 MOC 重算）。 */
+  reviewedBefore?: string | null; reviewedAfter?: string
+  metadataPending?: boolean; indexed?: boolean; sourcesLinked?: boolean
+  membershipPending?: boolean
   /** P08：指揮官提案的審核內容。note 步驟一定有。 */
   review?: ResearchStepReview
   outboxState: ResearchOutboxState

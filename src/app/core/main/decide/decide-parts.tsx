@@ -93,6 +93,7 @@ export function useDecideActions() {
 
   // Fork（almanac ALMNC-54.5）：再次討論——附說明回到來源對話（沒有就開一段「處理」對話），等指揮官修改後重新提案。
   async function discuss(item: DecideItem, note: string) {
+    if (item.research) return openResearchInWorkbench(item.key)
     setBusy(item.key)
     const title = item.source === 'draft' ? item.summary || item.title : item.title
     try {

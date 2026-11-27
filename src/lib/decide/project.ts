@@ -264,7 +264,7 @@ function projectCollect(items: CollectItemLike[], journal: JournalSnapshot | nul
       if (review) {
         // Fork（almanac ALMNC-96.8）：研究卡的差異來自審核快照；完整差異在研究預覽裡看。
         const diff = previewDiff(review.before ?? '', review.after)
-        preview = review.notePath ? { type: 'file', path: review.notePath, diff } : { type: 'newNote', diff }
+        preview = review.mocPath ? { type: 'file', path: review.mocPath, diff } : review.notePath ? { type: 'file', path: review.notePath, diff } : { type: 'newNote', diff }
       } else if (rules?.target === 'rules') {
         preview = { type: 'file', path: `${rules.agent.name}/rules.md`, diff: previewDiff(rules.baseContent, rules.content) }
       } else if (edit) {

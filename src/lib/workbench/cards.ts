@@ -59,8 +59,9 @@ export const ACTIONS_BY_KIND: Record<CardKind, readonly CardAction[]> = {
   mocBatch: ['accept', 'drop'],
 }
 
-const RESEARCH_ACTIONS: readonly CardAction[] = ['accept', 'discuss']
-const RESEARCH_DISABLED: readonly CardAction[] = ['accept']
+const RESEARCH_ACTIONS: readonly CardAction[] = ['accept', 'discuss', 'drop']
+/** 收錄提案沒有可以改寫的內容：只能接受或放棄。 */
+const RESEARCH_MEMBERSHIP_ACTIONS: readonly CardAction[] = ['accept', 'drop']
 
 /** Fork（almanac ALMNC-54.14）：舊筆記批次卡的按鈕——跑的時候只有「暫停」，否則「開始處理」（處理過一些就是「繼續處理」）。 */
 export function legacyCardActions(batch: Pick<LegacyBatchLike, 'running' | 'processed'>): readonly CardAction[] {
@@ -323,8 +324,9 @@ export function proposalCard(item: DecideItem, now: number): WorkbenchCard {
     path: path || undefined,
     summary: item.source === 'draft' ? item.origin : item.summary || item.origin,
     at: item.at,
-    // 研究卡：接受要到逐步發表（P09）才開放；放棄／復原走研究 journal，也在 P09。這一版只能再次討論。
-    ...(item.research ? { actions: RESEARCH_ACTIONS, disabledActions: RESEARCH_DISABLED } : { actions: ACTIONS_BY_KIND.proposal }),
+    // 研究卡：接受、放棄、復原都走研究 journal（P09），一次一個步驟。
+    actions: !item.research ? ACTIONS_BY_KIND.proposal
+      : item.researchReview?.action === 'moc.entry.add' ? RESEARCH_MEMBERSHIP_ACTIONS : RESEARCH_ACTIONS,
     ...(item.conversationId !== undefined ? { conversationId: item.conversationId } : {}),
     decide: item,
     ...(item.notePaths?.length ? { notePaths: item.notePaths } : {}),

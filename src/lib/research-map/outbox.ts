@@ -30,6 +30,7 @@ export interface ResearchCardPort {
   publish(item: ResearchCollectItem, stillAllowed: () => Promise<boolean>): Promise<void>
   /** 只收 journal 已經記成撤回、取代或移除的步驟。存不進去就丟錯，卡片扣住不顯示。 */
   materializeRemoval(publication: ResearchPublication, stepId: string): Promise<void>
+  materializeDecision?(publication: ResearchPublication, stepId: string): Promise<void>
   hold(itemId: string): void
   find(itemId: string): Proposal | null
   quarantine(): Promise<ResearchQuarantineEntry[]>
@@ -55,7 +56,9 @@ export function withOutboxLock<T>(scope: ResearchScope, operation: () => Promise
   return result
 }
 
-const isNoteStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit'
+const isCardStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit' || step.type === 'moc.entry.add'
+/** 卡片已經處理完的狀態。收集三天後清掉已處理的卡（DECIDED_KEEP_MS），不是壞掉；journal 照樣能復原。 */
+const MIRRORED: ReadonlySet<ResearchPublicationStep['status']> = new Set(['applied', 'rejected', 'undone'])
 /** 卡片不該再存在。 */
 const isRetired = (step: ResearchPublicationStep) =>
   step.outboxState === 'withdrawn' || step.status === 'superseded' || step.status === 'removed' || Boolean(step.tombstone)
@@ -208,7 +211,7 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
     }
 
     for (const listed of publications) {
-      for (const { id: stepId } of listed.steps.filter(isNoteStep)) {
+      for (const { id: stepId } of listed.steps.filter(isCardStep)) {
         await assertCurrent()
         const publication = (await deps.repository.getPublication(scope, listed.id))!
         const step = findStep(publication, stepId)!
@@ -225,7 +228,21 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
           }
           continue
         }
-        if (step.status !== 'pending') continue
+        if (step.status !== 'pending') {
+          if (card && step.review && researchContentHash(card) !== researchContentHash(toResearchProposal(publication, stepId))) {
+            deps.cards.hold(step.collectItemId)
+            await repair(publication.id, stepId, 'card-conflict')
+            continue
+          }
+          if (step.outboxState === 'submitted' && !card && !MIRRORED.has(step.status)) {
+            await repair(publication.id, stepId, 'card-missing')
+            continue
+          }
+          if (MIRRORED.has(step.status) && card && deps.cards.materializeDecision) {
+            await deps.cards.materializeDecision(publication, stepId)
+          }
+          continue
+        }
         const matches = card && step.review && researchContentHash(card) === researchContentHash(toResearchProposal(publication, stepId))
         if (card && !matches) {
           deps.cards.hold(step.collectItemId)
@@ -238,7 +255,10 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
         }
         if (!step.review) continue
         // 還沒送完：研究對象仍成立才補送，否則撤回。換庫或功能關閉是暫時的，整次對帳停下來。
-        const block = await researchContinuationBlock(scope, publication.runId, deps)
+        const parent = step.type === 'moc.entry.add' ? publication.steps.find(item => step.dependsOn.includes(item.id)) : undefined
+        const block = step.type === 'moc.entry.add'
+          ? (parent?.status === 'applied' ? null : 'stale-input')
+          : await researchContinuationBlock(scope, publication.runId, deps)
         if (block === 'scope-changed' || block === 'feature-disabled') throw new ResearchError('SCOPE_MISMATCH', block)
         if (block) {
           await abandonResearchStep(scope, publication.id, stepId, deps)

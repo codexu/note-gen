@@ -90,6 +90,10 @@ const stepSchema = z.object({
   id, type: z.enum(['note.create', 'note.edit', 'moc.entry.add']), targetRef: z.string(), status: stepStatus,
   beforeHash: z.string().nullable(), afterHash: z.string().nullable(), before: z.string().nullable(), after: z.string().nullable(),
   opIds: z.array(z.string()), dependsOn: z.array(id), outboxState: z.enum(['pending', 'submitted', 'withdrawn']),
+  preparedNoteId: id.optional(), preparedPath: id.optional(), batchId: id.optional(),
+  reviewedBefore: z.string().nullable().optional(), reviewedAfter: z.string().optional(),
+  metadataPending: z.boolean().optional(), indexed: z.boolean().optional(), sourcesLinked: z.boolean().optional(),
+  membershipPending: z.boolean().optional(),
   review: researchStepReviewSchema.optional(),
   collectItemId: id.optional(), proposalId: id.optional(),
   submitReceipt: z.object({ collectItemId: id, proposalId: id, submittedAt: time }).optional(),
@@ -225,7 +229,8 @@ function newIds(rows: ReadonlyArray<{ id: string }>, newId: () => string) {
 /** 未決的步驟改成 superseded（原狀態留在 importedStatus）；收集 id、回條、ops 與維修標記屬於來源庫，一律拿掉。 */
 function toHistory(step: ResearchPublicationStep, evidenceRefs: (refs: string[]) => string[]): ResearchPublicationStep {
   return {
-    ...without(step, 'collectItemId', 'proposalId', 'submitReceipt', 'repairState', 'repairReason', 'review'),
+    ...without(step, 'collectItemId', 'proposalId', 'submitReceipt', 'repairState', 'repairReason', 'review',
+      'preparedNoteId', 'preparedPath', 'batchId', 'metadataPending', 'indexed', 'sourcesLinked', 'membershipPending', 'reviewedBefore', 'reviewedAfter'),
     status: UNDECIDED.has(step.status) ? 'superseded' : step.status,
     importedStatus: step.importedStatus ?? step.status, outboxState: 'withdrawn', opIds: [],
     ...(step.review ? { review: historicalReview(step.review, evidenceRefs) } : {}),

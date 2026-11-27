@@ -1,5 +1,7 @@
 // almanac ALMNC-8：收下提案寫進既有位置（筆記新檔、今日日誌捕捉軌），可復原。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toResearchProposal } from '@/lib/research-map/proposal-adapter'
+import { commanderPublication } from '@/lib/research-map/proposal.test-data'
 
 const files = new Map<string, string>()
 const { applyMocBranch } = vi.hoisted(() => ({ applyMocBranch: vi.fn() }))
@@ -43,6 +45,12 @@ describe('acceptProposal', () => {
   beforeEach(() => {
     files.clear()
     indexed.clear()
+  })
+
+  it('direct_accept_proposal_with_research_metadata_rejects', async () => {
+    const proposal = toResearchProposal(commanderPublication({ vaultIdentity: 'vault' }, 'pub', 'run'), 's1')
+    await expect(acceptProposal(proposal, { noteFolder: '10 Inbox', now })).rejects.toThrow('RESEARCH_DECISION_UNAVAILABLE')
+    expect(files.size).toBe(0)
   })
 
   it('ALMNC-69.3：只貼日誌標籤的卡不寫任何檔案', async () => {

@@ -366,6 +366,26 @@ export async function materializeResearchCollectStep(publication: ResearchPublic
   }
 }
 
+/** Journal is authoritative; this only mirrors a decided research card into collect's persisted view. */
+export async function materializeResearchDecision(publication: ResearchPublication, stepId: string): Promise<void> {
+  const step = publication.steps.find(entry => entry.id === stepId)
+  if (!step?.collectItemId || !step.proposalId || step.outboxState !== 'submitted'
+    || !['applied', 'rejected', 'undone'].includes(step.status)) throw new Error('RESEARCH_MATERIALIZE_REFUSED')
+  await readyCollect()
+  const status = step.status === 'applied' ? 'ok' : 'no'
+  const item = useCollectStore.getState().items.find(entry => entry.id === step.collectItemId)
+  // 已處理的卡三天後就從收集清掉：沒有可鏡像的卡不算失敗，也不補卡。
+  if (!item) return
+  if (!item.proposals.some(proposal => proposal.id === step.proposalId)) throw new Error('RESEARCH_CARD_MISSING')
+  useCollectStore.setState(state => ({ items: patchProposal(state.items, step.collectItemId!, step.proposalId!, { status }) }))
+  try {
+    await useCollectStore.getState().persist()
+  } catch (error) {
+    holdResearchItem(step.collectItemId)
+    throw error
+  }
+}
+
 useCollectStore.subscribe((state, previous) => {
   if (!persistReady || state.items === previous.items) return
   clearTimeout(persistTimer)

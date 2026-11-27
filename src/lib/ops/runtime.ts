@@ -8,6 +8,7 @@ import type { OpsFs, OpsWriter } from './execute'
 import { describeOp, targetPathOf } from './inverse'
 import { createOpsService, newBatchId, undoState, type OpsService, type RecordInput } from './service'
 import type { OpContext, OpRecord, OpSpec, UndoResult, UndoState } from './types'
+import { isResearchOp } from '@/lib/research-map/op-ref'
 
 export { newBatchId, idOfContent, titleOfPath }
 
@@ -30,7 +31,7 @@ function folderOf(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
 }
 
-function createAppFs(): OpsFs {
+export function createAppFs(): OpsFs {
   return {
     read: async path => (await import('@/lib/daily/note-io')).readNote(path),
     resolveId: async id => (await (await import('@/db/id-index')).getIdEntry(id))?.path ?? null,
@@ -229,12 +230,31 @@ export async function applyOps(specs: readonly OpSpec[], context: LoggedContext,
   }
 }
 
+/**
+ * Fork（almanac ALMNC-96.9）：研究發表寫下的 op 只能經研究 journal 復原（驗筆記庫、編輯器與後續編輯），
+ * 不吃 force。研究功能不能用時退回一般復原，一樣不強制。回 null＝不是研究 op。
+ */
+async function undoResearchAware(
+  records: readonly OpRecord[], generic: () => Promise<UndoResult>,
+): Promise<UndoResult | null> {
+  if (!records.some(isResearchOp)) return null
+  const { undoResearchRecords } = await import('@/lib/research-map/publication-runtime')
+  return await undoResearchRecords(records) ?? generic()
+}
+
 export async function undoOp(id: string, options: { force?: boolean } = {}): Promise<UndoResult> {
-  return (await opsService()).undoOp(id, options)
+  const service = await opsService()
+  const { opsStore } = await import('@/db/ops')
+  const record = await opsStore.get(id)
+  return await undoResearchAware(record ? [record] : [], () => service.undoOp(id))
+    ?? service.undoOp(id, options)
 }
 
 export async function undoBatch(batchId: string, options: { force?: boolean } = {}): Promise<UndoResult> {
-  return (await opsService()).undoBatch(batchId, options)
+  const service = await opsService()
+  const { opsStore } = await import('@/db/ops')
+  return await undoResearchAware(await opsStore.listBatch(batchId), () => service.undoBatch(batchId))
+    ?? service.undoBatch(batchId, options)
 }
 
 /** 立即復原用的閉包：復原這些紀錄（同一批就整批）；有後續變更時丟 OpsUndoConflict，不覆蓋。 */

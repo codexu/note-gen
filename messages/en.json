@@ -10244,7 +10244,7 @@
       "already": "This research was already handed to the commander.",
       "openWorkbench": "Go to workbench",
       "workbenchOnly": "Research proposals can only be handled on the workbench.",
-      "acceptLater": "Accepting arrives in a later version. To change the content, use Discuss.",
+      "acceptLater": "Acceptance publishes one step at a time. To change the content, use Discuss to propose a new version.",
       "preview": {
         "title": "Research proposal preview",
         "proposer": "Proposed by commander {name}",
@@ -10260,7 +10260,9 @@
         "diff": "Full changes",
         "sources": "Cited sources",
         "noSources": "The commander cited no source.",
-        "unchecked": "Some sources were not checked (search snippet only, or the quote did not match). Do not treat them as facts."
+        "unchecked": "Some sources were not checked (search snippet only, or the quote did not match). Do not treat them as facts.",
+        "membership": "Add “{path}” to chapter “{chapter}” in “{moc}”: {relation}",
+        "membershipNote": "You can only accept or dismiss this entry. If you dismiss it, the note stays and is not added to this domain."
       },
       "notice": {
         "quarantine": "Unreadable research proposals could not be saved to quarantine, so Collect is paused: nothing new is added and your saved data is unchanged.",
@@ -10293,7 +10295,21 @@
         "stale-card": "This card is no longer the latest version.",
         "needs-repair": "The record of this proposal needs repair; it cannot be changed.",
         "decided": "This proposal already has a decision; it cannot be changed.",
-        "readonly": "Imported history is read-only."
+        "readonly": "Imported history is read-only.",
+        "membership-no-revise": "Domain entry proposals cannot be discussed. Accept or dismiss them."
+      },
+      "publish": {
+        "editorBusy": "Save and close the target note's tab or separate editor window, then try again.",
+        "readonly": "The target note is read-only. Nothing was written.",
+        "conflict": "The target changed after this proposal. Nothing was written; you can dismiss this card.",
+        "interrupted": "The last write was interrupted and could not be confirmed. Accept again, or dismiss.",
+        "partial": "The write has not finished. Accept again to complete it.",
+        "stale": "This card has changed. Nothing was written.",
+        "frozen": "This research draft is read-only (unverified import or version conflict), so it cannot be accepted.",
+        "undoConflict": "The file changed afterwards. Nothing was undone.",
+        "undoExpired": "The undo window has passed. Nothing was undone.",
+        "undoDependent": "Undo this note's domain entry first, then undo the note.",
+        "undoMissing": "No recorded write was found to undo."
       }
     }
   }

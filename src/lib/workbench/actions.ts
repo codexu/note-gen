@@ -164,8 +164,13 @@ export async function requestJudgement(source: Pick<Source, 'id' | 'kind' | 'con
 export async function acceptCard(card: WorkbenchCard): Promise<Undo> {
   if (card.decide) {
     const item = card.decide
-    const changes = await retargetedChanges(item)
     const ops = proposalOpContext(item.key, item.drafter)
+    if (item.research) {
+      if (item.duplicates.length) throw new Error('RESEARCH_DUPLICATE_UNEXPECTED')
+      const outcome = await acceptDecision(item, { surface: 'workbench', ops })
+      return outcome.undo
+    }
+    const changes = await retargetedChanges(item)
     const outcome = await acceptDecision(item, { ops })
     const records = await batchRecords(ops.batchId)
     await logAcceptedProposal({ ...acceptedFromDecide(item, outcome.path, changes), ...(records[0] ? { opId: records[0].id } : {}) })
@@ -286,6 +291,11 @@ function collectRefs(item: DecideItem): Array<{ itemId: string, proposalId: stri
 export async function dropCard(card: WorkbenchCard): Promise<Undo> {
   if (card.decide) {
     const item = card.decide
+    if (item.research) {
+      const { rejectResearchCard, restoreResearchCard } = await import('@/lib/research-map/publication-runtime')
+      await rejectResearchCard(item.research)
+      return async () => restoreResearchCard(item.research!)
+    }
     await rejectDecision(item)
     const refs = collectRefs(item)
     if (refs.length !== 1 + item.duplicates.length) return undefined

@@ -4,6 +4,7 @@
 // - 右側欄指揮官的 propose_note_create（change.kind: create）：標題是檔名、位置是 folderPath，改了直接改工具參數與路徑。
 // 純函式；改好的提案存回收集 store（stores/collect.ts retarget），接受時照常寫入，寫的就是改過的值。
 import type { Proposal } from '@/lib/collect/types'
+import { isResearchProposal } from '@/lib/research-map/proposal-adapter'
 
 export interface NewNoteTarget {
   title: string
@@ -30,6 +31,7 @@ export function normalizeFolder(folder: string): string {
 
 /** 這則提案是不是可以改標題和位置的新增筆記；是的話回傳目前的值。 */
 export function newNoteTarget(proposal: Proposal, inboxFolder: string): NewNoteTarget | null {
+  if (isResearchProposal(proposal)) return null
   if (proposal.change) {
     if (proposal.change.kind !== 'create' || proposal.change.toolName !== 'note_create_file') return null
     // 路徑是工具參數合成的（folderPath＋fileName，fileName 也可能自己帶資料夾），以它為準。

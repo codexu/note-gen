@@ -73,6 +73,11 @@ const scopeDeps: ResearchScopeDeps = {
   reconcile: async scope => {
     const deps = researchProposalDeps()
     await deps.ready()
+    await deps.cards.ready()
+    const [{ reconcileResearchScope }, { appPublicationDeps }] = await Promise.all([
+      import('./recovery-publication'), import('./publication-runtime'),
+    ])
+    await reconcileResearchScope(scope, appPublicationDeps(true))
     await reconcileResearchOutbox(scope, deps)
   },
 }

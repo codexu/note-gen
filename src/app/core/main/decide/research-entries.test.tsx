@@ -1,4 +1,4 @@
-// ALMNC-96.8（P08）：研究卡在畫面上的樣子。工作台有完整預覽、接受不能按；其他頁面只有「前往工作台」。
+// ALMNC-96.8／P09：研究卡在畫面上的樣子。工作台有完整預覽與逐步決策；其他頁面只有「前往工作台」。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderV3, screen, waitFor, within } from '@/test/render-v3'
 import { projectDecisions } from '@/lib/decide/project'
@@ -101,13 +101,14 @@ describe('工作台的研究卡', () => {
     expect(diff).not.toHaveTextContent('+ 原本的內文。')
   })
 
-  it('接受不能按、沒有放棄；再次討論照常送出', async () => {
+  it('工作台可接受或放棄；再次討論照常送出', async () => {
     const { user, onAction } = reviewCard(create())
-    expect(screen.getByRole('button', { name: /^接受/ })).toBeDisabled()
-    expect(screen.queryByRole('button', { name: /^放棄/ })).not.toBeInTheDocument()
-    expect(screen.getByText('接受要到下一版開放。要改內容請用「再次討論」。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^接受/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /^放棄/ })).toBeEnabled()
+    expect(screen.getByText('接受後會逐步發表；要改內容請用「再次討論」提出新版。')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^接受/ }))
-    expect(onAction).not.toHaveBeenCalled()
+    expect(onAction).toHaveBeenCalledWith('accept')
+    onAction.mockClear()
     await user.click(screen.getByRole('button', { name: /^再次討論/ }))
     await user.type(screen.getByRole('textbox', { name: /.+/ }), '寫保守一點')
     await user.keyboard('{Meta>}{Enter}{/Meta}')

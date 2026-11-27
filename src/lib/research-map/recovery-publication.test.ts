@@ -16,7 +16,7 @@ function harness(content: string | null) {
     submitReceipt: { collectItemId: first.collectItemId!, proposalId: first.proposalId!, submittedAt: 1 } }] }
   const file = new Map<string, string>()
   if (content !== null) file.set('Inbox/research.md', content)
-  const write = vi.fn(async (_path: string, _scope: ResearchScope, _before: string | null, _after: string) => { throw new Error('RECOVERY_MUST_NOT_WRITE') })
+  const write = vi.fn<PublicationRecoveryDeps['write']>(async () => { throw new Error('RECOVERY_MUST_NOT_WRITE') })
   const recordOps = vi.fn(async () => [{ id: 'op-1', proposalId: `collect:${first.collectItemId}:${first.proposalId}` } as OpRecord])
   const materializeDecision = vi.fn(async () => undefined)
   let records: OpRecord[] = []

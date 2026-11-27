@@ -110,7 +110,11 @@
         "relink": "按新文件名改了 {links} 个链接",
         "clock": "时钟可能有误，请检查系统时间",
         "held": "有 {count} 个笔记没有身份编号，数量较多所以没有自动补，请用迁移工具预览后应用"
-      }
+      },
+      "fromDevice": "来自 {name}",
+      "otherDevice": "另一台设备",
+      "pendingConversation": "另一台的对话（尚未同步）",
+      "waitSync": "另一台的操作，等同步完成再撤销"
     }
   },
   "agentDiffNavigation": {
@@ -3193,6 +3197,20 @@
         "nativeLocalSnapshotPending": "服务器已接受本地修改，但本机副本尚未恢复完整，正在等待重试；请保留现有备份。",
         "nativeTagIdentityMissing": "此标签缺少本地同步身份，已暂停相关条目。请重启 Almanac Notes 完成本地数据初始化后重试。",
         "nativeStorageBudgetExceeded": "实例或账号存储预算已用尽。请联系管理员调整预算或清理保留数据后重试。"
+      },
+      "almanacV3": {
+        "title": "V3 跨设备同步",
+        "desc": "数据源、伙伴、MOC 状态等新界面数据也一起同步（测试中）。第一次开启前会先做一次备份；每台设备都要先升级到同一版本再开启。",
+        "primary": "主力设备：{name}",
+        "primarySelf": "主力设备：{name}（这台）",
+        "primaryUnknown": "主力设备：同步完成后显示",
+        "primaryDesc": "RSS 自动抓取、指挥官自动分析、每周整理只在主力设备运行；其他设备仍可手动操作。",
+        "primaryStale": "主力设备超过 3 天没有同步，可以改由这台运行后台任务。",
+        "makePrimary": "改由这台运行后台任务",
+        "firstSyncPending": "第一次同步进行中：先拉取、再合并、再推送。",
+        "deviceWithVersion": "{name}（{version}）",
+        "outdatedDevices": "{devices}的 App 版本比这台旧，可能不认识 V3 数据。请先把那台升级到最新版。",
+        "selfOutdated": "有其他设备的 App 版本比这台新，这台可能读不懂新的 V3 数据，请先把这台升级到最新版。"
       }
     },
     "imageHosting": {
@@ -4232,7 +4250,9 @@
         "conversation": "对话",
         "memory": "记忆",
         "tag": "标签",
-        "source": "数据源"
+        "source": "数据源",
+        "rss-feed": "RSS 订阅",
+        "agent": "伙伴"
       },
       "actors": {
         "scott": "Scott",
@@ -4299,7 +4319,12 @@
         "later": "稍后决定",
         "confirmedToast": "已将“{path}”移至最近删除",
         "rejectedToast": "已保留本地项目“{path}”",
-        "actionFailed": "处理远程删除失败，请稍后再试"
+        "actionFailed": "处理远程删除失败，请稍后再试",
+        "recordGroup": "设置与伙伴",
+        "rssFeedBadge": "RSS 订阅",
+        "keepRecord": "保留",
+        "keptToast": "已保留“{title}”",
+        "agentBadge": "伙伴"
       }
     },
     "navigationGroups": {
@@ -7769,6 +7794,7 @@
     "records": "记录",
     "settings": "设置",
     "conversations": "对话",
+    "almanac": "V3 数据",
     "notConfigured": "未配置同步",
     "configurationFailed": "同步配置读取失败",
     "missingRepository": "未关联仓库",
@@ -8638,7 +8664,9 @@
       "handoffHint": "标签改成处理，这段对话直接延续",
       "transferAsk": "秘书：这像是笔记或知识的问题，要不要转给指挥官？",
       "transfer": "转给指挥官",
-      "keep": "不用"
+      "keep": "不用",
+      "expertAsk": "专家：这题需要外部资料，笔记库里查不到。要不要转给指挥官？",
+      "expertMessage": "专家说这题需要外部资料，请指挥官接手：\n\n{question}"
     },
     "pending": "还有 {count} 则提案待决定"
   },
@@ -9714,6 +9742,32 @@
         "conclusions": "重点结论",
         "open": "待厘清"
       }
+    },
+    "reviewPack": {
+      "summary": "{name} 回顾「{domain}」：{count, number} 则零散片段，建议你亲手整理",
+      "notes": "这组笔记",
+      "toast": {
+        "done": "已整理好「{title}」"
+      }
+    },
+    "syncConflict": {
+      "title": "同步确认：{subject}",
+      "subject": {
+        "preferences": "Scott 的偏好",
+        "soul": "{name} 的 soul.md",
+        "rules": "{name} 的 rules.md"
+      },
+      "unknownAgent": "伙伴",
+      "hint": "两台设备都改了同一段。这台的版本先保留，另一台的版本也存着，选一个：",
+      "local": "这台的版本",
+      "remote": "另一台的版本",
+      "useLocal": "用这台的",
+      "useRemote": "用另一台的",
+      "merge": "自己合并",
+      "mergedLabel": "合并后的内容",
+      "saveMerged": "存成这个版本",
+      "cancel": "取消",
+      "failed": "没有处理成功，两版都还在，可以再试一次。"
     }
   },
   "cleanup": {

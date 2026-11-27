@@ -8,6 +8,7 @@ import {
   isResearchId, isResearchProposal, readResearchProposal, RESEARCH_CARD_CONFLICT, researchContentHash, researchProposalId,
   ResearchDecisionUnavailable,
 } from '@/lib/research-map/proposal-adapter'
+import { isResearchCollectItem } from '@/lib/research-map/device-local'
 import type { ResearchCollectItem } from '@/lib/research-map/outbox'
 import type { ResearchPublication } from '@/lib/research-map/types'
 import { without } from '@/lib/research-map/without'
@@ -309,11 +310,12 @@ const useCollectStore = create<CollectState>((set, get) => ({
     if (!persistReady) throw new Error('Collect store is not loaded')
     if (!change.upserts.length && !change.deletes.length) return
     set(state => {
+      // Fork（almanac ALMNC-96）：研究項目只存這台。這裡是最後的寫入者：同步不能刪、不能蓋，也不能帶進研究項目。
       const removed = new Set(change.deletes)
-      const incoming = new Map(change.upserts.map(item => [item.id, item]))
-      const items = state.items.filter(item => !removed.has(item.id)).map(item => {
+      const incoming = new Map(change.upserts.filter(item => !isResearchCollectItem(item)).map(item => [item.id, item]))
+      const items = state.items.filter(item => isResearchCollectItem(item) || !removed.has(item.id)).map(item => {
         const next = incoming.get(item.id)
-        if (!next) return item
+        if (!next || isResearchCollectItem(item)) return item
         incoming.delete(item.id)
         const localProposals = new Map(item.proposals.map(proposal => [proposal.id, proposal]))
         return {
@@ -327,7 +329,8 @@ const useCollectStore = create<CollectState>((set, get) => ({
           }),
         }
       })
-      const added = [...incoming.values()].map(item => ({ ...item, state: 'ready' as const, proposals: item.proposals as CaptureProposal[] }))
+      const existing = new Set(items.map(item => item.id))
+      const added = [...incoming.values()].filter(item => !existing.has(item.id)).map(item => ({ ...item, state: 'ready' as const, proposals: item.proposals as CaptureProposal[] }))
       return { items: mergeItems(items, added) }
     })
   },

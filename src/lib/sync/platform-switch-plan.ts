@@ -9,7 +9,7 @@ import { BaseDirectory, exists, mkdir, readFile, writeFile, remove } from '@taur
 import { Store } from '@tauri-apps/plugin-store'
 import emitter from '@/lib/emitter'
 import { markEditorPathMutation, prepareActiveEditorPathMutationDurably } from '@/lib/editor-deactivation'
-import { filterSyncData, shouldExcludeFromSync } from '@/config/sync-exclusions'
+import { deleteSyncedSetting, filterSyncData, shouldExcludeFromSync, writeSyncedSetting } from '@/config/sync-exclusions'
 import { getFilePathOptions } from '@/lib/workspace'
 import { normalizeTagSnapshot, remapRemoteProtectedTags, projectConversationTagsForRemote, invalidateLocalTagSyncIdentity } from '@/lib/tag-sync'
 import { recordTagIds } from '@/lib/record-tags'
@@ -910,8 +910,8 @@ async function applyLocalData(snapshot: Snapshot, selected: SwitchModule[], tomb
   if (selected.includes('settings')) {
     const all = Object.fromEntries(await store.entries())
     const values = filterSyncData(Object.fromEntries(snapshot.settings.map(entry => [entry.id, entry.value])), { excludeSensitiveConfig })
-    for (const key of Object.keys(filterSyncData(all, { excludeSensitiveConfig }))) if (!(key in values)) await store.delete(key)
-    for (const [key, value] of Object.entries(values)) await store.set(key, value)
+    for (const key of Object.keys(filterSyncData(all, { excludeSensitiveConfig }))) if (!(key in values)) await deleteSyncedSetting(store, key)
+    for (const [key, value] of Object.entries(values)) await writeSyncedSetting(store, key, value)
     await store.save()
     await import('@/stores/setting').then(module => module.default.getState().initSettingData({ hydrateOnly: true }))
   }

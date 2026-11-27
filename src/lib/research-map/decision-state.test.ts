@@ -7,6 +7,7 @@ import { snapshotInputs } from '@/lib/ops/refs'
 import { UNDO_WINDOW_MS } from '@/lib/ops/types'
 import { actOnResearchStep, undoResearchOps, undoResearchStep, type DecisionDeps } from './decision-state'
 import { commanderPublication } from './proposal.test-data'
+import { researchPublicationNotice } from './publication-errors'
 import type { ResearchPublication, ResearchScope } from './types'
 
 const scope: ResearchScope = { vaultIdentity: 'vault' }
@@ -199,6 +200,18 @@ describe('research journal decisions', () => {
     stale.setStep({ review: { ...stale.publication().steps[0].review!, itemRevision: 1 } })
     await expect(undoResearchOps([op], stale.deps)).rejects.toMatchObject({ code: 'STALE_REVISION' })
     expect(stale.undoBatch).not.toHaveBeenCalled()
+  })
+
+  it('synced_research_op_without_a_local_journal_is_refused_as_missing', async () => {
+    // V3 同步把 ops 帶到另一台，但研究 journal 不同步：要說找不到紀錄（不是「換了筆記庫」），而且什麼都不能寫。
+    const h = harness()
+    h.deps.repository.getPublication = async () => null
+    const op = { id: 'op-1', batchId: 'batch', proposalId: 'collect:research:pub:s1:r0:research:pub:s1:r0:proposal', undoneAt: null } as OpRecord
+    const error = await undoResearchOps([op], h.deps).catch(error => error)
+    expect(error).toMatchObject({ name: 'ResearchUndoRefused', status: 'not-found' })
+    expect(researchPublicationNotice(error)).toBe('publish.undoMissing')
+    expect(h.undoBatch).not.toHaveBeenCalled()
+    expect(h.markMutation).not.toHaveBeenCalled()
   })
 
   it('membership_undo_writes_inside_the_moc_queue_and_rebuilds_outside_it', async () => {

@@ -3,7 +3,7 @@ import { join } from '@tauri-apps/api/path'
 import { exists, readDir, readFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
-import { shouldExcludeFromSync } from '@/config/sync-exclusions'
+import { deleteSyncedSetting, shouldExcludeFromSync, writeSyncedSetting } from '@/config/sync-exclusions'
 import { markEditorPathMutation, prepareActiveEditorPathMutationDurably, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
 import emitter from '@/lib/emitter'
 import { syncStaleError } from '@/lib/sync/sync-stale-error'
@@ -408,10 +408,10 @@ async function replaceSettings(remote: Record<string, unknown>) {
   const store = await Store.load('store.json')
   const options = { excludeSensitiveConfig: await store.get<boolean>('excludeSensitiveConfig') !== false }
   for (const [key] of await store.entries()) {
-    if (!shouldExcludeFromSync(key, options) && !(key in remote)) await store.delete(key)
+    if (!shouldExcludeFromSync(key, options) && !(key in remote)) await deleteSyncedSetting(store, key)
   }
   for (const [key, value] of Object.entries(remote)) {
-    if (!shouldExcludeFromSync(key, options)) await store.set(key, value)
+    if (!shouldExcludeFromSync(key, options)) await writeSyncedSetting(store, key, value)
   }
   await store.save()
 }

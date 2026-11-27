@@ -20,6 +20,10 @@
 //   另一台的對話這台還沒有時，先記在 almanacAwaitingRemote（裝置層級），對話同步到之後（afterMerge）再放進等你回話。
 // - 提案的 drafter.agentId 照夥伴別名改寫成正式 id（85.3 留下的一項，設計 1.3「可以改的引用合併時直接改寫」）：傳出、收進都換。
 //
+// Fork（almanac ALMNC-96）：研究提案（和它的提案紀錄、先放著）不納入這張表——研究 journal 只在本機 SQLite。
+// 讀本機時濾掉（連 afterMerge 的起草者改寫也看不到：改了就和 journal 的作者對不上，整張卡會進隔離區）；
+// retain 讓遠端的研究列同樣當成不存在：不收、不刪本機、不發墓碑。
+//
 // 項目整筆清除：處理完 3 天後各台自己清（DECIDED_KEEP_MS）。清掉時會發墓碑，但收到墓碑的那台如果這個項目還有等你決定的提案，
 // 不刪、下一輪推回去（設計 2.3「一台先清不會讓另一台還在等的提案消失」）。
 import type { FieldMergeContext, FieldRule } from '../merge'
@@ -27,6 +31,7 @@ import { loadBases } from '../base'
 import { hashRowFields } from '../merge'
 import { hashValue } from '../hash'
 import { resolveAlias } from '../aliases'
+import { isResearchCardKey, isResearchCollectItem, isResearchTrailEntry } from '@/lib/research-map/device-local'
 import type { AlmanacSqlDb } from '../sql'
 import { SOURCE_ALIAS_TABLE } from './sources'
 import { AGENT_ALIAS_TABLE } from './crew'
@@ -277,13 +282,35 @@ function stripUndefined<T extends object>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+/** 同步檔裡的一列是不是研究資料。 */
+function isResearchRow(key: string, value: ProposalsSyncValue): boolean {
+  if (key.startsWith(ITEM)) return isResearchCollectItem({ ...value, id: key.slice(ITEM.length) }) || isResearchCollectItem(value)
+  if (key.startsWith(TRAIL)) return isResearchTrailEntry(key.slice(TRAIL.length), value)
+  if (key.startsWith(ASIDE)) return isResearchCardKey(key.slice(ASIDE.length))
+  return false
+}
+
+/** 這張表看得到的本機資料：研究部分整個拿掉。 */
+function sharedSnapshot(snapshot: ProposalsSnapshot): ProposalsSnapshot {
+  const keep = <V>(record: Record<string, V>, isResearch: (key: string, value: V) => boolean) =>
+    Object.fromEntries(Object.entries(record).filter(([key, value]) => !isResearch(key, value)))
+  return {
+    ...snapshot,
+    items: snapshot.items.filter(item => !isResearchCollectItem(item)),
+    trail: keep(snapshot.trail, isResearchTrailEntry),
+    ...(snapshot.aside ? { aside: keep(snapshot.aside, isResearchCardKey) } : {}),
+  }
+}
+
 export function createProposalsTable(access: ProposalsAccess): AlmanacRowsTable<ProposalsSyncValue> {
+  const load = async () => sharedSnapshot(await access.load())
   return {
     kind: 'rows',
     name: PROPOSALS_SYNC_TABLE,
     layer: 'account',
     storage: { type: 'file', path: 'proposals.json' },
     storeKeys: PROPOSAL_STORE_KEYS,
+    retain: (key, value) => !isResearchRow(key, value),
     rules: {
       proposals: proposalsRule,
       discussion: discussionRule,
@@ -291,7 +318,7 @@ export function createProposalsTable(access: ProposalsAccess): AlmanacRowsTable<
       createdAt: { type: 'resolve', resolve: (local, remote) => Math.min(Number(local), Number(remote)) },
     },
     async read(context) {
-      const snapshot = await access.load()
+      const snapshot = await load()
       const cache = new Map<number, string | null>()
       const values: Record<string, ProposalsSyncValue> = {}
       const stamps: Record<string, number> = {}
@@ -343,7 +370,7 @@ export function createProposalsTable(access: ProposalsAccess): AlmanacRowsTable<
     async apply(context, change) {
       const cache = new Map<string, number | null>()
       const localIdCache = cache
-      const snapshot = await access.load()
+      const snapshot = await load()
       const localItems = new Map(snapshot.items.map(item => [item.id, item]))
       const result: Required<ProposalsChange> = {
         items: { upserts: [], deletes: [] },
@@ -413,7 +440,7 @@ export function createProposalsTable(access: ProposalsAccess): AlmanacRowsTable<
     // 85.4：(1) 本機提案的起草者還是舊的夥伴 id（這台剛併過別名）→ 改寫成正式 id（別名留著，舊 id 仍查得到，可逆）；
     // (2) 另一台的等你回話先記著的那幾筆，對話同步到這台之後放進等你回話。
     async afterMerge(context) {
-      const snapshot = await access.load()
+      const snapshot = await load()
       const rewritten: SyncCollectItem[] = []
       for (const item of snapshot.items) {
         let changed = false

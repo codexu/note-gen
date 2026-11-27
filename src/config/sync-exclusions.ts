@@ -1,4 +1,5 @@
 // 同步排除配置
+import { deviceLocalRemainder, holdsDeviceLocalResearch, keepDeviceLocalResearch, withoutDeviceLocalResearch } from '@/lib/research-map/device-local'
 
 // ==================== 文件同步排除规则 ====================
 
@@ -152,6 +153,8 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'developerPerformanceInfo',
   // Fork（almanac ALMNC-96.3）：研究工作稿只在這台裝置，實驗開關也不跟著同步。
   'almanacResearchMapV1',
+  // Fork（almanac ALMNC-96.8）：讀不懂的研究資料（含原文）留在本機。collectItems 等裡面的研究部分另外在過濾與合併時處理。
+  'researchQuarantineV1',
   // Local execution/collection permissions and installed capabilities.
   'agentPermissionMode',
   'lastAgentEditPermission',
@@ -335,7 +338,7 @@ export function filterSyncData<T extends Record<string, unknown>>(
   
   for (const key in data) {
     if (!shouldExcludeFromSync(key, options)) {
-      filtered[key] = data[key]
+      filtered[key] = withoutDeviceLocalResearch(key, data[key]) as T[Extract<keyof T, string>]
     }
   }
   
@@ -357,4 +360,24 @@ export function mergeSyncData<T extends Record<string, unknown>>(
   }
   
   return merged
+}
+
+// Fork（almanac ALMNC-96）：把同步（下載、平台切換、還原）的結果寫進 store.json 一律走這兩個。
+// 寫的當下再讀一次本機值：研究部分以現在的為準，不能用下載前讀到的舊清單蓋掉剛送出的研究卡。
+interface SyncedSettingStore {
+  get(key: string): Promise<unknown>
+  set(key: string, value: unknown): Promise<unknown>
+  delete(key: string): Promise<unknown>
+}
+
+type SyncedSettingWriter = Pick<SyncedSettingStore, 'get' | 'set'>
+
+export async function writeSyncedSetting(store: SyncedSettingWriter, key: string, value: unknown): Promise<void> {
+  await store.set(key, holdsDeviceLocalResearch(key) ? keepDeviceLocalResearch(key, value, await store.get(key)) : value)
+}
+
+export async function deleteSyncedSetting(store: SyncedSettingStore, key: string): Promise<void> {
+  const remainder = holdsDeviceLocalResearch(key) ? deviceLocalRemainder(key, await store.get(key)) : undefined
+  if (remainder === undefined) await store.delete(key)
+  else await store.set(key, remainder)
 }

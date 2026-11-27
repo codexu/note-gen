@@ -9951,7 +9951,8 @@
       "moveLabel": "新的上级",
       "moveSubmit": "确认移动",
       "cancel": "取消",
-      "parentOption": "{kind} {name}"
+      "parentOption": "{kind} {name}",
+      "blank": "问题内容不能为空"
     },
     "remove": {
       "title": "删除研究问题分支？",

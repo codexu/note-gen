@@ -127,6 +127,8 @@ async function downloadImage(sourceUrl: string, referer: string): Promise<Downlo
       const response = await httpFetch(url.href, {
         method: 'GET',
         redirect: 'manual',
+        // Fork（almanac ALMNC-96.5）：同 service.ts，不讓原生端自己跟隨轉向，下面逐跳檢查才有作用。
+        maxRedirections: 0,
         headers: {
           Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/bmp;q=0.9,*/*;q=0.1',
           Referer: referer,

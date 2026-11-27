@@ -2,7 +2,6 @@
 import type { ProposalCardData } from '@/lib/threads/cards'
 import { openWorkbench } from '@/lib/workbench/open'
 import useDecideStore from '@/stores/decide'
-import useThreadsStore from '@/stores/threads'
 import useWorkbenchStore from '@/stores/workbench'
 import type { Proposal } from '@/lib/collect/types'
 import { isResearchId, isResearchProposal } from './proposal-adapter'
@@ -15,9 +14,11 @@ export function isResearchThreadCard(card: ProposalCardData, items: ReadonlyArra
   return Boolean(proposal && isResearchProposal(proposal))
 }
 
-/** 打開工作台的審核分頁並展開那張卡。key 是工作台項目 key（collect:<itemId>:<proposalId>）。 */
+/**
+ * 打開工作台的審核分頁並展開那張卡。key 是工作台項目 key（collect:<itemId>:<proposalId>）。
+ * 其他全頁畫面由 home-service 的互斥收起；對話頁自己的呼叫端另外先收起對話頁。
+ */
 export function openResearchInWorkbench(key: string): void {
-  useThreadsStore.getState().hide()
   openWorkbench('review')
   const workbench = useWorkbenchStore.getState()
   workbench.setFilter('all')

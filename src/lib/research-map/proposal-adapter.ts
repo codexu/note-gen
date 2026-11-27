@@ -40,6 +40,9 @@ export class ResearchDecisionUnavailable extends Error {
   }
 }
 
+/** 同一個研究卡 id 已經有內容不同的卡。 */
+export const RESEARCH_CARD_CONFLICT = 'RESEARCH_CARD_CONFLICT'
+
 const id = z.string().min(1)
 const count = z.number().int().nonnegative()
 const modelInfo = z.strictObject({ provider: z.string(), model: z.string() })

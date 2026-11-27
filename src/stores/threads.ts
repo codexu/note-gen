@@ -194,6 +194,7 @@ const useThreadsStore = create<ThreadsState>((set, get) => {
       }
       // Fork（almanac ALMNC-96.8）：研究卡（含找不到對應提案的研究參照）只導向工作台：接受、放棄、復原都不在這裡做，也不改本地卡。
       if (card.type === 'proposal' && isResearchThreadCard(card, useCollectStore.getState().items)) {
+        get().hide()
         openResearchInWorkbench(threadProposalKey(card))
         return
       }

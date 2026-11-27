@@ -5,7 +5,7 @@ import type { ResearchQuarantineEntry } from '@/lib/collect/persist'
 import type { Proposal } from '@/lib/collect/types'
 import { researchContinuationBlock } from './coordinator'
 import { ResearchError } from './errors'
-import { researchContentHash, toResearchProposal } from './proposal-adapter'
+import { RESEARCH_CARD_CONFLICT, researchContentHash, toResearchProposal } from './proposal-adapter'
 import type { ResearchRepository } from './repository'
 import type { ResearchPublication, ResearchPublicationStep, ResearchScope } from './types'
 
@@ -46,8 +46,6 @@ export interface ResearchOutboxDeps {
   /** 工作台上「來自…」顯示的來源名稱。 */
   origin(commanderName: string): string
 }
-
-export const RESEARCH_CARD_CONFLICT = 'RESEARCH_CARD_CONFLICT'
 
 const queues = new Map<string, Promise<unknown>>()
 

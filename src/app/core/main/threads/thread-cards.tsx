@@ -205,7 +205,11 @@ export function ThreadMessageCards({ chatId }: { chatId: number }) {
         if (card.type === 'proposal' && isResearchThreadCard(card, items ?? [])) {
           return (
             <ResearchThreadCard
-              key={card.id} title={card.title} replaced={Boolean(entry?.supersededBy)} onOpen={() => openResearchInWorkbench(key)}
+              key={card.id} title={card.title} replaced={Boolean(entry?.supersededBy)}
+              onOpen={() => {
+                useThreadsStore.getState().hide()
+                openResearchInWorkbench(key)
+              }}
             />
           )
         }

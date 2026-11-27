@@ -15,7 +15,7 @@ import { researchContinuationBlock } from './coordinator'
 import { researchProposalKey } from './proposal-adapter'
 import { draftResearchPublication, hasLiveProposal, ResearchProposalRefusedError, type ProposalDeps } from './proposals'
 import type { ResearchPublication, ResearchScope } from './types'
-import { materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
+import { isMainWindow, materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
 import { inspectResearchRoot } from './root'
 import { currentResearchScope, resolveResearchNotes } from './scope'
 import { watchResearchScope } from './scope-watch'
@@ -61,7 +61,8 @@ async function loadLabels(): Promise<void> {
 
 /** 研究範圍快照的預設依賴：身分用 canonical 解析，索引要是同一個根而且掃描完成（和研究圖載入同一套條件）。 */
 const scopeDeps: ResearchScopeDeps = {
-  available: isResearchMapAvailableNow,
+  // 對帳會寫收集項目：和啟動對帳一樣只在主視窗做。
+  available: () => isResearchMapAvailableNow() && isMainWindow(),
   scope: currentResearchScope,
   indexReady: async () => {
     const root = await inspectResearchRoot()

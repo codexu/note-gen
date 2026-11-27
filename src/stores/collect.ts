@@ -5,9 +5,10 @@ import { create } from 'zustand'
 import { askCollectModel } from '@/lib/collect/ai'
 import { CollectQuarantineError, loadItems, mergeItems, saveItems } from '@/lib/collect/persist'
 import {
-  isResearchId, isResearchProposal, readResearchProposal, researchContentHash, researchProposalId, ResearchDecisionUnavailable,
+  isResearchId, isResearchProposal, readResearchProposal, RESEARCH_CARD_CONFLICT, researchContentHash, researchProposalId,
+  ResearchDecisionUnavailable,
 } from '@/lib/research-map/proposal-adapter'
-import { RESEARCH_CARD_CONFLICT, type ResearchCollectItem } from '@/lib/research-map/outbox'
+import type { ResearchCollectItem } from '@/lib/research-map/outbox'
 import type { ResearchPublication } from '@/lib/research-map/types'
 import { without } from '@/lib/research-map/without'
 import { splitInput } from '@/lib/collect/split'

@@ -162,7 +162,7 @@ describe('startup publication reconciliation', () => {
   })
 
   it('workbench_and_recovery_do_not_double_log_activity', async () => {
-    // 真的 ops service：活動紀錄由 onRecorded 寫。接受時 ops 記進去了、journal 卻沒存到，啟動對帳不能再記一次。
+    // 真的 ops service：活動紀錄由 onRecorded 寫。ops 記進去了、journal 之後的存檔全沒存到（等同當掉），啟動對帳不能再記一次。
     const h = harness(AFTER())
     const activity = vi.fn(async () => undefined)
     const store = createMemoryOpsStore()
@@ -170,14 +170,16 @@ describe('startup publication reconciliation', () => {
     h.deps.recordOps = (inputs, context) => service.recordOps(inputs, context)
     h.deps.listBatch = batchId => store.listBatch(batchId)
     const save = h.deps.repository.savePublication
-    let failures = 1
+    // 兩次：寫 opIds 的那次，和失敗後想改記 partial 的那次。journal 因此完全沒有這些 op 的紀錄。
+    let failures = 2
     h.deps.repository.savePublication = async (current, next, expected) => {
       if (next.steps[0].opIds.length && failures-- > 0) throw new Error('JOURNAL_FAILED')
       return save(current, next, expected)
     }
     expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ failed: ['pub:s1'] })
-    expect(h.publication().steps[0]).toMatchObject({ status: 'partial', metadataPending: true })
+    expect(h.publication().steps[0]).toMatchObject({ status: 'applying', opIds: [] })
     expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ applied: ['pub:s1'] })
+    expect(h.publication().steps[0].opIds).toEqual([store.rows[0].id])
     await reconcileResearchScope(scope, h.deps)
     expect(store.rows).toHaveLength(1)
     expect(activity).toHaveBeenCalledOnce()

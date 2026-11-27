@@ -2,6 +2,8 @@
 import Database, { type QueryResult } from '@tauri-apps/plugin-sql'
 import { invoke } from '@tauri-apps/api/core'
 
+export { isExpectedRowsMismatch, RECORD_EXPECTED_ROWS_MISMATCH, stripRecordErrorCode } from './record-errors'
+
 export interface RecordStatement {
   sql: string
   values: (string | number | boolean | null)[]

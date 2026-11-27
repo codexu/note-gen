@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type { Page } from '@playwright/test'
+import { RECORD_EXPECTED_ROWS_MISMATCH } from '../../src/db/record-errors'
 
 export interface AiRequestInput {
   config: unknown
@@ -453,7 +454,8 @@ export async function setupTauriMock(page: Page): Promise<TauriMockController> {
         for (const item of statements) {
           const [changes] = bindAndRun(db, 'execute', item.sql, item.values || []) as [number, number]
           if (typeof item.expectedRows === 'number' && changes !== item.expectedRows) {
-            throw new Error(`Expected ${item.expectedRows} rows for ${item.sql}, got ${changes}`)
+            // 與 src-tauri/src/record_transaction.rs 的訊息一致。
+            throw new Error(`${RECORD_EXPECTED_ROWS_MISMATCH}: Record tags changed. Reopen the tag editor and try again.`)
           }
         }
         db.exec('COMMIT')

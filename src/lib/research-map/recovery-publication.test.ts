@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { OpRecord } from '@/lib/ops/types'
 import { commanderPublication } from './proposal.test-data'
+import { createOpsService } from '@/lib/ops/service'
+import { createMemoryOpsIo, createMemoryOpsStore } from '@/lib/ops/testing'
 import { reconcileResearchScope, type PublicationRecoveryDeps } from './recovery-publication'
 import type { ResearchPublication, ResearchScope } from './types'
 
@@ -47,10 +49,15 @@ function harness(content: string | null) {
     newStepId: () => 'moc-step',
     submitStep: vi.fn(async () => undefined),
   }
+  const opsKey = `collect:${first.collectItemId}:${first.proposalId}`
   return { deps, file, write, recordOps, materializeDecision, publication: () => publication,
     setRecords: (value: OpRecord[]) => { records = value },
+    setStep: (over: Partial<ResearchPublication['steps'][number]>) => { publication.steps[0] = { ...publication.steps[0], ...over } },
+    record: (undoneAt: number | null) => ({ id: 'op-1', batchId: 'batch', proposalId: opsKey, undoneAt }) as OpRecord,
   }
 }
+
+const AFTER = () => harness(null).publication().steps[0].after!
 
 describe('startup publication reconciliation', () => {
   it('file_written_but_journal_update_failed_reconciles_without_rewrite', async () => {
@@ -81,9 +88,87 @@ describe('startup publication reconciliation', () => {
 
   it('undo_finished_before_journal_save_is_reconciled_once', async () => {
     const h = harness(null)
-    h.setRecords([{ id: 'op-1', proposalId: `collect:${h.publication().steps[0].collectItemId}:${h.publication().steps[0].proposalId}`, undoneAt: 100 } as OpRecord])
+    h.setStep({ status: 'applied', opIds: ['op-1'] })
+    h.setRecords([h.record(100)])
     expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ undone: ['pub:s1'] })
     expect(h.publication().steps[0].status).toBe('undone')
+    const revision = h.publication().revision
+    // 下一次啟動：已經是 undone 的步驟不再改版本。
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ undone: [] })
+    expect(h.publication().revision).toBe(revision)
     expect(h.write).not.toHaveBeenCalled()
+  })
+
+  it('applied_step_edited_after_publication_stays_applied_at_boot', async () => {
+    const h = harness(`${AFTER()}\n之後自己補的一段。\n`)
+    h.setStep({ status: 'applied', opIds: ['op-1'] })
+    h.setRecords([h.record(null)])
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ conflicts: [] })
+    expect(h.publication().steps[0].status).toBe('applied')
+    expect(h.publication().revision).toBe(0)
+  })
+
+  it('undone_ops_with_content_that_is_not_the_previous_version_is_a_conflict', async () => {
+    for (const content of ['someone else wrote this', AFTER()]) {
+      const h = harness(content)
+      h.setStep({ status: 'applied', opIds: ['op-1'] })
+      h.setRecords([h.record(100)])
+      expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ conflicts: ['pub:s1'] })
+      expect(h.publication().steps[0].status).toBe('conflict')
+      expect(h.file.get('Inbox/research.md')).toBe(content)
+      expect(h.write).not.toHaveBeenCalled()
+    }
+  })
+
+  it('reverted_file_with_ops_still_applied_is_a_conflict_and_never_replayed', async () => {
+    const h = harness(null)
+    h.setStep({ status: 'applied', opIds: ['op-1'] })
+    h.setRecords([h.record(null)])
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ conflicts: ['pub:s1'] })
+    expect(h.publication().steps[0].status).toBe('conflict')
+    expect(h.write).not.toHaveBeenCalled()
+  })
+
+  it('one_unreadable_step_does_not_block_the_rest_of_the_scope', async () => {
+    const h = harness(AFTER())
+    const first = h.publication().steps[0]
+    h.publication().steps.push({ ...first, id: 's2', preparedPath: 'Inbox/broken.md' })
+    const read = h.deps.read
+    h.deps.read = async (path, current) => {
+      if (path === 'Inbox/broken.md') throw new Error('SYMLINK')
+      return read(path, current)
+    }
+    h.publication().steps.reverse()
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ applied: ['pub:s1'], failed: ['pub:s2'] })
+  })
+
+  it('scope_switch_during_reconcile_aborts_without_further_writes', async () => {
+    const h = harness(AFTER())
+    h.deps.currentScope = async () => ({ vaultIdentity: 'other' })
+    await expect(reconcileResearchScope(scope, h.deps)).rejects.toMatchObject({ code: 'SCOPE_MISMATCH' })
+    expect(h.publication().revision).toBe(0)
+    expect(h.recordOps).not.toHaveBeenCalled()
+  })
+
+  it('workbench_and_recovery_do_not_double_log_activity', async () => {
+    // 真的 ops service：活動紀錄由 onRecorded 寫。接受時 ops 記進去了、journal 卻沒存到，啟動對帳不能再記一次。
+    const h = harness(AFTER())
+    const activity = vi.fn(async () => undefined)
+    const store = createMemoryOpsStore()
+    const service = createOpsService({ ...createMemoryOpsIo({}), store, onRecorded: activity })
+    h.deps.recordOps = (inputs, context) => service.recordOps(inputs, context)
+    h.deps.listBatch = batchId => store.listBatch(batchId)
+    const save = h.deps.repository.savePublication
+    let failures = 1
+    h.deps.repository.savePublication = async (current, next, expected) => {
+      if (next.steps[0].opIds.length && failures-- > 0) throw new Error('JOURNAL_FAILED')
+      return save(current, next, expected)
+    }
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ failed: ['pub:s1'] })
+    expect(h.publication().steps[0]).toMatchObject({ status: 'partial', metadataPending: true })
+    expect(await reconcileResearchScope(scope, h.deps)).toMatchObject({ applied: ['pub:s1'] })
+    await reconcileResearchScope(scope, h.deps)
+    expect(store.rows).toHaveLength(1)
+    expect(activity).toHaveBeenCalledOnce()
   })
 })

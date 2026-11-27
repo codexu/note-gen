@@ -64,7 +64,7 @@ describe('research journal decisions', () => {
     expect(h.submitStep).toHaveBeenCalledOnce()
   })
 
-  it('terminal_or_removed_journal_is_never_recreated_by_outbox', async () => {
+  it('remove_writes_the_tombstone_before_dropping_the_card', async () => {
     const h = harness()
     await actOnResearchStep(scope, ref, 'remove', h.deps)
     expect(h.publication().steps[0]).toMatchObject({ status: 'removed', outboxState: 'withdrawn', tombstone: { removedAt: 100 } })

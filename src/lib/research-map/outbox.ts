@@ -56,7 +56,9 @@ export function withOutboxLock<T>(scope: ResearchScope, operation: () => Promise
   return result
 }
 
-const isNoteStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit' || step.type === 'moc.entry.add'
+const isCardStep = (step: ResearchPublicationStep) => step.type === 'note.create' || step.type === 'note.edit' || step.type === 'moc.entry.add'
+/** 卡片已經處理完的狀態。收集三天後清掉已處理的卡（DECIDED_KEEP_MS），不是壞掉；journal 照樣能復原。 */
+const MIRRORED: ReadonlySet<ResearchPublicationStep['status']> = new Set(['applied', 'rejected', 'undone'])
 /** 卡片不該再存在。 */
 const isRetired = (step: ResearchPublicationStep) =>
   step.outboxState === 'withdrawn' || step.status === 'superseded' || step.status === 'removed' || Boolean(step.tombstone)
@@ -209,7 +211,7 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
     }
 
     for (const listed of publications) {
-      for (const { id: stepId } of listed.steps.filter(isNoteStep)) {
+      for (const { id: stepId } of listed.steps.filter(isCardStep)) {
         await assertCurrent()
         const publication = (await deps.repository.getPublication(scope, listed.id))!
         const step = findStep(publication, stepId)!
@@ -232,11 +234,11 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
             await repair(publication.id, stepId, 'card-conflict')
             continue
           }
-          if (step.outboxState === 'submitted' && !card) {
+          if (step.outboxState === 'submitted' && !card && !MIRRORED.has(step.status)) {
             await repair(publication.id, stepId, 'card-missing')
             continue
           }
-          if (['applied', 'rejected', 'undone'].includes(step.status) && card && deps.cards.materializeDecision) {
+          if (MIRRORED.has(step.status) && card && deps.cards.materializeDecision) {
             await deps.cards.materializeDecision(publication, stepId)
           }
           continue

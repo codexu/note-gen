@@ -8,6 +8,7 @@ import { NOTE, OTHER_SCOPE, SCOPE } from './lifecycle.test-harness'
 import { reconcileResearchOutbox, type ResearchCollectItem } from './outbox'
 import { checkResearchStepForAction, draftResearchPublication } from './proposals'
 import { materializeResearchDecision } from '@/stores/collect'
+import { parseCollectItemsWithQuarantine } from '@/lib/collect/persist'
 
 const store = vi.hoisted(() => ({
   values: new Map<string, string>(), failSave: 0, onSave: undefined as undefined | (() => void | Promise<void>),
@@ -50,6 +51,43 @@ const visible = () => projectDecisions({
 const refusal = (reason: string) => expect.objectContaining({ reason })
 
 describe('draftResearchPublication', () => {
+  it('decided_cards_pruned_by_retention_stay_undoable_and_are_not_flagged_for_repair', async () => {
+    const publication = await draft()
+    const step = publication.steps[0]
+    const applied = { ...publication, revision: publication.revision + 1, steps: [{ ...step, status: 'applied' as const }] }
+    await p.h.repo.savePublication(SCOPE, applied, publication.revision)
+    await materializeResearchDecision(applied, step.id)
+    // 四天後重開：收集只留三天已決定的項目（DECIDED_KEEP_MS），研究的復原窗口是 30 天。
+    const reloaded = parseCollectItemsWithQuarantine(JSON.parse(store.values.get('collectItems')!), publication.createdAt + 4 * 86_400_000)
+    expect(reloaded.items).toEqual([])
+    useCollectStore.setState({ items: [] })
+    await reconcileResearchOutbox(SCOPE, p.deps)
+    expect((await p.h.repo.getPublication(SCOPE, publication.id))!.steps[0]).not.toHaveProperty('repairState')
+    expect(p.cards()).toEqual([])
+    // 復原時卡片已經不在：journal 照樣記，鏡像不用重建卡片。
+    await expect(materializeResearchDecision({ ...applied, steps: [{ ...applied.steps[0], status: 'undone' }] }, step.id)).resolves.toBeUndefined()
+    expect(p.cards()).toEqual([])
+  })
+
+  it('terminal_or_removed_journal_is_never_recreated_by_outbox', async () => {
+    await draft()
+    p.h.db.sqlite.exec('delete from research_publications')
+    useCollectStore.setState({ items: [] })
+    store.values.delete('collectItems')
+    const statuses = ['applied', 'rejected', 'undone', 'removed', 'superseded', 'conflict'] as const
+    // outbox 還是 pending（沒送完）和 submitted（送過）兩種都不能因為卡片不在就補一張。
+    const steps = statuses.flatMap((status, index) => [
+      { ...noteStep('final', `p${index}`), status },
+      { ...noteStep('final', `s${index}`), status, outboxState: 'submitted' as const },
+    ])
+    steps.push({ ...noteStep('final', 'tomb'), tombstone: { removedAt: 1 } } as typeof steps[number])
+    await p.h.repo.savePublication(SCOPE, commanderPublication(SCOPE, 'final', p.runId, { steps }), null)
+    await reconcileResearchOutbox(SCOPE, p.deps)
+    await reconcileResearchOutbox(SCOPE, p.deps)
+    expect(p.cards()).toEqual([])
+    expect(JSON.parse(store.values.get('collectItems') ?? '[]')).toEqual([])
+  })
+
   it('direct_collect_undo_cannot_bypass_research_journal', async () => {
     const publication = await draft()
     const step = publication.steps[0]

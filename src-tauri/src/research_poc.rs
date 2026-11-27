@@ -77,6 +77,16 @@ pub fn check_startup(identifier: &str, dirs: &BaseDirs) -> Result<(), String> {
     Ok(())
 }
 
+/// web clipper server 固定用 37421 且預設啟用；研究 PoC 不啟動它，避免搶走正式版的瀏覽器 extension 連線。
+pub fn start_web_clipper(identifier: &str, start_server: impl FnOnce()) {
+    if is_research_poc(identifier) {
+        // 原生檢查的證據：即使正式版佔著埠，也能分辨 PoC 是「沒啟動」而不是「綁定失敗」。
+        eprintln!("[research-poc] web clipper server skipped");
+        return;
+    }
+    start_server();
+}
+
 /// PoC 執行中改選工作區時用同一套規則比對。
 pub fn check_workspace(path: &Path, dirs: &BaseDirs) -> Result<(), String> {
     ensure_separate("工作區", path, &production_roots(dirs)?)
@@ -451,6 +461,19 @@ mod tests {
         }
         check_workspace(&fixture.root.join("Documents/PocVault"), &fixture.dirs).unwrap();
         check_workspace(&fixture.poc().join("article"), &fixture.dirs).unwrap();
+    }
+
+    #[test]
+    fn poc_bootstrap_skips_web_clipper_server() {
+        let starts = |identifier: &str| {
+            let mut calls = 0;
+            start_web_clipper(identifier, || calls += 1);
+            calls
+        };
+        assert_eq!(starts(POC_IDENTIFIER), 0, "PoC 不可啟動 web clipper server");
+        for identifier in [PRODUCTION_IDENTIFIER, "tw.scottchen.NoteGen.dev", "tw.scottchen.NoteGen.accept"] {
+            assert_eq!(starts(identifier), 1, "{identifier} 應照原流程啟動一次");
+        }
     }
 
     #[test]

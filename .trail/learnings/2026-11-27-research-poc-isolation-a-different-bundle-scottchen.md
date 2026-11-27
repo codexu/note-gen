@@ -26,6 +26,6 @@ touches:
 - Checking only the macOS login items list for autostart: tauri-plugin-autostart defaults to a LaunchAgent, so compare ~/Library/LaunchAgents too.
 
 ## Watch out
-- web_clipper::start_server is enabled by default and binds the fixed port 37421 in every build, whatever the identifier. A PoC started while the real app is closed can take that port.
+- web_clipper::start_server is enabled by default and binds the fixed port 37421 whatever the identifier, so the PoC skips it through research_poc::start_web_clipper in app_setup.rs. Check any new fixed-port or OS-wide service the same way. With the server skipped, set_web_clipper_enabled in the PoC returns "NoteGen is starting" because the state never gets an AppHandle.
 - The PoC and the installed app both run a binary named note-gen. Never pkill by name; match the bundle path.
 - After `cargo test`, `node scripts/research-map-poc.mjs --debug` compiles quickly because it reuses the debug dependencies.

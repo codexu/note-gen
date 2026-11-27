@@ -267,6 +267,11 @@ export function undoRecords(records: readonly OpRecord[]): (() => Promise<boolea
     let result: UndoResult
     if (sameBatch) result = await undoBatch(batchId)
     else {
+      // Fork（almanac ALMNC-96.9）：下面是一筆一筆復原；裡面有研究 op 而研究不能用時，要在動任何一筆之前整批拒絕。
+      if (records.some(isResearchOp)) {
+        const { researchUndoAvailable } = await import('@/lib/research-map/publication-runtime')
+        if (!await researchUndoAvailable()) throw new ResearchUndoUnavailable()
+      }
       result = { status: 'already-undone' }
       for (const record of [...records].reverse()) {
         result = await undoOp(record.id)

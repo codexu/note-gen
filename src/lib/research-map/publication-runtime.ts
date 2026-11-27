@@ -16,7 +16,7 @@ import useDailySettingsStore from '@/stores/daily-settings'
 import { materializeResearchCollectStep, materializeResearchDecision } from '@/stores/collect'
 import { withResearchEditorMutation, markResearchEditorMutation } from './editor-safety'
 import { publishResearchStep } from './publication'
-import { ResearchPublishRefused, ResearchUndoRefused } from './publication-errors'
+import { ResearchPublishRefused, ResearchUndoRefused, ResearchUndoUnavailable } from './publication-errors'
 import type { PublicationRecoveryDeps } from './recovery-publication'
 import { actOnResearchStep, undoResearchOps, undoResearchStep, type DecisionDeps } from './decision-state'
 import { researchProposalDeps } from './proposal-runtime'
@@ -115,10 +115,14 @@ export function appDecisionDeps(): DecisionDeps {
   }
 }
 
+/** 研究 journal 現在能不能復原：研究功能開著而且對完帳。 */
+const canUndoResearch = async (deps: DecisionDeps) => deps.ready(await deps.currentScope())
+export const researchUndoAvailable = () => canUndoResearch(appDecisionDeps())
+
 /** 活動紀錄復原研究 op 的入口。研究功能關著或還沒對完帳時回 null，呼叫端必須拒絕復原。 */
 export async function undoResearchRecords(records: readonly OpRecord[]): Promise<UndoResult | null> {
   const deps = appDecisionDeps()
-  return deps.ready(await deps.currentScope()) ? undoResearchOps(records, deps) : null
+  return await canUndoResearch(deps) ? undoResearchOps(records, deps) : null
 }
 
 export async function rejectResearchCard(ref: ResearchProposalRef): Promise<void> {
@@ -139,8 +143,11 @@ export async function acceptResearchCard(ref: ResearchProposalRef, ops: OpContex
   const outcome = await publishResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, deps)
   if (outcome.status !== 'applied') throw new ResearchPublishRefused(outcome.status)
   return { path: outcome.path, undo: async () => {
+    const undoDeps = appDecisionDeps()
+    // 不先擋的話，undoResearchStep 會回 SCOPE_MISMATCH，畫面變成說「換了筆記庫」。
+    if (!await canUndoResearch(undoDeps)) throw new ResearchUndoUnavailable()
     const undone = await undoResearchStep(ref.scope,
-      { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, appDecisionDeps())
+      { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, undoDeps)
     // 和一般 ops 復原一樣：沒復原就丟出原因，畫面不能說「已復原」。
     if (undone.status !== 'undone') throw new ResearchUndoRefused(undone.status)
     return true

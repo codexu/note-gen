@@ -10061,7 +10061,8 @@
     "inspector": {
       "title": "Selected node",
       "empty": "Select a node in the graph or the outline.",
-      "openNote": "Open note"
+      "openNote": "Open note",
+      "resetPosition": "Reset position"
     }
   }
 }

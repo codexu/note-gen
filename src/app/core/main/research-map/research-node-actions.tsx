@@ -1,9 +1,10 @@
 'use client'
 
-// Fork（almanac ALMNC-96.4／P04 AC1）：對選定節點的動作（開原筆記、新增子問題、改名、移動、刪除分支、選擇來源）。
+// Fork（almanac ALMNC-96.4／P04 AC1）：對選定節點的動作（開原筆記、新增子問題、改名、移動、刪除分支、選擇來源、重設位置）。
 // 全部是原生控制項，Tab／Enter／Escape 就能完成。選取來自 store，圖和大綱共用同一個。
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useTranslations } from 'next-intl'
+import { pinnedPosition } from '@/lib/research-map/layout'
 import type { ResearchMapData } from '@/lib/research-map/load'
 import type { ResearchNode, ResearchQuestion } from '@/lib/research-map/types'
 import { useResearchMapStore } from '@/stores/research-map'
@@ -119,6 +120,8 @@ export function ResearchNodeActions({ data }: { data: ResearchMapData }) {
   // 換了選取，原本那個節點的表單就收起來：面板標題和表單不能指著不同的節點。
   const target = !readOnly && form && form.targetId === selectedId ? selected : undefined
   const openFailure = failureOf(selected?.noteId)
+  const stored = selected && data.workspace.layout[selected.instanceId]
+  const moved = pinnedPosition(stored) !== null
 
   const remember = () => { opener.current = document.activeElement as HTMLElement | null }
   /** 關掉表單或視窗後焦點回到原本的按鈕；它不能按了就回到動作列，鍵盤使用者不能掉出這一頁。 */
@@ -130,6 +133,13 @@ export function ResearchNodeActions({ data }: { data: ResearchMapData }) {
   const closeForm = () => {
     setForm(null)
     restoreFocus()
+  }
+  /** 清掉拖曳寫下的座標、保留折疊狀態；節點回到自動位置。 */
+  const resetPosition = () => {
+    if (!selected || !stored) return
+    // 按鈕按完就消失，焦點先移到動作列。
+    group.current?.focus()
+    void edit({ type: 'set-layout', id: selected.instanceId, layout: { collapsed: stored.collapsed } })
   }
   const openForm = (mode: Mode) => {
     if (!selected) return
@@ -148,6 +158,7 @@ export function ResearchNodeActions({ data }: { data: ResearchMapData }) {
         <button type="button" className={BUTTON} disabled={!question} onClick={() => openForm('move')}>{t('toolbar.move')}</button>
         <button type="button" className={BUTTON} disabled={!question} onClick={() => { remember(); setRemoving(question ?? null) }}>{t('toolbar.remove')}</button>
         <button type="button" className={BUTTON} disabled={!question} onClick={() => { remember(); setSourcesFor(question?.instanceId ?? null) }}>{t('toolbar.sources')}</button>
+        {moved && <button type="button" className={BUTTON} disabled={readOnly} onClick={resetPosition}>{t('inspector.resetPosition')}</button>}
       </div>
       {openFailure && <p role="alert" className={TEXT}>{t(`open.${openFailure}`)}</p>}
       {form && target && <EditForm key={`${form.mode}:${form.targetId}`} mode={form.mode} data={data} target={target} onClose={closeForm} />}

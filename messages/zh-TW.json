@@ -10127,7 +10127,8 @@
     "inspector": {
       "title": "選定節點",
       "empty": "在圖上或大綱選一個節點。",
-      "openNote": "開原筆記"
+      "openNote": "開原筆記",
+      "resetPosition": "重設位置"
     }
   }
 }

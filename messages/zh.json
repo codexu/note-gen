@@ -10061,7 +10061,8 @@
     "inspector": {
       "title": "所选节点",
       "empty": "在图上或大纲中选择一个节点。",
-      "openNote": "打开原笔记"
+      "openNote": "打开原笔记",
+      "resetPosition": "重置位置"
     }
   }
 }

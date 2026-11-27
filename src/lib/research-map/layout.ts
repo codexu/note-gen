@@ -46,7 +46,7 @@ export function buildResearchTree(graph: ResearchGraph): { roots: ResearchTreeIt
 }
 
 /** 帶座標的紀錄才是使用者位置（拖曳寫的）。只因折疊寫下的紀錄沒有座標，位置照自動排。 */
-function pinnedPosition(entry: ResearchLayout[string] | undefined): { x: number, y: number } | null {
+export function pinnedPosition(entry: ResearchLayout[string] | undefined): { x: number, y: number } | null {
   return entry?.x === undefined || entry.y === undefined ? null : { x: entry.x, y: entry.y }
 }
 

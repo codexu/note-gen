@@ -240,6 +240,89 @@ describe('研究圖圖形', () => {
   })
 })
 
+describe('重設位置', () => {
+  const reset = () => within(inspector()).queryByRole('button', { name: '重設位置' })
+  // 要點的時候用 get：找不到就直接報錯（userEvent.click(null) 不會報錯，會點在上一次的位置）。
+  const resetButton = () => within(inspector()).getByRole('button', { name: '重設位置' })
+
+  it('只有拖曳過的節點才有「重設位置」', async () => {
+    await seed({ layout: { 'q:1': { collapsed: true } } })
+    await openPage()
+    expect(reset()).not.toBeInTheDocument()
+
+    clickNode('q:1')
+    expect(reset()).not.toBeInTheDocument()
+    clickNode(`c:${C1}`)
+    expect(reset()).not.toBeInTheDocument()
+
+    await dragNode(`c:${C1}`, { x: 40, y: 50 })
+    await saved()
+    expect(reset()).toBeEnabled()
+    clickNode('q:1')
+    expect(reset()).not.toBeInTheDocument()
+  })
+
+  it('清掉座標、保留折疊狀態，節點回到自動位置，重開後仍是如此', async () => {
+    await seed()
+    const { user } = await openPage()
+    const auto = flowNode('q:1').position
+    await dragNode('q:1', { x: 900, y: 700 })
+    await user.click(item('收合「管線怎麼重跑」'))
+    await saved()
+    expect((await stored()).layout['q:1']).toEqual({ x: 900, y: 700, collapsed: true })
+    clickNode('q:1')
+
+    await user.click(resetButton())
+    await saved()
+
+    expect((await stored()).layout['q:1']).toStrictEqual({ collapsed: true })
+    // 折疊中只有自己，沒有下層可以置中，所以和展開時的自動位置同一列即可。
+    expect(flowNode('q:1').position.y).toBe(auto.y)
+    expect(flowNode('q:1').position).not.toEqual({ x: 900, y: 700 })
+    expect(reset()).not.toBeInTheDocument()
+    expect(flow().nodes?.some(node => node.id === 'q:2')).toBe(false)
+
+    act(() => useResearchMapStore.getState().hide())
+    act(() => useResearchMapStore.setState(useResearchMapStore.getInitialState()))
+    env.flow = undefined
+    await act(() => openResearchMap({ mocId: M1, originDomainId: M1 }))
+    await waitFor(() => expect(flowNode('q:1').position.y).toBe(auto.y))
+    expect((await stored()).layout['q:1']).toStrictEqual({ collapsed: true })
+  })
+
+  it('只用鍵盤可以重設，焦點留在動作列', async () => {
+    await seed({ layout: { 'q:2': { x: 12, y: 34, collapsed: false } } })
+    const { user } = await openPage()
+    act(() => item('問題 重跑會不會重複寫入').focus())
+    await user.keyboard('{Enter}')
+    const reached = new Set<Element>()
+    for (let step = 0; step < 60; step += 1) {
+      await user.tab()
+      if (document.activeElement) reached.add(document.activeElement)
+    }
+    expect(reached).toContain(reset())
+
+    act(() => resetButton().focus())
+    await user.keyboard('{Enter}')
+    await saved()
+
+    expect((await stored()).layout['q:2']).toStrictEqual({ collapsed: false })
+    expect(within(inspector()).getByRole('group', { name: '研究編輯' })).toHaveFocus()
+  })
+
+  it('唯讀稿的「重設位置」停用，不寫入', async () => {
+    await seed({ layout: { 'q:1': { x: 1, y: 2, collapsed: false } } })
+    await repo().freezeWorkspace(SCOPE, 'stored', { reason: 'version-mismatch', mismatches: [{ id: M1, expected: 'a', actual: 'b' }], detectedAt: 2 }, 0)
+    const { user } = await openPage()
+    clickNode('q:1')
+
+    expect(reset()).toBeDisabled()
+    await user.click(resetButton())
+
+    expect((await stored()).layout['q:1']).toEqual({ x: 1, y: 2, collapsed: false })
+  })
+})
+
 describe('右側面板與選取同步', () => {
   it('圖、大綱、右側面板共用同一個選取', async () => {
     await seed()

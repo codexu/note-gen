@@ -5,7 +5,10 @@ import { hashText } from '@/lib/ops/version'
 import type { WebCaptureStatus } from '@/lib/web-capture/types'
 import type { ResearchEvidence, SelectedMaterial } from './types'
 
-/** 每則網頁證據保存的字數上限（以字元計）。暫定值，P07 依模型的 contextWindow 調整。選取的筆記不受限、不截短。 */
+/**
+ * 每則網頁證據保存的字數上限（以字元計）。暫定值；和編輯器模型的 contextWindow 合不合，由 checkResearchModel
+ * 在扣次數之前用這個上限估、呼叫模型之前用實際內容再估（P07），超過就拒絕。選取的筆記不受限、不截短。
+ */
 export const EVIDENCE_LIMITS = { pageExcerptCharacters: 4_000, snippetCharacters: 1_200 } as const
 
 /** 本次 run 允許成為證據的一個網址，以及這次實際拿到的內容。只能由本次搜尋結果組出來。 */

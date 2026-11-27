@@ -1,5 +1,6 @@
 // ALMNC-96.6（P06）：run 的兩個原子操作。真的 node:sqlite，一律經 repository。
 import { beforeEach, describe, expect, it } from 'vitest'
+import { researchSelectionHash } from '@/lib/research-map/freeze'
 import { createResearchRepository, type ResearchRepository } from '@/lib/research-map/repository'
 import type { ResearchRun, ResearchWorkspace } from '@/lib/research-map/types'
 import { createTestResearchDb, type TestResearchDb } from './research-map.test-db'
@@ -8,9 +9,14 @@ import { researchEvidence, researchPublication, researchRun } from './research-m
 const scope = { vaultIdentity: 'default:article' }
 const workspace = (id: string, over: Partial<ResearchWorkspace> = {}): ResearchWorkspace => ({
   id, schemaVersion: 1, scope, mocId: 'M-20261127-000000-AAAA', revision: 0, createdAt: 1, updatedAt: 1,
-  questions: [], layout: {}, selectedMaterials: [], ...over,
+  questions: [{ id: 'q:1', parentRef: 'm:M-20261127-000000-AAAA', text: '研究問題', origin: 'manual' }],
+  layout: {}, selectedMaterials: [], ...over,
 })
-const queued = (id: string, workspaceId = 'w1', over: Partial<ResearchRun> = {}) => researchRun(scope, id, workspaceId, { status: 'queued', ...over })
+const queued = (id: string, workspaceId = 'w1', over: Partial<ResearchRun> = {}) => {
+  const run = researchRun(scope, id, workspaceId, { status: 'queued', ...over })
+  run.input = { ...run.input, nodeId: 'q:1', selectionHash: researchSelectionHash([]) }
+  return run
+}
 
 let db: TestResearchDb
 let repo: ResearchRepository
@@ -25,6 +31,11 @@ beforeEach(async () => {
 const bump = async (id: string) => {
   const stored = (await repo.getWorkspace(scope, id))!
   await repo.saveWorkspace(scope, { ...stored, revision: stored.revision + 1 }, stored.revision)
+}
+const reword = async (id: string) => {
+  const stored = (await repo.getWorkspace(scope, id))!
+  const questions = stored.questions.map(question => ({ ...question, text: '改過的問題' }))
+  await repo.saveWorkspace(scope, { ...stored, questions, revision: stored.revision + 1 }, stored.revision)
 }
 const runIds = async () => (await repo.listRuns(scope)).map(run => run.id)
 
@@ -59,8 +70,17 @@ describe('claimRun', () => {
     expect(await runIds()).toEqual(['r1'])
   })
 
-  it('工作稿版本變了或凍結就不建立；只收全新的 queued', async () => {
+  it('只是工作稿升版（版面）照樣建立；沒有材料指紋的舊格式輸入則要求同一版', async () => {
     await bump('w1')
+    const legacy = queued('r1')
+    delete legacy.input.selectionHash
+    await expect(repo.claimRun(scope, legacy)).rejects.toMatchObject({ code: 'STALE_INPUT' })
+    await repo.claimRun(scope, queued('r1'))
+    expect(await runIds()).toEqual(['r1'])
+  })
+
+  it('問題改過或凍結就不建立；只收全新的 queued', async () => {
+    await reword('w1')
     await expect(repo.claimRun(scope, queued('r1'))).rejects.toMatchObject({ code: 'STALE_INPUT' })
     const frozen = (await repo.getWorkspace(scope, 'w2'))!
     await repo.freezeWorkspace(scope, 'w2', { reason: 'version-mismatch', mismatches: [{ id: 'x', expected: 'a', actual: null }], detectedAt: 2 }, frozen.revision)
@@ -108,9 +128,16 @@ describe('commitRun', () => {
     await untouched(2, 'cancelled')
   })
 
-  it('工作稿版本變了回 STALE_INPUT，什麼都不寫', async () => {
+  it('工作稿只是升版（版面）照常寫入', async () => {
     const run = await running()
     await bump('w1')
+    await repo.commitRun(scope, finished(run), run.revision, evidence())
+    expect(await repo.getRun(scope, 'r1')).toMatchObject({ status: 'ready' })
+  })
+
+  it('問題改過回 STALE_INPUT，什麼都不寫', async () => {
+    const run = await running()
+    await reword('w1')
     await expect(repo.commitRun(scope, finished(run), run.revision, evidence())).rejects.toMatchObject({ code: 'STALE_INPUT' })
     await untouched(1, 'running')
   })

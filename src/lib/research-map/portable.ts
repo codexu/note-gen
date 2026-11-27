@@ -67,7 +67,7 @@ const answer = z.object({
 const runSchema = z.object({
   id, revision: count,
   input: z.object({
-    runId: id, requestId: id, workspaceId: id, scope, nodeId: z.string(), inputRevision: count, inputHash: z.string(),
+    runId: id, requestId: id, workspaceId: id, scope, nodeId: z.string(), inputRevision: count, inputHash: z.string(), selectionHash: z.string().optional(),
     mode: z.enum(['selected', 'public-web']), intent: z.enum(['research', 'expand', 'propose']), question: z.string(),
     materials: z.array(material), frozenText: z.string(),
   }),

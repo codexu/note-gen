@@ -6,8 +6,9 @@ import { cancelResearchRun, researchContinuationBlock, researchTaskId, startRese
 import {
   ANSWER, captured, createResearchHarness, deferred, flush, OTHER_SCOPE, SCOPE, type ResearchHarness,
 } from './lifecycle.test-harness'
+import { applyQuestionEdit } from './model'
 import { createResearchTaskRunner } from './task-runner'
-import type { FrozenResearchInput, ResearchAnswer } from './types'
+import type { FrozenResearchInput, QuestionEdit, ResearchAnswer, SelectedMaterial } from './types'
 import type { WebCaptureResult } from '@/lib/web-capture/types'
 
 let h: ResearchHarness
@@ -350,6 +351,128 @@ describe('攔截：換庫、停用、關閉、過期', () => {
     register()
     await flush()
     expect(await h.run(input.runId)).toMatchObject({ status: 'failed', stopReason: reason })
+    expect(h.networkCalls()).toBe(0)
+  })
+})
+
+/** P04 研究圖真正會做的編輯，照畫面的存法寫回工作稿（每次升一版）。 */
+const edit = async (change: QuestionEdit, workspaceId = 'w1') => {
+  const workspace = (await h.repo.getWorkspace(SCOPE, workspaceId))!
+  await h.repo.saveWorkspace(SCOPE, applyQuestionEdit(workspace, change, workspace.revision, 1), workspace.revision)
+}
+const LAYOUT_ONLY: QuestionEdit[] = [
+  { type: 'set-layout', id: 'q:1', layout: { collapsed: true } },
+  { type: 'set-layout', id: 'q:1', layout: { x: 120, y: 80, collapsed: false } },
+  // 重設位置：清掉座標。
+  { type: 'set-layout', id: 'q:1', layout: { collapsed: false } },
+  { type: 'set-layout', id: 'q:2', layout: { x: 5, y: 5, collapsed: true } },
+  // 其他節點的內容修改。
+  { type: 'rename', id: 'q:2', text: '改過的子問題' },
+  { type: 'add', question: { id: 'q:3', parentRef: 'q:1', text: '另一個子問題', origin: 'manual' } },
+  { type: 'move', id: 'q:3', parentRef: 'q:2' },
+  { type: 'remove', id: 'q:3' },
+]
+/** 在每一次結果寫入「讀完工作稿、還沒寫」的空檔插一個改動；回傳寫入嘗試次數。 */
+const disturbCommits = (change: () => Promise<void>) => {
+  const execute = h.db.deps.executeRecordTransaction
+  const attempts = { count: 0 }
+  h.db.deps.executeRecordTransaction = async statements => {
+    if (statements[0].sql.includes("status = 'running' and json_extract") && ++attempts.count % 2 === 1) await change()
+    return execute(statements)
+  }
+  return attempts
+}
+
+describe('過期只看問題與材料', () => {
+  it('layout_change_during_run_does_not_stale_result', async () => {
+    const web = publicWeb()
+    const answer = pendingAnswer()
+    const input = await h.freeze('w1', { mode: 'public-web' })
+    const { taskId } = await startResearch(input, h.deps)
+    // 排隊中、擷取途中、回答途中、以及寫入的前一刻，各自動版面和其他節點。
+    await edit(LAYOUT_ONLY[0])
+    register()
+    await flush()
+    await edit(LAYOUT_ONLY[1])
+    web.finishPages()
+    await flush()
+    for (const change of LAYOUT_ONLY.slice(2)) await edit(change)
+    let nudge = 0
+    const attempts = disturbCommits(() => edit({ type: 'set-layout', id: 'q:1', layout: { x: ++nudge, y: 0, collapsed: false } }))
+    answer.resolve(ANSWER)
+    await flush()
+    const run = await h.run(input.runId)
+    expect(run).toMatchObject({ status: 'ready', answer: ANSWER })
+    // 寫入前一刻版面被改：重讀重驗後再寫一次，不是當成過期。
+    expect(attempts.count).toBe(2)
+    expect((await h.repo.getWorkspace(SCOPE, 'w1'))!.revision).toBeGreaterThan(run.input.inputRevision + LAYOUT_ONLY.length)
+    expect(await evidence(input.runId)).toHaveLength(3)
+    expect(task(taskId).status).toBe('completed')
+    expect(await researchContinuationBlock(SCOPE, input.runId, h.deps)).toBeNull()
+  })
+
+  it('寫入前一刻的版面修改在兩次提交（證據、結果）都重試成功', async () => {
+    let nudge = 0
+    const attempts = disturbCommits(() => edit({ type: 'set-layout', id: 'q:1', layout: { x: ++nudge, y: 0, collapsed: false } }))
+    register()
+    const { runId } = await start()
+    expect(await h.run(runId)).toMatchObject({ status: 'ready' })
+    expect(attempts.count).toBe(4)
+    expect(await evidence(runId)).toHaveLength(1)
+  })
+
+  const material: SelectedMaterial = { ref: 'n:N-20261127-000000-DDDD', kind: 'note', versionHash: 'v-other' }
+  const changes: Array<[string, () => Promise<void>]> = [
+    ['問題改名', () => edit({ type: 'rename', id: 'q:1', text: '改過的問題' })],
+    ['問題被刪除', () => edit({ type: 'remove', id: 'q:1' })],
+    ['材料選取改變', () => h.editWorkspace(() => ({ selectedMaterials: [material] }))],
+  ]
+
+  it.each(changes)('%s：回答途中發生 → 過期', async (_name, change) => {
+    const answer = pendingAnswer()
+    register()
+    const { runId } = await start()
+    await change()
+    answer.resolve(ANSWER)
+    await flush()
+    expect(await h.run(runId)).toMatchObject({ status: 'stale' })
+    expect((await h.run(runId)).answer).toBeUndefined()
+  })
+
+  it.each(changes)('%s：落在結果寫入的前一刻 → 交易擋下並過期', async (_name, change) => {
+    const answer = pendingAnswer()
+    register()
+    const { runId } = await start()
+    const execute = h.db.deps.executeRecordTransaction
+    let done = false
+    h.db.deps.executeRecordTransaction = async statements => {
+      if (!done && statements[0].sql.includes("status = 'running' and json_extract")) {
+        done = true
+        await change()
+      }
+      return execute(statements)
+    }
+    answer.resolve(ANSWER)
+    await flush()
+    expect(done).toBe(true)
+    expect(await h.run(runId)).toMatchObject({ status: 'stale' })
+    expect((await h.run(runId)).answer).toBeUndefined()
+  })
+
+  it('材料的節錄改回全文、或版本不同，都算材料變更', async () => {
+    const excerpted: SelectedMaterial = { ...material, excerpt: '節錄' }
+    for (const [workspaceId, before, after] of [
+      ['w1', [excerpted], [material]],
+      ['w2', [material], [{ ...material, versionHash: 'v-new' }]],
+    ] as const) {
+      await h.editWorkspace(() => ({ selectedMaterials: [...before] }), workspaceId)
+      const input = await h.freeze(workspaceId)
+      await startResearch(input, h.deps)
+      await h.editWorkspace(() => ({ selectedMaterials: [...after] }), workspaceId)
+      register()
+      await flush()
+      expect(await h.run(input.runId)).toMatchObject({ status: 'stale' })
+    }
     expect(h.networkCalls()).toBe(0)
   })
 })

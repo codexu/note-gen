@@ -34,20 +34,37 @@ export function composeFrozenText(
   ].join('\n\n')
 }
 
-type HashedInput = Pick<FrozenResearchInput, 'workspaceId' | 'scope' | 'nodeId' | 'inputRevision' | 'materials' | 'frozenText'>
+type HashedInput = Pick<FrozenResearchInput,
+  'workspaceId' | 'scope' | 'nodeId' | 'inputRevision' | 'materials' | 'frozenText' | 'selectionHash'>
 
-export function researchInputHash({ workspaceId, scope, nodeId, inputRevision, materials, frozenText }: HashedInput): string {
-  return hashText(JSON.stringify([workspaceId, scope.vaultIdentity, nodeId, inputRevision, materials, frozenText]))
+export function researchInputHash({ workspaceId, scope, nodeId, inputRevision, materials, frozenText, selectionHash }: HashedInput): string {
+  return hashText(JSON.stringify([
+    workspaceId, scope.vaultIdentity, nodeId, inputRevision, materials, frozenText, ...(selectionHash ? [selectionHash] : []),
+  ]))
+}
+
+/** 工作稿材料選取的指紋：和勾選順序無關；加減、版本、全文↔節錄、節錄內容任何一項改了就不同。 */
+export function researchSelectionHash(selected: readonly SelectedMaterial[]): string {
+  const entries = selected.map(({ ref, kind, versionHash, excerpt }) => JSON.stringify([ref, kind, versionHash, excerpt ?? null]))
+  return hashText(JSON.stringify(entries.sort()))
 }
 
 /**
- * 凍結輸入是否還對得上目前這份工作稿（P06）：同一版、沒凍結、問題沒變，而且輸入自己沒被換過
- * （inputHash 蓋住材料與傳送內容）。工作稿任何一次修改都會升版，所以連調整版面也算過期（沿用 P04「工作稿一改就作廢」）。
+ * 工作稿現在是否仍是這份輸入研究的對象（P06）：沒凍結、問題還在且文字沒變、材料選取沒變。
+ * 收合、拖曳、重設位置和其他節點的修改不算過期。材料選取是整份工作稿共用的一組，所以替別的問題改選來源也算材料變更。
+ * 沒有材料指紋的輸入（匯入的舊紀錄）無從比對，只認同一版。
  */
-export function isResearchInputCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
+export function isResearchSubjectCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
   return workspace !== null && !workspace.conflict && workspace.id === input.workspaceId
-    && workspace.revision === input.inputRevision
     && workspace.questions.find(item => item.id === input.nodeId)?.text === input.question
+    && (input.selectionHash === undefined
+      ? workspace.revision === input.inputRevision
+      : researchSelectionHash(workspace.selectedMaterials) === input.selectionHash)
+}
+
+/** 研究對象沒變，而且輸入自己沒被換過（inputHash 蓋住材料、傳送內容與材料指紋）。 */
+export function isResearchInputCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
+  return isResearchSubjectCurrent(workspace, input)
     && input.frozenText === composeFrozenText(input.question, input.materials)
     && input.inputHash === researchInputHash(input)
 }
@@ -66,6 +83,7 @@ export function freezeResearchInput(workspace: ResearchWorkspace, nodeId: string
   const input = {
     runId: crypto.randomUUID(), requestId: crypto.randomUUID(), workspaceId: workspace.id, scope: { ...workspace.scope },
     nodeId, inputRevision: workspace.revision, mode: 'selected' as const, intent: 'research' as const, question, materials, frozenText,
+    selectionHash: researchSelectionHash(workspace.selectedMaterials),
   }
   return { ...input, inputHash: researchInputHash(input) }
 }

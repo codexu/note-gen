@@ -113,6 +113,25 @@ describe('startResearch', () => {
     expect(h.budgetRows()).toEqual([])
   })
 
+  it('凍結之後只改版面：照常發起，連剛好落在建立 run 前一刻的版面修改也一樣', async () => {
+    const input = await h.freeze()
+    const collapse = (x: number) => h.editWorkspace(() => ({ layout: { 'q:1': { x, y: 0, collapsed: true } } }))
+    await collapse(1)
+    const execute = h.db.deps.executeRecordTransaction
+    let raced = false
+    h.db.deps.executeRecordTransaction = async statements => {
+      if (!raced && statements[0].sql.includes('insert into research_runs')) {
+        raced = true
+        await collapse(2)
+      }
+      return execute(statements)
+    }
+    await startResearch(input, h.deps)
+    expect(raced).toBe(true)
+    expect(await h.run(input.runId)).toMatchObject({ status: 'queued' })
+    expect(h.budgetRows()).toEqual([input.requestId])
+  })
+
   it('額度用完：run 記成失敗、不排隊、工作稿名額釋放；同一個啟動鍵重送仍回同樣的拒絕', async () => {
     h.deps.policy = { ...RESEARCH_POLICY, manualDailyLimit: 0 as never }
     const input = await h.freeze()

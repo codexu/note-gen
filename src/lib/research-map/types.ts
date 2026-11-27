@@ -8,7 +8,7 @@ export interface ResearchQuestion { id: string; parentRef: `m:${string}` | `c:${
 /** x／y 只有使用者拖曳定位時才寫（ALMNC-96.4）；只因折疊寫下的紀錄沒有座標，位置照自動排。 */
 export type ResearchLayout = Record<string, { x?: number; y?: number; collapsed: boolean }>
 export interface SelectedMaterial { ref: string; kind: 'note' | 'source'; versionHash: string; excerpt?: string }
-export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
+export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; selectionHash?: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
 export type ResearchStatus = 'queued' | 'running' | 'ready' | 'insufficient' | 'unavailable' | 'failed' | 'cancelled' | 'interrupted' | 'stale'
 export interface ResearchRun { id: string; revision: number; input: FrozenResearchInput; taskId?: string; status: ResearchStatus; stopReason?: string; answer?: ResearchAnswer; evidenceIds: string[]; createdAt: number; updatedAt: number }
 export interface ResearchEvidence { id: string; runId: string; sourceId?: string; noteId?: string; versionHash: string; url?: string; title: string; quote: string; checkedAt: number; check: 'selected_note' | 'page_match' | 'metadata_only' | 'unverified' }

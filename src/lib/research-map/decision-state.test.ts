@@ -224,7 +224,10 @@ describe('research journal decisions', () => {
     const h = harness()
     h.setApplied()
     h.file.set('notes/a.md', 'later edit')
+    // 就算反向操作會照做，後續編輯也不能讓它跑起來。
+    h.undoBatch.mockImplementation(async () => { h.file.delete('notes/a.md'); return { status: 'undone' as const, ops: [] } })
     expect(await undoResearchStep(scope, ref, h.deps)).toMatchObject({ status: 'conflict' })
+    expect(h.undoBatch).not.toHaveBeenCalled()
     expect(h.publication().steps[0].status).toBe('applied')
     expect(h.file.get('notes/a.md')).toBe('later edit')
   })

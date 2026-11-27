@@ -34,6 +34,24 @@ export function composeFrozenText(
   ].join('\n\n')
 }
 
+type HashedInput = Pick<FrozenResearchInput, 'workspaceId' | 'scope' | 'nodeId' | 'inputRevision' | 'materials' | 'frozenText'>
+
+export function researchInputHash({ workspaceId, scope, nodeId, inputRevision, materials, frozenText }: HashedInput): string {
+  return hashText(JSON.stringify([workspaceId, scope.vaultIdentity, nodeId, inputRevision, materials, frozenText]))
+}
+
+/**
+ * 凍結輸入是否還對得上目前這份工作稿（P06）：同一版、沒凍結、問題沒變，而且輸入自己沒被換過
+ * （inputHash 蓋住材料與傳送內容）。工作稿任何一次修改都會升版，所以連調整版面也算過期（沿用 P04「工作稿一改就作廢」）。
+ */
+export function isResearchInputCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
+  return workspace !== null && !workspace.conflict && workspace.id === input.workspaceId
+    && workspace.revision === input.inputRevision
+    && workspace.questions.find(item => item.id === input.nodeId)?.text === input.question
+    && input.frozenText === composeFrozenText(input.question, input.materials)
+    && input.inputHash === researchInputHash(input)
+}
+
 /** 凍結目前版本工作稿裡的一個問題與列出的材料。mode／intent 是預設值，執行端可改（不影響 inputHash）。 */
 export function freezeResearchInput(workspace: ResearchWorkspace, nodeId: string, scope: SelectedMaterial[]): FrozenResearchInput {
   if (workspace.conflict) throw new ResearchError('WORKSPACE_FROZEN')
@@ -45,9 +63,9 @@ export function freezeResearchInput(workspace: ResearchWorkspace, nodeId: string
   const materials = scope.map(({ ref, kind, versionHash, excerpt }) => ({ ref, kind, versionHash, excerpt }))
   const frozenText = composeFrozenText(question, materials)
   if (countCharacters(frozenText) > RESEARCH_INPUT_CHAR_LIMIT) throw new ResearchError('INPUT_TOO_LARGE')
-  return {
+  const input = {
     runId: crypto.randomUUID(), requestId: crypto.randomUUID(), workspaceId: workspace.id, scope: { ...workspace.scope },
-    nodeId, inputRevision: workspace.revision, mode: 'selected', intent: 'research', question, materials, frozenText,
-    inputHash: hashText(JSON.stringify([workspace.id, workspace.scope.vaultIdentity, nodeId, workspace.revision, materials, frozenText])),
+    nodeId, inputRevision: workspace.revision, mode: 'selected' as const, intent: 'research' as const, question, materials, frozenText,
   }
+  return { ...input, inputHash: researchInputHash(input) }
 }

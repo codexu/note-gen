@@ -19,6 +19,7 @@ vi.mock('@/lib/editor-deactivation', () => ({
 import { markResearchEditorMutation, withResearchEditorMutation } from './editor-safety'
 
 beforeEach(() => {
+  vi.unstubAllGlobals()
   state.scope = 'vault'; state.root = '/vault'; state.open = false; state.queued = false
   state.active = ''; state.tabs = []; state.locked = false; state.symlink = false
   state.unlock.mockClear(); state.mark.mockClear(); state.prepare.mockClear()
@@ -31,6 +32,13 @@ describe('withResearchEditorMutation', () => {
     await expect(withResearchEditorMutation({ vaultIdentity: 'vault' }, ['notes/a.md'], write)).rejects.toThrow('EditorBusy')
     expect(write).not.toHaveBeenCalled()
     expect(state.unlock).not.toHaveBeenCalled()
+  })
+
+  it('separate_editor_cannot_publish_on_its_own_webview', async () => {
+    vi.stubGlobal('window', { location: { pathname: '/editor-window' } })
+    const write = vi.fn(async () => undefined)
+    await expect(withResearchEditorMutation({ vaultIdentity: 'vault' }, ['notes/a.md'], write)).rejects.toThrow('EditorBusy')
+    expect(write).not.toHaveBeenCalled()
   })
 
   it('open_editor_unsaved_change_causes_conflict_without_overwrite', async () => {

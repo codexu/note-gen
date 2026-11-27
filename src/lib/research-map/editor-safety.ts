@@ -19,6 +19,7 @@ export class ResearchEditorBusy extends Error {
 export async function withResearchEditorMutation<T>(
   scope: ResearchScope, targetPaths: readonly string[], operation: () => Promise<T>,
 ): Promise<T> {
+  if (typeof window !== 'undefined' && window.location.pathname === '/editor-window') throw new ResearchEditorBusy()
   const assertScope = async () => {
     if ((await currentResearchScope()).vaultIdentity !== scope.vaultIdentity) throw new Error('SCOPE_MISMATCH')
   }

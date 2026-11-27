@@ -102,6 +102,7 @@ export function appDecisionDeps(): DecisionDeps {
       },
     }).undoBatch(batchId),
     markMutation: publication.markMutation,
+    withMocChange: publication.withMocChange,
     rebuildMoc: publication.rebuildMoc,
     now: Date.now,
   }

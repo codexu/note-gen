@@ -4,7 +4,7 @@ import { ResearchError } from './errors'
 import { withOutboxLock } from './outbox'
 import { researchItemId, researchProposalId } from './proposal-adapter'
 import type { ResearchRepository } from './repository'
-import type { ResearchDecisionAction, ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStepRef } from './types'
+import type { ResearchDecisionAction, ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStepRef, ResearchStepStatus } from './types'
 
 export interface DecisionDeps {
   repository: Pick<ResearchRepository, 'getPublication' | 'savePublication'>
@@ -18,6 +18,7 @@ export interface DecisionDeps {
   listBatch(batchId: string): Promise<OpRecord[]>
   undoBatch(batchId: string): Promise<UndoResult>
   markMutation(path: string): void
+  withMocChange<T>(operation: () => Promise<T>): Promise<T>
   rebuildMoc(): Promise<void>
   now(): number
 }
@@ -39,6 +40,18 @@ async function save(scope: ResearchScope, current: ResearchPublication, step: Re
   return next
 }
 
+/** 這一步的內容是不是已經在檔案裡了（寫了就不能當作沒發生）。 */
+async function wroteFile(scope: ResearchScope, step: ResearchPublicationStep, deps: DecisionDeps): Promise<boolean> {
+  return Boolean(step.preparedPath) && contentVersion(await deps.read(step.preparedPath!, scope)) === step.afterHash
+}
+
+/** 接受過但停住的卡：確認沒有寫進檔案時可以放棄，不然會永遠卡在工作台上。 */
+const STUCK: ReadonlySet<ResearchStepStatus> = new Set(['applying', 'interrupted', 'conflict'])
+/** 收錄步驟在這些狀態時可能已經寫進 MOC：要先處理它，才能復原筆記。 */
+const BLOCKS_PARENT_UNDO: ReadonlySet<ResearchStepStatus> = new Set(['applying', 'partial', 'applied'])
+/** 筆記復原後，這些還沒寫入的收錄步驟一起撤回。 */
+const WITHDRAWN_WITH_PARENT: ReadonlySet<ResearchStepStatus> = new Set(['pending', 'interrupted', 'conflict'])
+
 export type ResearchDecisionOutcome = { status: 'rejected' | 'pending' | 'removed'; stepId: string }
 
 /** Journal transition precedes every collect view update. */
@@ -51,7 +64,8 @@ export async function actOnResearchStep(
     if (!current || current.scope.vaultIdentity !== scope.vaultIdentity) throw new ResearchError('SCOPE_MISMATCH')
     const step = find(current, ref)
     if (action === 'reject') {
-      if (step.status !== 'pending' || step.outboxState !== 'submitted') throw new ResearchError('STALE_REVISION')
+      const droppable = step.status === 'pending' || (STUCK.has(step.status) && !await wroteFile(scope, step, deps))
+      if (!droppable || step.outboxState !== 'submitted') throw new ResearchError('STALE_REVISION')
       const next = await save(scope, current, { ...step, status: 'rejected' }, deps)
       await deps.materializeDecision(next, step.id)
       return { status: 'rejected' as const, stepId: step.id }
@@ -60,13 +74,18 @@ export async function actOnResearchStep(
       if (step.status !== 'rejected') throw new ResearchError('STALE_REVISION')
       const revision = step.review!.itemRevision + 1
       const itemId = researchItemId(current.id, step.id, revision)
+      // 回到審核時的內容：停住的步驟放棄前可能已經準備過（加了 N、來源）。
+      const after = step.reviewedAfter ?? step.after
       await save(scope, current, { ...step, status: 'pending', outboxState: 'pending', submitReceipt: undefined,
         collectItemId: itemId, proposalId: researchProposalId(itemId), review: { ...step.review!, itemRevision: revision },
+        after, beforeHash: contentVersion(step.before), afterHash: contentVersion(after),
         preparedNoteId: undefined, preparedPath: undefined, reviewedAfter: undefined, batchId: undefined,
-        opIds: [], indexed: undefined, sourcesLinked: undefined, metadataPending: undefined }, deps)
+        opIds: [], indexed: undefined, sourcesLinked: undefined, metadataPending: undefined, membershipPending: undefined }, deps)
       return { status: 'pending' as const, stepId: step.id }
     }
     if (step.status === 'removed') return { status: 'removed' as const, stepId: step.id }
+    // 寫到一半的步驟移除後就沒有紀錄可以補完或復原。
+    if (step.status === 'partial' || (STUCK.has(step.status) && await wroteFile(scope, step, deps))) throw new ResearchError('STALE_REVISION')
     const next = await save(scope, current, { ...step, status: 'removed', outboxState: 'withdrawn',
       tombstone: { removedAt: deps.now() } }, deps)
     await deps.materializeRemoval(next, step.id)
@@ -76,7 +95,8 @@ export async function actOnResearchStep(
   return outcome
 }
 
-export type ResearchUndoOutcome = { status: 'undone' | 'conflict' | 'expired' | 'not-found'; path?: string }
+/** dependent：這則筆記的收錄還在，要先復原收錄。 */
+export type ResearchUndoOutcome = { status: 'undone' | 'conflict' | 'expired' | 'not-found' | 'dependent'; path?: string }
 
 /** Undo only this step's persisted ops; a later edit is presented as conflict and never overwritten. */
 export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRef, deps: DecisionDeps): Promise<ResearchUndoOutcome> {
@@ -87,9 +107,11 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
     const step = find(current, ref)
     if (step.status === 'undone') return { status: 'undone', path: step.preparedPath }
     if (step.status !== 'applied' || !step.preparedPath || !step.batchId || !step.opIds.length) throw new ResearchError('STALE_REVISION')
+    const dependents = current.steps.filter(item => item.dependsOn.includes(step.id) && !item.tombstone)
+    if (dependents.some(item => BLOCKS_PARENT_UNDO.has(item.status))) return { status: 'dependent', path: step.preparedPath }
     const records = await deps.listBatch(step.batchId)
     if (records.length !== step.opIds.length || records.some(record => !step.opIds.includes(record.id))) return { status: 'conflict', path: step.preparedPath }
-    const result = await deps.withResearchEditorMutation(scope, [step.preparedPath], async () => {
+    const revert = () => deps.withResearchEditorMutation(scope, [step.preparedPath!], async () => {
       if (contentVersion(await deps.read(step.preparedPath!, scope)) !== step.afterHash) {
         return { status: 'conflict' as const, ops: [], files: [] }
       }
@@ -100,12 +122,20 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
         if (contentVersion(await deps.read(step.preparedPath!, scope)) === step.beforeHash) deps.markMutation(step.preparedPath!)
       }
     })
+    const result = step.type === 'moc.entry.add' ? await deps.withMocChange(revert) : await revert()
     if (result.status !== 'undone') return { status: result.status === 'expired' ? 'expired' : result.status === 'conflict' ? 'conflict' : 'not-found', path: step.preparedPath }
     const before = await deps.read(step.preparedPath, scope)
     if (contentVersion(before) !== step.beforeHash) return { status: 'conflict', path: step.preparedPath }
-    const next = await save(scope, current, { ...step, status: 'undone' }, deps)
+    const withdrawn = new Set(dependents.filter(item => WITHDRAWN_WITH_PARENT.has(item.status)).map(item => item.id))
+    const next: ResearchPublication = { ...current, revision: current.revision + 1, steps: current.steps.map(item =>
+      item.id === step.id ? { ...item, status: 'undone', membershipPending: false }
+        : withdrawn.has(item.id) ? { ...item, status: 'superseded', outboxState: 'withdrawn' } : item) }
+    await deps.repository.savePublication(scope, next, current.revision)
+    if (step.type === 'moc.entry.add') {
+      await deps.rebuildMoc().catch(error => console.warn('[research-map] MOC rebuild after undo failed:', error))
+    }
     await deps.materializeDecision(next, step.id)
-    if (step.type === 'moc.entry.add') await deps.rebuildMoc()
+    for (const id of withdrawn) await deps.materializeRemoval(next, id)
     return { status: 'undone', path: step.preparedPath }
   })
 }

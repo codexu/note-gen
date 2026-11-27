@@ -156,11 +156,17 @@ function assertContentsIsolated(resolvedRoot: string, env: ResearchFixtureEnviro
   }
 }
 
-/** 通過才回傳實際位置；拒絕時什麼都沒有寫。 */
-export function assertResearchFixtureRoot(root: string, env: ResearchFixtureEnvironment = realFixtureEnvironment()): string {
+/** 只看位置、不走訪內容：給「要在這裡建立新測試目錄」的上層（例如系統暫存區）用。 */
+export function assertResearchFixtureLocation(root: string, env: ResearchFixtureEnvironment = realFixtureEnvironment()): string {
   if (!root || !path.isAbsolute(root)) throw notIsolated(`需要絕對路徑：${JSON.stringify(root)}`)
   const resolved = resolveReal(path.resolve(root))
   assertAllowedLocation(resolved, root, env)
+  return resolved
+}
+
+/** 通過才回傳實際位置；拒絕時什麼都沒有寫。 */
+export function assertResearchFixtureRoot(root: string, env: ResearchFixtureEnvironment = realFixtureEnvironment()): string {
+  const resolved = assertResearchFixtureLocation(root, env)
   assertContentsIsolated(resolved, env)
   return resolved
 }

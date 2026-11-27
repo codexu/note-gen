@@ -525,7 +525,8 @@
         "autostart": {
           "title": "开机启动",
           "desc": "登录系统后自动启动 Almanac Notes",
-          "error": "无法更新开机启动设置"
+          "error": "无法更新开机启动设置",
+          "pocUnavailable": "研究 PoC 版本不提供开机自启动"
         },
         "autostartMinimized": {
           "title": "自启后隐藏主窗口",
@@ -754,6 +755,7 @@
       "stopped": "未运行",
       "enableTitle": "启用浏览器剪藏",
       "enableDesc": "允许本机浏览器扩展自动连接、读取标签并保存记录。",
+      "pocUnavailable": "研究 PoC 版本不启动浏览器剪藏服务，避免抢走正式版的扩展连接。",
       "installTitle": "安装浏览器插件",
       "installDesc": "前往 NoteGen 官网下载页，获取 Chrome 或 Edge 浏览器剪藏插件。",
       "installAction": "前往官网下载",
@@ -9885,9 +9887,9 @@
     "retry": "重试",
     "empty": "这个领域还没有章节、收录或问题。",
     "status": {
-      "summary": "只读 · 章节 {chapters} · 笔记 {notes} · 问题 {questions} · 待处理 {problems}",
+      "summary": "章节 {chapters} · 笔记 {notes} · 问题 {questions} · 待处理 {problems}",
       "conflict": "这份研究工作稿和当前的笔记版本对不上，只能只读查看。",
-      "noWorkspace": "还没有研究工作稿，目前按 MOC 显示。"
+      "noWorkspace": "还没有研究工作稿，目前按 MOC 显示；第一次编辑才会建立。"
     },
     "kind": {
       "moc": "领域",
@@ -9899,7 +9901,9 @@
       "title": "文字大纲",
       "label": "研究大纲",
       "children": "“{name}”的下层",
-      "unplaced": "上层对不上的项目"
+      "unplaced": "上层对不上的项目",
+      "collapse": "收起“{name}”",
+      "expand": "展开“{name}”"
     },
     "problems": {
       "title": "问题清单",
@@ -9926,6 +9930,140 @@
       "schema-unsupported": "研究工作稿是较新版本创建的，请更新 App。",
       "scope-changed": "读取途中笔记库换了。",
       "unknown": "研究图读取失败。"
+    },
+    "toolbar": {
+      "label": "研究编辑",
+      "add": "新增子问题",
+      "rename": "重命名",
+      "move": "移动",
+      "remove": "删除分支",
+      "sources": "选择来源",
+      "export": "导出备份",
+      "import": "导入备份",
+      "readonly": "这份工作稿是只读的，只能查看和导出。",
+      "draftLabel": "研究工作稿"
+    },
+    "form": {
+      "addLabel": "子问题内容",
+      "addSubmit": "新增",
+      "renameLabel": "问题内容",
+      "renameSubmit": "保存名称",
+      "moveLabel": "新的上级",
+      "moveSubmit": "确认移动",
+      "cancel": "取消",
+      "parentOption": "{kind} {name}"
+    },
+    "remove": {
+      "title": "删除研究问题分支？",
+      "description": "将删除工作稿中的“{name}”及其下 {count} 个子问题。正式笔记、来源与 MOC 收录不受影响。",
+      "cancel": "取消",
+      "confirm": "确定删除"
+    },
+    "save": {
+      "saving": "保存中…",
+      "unsaved": "未保存：{reason}",
+      "reasons": {
+        "conflict": "数据库中的版本已经变化。如需保留这些修改，请先导出备份，再放弃更改并重新载入。",
+        "frozen": "这份工作稿已变为只读。如需保留这些修改，请先导出备份。",
+        "db": "本机数据库写入失败。草稿仍保留在界面上，可以重试或导出备份。",
+        "unknown": "保存失败。草稿仍保留在界面上，可以重试或导出备份。"
+      },
+      "retry": "重试保存",
+      "discard": "放弃更改并重新载入",
+      "discardTitle": "放弃未保存的更改？",
+      "discardDescription": "尚未存入数据库的修改会消失。如需保留请先导出备份。",
+      "discardConfirm": "放弃更改",
+      "keep": "继续编辑"
+    },
+    "workspaces": {
+      "label": "工作稿版本",
+      "local": "本机工作稿（{time}）",
+      "imported": "导入的工作稿（{time}）",
+      "readonly": "只读工作稿（版本不一致，{time}）",
+      "new": "按 MOC 新建的工作稿（尚未保存）"
+    },
+    "sources": {
+      "title": "选择研究来源",
+      "description": "只会发送下面列出的内容。研究功能尚未开放，确认后不会调用任何模型或搜索。",
+      "question": "研究问题：{name}",
+      "loading": "正在读取笔记…",
+      "empty": "这个领域没有可选的笔记。",
+      "unavailable": "有 {count} 则收录笔记无法读取，不能选择。",
+      "size": "{length} 字",
+      "total": "共 {total}／{limit} 字",
+      "oversize": "超过上限 {over} 字。请取消勾选部分笔记，或改用节选；内容不会自动截断。",
+      "useExcerpt": "改用节选：{name}",
+      "excerptLength": "节选字数：{name}",
+      "excerptPreview": "节选预览：{name}",
+      "confirmExcerpt": "确认节选：{name}",
+      "excerpted": "已改用节选",
+      "cancelExcerpt": "取消节选：{name}",
+      "preview": "将发送的完整内容",
+      "close": "关闭",
+      "confirm": "确认发送范围",
+      "confirmed": "已确认发送范围：{count} 则笔记，共 {total} 字。尚未发送；研究功能尚未开放。",
+      "errors": {
+        "changed": "笔记内容刚刚有变化。列表已更新，请重新勾选并查看。",
+        "stale": "笔记库或工作稿已经变化，这次没有保存任何内容。请关闭后重新选择。",
+        "unsaved": "所选内容没有存入工作稿，因此没有确认发送范围。",
+        "load": "无法读取笔记内容。",
+        "failed": "无法确认发送范围。"
+      }
+    },
+    "backup": {
+      "exported": "备份已导出：{path}",
+      "draftOnly": "这份备份只包含工作稿，无法读取研究记录。",
+      "exportFailed": "导出失败。",
+      "rescue": "导出未保存的草稿",
+      "importTitle": "导入研究备份",
+      "file": "文件：{name}",
+      "rejected": {
+        "unsupported-version": "无法识别这个版本的备份，可能是较新版本的 App 导出的。",
+        "invalid": "这不是可读取的研究备份。",
+        "unreadable": "无法读取这个文件。"
+      },
+      "untouched": "原文件没有被修改，也没有导入任何数据。",
+      "counts": "问题 {questions} · 研究记录 {runs} · 证据 {evidence} · 发布记录 {publications}",
+      "sameDomain": "这份备份属于当前领域。",
+      "otherDomain": "这份备份属于另一个领域“{name}”。",
+      "unknownDomain": "这个笔记库找不到这份备份所属的领域。",
+      "foreign": "这份备份来自另一个笔记库：{source}",
+      "rebind": "我确认把这份备份改绑到当前笔记库",
+      "references": "找不到或版本不同的引用",
+      "reference": {
+        "noteMissing": "笔记 {id}：这个笔记库找不到",
+        "noteChanged": "笔记 {id}：版本与备份不同",
+        "mocMissing": "领域 MOC：这个笔记库找不到",
+        "mocChanged": "领域 MOC：版本与备份不同"
+      },
+      "willBeReadonly": "引用与备份不一致，导入后只能只读查看。",
+      "unbound": "未绑定的问题",
+      "inert": "导入会建立新的工作稿，不覆盖现有数据。研究记录是只读历史，不会重新执行，也不写入笔记。",
+      "cancel": "取消",
+      "close": "关闭",
+      "confirm": "导入为新的工作稿",
+      "failed": "导入失败，没有导入任何数据。",
+      "imported": "已导入为新的工作稿。",
+      "importedElsewhere": "已导入到领域“{name}”，请到该领域的研究图查看。",
+      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。"
+    },
+    "side": "节点与大纲",
+    "graph": {
+      "title": "问题与材料",
+      "canvas": "研究图形",
+      "caption": "实线是问题与章节的关系 · 虚线卡片是引用材料 · 点击节点在面板查看，键盘请用文字大纲",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fitAll": "显示全部",
+      "fitSelected": "定位所选",
+      "material": "笔记 · 引用材料",
+      "hidden": "已收起 {count} 项"
+    },
+    "inspector": {
+      "title": "所选节点",
+      "empty": "在图上或大纲中选择一个节点。",
+      "openNote": "打开原笔记",
+      "resetPosition": "重置位置"
     }
   }
 }

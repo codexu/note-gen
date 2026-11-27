@@ -14,6 +14,7 @@ export type ResearchErrorCode =
   | 'UNSUPPORTED_VERSION'
   | 'INVALID_IMPORT'
   | 'UNSUPPORTED_SCHEMA'
+  | 'INPUT_TOO_LARGE'
 
 export class ResearchError extends Error {
   readonly code: ResearchErrorCode

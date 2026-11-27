@@ -10,6 +10,7 @@ import { AppWindow, PanelTopClose, Rocket } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
 import { toast } from '@/hooks/use-toast'
+import { readAppBuild, type AppBuild } from '@/lib/research-map/poc-isolation'
 import useSettingStore, { type CloseBehavior } from '@/stores/setting'
 import {
   Item,
@@ -41,12 +42,19 @@ export function SystemBehaviorSettings() {
   } = useSettingStore()
   const [autostart, setAutostart] = useState(false)
   const [autostartLoading, setAutostartLoading] = useState(true)
+  // Fork（almanac ALMNC-96.4／R6）：確認是一般版本之前，不呼叫也不開放 autostart；PoC 沒有註冊該外掛。
+  const [appBuild, setAppBuild] = useState<AppBuild | null>(null)
+  const autostartAvailable = appBuild === 'standard'
 
   useEffect(() => {
     let cancelled = false
 
     async function loadAutostartState() {
       try {
+        const build = await readAppBuild()
+        if (cancelled) return
+        setAppBuild(build)
+        if (build !== 'standard') return
         const enabled = await isAutostartEnabled()
         if (!cancelled) setAutostart(enabled)
       } catch (error) {
@@ -139,12 +147,14 @@ export function SystemBehaviorSettings() {
           <ItemMedia variant="icon"><Rocket /></ItemMedia>
           <ItemContent>
             <ItemTitle>{t('autostart.title')}</ItemTitle>
-            <ItemDescription>{t('autostart.desc')}</ItemDescription>
+            <ItemDescription>
+              {appBuild === 'research-poc' ? t('autostart.pocUnavailable') : t('autostart.desc')}
+            </ItemDescription>
           </ItemContent>
           <ItemActions className="ml-auto mobile-setting-inline-action">
             <Switch
               checked={autostart}
-              disabled={autostartLoading}
+              disabled={!autostartAvailable || autostartLoading}
               aria-label={t('autostart.title')}
               onCheckedChange={(enabled) => void handleAutostartChange(enabled)}
             />

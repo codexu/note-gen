@@ -1399,6 +1399,9 @@ const useSettingStore = create<SettingState>((set, get) => ({
 
   workspacePath: '',
   setWorkspacePath: async (path: string) => {
+    // Fork（almanac ALMNC-96.4）：研究 PoC 不能把工作區指到正式版資料；在任何狀態變更前擋下。
+    const { assertWorkspaceAllowedForBuild } = await import('@/lib/research-map/poc-isolation')
+    await assertWorkspaceAllowedForBuild(path)
     const { getSyncPushQueue } = await import('@/lib/sync/sync-push-queue')
     const syncPushQueue = getSyncPushQueue()
     await syncPushQueue.prepareForWorkspaceSwitch()

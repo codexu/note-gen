@@ -1,66 +1,27 @@
 'use client'
 
-// Fork（almanac ALMNC-96.3）：研究圖的文字大綱。和圖形吃同一份 ResearchGraph、共用 store 的選取，是不靠圖形的完整入口。
+// Fork（almanac ALMNC-96.3；折疊是 ALMNC-96.4）：研究圖的文字大綱。和圖形吃同一份 ResearchGraph、共用 store 的選取，是不靠圖形的完整入口。
 // 巢狀清單＋原生按鈕（Tab／Enter／空白鍵）；沒有做方向鍵導覽，所以不宣告 tree。
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { openResearchNote } from '@/lib/research-map/open'
+import { buildResearchTree, type ResearchTreeItem } from '@/lib/research-map/layout'
 import type { ResearchGraph, ResearchNode, ResearchScope } from '@/lib/research-map/types'
 import { cn } from '@/lib/utils'
 import { useResearchMapStore } from '@/stores/research-map'
-
-interface OutlineItem { node: ResearchNode, children: OutlineItem[] }
-
-/**
- * 依 parentRef 排成樹。每個節點只排一次：從根走不到的（上層不存在、互相繞成一圈）另外放進 unplaced，
- * 有 visited 擋著，資料再壞也不會無限往下走。
- */
-export function buildOutline(graph: ResearchGraph): { roots: OutlineItem[], unplaced: OutlineItem[] } {
-  const childrenOf = new Map<string, ResearchNode[]>()
-  for (const node of graph.nodes) {
-    if (node.parentRef) childrenOf.set(node.parentRef, [...childrenOf.get(node.parentRef) ?? [], node])
-  }
-  const visited = new Set<string>()
-  const take = (start: ResearchNode): OutlineItem => {
-    const root: OutlineItem = { node: start, children: [] }
-    visited.add(start.instanceId)
-    const queue = [root]
-    for (const item of queue) {
-      for (const child of childrenOf.get(item.node.instanceId) ?? []) {
-        if (visited.has(child.instanceId)) continue
-        visited.add(child.instanceId)
-        const next: OutlineItem = { node: child, children: [] }
-        item.children.push(next)
-        queue.push(next)
-      }
-    }
-    return root
-  }
-  const roots = graph.nodes.filter(node => !node.parentRef).map(take)
-  const unplaced: OutlineItem[] = []
-  const ids = new Set(graph.nodes.map(node => node.instanceId))
-  // 先放上層根本不存在的（子項目會跟著排在下面），剩下的就是繞圈的。
-  for (const node of graph.nodes) if (!visited.has(node.instanceId) && !ids.has(node.parentRef ?? '')) unplaced.push(take(node))
-  for (const node of graph.nodes) if (!visited.has(node.instanceId)) unplaced.push(take(node))
-  return { roots, unplaced }
-}
+import { useOpenResearchNote } from './use-open-research-note'
 
 const ITEM = 'flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-(--r) px-2 py-1.5 text-left text-ui-compact leading-5 text-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink aria-[current=true]:bg-hover'
 const LINK = 'cursor-pointer rounded-(--r-kbd) text-ink underline underline-offset-2 outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink'
 
-type OpenFailure = 'not-found' | 'failed'
+const TOGGLE = 'mt-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-(--r-kbd) text-muted-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink'
 
 function OutlineEntry({ node, scope }: { node: ResearchNode, scope: ResearchScope }) {
   const t = useTranslations('researchMap')
   const selected = useResearchMapStore(state => state.selectedId === node.instanceId)
   const select = useResearchMapStore(state => state.select)
-  const [failure, setFailure] = useState<OpenFailure | null>(null)
-
-  const open = async (noteId: string) => {
-    setFailure(null)
-    const result = await openResearchNote(scope, noteId, undefined, () => useResearchMapStore.getState().visible)
-    if (result === 'not-found' || result === 'failed') setFailure(result)
-  }
+  const { open, failureOf } = useOpenResearchNote(scope)
+  const failure = failureOf(node.noteId)
 
   return (
     <>
@@ -86,23 +47,47 @@ function OutlineEntry({ node, scope }: { node: ResearchNode, scope: ResearchScop
   )
 }
 
-function OutlineList({ items, scope, label, nested }: { items: OutlineItem[], scope: ResearchScope, label?: string, nested?: boolean }) {
+function OutlineRow({ item, scope }: { item: ResearchTreeItem, scope: ResearchScope }) {
   const t = useTranslations('researchMap.outline')
+  const { node, children } = item
+  const override = useResearchMapStore(state => state.viewCollapsed[node.instanceId])
+  const setCollapsed = useResearchMapStore(state => state.setCollapsed)
+  const collapsible = children.length > 0
+  const collapsed = collapsible && (override ?? node.layout?.collapsed ?? false)
+  return (
+    <li>
+      <div className="flex items-start gap-1">
+        {collapsible ? (
+          <button
+            type="button"
+            className={TOGGLE}
+            aria-expanded={!collapsed}
+            aria-label={t(collapsed ? 'expand' : 'collapse', { name: node.title })}
+            onClick={() => void setCollapsed(node.instanceId, !collapsed)}
+          >
+            {collapsed ? <ChevronRight className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
+          </button>
+        ) : <span className="size-6 shrink-0" aria-hidden />}
+        <div className="min-w-0 flex-1">
+          <OutlineEntry node={node} scope={scope} />
+        </div>
+      </div>
+      {collapsible && !collapsed && <OutlineList items={children} scope={scope} label={t('children', { name: node.title })} nested />}
+    </li>
+  )
+}
+
+function OutlineList({ items, scope, label, nested }: { items: ResearchTreeItem[], scope: ResearchScope, label?: string, nested?: boolean }) {
   return (
     <ul aria-label={label} className={cn('flex flex-col gap-0.5', nested && 'ml-3 border-l border-line-soft pl-2')}>
-      {items.map(item => (
-        <li key={item.node.instanceId}>
-          <OutlineEntry node={item.node} scope={scope} />
-          {item.children.length > 0 && <OutlineList items={item.children} scope={scope} label={t('children', { name: item.node.title })} nested />}
-        </li>
-      ))}
+      {items.map(item => <OutlineRow key={item.node.instanceId} item={item} scope={scope} />)}
     </ul>
   )
 }
 
 export function ResearchOutline({ graph, scope }: { graph: ResearchGraph, scope: ResearchScope }) {
   const t = useTranslations('researchMap.outline')
-  const { roots, unplaced } = useMemo(() => buildOutline(graph), [graph])
+  const { roots, unplaced } = useMemo(() => buildResearchTree(graph), [graph])
   return (
     <ul aria-label={t('label')} className="flex flex-col gap-3">
       <li>

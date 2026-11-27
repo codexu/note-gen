@@ -29,6 +29,7 @@ mod ocr_packages;
 mod printing;
 mod record_transaction;
 mod quick_record;
+mod research_poc;
 mod research_scope;
 mod plugins;
 mod plugin_terminal;
@@ -143,17 +144,33 @@ fn get_desktop_update_target(app: tauri::AppHandle) -> Result<Option<String>, St
 }
 
 fn main() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    // Fork（almanac ALMNC-96.4／R6）：研究 PoC 只看實際的 bundle identifier，必須在 Builder 初始化前判定。
+    let identifier = context.config().identifier.clone();
+    let research_poc = research_poc::is_research_poc(&identifier);
+    if research_poc {
+        if let Err(error) = research_poc::BaseDirs::system()
+            .and_then(|dirs| research_poc::check_startup(&identifier, &dirs))
+        {
+            research_poc::refuse_to_start(&error);
+        }
+    }
+
+    let mut builder = tauri::Builder::default()
         // 单实例插件必须最先加载，避免 Windows 文件关联二次启动时继续初始化托盘等资源。
         .plugin(tauri_plugin_single_instance::init(
             window::handle_single_instance,
         ))
-        .plugin(tauri_plugin_deep_link::init())
-        .plugin(
+        .plugin(tauri_plugin_deep_link::init());
+    // Fork（almanac ALMNC-96.4）：研究 PoC 不能搶開機自動啟動與全域快捷鍵，兩個外掛都不載入。
+    if !research_poc {
+        builder = builder.plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(window::AUTOSTART_ARG)
                 .build(),
-        )
+        );
+    }
+    builder = builder
         // 核心插件
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -185,13 +202,17 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_clipboard_manager::init());
+    if !research_poc {
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    }
+    builder
         // 功能插件
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 注册命令处理器
         .invoke_handler(tauri::generate_handler![
             research_scope::inspect_research_root,
+            research_poc::assert_research_poc_workspace,
             get_desktop_update_target,
             eink_lan_configure,
             eink_lan_status,
@@ -386,9 +407,10 @@ fn main() {
             screenshot::cleanup_temp_screenshot_dir(app.handle());
             screenshot::cleanup_desktop_screenshot_captures(app.handle());
             screenshot::cleanup_pinned_screenshot_cache(app.handle());
+            research_poc::log_isolation_state(app.handle());
             app_setup::setup_app(app)
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]

@@ -5,7 +5,8 @@ export interface ResearchScopeSnapshot { status: 'invalid' | 'loading' | 'ready'
 export type ResolveNote = (scope: ResearchScope, noteId: string) => ResolvedResearchNote | null
 export interface ResearchWorkspace { id: string; schemaVersion: 1; scope: ResearchScope; mocId: string; revision: number; questions: ResearchQuestion[]; layout: ResearchLayout; selectedMaterials: SelectedMaterial[]; createdAt: number; updatedAt: number }
 export interface ResearchQuestion { id: string; parentRef: `m:${string}` | `c:${string}` | `q:${string}`; text: string; origin: 'manual' | 'suggested' }
-export type ResearchLayout = Record<string, { x: number; y: number; collapsed: boolean }>
+/** x／y 只有使用者拖曳定位時才寫（ALMNC-96.4）；只因折疊寫下的紀錄沒有座標，位置照自動排。 */
+export type ResearchLayout = Record<string, { x?: number; y?: number; collapsed: boolean }>
 export interface SelectedMaterial { ref: string; kind: 'note' | 'source'; versionHash: string; excerpt?: string }
 export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
 export type ResearchStatus = 'queued' | 'running' | 'ready' | 'insufficient' | 'unavailable' | 'failed' | 'cancelled' | 'interrupted' | 'stale'

@@ -84,10 +84,47 @@ describe('research scope resolution', () => {
     const graph = await projectLink('同名', v.deps)
     expect(noteIdsOf(graph)).toEqual([])
     expect(graph.problems).toContainEqual({ reason: 'missing-note', id: '同名' })
-    expect(v.reads).toEqual([])
+    // 同名時要讀檔確認哪些列還存在；兩個都在，仍然不明確。
+    expect(v.reads).toEqual(['30 筆記/同名.md', '40 其他/同名.md'])
     const snapshot = await resolveResearchNotes(scope, [other, '同名'], v.deps)
     expect(resolveFromSnapshot(scope, snapshot)(scope, other)?.id).toBe(other)
     expect(resolveFromSnapshot(scope, snapshot)(scope, '同名')).toBeNull()
+  })
+
+  describe('stale_index_rows_do_not_hide_a_note（M1 原生檢查發現）', () => {
+    // id_index 是只增不刪的身分登記表：在 App 外刪掉的筆記，舊列仍記著「上次路徑」。
+    const stale = 'N-20261127-100000-ZZZZ'
+    const gone = 'N-20261127-100000-GONE'
+    function leftovers() {
+      const v = vault([
+        { id: stale, path: '30 筆記/同名.md' },
+        { id: N, path: '30 筆記/同名.md' },
+        { id: gone, path: '50 封存/同名.md' },
+      ])
+      const read = v.deps.read
+      // 磁碟上只剩一個檔，內容是 N；封存那份已經不在。
+      return { ...v, deps: { ...v.deps, read: async (path: string) => path === '30 筆記/同名.md' ? `---\nid: ${N}\n---\n` : (await read(path), null) } }
+    }
+
+    it('同一路徑的過期列、指向不存在檔案的列，不能讓標題連結變成不明確', async () => {
+      const v = leftovers()
+
+      const graph = await projectLink('同名', v.deps)
+
+      expect(noteIdsOf(graph)).toEqual([N])
+      expect(graph.problems).toEqual([])
+    })
+
+    it('用路徑或編號指定也一樣；過期的編號解不到任何筆記', async () => {
+      const v = leftovers()
+
+      const snapshot = await resolveResearchNotes(scope, ['30 筆記/同名', N, stale, gone], v.deps)
+      const resolve = resolveFromSnapshot(scope, snapshot)
+
+      for (const target of ['30 筆記/同名', '同名', N]) expect(resolve(scope, target)?.id).toBe(N)
+      expect(resolve(scope, stale)).toBeNull()
+      expect(resolve(scope, gone)).toBeNull()
+    })
   })
 
   it('root_note_does_not_win_over_same_name_in_folder', async () => {

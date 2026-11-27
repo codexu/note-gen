@@ -9,7 +9,7 @@ import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useMocStore from '@/stores/moc'
 import useVaultIndexStore from '@/stores/vault-index'
 import { openResearchMap, useResearchMapStore } from '@/stores/research-map'
-import { C1, M1, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
+import { C1, M1, M2, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
 import { ResearchMapScreen } from './research-map-service'
 
 const env = vi.hoisted(() => ({
@@ -22,6 +22,8 @@ const env = vi.hoisted(() => ({
   setActiveFilePath: vi.fn(),
 }))
 
+// React Flow 需要真的版面；這裡驗的是大綱與面板，圖形另有 research-graph.test.tsx。
+vi.mock('./research-graph-canvas', () => ({ ResearchGraphCanvas: () => null }))
 vi.mock('@/lib/check', () => ({ checkIsTauri: () => true, isMobileDevice: () => false }))
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
   ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
@@ -260,6 +262,21 @@ describe('研究圖開原筆記', () => {
 
     await waitFor(() => expect(showEditor).toHaveBeenCalledOnce())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('open_note_is_cancelled_when_the_domain_changes_while_revealing', async () => {
+    let release!: () => void
+    env.reveal.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+    const { user } = await openPage()
+    await user.click(noteButton())
+    await waitFor(() => expect(env.reveal).toHaveBeenCalledOnce())
+
+    // 研究圖仍然開著，但換成另一個領域。
+    await act(() => openResearchMap({ mocId: M2, originDomainId: M2 }))
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 30)) })
+
+    expect(env.setActiveFilePath).not.toHaveBeenCalled()
+    expect(showEditor).not.toHaveBeenCalled()
   })
 
   it('編輯器沒有切過去時顯示打不開', async () => {

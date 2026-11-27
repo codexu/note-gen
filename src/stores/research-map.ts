@@ -1,7 +1,14 @@
-// 研究圖畫面的狀態（ALMNC-96.3）。只放目前看哪個領域、載入結果與選取；持久資料仍在 repository。
+// 研究圖畫面的狀態（ALMNC-96.3；編輯與儲存是 ALMNC-96.4）。持久資料在 repository；
+// 這裡另外保管「還沒存進資料庫的工作稿」，關掉研究圖或重新載入都不能丟。
 import { create } from 'zustand'
 import type { ReadingPosition } from '@/lib/research-map/reading-position'
 import { isResearchMapAvailableNow } from '@/lib/research-map/availability'
+import { ResearchError } from '@/lib/research-map/errors'
+import { applyQuestionEdit } from '@/lib/research-map/model'
+import { projectResearchGraph } from '@/lib/research-map/projection'
+import { currentResearchScope } from '@/lib/research-map/scope'
+import type { ResearchRepository } from '@/lib/research-map/repository'
+import type { FrozenResearchInput, QuestionEdit, ResearchScope, ResearchWorkspace, SelectedMaterial } from '@/lib/research-map/types'
 import { showDomainPage } from '@/lib/sidebar-v3/domain-page'
 import { defaultResearchLoadDeps, loadResearchMap, type ResearchLoadDeps, type ResearchLoadFailure, type ResearchMapData } from '@/lib/research-map/load'
 
@@ -9,6 +16,27 @@ export type ResearchMapView =
   | { status: 'loading' }
   | { status: 'ready', data: ResearchMapData }
   | { status: 'error', reason: ResearchLoadFailure }
+
+export type ResearchSaveFailure = 'conflict' | 'frozen' | 'db' | 'unknown'
+
+/** 比資料庫新的工作稿。存成功就移除。 */
+export interface ResearchDraft {
+  workspace: ResearchWorkspace
+  /** 資料庫裡目前的版本；null＝還沒建立。 */
+  persistedRevision: number | null
+  /** null＝正在儲存。 */
+  failure: ResearchSaveFailure | null
+}
+
+/** 使用者看到材料時的筆記庫、工作稿與版本；寫入前三者都要和現在一致。 */
+export interface ResearchDraftTarget { vaultIdentity: string, workspaceId: string, revision: number }
+
+export type ResearchSelectionSave =
+  | { status: 'saved', workspace: ResearchWorkspace }
+  /** 筆記庫或工作稿已經不是使用者看到的那一份：沒有寫入任何東西。 */
+  | { status: 'stale' }
+  /** 寫入失敗，修改留在未儲存草稿裡。 */
+  | { status: 'unsaved' }
 
 interface ResearchMapState {
   visible: boolean
@@ -20,6 +48,14 @@ interface ResearchMapState {
   view: ResearchMapView
   /** 開研究圖當下領域頁捲到哪裡。returning 只有按返回後才是 true，走別的路離開就不還原。 */
   reading: { domainId: string, position: ReadingPosition, returning: boolean } | null
+  /** 以筆記庫＋領域為鍵；只存在記憶體。 */
+  drafts: Record<string, ResearchDraft>
+  /** 使用者在同一領域的多份工作稿裡選了哪一份（同樣以筆記庫＋領域為鍵）。 */
+  chosen: Record<string, string>
+  /** 唯讀工作稿的展開收合只影響畫面，不寫入。 */
+  viewCollapsed: Record<string, boolean>
+  /** 使用者確認過的研究輸入。P05／P06 從這裡接手；工作稿一改就作廢。 */
+  frozenInput: FrozenResearchInput | null
   hide: () => void
   /** 收起研究圖並回到來源領域。 */
   returnToDomain: () => void
@@ -28,47 +64,247 @@ interface ResearchMapState {
   select: (instanceId: string) => void
   /** 載入或重試目前的領域。晚到的結果（又載入一次、畫面關了、換了筆記庫）一律丟棄。 */
   load: (deps?: ResearchLoadDeps) => Promise<void>
+  /** 套用一個問題編輯並儲存。唯讀或不合法的編輯回 false；儲存失敗也回 false，但草稿會留著。 */
+  edit: (edit: QuestionEdit) => Promise<boolean>
+  setCollapsed: (instanceId: string, collapsed: boolean) => Promise<void>
+  /** 記下選取的材料並儲存。expected 和目前的筆記庫或工作稿不符就拒絕。 */
+  saveSelectedMaterials: (materials: SelectedMaterial[], expected: ResearchDraftTarget) => Promise<ResearchSelectionSave>
+  /** 只接受屬於目前畫面上這一庫、這一份、這一版的輸入；不符回 false。 */
+  setFrozenInput: (input: FrozenResearchInput | null) => boolean
+  retrySave: () => Promise<boolean>
+  /** 丟掉目前領域的未儲存草稿，改讀資料庫。呼叫前要先讓使用者確認。 */
+  discardDraft: () => Promise<void>
+  chooseWorkspace: (workspaceId: string) => Promise<void>
 }
 
-let sequence = 0
+export const researchDraftKey = (scope: ResearchScope, mocId: string) => `${scope.vaultIdentity}\n${mocId}`
 
-export const useResearchMapStore = create<ResearchMapState>((set, get) => ({
-  visible: false,
-  mocId: null,
-  originDomainId: null,
-  selectedId: null,
-  view: { status: 'loading' },
-  reading: null,
-  hide: () => {
-    sequence += 1
-    set({ visible: false })
-  },
-  returnToDomain: () => {
-    const { originDomainId, reading, hide } = get()
-    hide()
-    if (reading) set({ reading: { ...reading, returning: true } })
-    showDomainPage(originDomainId)
-  },
-  takeReadingPosition: domainId => {
-    const { reading } = get()
-    if (!reading?.returning || reading.domainId !== domainId) return null
-    set({ reading: null })
-    return reading.position
-  },
-  select: selectedId => set({ selectedId }),
-  load: async (deps = defaultResearchLoadDeps) => {
-    const { visible, mocId } = get()
-    if (!visible || !mocId) return
-    const current = ++sequence
-    set({ view: { status: 'loading' } })
-    let view: ResearchMapView = await loadResearchMap(mocId, deps)
-    if (view.status === 'ready') {
-      const scope = await deps.scope().catch(() => null)
-      if (scope?.vaultIdentity !== view.data.scope.vaultIdentity) view = { status: 'error', reason: 'scope-changed' }
+let sequence = 0
+/** 每個草稿鍵的儲存排隊：同一份工作稿不能同時寫兩次。 */
+const saving = new Map<string, Promise<boolean>>()
+
+async function researchRepository(): Promise<ResearchRepository> {
+  const [{ createResearchRepository }, { researchDbDeps }] = await Promise.all([import('@/lib/research-map/repository'), import('@/db/research-map')])
+  return createResearchRepository(researchDbDeps)
+}
+
+function saveFailure(error: unknown): ResearchSaveFailure {
+  if (!(error instanceof ResearchError)) return 'unknown'
+  if (error.code === 'STALE_REVISION') return 'conflict'
+  if (error.code === 'WORKSPACE_FROZEN') return 'frozen'
+  return error.code === 'DB_ERROR' ? 'db' : 'unknown'
+}
+
+/** 換掉畫面上的工作稿，graph 用同一份快照重新投影。 */
+function withWorkspace(data: ResearchMapData, workspace: ResearchWorkspace): ResearchMapData {
+  return { ...data, workspace, graph: projectResearchGraph(workspace, data.graph.moc, data.resolveNote) }
+}
+
+export const useResearchMapStore = create<ResearchMapState>((set, get) => {
+  /** 畫面上開著的可寫稿正好是 expected 指的那一份時回它的資料。 */
+  const matching = (expected: ResearchDraftTarget) => {
+    const data = get().visible ? editable() : null
+    return data && data.scope.vaultIdentity === expected.vaultIdentity && data.workspace.id === expected.workspaceId
+      && data.workspace.revision === expected.revision ? data : null
+  }
+
+  /** 目前畫面上可寫的資料；唯讀或還沒載入好是 null。 */
+  const editable = () => {
+    const { view } = get()
+    return view.status === 'ready' && !view.data.conflict ? view.data : null
+  }
+
+  const putDraft = (key: string, draft: ResearchDraft | null) => set(state => {
+    const drafts = { ...state.drafts }
+    if (draft) drafts[key] = draft
+    else delete drafts[key]
+    return { drafts }
+  })
+
+  /** 工作稿落庫後更新畫面資料：它現在有 id、也出現在版本清單裡。 */
+  const markPersisted = (key: string, saved: ResearchWorkspace) => set(state => {
+    const chosen = { ...state.chosen, [key]: saved.id }
+    const { view } = state
+    if (view.status !== 'ready' || view.data.workspace.id !== saved.id) return { chosen }
+    const others = view.data.workspaces.filter(item => item.id !== saved.id)
+    const current = view.data.workspaces.find(item => item.id === saved.id)
+    return {
+      chosen,
+      view: {
+        status: 'ready',
+        data: {
+          ...view.data, workspaceId: saved.id,
+          workspaces: [{ id: saved.id, kind: current?.kind ?? 'local', updatedAt: saved.updatedAt }, ...others],
+        },
+      },
     }
-    if (current === sequence) set({ view })
-  },
-}))
+  })
+
+  const persist = (key: string): Promise<boolean> => {
+    const run = async () => {
+      const draft = get().drafts[key]
+      // 排在前面的那次已經把最新版本存好了。
+      if (!draft) return true
+      const target = draft.workspace
+      try {
+        const repo = await researchRepository()
+        if (draft.persistedRevision === null) await repo.createWorkspace(target)
+        else await repo.saveWorkspace(target.scope, target, draft.persistedRevision)
+      } catch (error) {
+        console.warn('[research-map] save failed:', error)
+        const latest = get().drafts[key]
+        if (latest) putDraft(key, { ...latest, failure: saveFailure(error) })
+        return false
+      }
+      const latest = get().drafts[key]
+      if (latest) putDraft(key, latest.workspace === target ? null : { ...latest, persistedRevision: target.revision, failure: null })
+      markPersisted(key, target)
+      return true
+    }
+    const result = (saving.get(key) ?? Promise.resolve(true)).then(run)
+    saving.set(key, result)
+    return result
+  }
+
+  /** 先把新版本放上畫面（草稿即時生效），再存。 */
+  const commit = (data: ResearchMapData, workspace: ResearchWorkspace): Promise<boolean> => {
+    const key = researchDraftKey(data.scope, data.workspace.mocId)
+    const draft = get().drafts[key]
+    const persistedRevision = draft ? draft.persistedRevision : data.workspaceId === null ? null : data.workspace.revision
+    putDraft(key, { workspace, persistedRevision, failure: null })
+    const next = withWorkspace(data, workspace)
+    set(state => ({
+      view: { status: 'ready', data: next },
+      frozenInput: null,
+      selectedId: next.graph.nodes.some(node => node.instanceId === state.selectedId) ? state.selectedId : null,
+    }))
+    return persist(key)
+  }
+
+  const edit: ResearchMapState['edit'] = async change => {
+    const data = editable()
+    if (!data) return false
+    let workspace: ResearchWorkspace
+    try {
+      workspace = applyQuestionEdit(data.workspace, change, data.workspace.revision, Date.now(), data.graph.moc, data.resolveNote)
+    } catch (error) {
+      console.warn('[research-map] edit rejected:', error)
+      return false
+    }
+    return commit(data, workspace)
+  }
+
+  return {
+    visible: false,
+    mocId: null,
+    originDomainId: null,
+    selectedId: null,
+    view: { status: 'loading' },
+    reading: null,
+    drafts: {},
+    chosen: {},
+    viewCollapsed: {},
+    frozenInput: null,
+    hide: () => {
+      sequence += 1
+      set({ visible: false })
+    },
+    returnToDomain: () => {
+      const { originDomainId, reading, hide } = get()
+      hide()
+      if (reading) set({ reading: { ...reading, returning: true } })
+      showDomainPage(originDomainId)
+    },
+    takeReadingPosition: domainId => {
+      const { reading } = get()
+      if (!reading?.returning || reading.domainId !== domainId) return null
+      set({ reading: null })
+      return reading.position
+    },
+    select: selectedId => set({ selectedId }),
+    load: async (deps = defaultResearchLoadDeps) => {
+      const { visible, mocId } = get()
+      if (!visible || !mocId) return
+      const current = ++sequence
+      set({ view: { status: 'loading' }, viewCollapsed: {}, frozenInput: null })
+      // 儲存中的先做完再讀（它們不會 reject）：不然可能讀到舊版本，卻剛好又看不到草稿。
+      if (saving.size > 0) await Promise.all(saving.values())
+      let view: ResearchMapView = await loadResearchMap(mocId, deps, scope => get().chosen[researchDraftKey(scope, mocId)])
+      if (view.status === 'ready') {
+        const scope = await deps.scope().catch(() => null)
+        if (scope?.vaultIdentity !== view.data.scope.vaultIdentity) view = { status: 'error', reason: 'scope-changed' }
+      }
+      if (current !== sequence) return
+      if (view.status === 'ready') {
+        // 有未儲存的草稿就以它為準：資料庫裡的是舊版本。
+        const draft = get().drafts[researchDraftKey(view.data.scope, mocId)]
+        if (draft) {
+          view = {
+            status: 'ready',
+            data: {
+              ...withWorkspace(view.data, draft.workspace),
+              workspaceId: draft.persistedRevision === null ? null : draft.workspace.id,
+              conflict: Boolean(draft.workspace.conflict),
+            },
+          }
+        }
+      }
+      set({ view })
+    },
+    edit,
+    setCollapsed: async (instanceId, collapsed) => {
+      const { view } = get()
+      if (view.status !== 'ready') return
+      if (view.data.conflict) {
+        set(state => ({ viewCollapsed: { ...state.viewCollapsed, [instanceId]: collapsed } }))
+        return
+      }
+      // 只改 collapsed：拖曳定過位的保留座標，沒定過位的不寫座標（自動位置不能變成使用者位置）。
+      await edit({ type: 'set-layout', id: instanceId, layout: { ...view.data.workspace.layout[instanceId], collapsed } })
+    },
+    saveSelectedMaterials: async (materials, expected) => {
+      // 畫面資料可能還沒跟上筆記庫切換，另外問目前的筆記庫；讀不到就當不符。
+      const current = await currentResearchScope().catch(() => null)
+      // 從這裡到寫入之間不能再有 await。
+      const data = current?.vaultIdentity === expected.vaultIdentity ? matching(expected) : null
+      if (!data) return { status: 'stale' }
+      const workspace: ResearchWorkspace = {
+        ...data.workspace, selectedMaterials: materials, revision: data.workspace.revision + 1, updatedAt: Date.now(),
+      }
+      return await commit(data, workspace) ? { status: 'saved', workspace } : { status: 'unsaved' }
+    },
+    setFrozenInput: input => {
+      if (input && !matching({ vaultIdentity: input.scope.vaultIdentity, workspaceId: input.workspaceId, revision: input.inputRevision })) return false
+      set({ frozenInput: input })
+      return true
+    },
+    retrySave: async () => {
+      const { view, drafts } = get()
+      if (view.status !== 'ready') return false
+      const key = researchDraftKey(view.data.scope, view.data.workspace.mocId)
+      const draft = drafts[key]
+      if (!draft) return true
+      putDraft(key, { ...draft, failure: null })
+      return persist(key)
+    },
+    discardDraft: async () => {
+      const { view } = get()
+      if (view.status !== 'ready') return
+      const key = researchDraftKey(view.data.scope, view.data.workspace.mocId)
+      putDraft(key, null)
+      await get().load()
+    },
+    chooseWorkspace: async workspaceId => {
+      const { view, drafts } = get()
+      if (view.status !== 'ready') return
+      const key = researchDraftKey(view.data.scope, view.data.workspace.mocId)
+      // 有沒存好的草稿時不能換稿：換掉就看不到它了。
+      if (drafts[key]) return
+      set(state => ({ chosen: { ...state.chosen, [key]: workspaceId }, selectedId: null }))
+      await get().load()
+    },
+  }
+})
 
 /** 開啟某個領域的研究圖。研究圖不可用（classic、非桌面、旗標關閉）時什麼都不做。 */
 export async function openResearchMap(

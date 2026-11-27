@@ -211,6 +211,18 @@ describe('匯出與匯入往返', () => {
   })
 })
 
+describe('沒有座標的布局紀錄（ALMNC-96.4）', () => {
+  it('只因折疊寫下的紀錄匯出匯入後仍沒有座標', () => {
+    const workspace = { ...createResearchWorkspace(scopeA, researchMocFixture(MOC, CHAPTER, MATERIAL), 1), layout: { 'q:1': { collapsed: true }, 'q:2': { x: 3, y: 4, collapsed: false } } }
+    const raw = exportResearchWorkspace({
+      format: 'almanac-research', version: 1, workspace, runs: [], evidence: [], publications: [],
+      baseline: researchBaseline({ id: MOC, content: mocText }, []),
+    })
+
+    expect(importResearchWorkspace(raw, scopeA, options()).workspace.layout).toEqual(workspace.layout)
+  })
+})
+
 describe('rebind 與唯讀歷史', () => {
   it('rebind_never_reactivates_foreign_publications', async () => {
     const { repo: sourceRepo, raw } = await source()

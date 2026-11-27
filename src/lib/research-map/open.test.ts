@@ -14,6 +14,7 @@ function setup(over: Partial<ResearchOpenDeps> = {}) {
     setActiveFilePath: vi.fn(async (path: string) => { active = path }),
     activeFilePath: () => active,
     showEditor: vi.fn(),
+    currentScope: vi.fn(async () => SCOPE),
     ...over,
   }
   return deps
@@ -47,6 +48,49 @@ describe('openResearchNote', () => {
     const deps = setup({ [step]: vi.fn(async () => { throw new Error('io') }) })
     await expect(openResearchNote(SCOPE, N, deps)).resolves.toBe('failed')
     expect(deps.showEditor).not.toHaveBeenCalled()
+  })
+
+  describe('open_note_stops_when_the_user_leaves_during_any_await（審查 4，P03-AC2）', () => {
+    /** 在指定步驟進行中讓使用者離開或換筆記庫。 */
+    function leaving(step: 'reveal' | 'setActiveFilePath', change: 'domain' | 'vault') {
+      let wanted = true
+      let vault = SCOPE.vaultIdentity
+      let active = ''
+      const leave = () => { if (change === 'domain') wanted = false; else vault = 'custom:/other' }
+      const deps = setup({
+        reveal: vi.fn(async () => { if (step === 'reveal') leave() }),
+        setActiveFilePath: vi.fn(async (path: string) => { active = path; if (step === 'setActiveFilePath') leave() }),
+        activeFilePath: () => active,
+        currentScope: vi.fn(async () => ({ vaultIdentity: vault })),
+      })
+      return { deps, run: () => openResearchNote(SCOPE, N, deps, () => wanted) }
+    }
+
+    it.each(['domain', 'vault'] as const)('reveal 途中離開（%s）：不開舊路徑、不搶畫面', async change => {
+      const { deps, run } = leaving('reveal', change)
+
+      await expect(run()).resolves.toBe('cancelled')
+
+      expect(deps.setActiveFilePath).not.toHaveBeenCalled()
+      expect(deps.showEditor).not.toHaveBeenCalled()
+    })
+
+    it.each(['domain', 'vault'] as const)('開檔途中離開（%s）：不切回編輯器', async change => {
+      const { deps, run } = leaving('setActiveFilePath', change)
+
+      await expect(run()).resolves.toBe('cancelled')
+
+      expect(deps.showEditor).not.toHaveBeenCalled()
+    })
+
+    it('解析完才發現筆記庫換了：連檔案樹都不碰', async () => {
+      const deps = setup({ currentScope: vi.fn(async () => ({ vaultIdentity: 'custom:/other' })) })
+
+      await expect(openResearchNote(SCOPE, N, deps)).resolves.toBe('cancelled')
+
+      expect(deps.reveal).not.toHaveBeenCalled()
+      expect(deps.setActiveFilePath).not.toHaveBeenCalled()
+    })
   })
 
   it('解析途中使用者已離開研究圖就不搶走畫面', async () => {

@@ -54,7 +54,7 @@ const importOrigin = z.object({ sourceWorkspaceId: id, sourceVaultIdentity: id, 
 const workspaceSchema = z.object({
   id, schemaVersion: z.literal(1), scope, mocId: id, revision: count,
   questions: z.array(z.object({ id, parentRef, text: z.string(), origin: z.enum(['manual', 'suggested']) })),
-  layout: z.record(z.string(), z.object({ x: z.number(), y: z.number(), collapsed: z.boolean() })),
+  layout: z.record(z.string(), z.object({ x: z.number().optional(), y: z.number().optional(), collapsed: z.boolean() })),
   selectedMaterials: z.array(material), createdAt: time, updatedAt: time,
   conflict: conflict.optional(), importOrigin: importOrigin.optional(),
 })
@@ -115,8 +115,8 @@ function unique(values: readonly string[]) {
 
 const noteIdOf = (ref: string) => ref.replace(/^n:/, '')
 
-/** 工作稿、凍結輸入與證據引用到的筆記：基準版本一定要涵蓋。 */
-function requiredNoteIds({ workspace, runs, evidence }: Pick<ResearchBundle, 'workspace' | 'runs' | 'evidence'>): string[] {
+/** 工作稿、凍結輸入與證據引用到的筆記：基準版本一定要涵蓋。匯出端用它決定要讀哪些筆記版本。 */
+export function requiredNoteIds({ workspace, runs, evidence }: Pick<ResearchBundle, 'workspace' | 'runs' | 'evidence'>): string[] {
   const materials = [workspace, ...runs.map(run => ({ selectedMaterials: run.input.materials }))]
     .flatMap(owner => owner.selectedMaterials)
     .filter(item => item.kind === 'note')

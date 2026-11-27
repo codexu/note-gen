@@ -525,7 +525,8 @@
         "autostart": {
           "title": "開機啟動",
           "desc": "登入系統後自動啟動 Almanac Notes",
-          "error": "無法更新開機啟動設定"
+          "error": "無法更新開機啟動設定",
+          "pocUnavailable": "研究 PoC 版本不提供開機自動啟動"
         },
         "autostartMinimized": {
           "title": "自動啟動後隱藏主視窗",
@@ -754,6 +755,7 @@
       "stopped": "未執行",
       "enableTitle": "啟用瀏覽器剪藏",
       "enableDesc": "允許本機瀏覽器擴充功能自動連線、讀取標籤並儲存記錄。",
+      "pocUnavailable": "研究 PoC 版本不啟動瀏覽器剪藏服務，避免搶走正式版的擴充功能連線。",
       "installTitle": "安裝瀏覽器擴充功能",
       "installDesc": "前往 NoteGen 官網下載頁，取得 Chrome 或 Edge 瀏覽器剪藏擴充功能。",
       "installAction": "前往官網下載",
@@ -9951,9 +9953,9 @@
     "retry": "重試",
     "empty": "這個領域還沒有章節、收錄或問題。",
     "status": {
-      "summary": "唯讀 · 章節 {chapters} · 筆記 {notes} · 問題 {questions} · 待處理 {problems}",
+      "summary": "章節 {chapters} · 筆記 {notes} · 問題 {questions} · 待處理 {problems}",
       "conflict": "這份研究工作稿和目前的筆記版本對不上，只能唯讀檢視。",
-      "noWorkspace": "還沒有研究工作稿，目前依 MOC 顯示。"
+      "noWorkspace": "還沒有研究工作稿，目前依 MOC 顯示；第一次編輯才會建立。"
     },
     "kind": {
       "moc": "領域",
@@ -9965,7 +9967,9 @@
       "title": "文字大綱",
       "label": "研究大綱",
       "children": "「{name}」的下層",
-      "unplaced": "上層對不上的項目"
+      "unplaced": "上層對不上的項目",
+      "collapse": "收合「{name}」",
+      "expand": "展開「{name}」"
     },
     "problems": {
       "title": "問題清單",
@@ -9992,6 +9996,140 @@
       "schema-unsupported": "研究工作稿是較新版本建立的，請更新 App。",
       "scope-changed": "讀取途中筆記庫換了。",
       "unknown": "研究圖讀取失敗。"
+    },
+    "toolbar": {
+      "label": "研究編輯",
+      "add": "新增子問題",
+      "rename": "改名",
+      "move": "移動",
+      "remove": "刪除分支",
+      "sources": "選擇來源",
+      "export": "匯出備份",
+      "import": "匯入備份",
+      "readonly": "這份工作稿是唯讀的，只能檢視和匯出。",
+      "draftLabel": "研究工作稿"
+    },
+    "form": {
+      "addLabel": "子問題內容",
+      "addSubmit": "新增",
+      "renameLabel": "問題內容",
+      "renameSubmit": "儲存名稱",
+      "moveLabel": "新的上層",
+      "moveSubmit": "確認移動",
+      "cancel": "取消",
+      "parentOption": "{kind} {name}"
+    },
+    "remove": {
+      "title": "刪除研究問題分支？",
+      "description": "會刪除工作稿裡的「{name}」和底下 {count} 個子問題。正式筆記、來源與 MOC 收錄不受影響。",
+      "cancel": "取消",
+      "confirm": "確定刪除"
+    },
+    "save": {
+      "saving": "儲存中…",
+      "unsaved": "未儲存：{reason}",
+      "reasons": {
+        "conflict": "資料庫裡的版本已經變了。要保留這些修改請先匯出備份，再放棄變更並重新載入。",
+        "frozen": "這份工作稿已經變成唯讀。要保留這些修改請先匯出備份。",
+        "db": "本機資料庫寫入失敗。草稿還留在畫面上，可以重試或匯出備份。",
+        "unknown": "儲存失敗。草稿還留在畫面上，可以重試或匯出備份。"
+      },
+      "retry": "重試儲存",
+      "discard": "放棄變更並重新載入",
+      "discardTitle": "放棄未儲存的變更？",
+      "discardDescription": "還沒存進資料庫的修改會消失。要保留請先匯出備份。",
+      "discardConfirm": "放棄變更",
+      "keep": "繼續編輯"
+    },
+    "workspaces": {
+      "label": "工作稿版本",
+      "local": "本機工作稿（{time}）",
+      "imported": "匯入的工作稿（{time}）",
+      "readonly": "唯讀工作稿（版本對不上，{time}）",
+      "new": "依 MOC 的新工作稿（尚未儲存）"
+    },
+    "sources": {
+      "title": "選擇研究來源",
+      "description": "只會傳送下面列出的內容。研究功能還沒開放，確認後不會呼叫任何模型或搜尋。",
+      "question": "研究問題：{name}",
+      "loading": "正在讀取筆記…",
+      "empty": "這個領域沒有可選的筆記。",
+      "unavailable": "有 {count} 則收錄筆記讀不到，不能選。",
+      "size": "{length} 字",
+      "total": "共 {total}／{limit} 字",
+      "oversize": "超過上限 {over} 字。請取消勾選一些筆記，或改用節錄；內容不會自動截短。",
+      "useExcerpt": "改用節錄：{name}",
+      "excerptLength": "節錄字數：{name}",
+      "excerptPreview": "節錄預覽：{name}",
+      "confirmExcerpt": "確認節錄：{name}",
+      "excerpted": "已改用節錄",
+      "cancelExcerpt": "取消節錄：{name}",
+      "preview": "將傳送的完整內容",
+      "close": "關閉",
+      "confirm": "確認傳送範圍",
+      "confirmed": "已確認傳送範圍：{count} 則筆記，共 {total} 字。尚未傳送；研究功能還沒開放。",
+      "errors": {
+        "changed": "筆記內容剛剛有變。清單已更新，請重新勾選並檢視。",
+        "stale": "筆記庫或工作稿已經變了，這次沒有儲存任何東西。請關閉後重新選取。",
+        "unsaved": "選取沒有存進工作稿，所以沒有確認傳送範圍。",
+        "load": "讀不到筆記內容。",
+        "failed": "無法確認傳送範圍。"
+      }
+    },
+    "backup": {
+      "exported": "備份已匯出：{path}",
+      "draftOnly": "這份備份只含工作稿，讀不到研究紀錄。",
+      "exportFailed": "匯出失敗。",
+      "rescue": "匯出未儲存的草稿",
+      "importTitle": "匯入研究備份",
+      "file": "檔案：{name}",
+      "rejected": {
+        "unsupported-version": "看不懂這個版本的備份，可能是較新版本的 App 匯出的。",
+        "invalid": "這不是可以讀的研究備份。",
+        "unreadable": "讀不到這個檔案。"
+      },
+      "untouched": "原檔沒有被修改，也沒有匯入任何資料。",
+      "counts": "問題 {questions} · 研究紀錄 {runs} · 證據 {evidence} · 出版紀錄 {publications}",
+      "sameDomain": "這份備份屬於目前的領域。",
+      "otherDomain": "這份備份屬於另一個領域「{name}」。",
+      "unknownDomain": "這個筆記庫找不到這份備份所屬的領域。",
+      "foreign": "這份備份來自另一個筆記庫：{source}",
+      "rebind": "我確認把這份備份改綁到目前的筆記庫",
+      "references": "找不到或版本不同的引用",
+      "reference": {
+        "noteMissing": "筆記 {id}：這個筆記庫找不到",
+        "noteChanged": "筆記 {id}：版本和備份不同",
+        "mocMissing": "領域 MOC：這個筆記庫找不到",
+        "mocChanged": "領域 MOC：版本和備份不同"
+      },
+      "willBeReadonly": "引用和備份對不上，匯入後只能唯讀檢視。",
+      "unbound": "未綁定的問題",
+      "inert": "匯入會建立新的工作稿，不覆蓋既有資料。研究紀錄是唯讀歷史，不會重新執行，也不寫入筆記。",
+      "cancel": "取消",
+      "close": "關閉",
+      "confirm": "匯入為新的工作稿",
+      "failed": "匯入失敗，沒有匯入任何資料。",
+      "imported": "已匯入為新的工作稿。",
+      "importedElsewhere": "已匯入到領域「{name}」，請到那個領域的研究圖查看。",
+      "importedUnknown": "已匯入，但這個筆記庫找不到它所屬的領域。"
+    },
+    "side": "節點與大綱",
+    "graph": {
+      "title": "問題與材料",
+      "canvas": "研究圖形",
+      "caption": "實線是問題與章節的關係 · 虛線卡是引用材料 · 點節點在面板查看，鍵盤請用文字大綱",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fitAll": "顯示全部",
+      "fitSelected": "定位選取",
+      "material": "筆記 · 引用材料",
+      "hidden": "已折疊 {count} 項"
+    },
+    "inspector": {
+      "title": "選定節點",
+      "empty": "在圖上或大綱選一個節點。",
+      "openNote": "開原筆記",
+      "resetPosition": "重設位置"
     }
   }
 }

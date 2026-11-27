@@ -90,6 +90,8 @@ tauri-plugin-process = "=2.2.2"
 machine-uid = "0.5"
 font-kit = "0.14"
 tauri-plugin-autostart = "=2.4.0"
+# Fork（almanac ALMNC-96.4）：研究 PoC 啟動 guard 用與 Tauri 路徑解析器相同的系統目錄。
+dirs = "6"
 trash = "=5.2.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]

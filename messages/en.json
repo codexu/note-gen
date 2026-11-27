@@ -525,7 +525,8 @@
         "autostart": {
           "title": "Launch at startup",
           "desc": "Start Almanac Notes automatically after you sign in",
-          "error": "Could not update the startup setting"
+          "error": "Could not update the startup setting",
+          "pocUnavailable": "The research PoC build does not offer launch at login"
         },
         "autostartMinimized": {
           "title": "Hide window after startup launch",
@@ -754,6 +755,7 @@
       "stopped": "Stopped",
       "enableTitle": "Enable browser clipping",
       "enableDesc": "Allow the local browser extension to connect automatically, read tags, and save records.",
+      "pocUnavailable": "The research PoC build does not start the web clipper service, so it cannot take over the extension connection of the main app.",
       "installTitle": "Install browser extension",
       "installDesc": "Open the NoteGen download page to get the browser clipper for Chrome or Edge.",
       "installAction": "Open official download",
@@ -9885,9 +9887,9 @@
     "retry": "Retry",
     "empty": "This domain has no chapters, entries or questions yet.",
     "status": {
-      "summary": "Read-only · Chapters {chapters} · Notes {notes} · Questions {questions} · Problems {problems}",
+      "summary": "Chapters {chapters} · Notes {notes} · Questions {questions} · To review {problems}",
       "conflict": "This research draft no longer matches the current note versions, so it is view-only.",
-      "noWorkspace": "No research draft yet; showing the MOC as it is."
+      "noWorkspace": "No research draft yet; showing the MOC. A draft is created on the first edit."
     },
     "kind": {
       "moc": "Domain",
@@ -9899,7 +9901,9 @@
       "title": "Text outline",
       "label": "Research outline",
       "children": "Under “{name}”",
-      "unplaced": "Items whose parent cannot be placed"
+      "unplaced": "Items whose parent cannot be placed",
+      "collapse": "Collapse “{name}”",
+      "expand": "Expand “{name}”"
     },
     "problems": {
       "title": "Problems",
@@ -9926,6 +9930,140 @@
       "schema-unsupported": "This research draft was created by a newer version. Update the app.",
       "scope-changed": "The vault changed while loading.",
       "unknown": "The research map failed to load."
+    },
+    "toolbar": {
+      "label": "Research editing",
+      "add": "Add sub-question",
+      "rename": "Rename",
+      "move": "Move",
+      "remove": "Delete branch",
+      "sources": "Choose sources",
+      "export": "Export backup",
+      "import": "Import backup",
+      "readonly": "This draft is read-only. You can view and export it.",
+      "draftLabel": "Research draft"
+    },
+    "form": {
+      "addLabel": "Sub-question",
+      "addSubmit": "Add",
+      "renameLabel": "Question text",
+      "renameSubmit": "Save name",
+      "moveLabel": "New parent",
+      "moveSubmit": "Confirm move",
+      "cancel": "Cancel",
+      "parentOption": "{kind} {name}"
+    },
+    "remove": {
+      "title": "Delete this question branch?",
+      "description": "This removes “{name}” and its {count} sub-questions from the draft. Notes, sources and MOC entries are not affected.",
+      "cancel": "Cancel",
+      "confirm": "Delete"
+    },
+    "save": {
+      "saving": "Saving…",
+      "unsaved": "Not saved: {reason}",
+      "reasons": {
+        "conflict": "The stored version has changed. To keep your edits, export a backup first, then discard and reload.",
+        "frozen": "This draft is now read-only. To keep your edits, export a backup first.",
+        "db": "Writing to the local database failed. Your draft is still here; retry or export a backup.",
+        "unknown": "Saving failed. Your draft is still here; retry or export a backup."
+      },
+      "retry": "Retry save",
+      "discard": "Discard changes and reload",
+      "discardTitle": "Discard unsaved changes?",
+      "discardDescription": "Edits that are not in the database will be lost. Export a backup first to keep them.",
+      "discardConfirm": "Discard",
+      "keep": "Keep editing"
+    },
+    "workspaces": {
+      "label": "Draft version",
+      "local": "Local draft ({time})",
+      "imported": "Imported draft ({time})",
+      "readonly": "Read-only draft (version mismatch, {time})",
+      "new": "New draft from the MOC (not saved yet)"
+    },
+    "sources": {
+      "title": "Choose research sources",
+      "description": "Only the content listed below would be sent. Research is not available yet, so confirming calls no model or search.",
+      "question": "Research question: {name}",
+      "loading": "Reading notes…",
+      "empty": "This domain has no notes to choose from.",
+      "unavailable": "{count} collected notes could not be read and cannot be selected.",
+      "size": "{length} characters",
+      "total": "{total} / {limit} characters",
+      "oversize": "{over} characters over the limit. Deselect some notes or use an excerpt; nothing is shortened automatically.",
+      "useExcerpt": "Use an excerpt: {name}",
+      "excerptLength": "Excerpt length: {name}",
+      "excerptPreview": "Excerpt preview: {name}",
+      "confirmExcerpt": "Confirm excerpt: {name}",
+      "excerpted": "Using an excerpt",
+      "cancelExcerpt": "Remove excerpt: {name}",
+      "preview": "Full content to be sent",
+      "close": "Close",
+      "confirm": "Confirm what is sent",
+      "confirmed": "Confirmed: {count} notes, {total} characters. Nothing has been sent; research is not available yet.",
+      "errors": {
+        "changed": "A note changed just now. The list was refreshed; select and review again.",
+        "stale": "The vault or draft changed, so nothing was saved. Close this and select again.",
+        "unsaved": "The selection was not saved to the draft, so nothing was confirmed.",
+        "load": "Could not read the notes.",
+        "failed": "Could not confirm the selection."
+      }
+    },
+    "backup": {
+      "exported": "Backup exported: {path}",
+      "draftOnly": "This backup contains only the draft; research records could not be read.",
+      "exportFailed": "Export failed.",
+      "rescue": "Export unsaved draft",
+      "importTitle": "Import research backup",
+      "file": "File: {name}",
+      "rejected": {
+        "unsupported-version": "This backup version is not supported. A newer version of the app may have exported it.",
+        "invalid": "This is not a readable research backup.",
+        "unreadable": "Could not read this file."
+      },
+      "untouched": "The original file was not modified and nothing was imported.",
+      "counts": "Questions {questions} · Runs {runs} · Evidence {evidence} · Publications {publications}",
+      "sameDomain": "This backup belongs to the current domain.",
+      "otherDomain": "This backup belongs to another domain, “{name}”.",
+      "unknownDomain": "The domain this backup belongs to is not in this vault.",
+      "foreign": "This backup comes from another vault: {source}",
+      "rebind": "I confirm rebinding this backup to the current vault",
+      "references": "Missing or changed references",
+      "reference": {
+        "noteMissing": "Note {id}: not found in this vault",
+        "noteChanged": "Note {id}: differs from the backup",
+        "mocMissing": "Domain MOC: not found in this vault",
+        "mocChanged": "Domain MOC: differs from the backup"
+      },
+      "willBeReadonly": "References do not match the backup, so the imported draft is read-only.",
+      "unbound": "Unbound questions",
+      "inert": "Importing creates a new draft and overwrites nothing. Research records are read-only history: nothing runs again and no notes are written.",
+      "cancel": "Cancel",
+      "close": "Close",
+      "confirm": "Import as a new draft",
+      "failed": "Import failed. Nothing was imported.",
+      "imported": "Imported as a new draft.",
+      "importedElsewhere": "Imported into the domain “{name}”. Open its research map to see it.",
+      "importedUnknown": "Imported, but its domain is not in this vault."
+    },
+    "side": "Node and outline",
+    "graph": {
+      "title": "Questions and materials",
+      "canvas": "Research graph",
+      "caption": "Solid lines link questions and chapters · dashed cards are cited material · click a node to see it in the panel; with a keyboard, use the text outline",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fitAll": "Fit all",
+      "fitSelected": "Locate selection",
+      "material": "Note · cited material",
+      "hidden": "{count} collapsed"
+    },
+    "inspector": {
+      "title": "Selected node",
+      "empty": "Select a node in the graph or the outline.",
+      "openNote": "Open note",
+      "resetPosition": "Reset position"
     }
   }
 }

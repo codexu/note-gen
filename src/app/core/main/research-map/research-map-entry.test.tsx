@@ -16,6 +16,8 @@ import { M1, M2, MOCS, NOTE_PATH, vaultNotes } from './research-map.test-setup'
 
 const env = vi.hoisted(() => ({ tauri: true, mobile: false, db: undefined as unknown as TestResearchDb }))
 
+// React Flow 需要真的版面；這裡驗的是大綱與面板，圖形另有 research-graph.test.tsx。
+vi.mock('./research-graph-canvas', () => ({ ResearchGraphCanvas: () => null }))
 vi.mock('@/lib/check', () => ({ checkIsTauri: () => env.tauri, isMobileDevice: () => env.mobile }))
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
   ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
@@ -173,8 +175,8 @@ describe('研究圖入口', () => {
     await user.click(screen.getByRole('button', { name: '研究圖' }))
 
     const page = await screen.findByRole('region', { name: '研究圖' })
-    expect(await within(page).findByRole('button', { name: /工業工程的章節/ })).toBeInTheDocument()
-    expect(within(page).queryByRole('button', { name: /資料工程的章節/ })).not.toBeInTheDocument()
+    expect(await within(page).findByRole('button', { name: '章節 工業工程的章節' })).toBeInTheDocument()
+    expect(within(page).queryByRole('button', { name: '章節 資料工程的章節' })).not.toBeInTheDocument()
     // 覆蓋層一次只開一個：整理頁收起。
     expect(screen.queryByRole('article')).not.toBeInTheDocument()
     expect(useResearchMapStore.getState()).toMatchObject({ mocId: M2, originDomainId: M2 })

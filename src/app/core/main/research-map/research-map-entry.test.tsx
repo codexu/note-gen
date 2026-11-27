@@ -16,6 +16,8 @@ import { M1, M2, MOCS, NOTE_PATH, vaultNotes } from './research-map.test-setup'
 
 const env = vi.hoisted(() => ({ tauri: true, mobile: false, db: undefined as unknown as TestResearchDb }))
 
+// React Flow 需要真的版面；這裡驗的是大綱與面板，圖形另有 research-graph.test.tsx。
+vi.mock('./research-graph-canvas', () => ({ ResearchGraphCanvas: () => null }))
 vi.mock('@/lib/check', () => ({ checkIsTauri: () => env.tauri, isMobileDevice: () => env.mobile }))
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
   ...await importOriginal<typeof import('@tauri-apps/api/core')>(),

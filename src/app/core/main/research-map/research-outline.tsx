@@ -2,33 +2,26 @@
 
 // Fork（almanac ALMNC-96.3；折疊是 ALMNC-96.4）：研究圖的文字大綱。和圖形吃同一份 ResearchGraph、共用 store 的選取，是不靠圖形的完整入口。
 // 巢狀清單＋原生按鈕（Tab／Enter／空白鍵）；沒有做方向鍵導覽，所以不宣告 tree。
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { buildResearchTree, type ResearchTreeItem } from '@/lib/research-map/layout'
-import { openResearchNote } from '@/lib/research-map/open'
 import type { ResearchGraph, ResearchNode, ResearchScope } from '@/lib/research-map/types'
 import { cn } from '@/lib/utils'
 import { useResearchMapStore } from '@/stores/research-map'
+import { useOpenResearchNote } from './use-open-research-note'
 
 const ITEM = 'flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-(--r) px-2 py-1.5 text-left text-ui-compact leading-5 text-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink aria-[current=true]:bg-hover'
 const LINK = 'cursor-pointer rounded-(--r-kbd) text-ink underline underline-offset-2 outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink'
 
 const TOGGLE = 'mt-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-(--r-kbd) text-muted-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink'
 
-type OpenFailure = 'not-found' | 'failed'
-
 function OutlineEntry({ node, scope }: { node: ResearchNode, scope: ResearchScope }) {
   const t = useTranslations('researchMap')
   const selected = useResearchMapStore(state => state.selectedId === node.instanceId)
   const select = useResearchMapStore(state => state.select)
-  const [failure, setFailure] = useState<OpenFailure | null>(null)
-
-  const open = async (noteId: string) => {
-    setFailure(null)
-    const result = await openResearchNote(scope, noteId, undefined, () => useResearchMapStore.getState().visible)
-    if (result === 'not-found' || result === 'failed') setFailure(result)
-  }
+  const { open, failureOf } = useOpenResearchNote(scope)
+  const failure = failureOf(node.noteId)
 
   return (
     <>

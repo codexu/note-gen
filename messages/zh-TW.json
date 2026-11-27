@@ -10006,8 +10006,8 @@
       "sources": "選擇來源",
       "export": "匯出備份",
       "import": "匯入備份",
-      "hint": "先在大綱選一個領域、章節或問題，再編輯。",
-      "readonly": "這份工作稿是唯讀的，只能檢視和匯出。"
+      "readonly": "這份工作稿是唯讀的，只能檢視和匯出。",
+      "draftLabel": "研究工作稿"
     },
     "form": {
       "addLabel": "子問題內容",
@@ -10111,6 +10111,23 @@
       "imported": "已匯入為新的工作稿。",
       "importedElsewhere": "已匯入到領域「{name}」，請到那個領域的研究圖查看。",
       "importedUnknown": "已匯入，但這個筆記庫找不到它所屬的領域。"
+    },
+    "side": "節點與大綱",
+    "graph": {
+      "title": "問題與材料",
+      "canvas": "研究圖形",
+      "caption": "實線是問題與章節的關係 · 虛線卡是引用材料 · 點節點在面板查看，鍵盤請用文字大綱",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fitAll": "顯示全部",
+      "fitSelected": "定位選取",
+      "material": "筆記 · 引用材料",
+      "hidden": "已折疊 {count} 項"
+    },
+    "inspector": {
+      "title": "選定節點",
+      "empty": "在圖上或大綱選一個節點。",
+      "openNote": "開原筆記"
     }
   }
 }

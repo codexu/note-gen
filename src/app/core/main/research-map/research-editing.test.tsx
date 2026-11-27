@@ -33,6 +33,8 @@ const env = vi.hoisted(() => ({
   indexFailure: false,
 }))
 
+// React Flow 需要真的版面；這裡驗的是大綱與面板，圖形另有 research-graph.test.tsx。
+vi.mock('./research-graph-canvas', () => ({ ResearchGraphCanvas: () => null }))
 vi.mock('@/lib/check', () => ({ checkIsTauri: () => true, isMobileDevice: () => false }))
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
   ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
@@ -158,8 +160,10 @@ type User = ReturnType<typeof renderV3>['user']
 const outline = () => screen.getByRole('list', { name: '研究大綱' })
 const item = (name: string) => within(outline()).getByRole('button', { name })
 const queryItem = (name: string) => within(outline()).queryByRole('button', { name })
-const toolbar = () => screen.getByRole('group', { name: '研究編輯' })
-const tool = (name: string) => within(toolbar()).getByRole('button', { name })
+const page = () => screen.getByRole('region', { name: '研究圖' })
+/** 節點動作在右側面板、匯出入在工作稿工具列；兩邊的按鈕名稱不重複。 */
+const tool = (name: string) => within(page()).getByRole('button', { name })
+const groupButtons = (name: string) => within(screen.getByRole('group', { name })).getAllByRole('button')
 
 async function addChild(user: User, parent: string, text: string) {
   await user.click(item(parent))
@@ -273,7 +277,8 @@ describe('研究圖編輯（AC1）', () => {
     const chapterChildren = screen.getByRole('list', { name: '「資料工程的章節」的下層' })
     expect(within(chapterChildren).getByRole('button', { name: '問題 怎麼監控延遲' })).toBeInTheDocument()
     const value = await only()
-    expect(value.layout['q:1']).toMatchObject({ collapsed: true })
+    // 只折疊沒拖過：不能留下座標（自動位置不算使用者位置）。
+    expect(value.layout['q:1']).toEqual({ collapsed: true })
     expect(value.questions.find(question => question.id === 'q:3')?.parentRef).toBe(`c:${C1}`)
 
     await user.click(item('展開「管線怎麼重跑」'))
@@ -771,16 +776,15 @@ describe('版面與可及性（AC4）', () => {
     await seed()
     await openPage(theme)
 
-    expect(within(toolbar()).getAllByRole('button').map(button => button.textContent)).toEqual(
-      ['新增子問題', '改名', '移動', '刪除分支', '選擇來源', '匯出備份', '匯入備份'],
-    )
+    expect(groupButtons('研究編輯').map(button => button.textContent)).toEqual(['新增子問題', '改名', '移動', '刪除分支', '選擇來源'])
+    expect(groupButtons('研究工作稿').map(button => button.textContent)).toEqual(['匯出備份', '匯入備份'])
   })
 
   it('只用 Tab 可以走到所有編輯控制項與折疊鈕', async () => {
     await seed()
     const { user } = await openPage()
     await user.click(item('問題 管線怎麼重跑'))
-    const wanted = [...within(toolbar()).getAllByRole('button'), item('收合「管線怎麼重跑」')]
+    const wanted = [...groupButtons('研究編輯'), ...groupButtons('研究工作稿'), item('收合「管線怎麼重跑」')]
 
     const reached = new Set<Element>()
     for (let step = 0; step < 60; step += 1) {

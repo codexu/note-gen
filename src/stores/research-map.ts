@@ -4,7 +4,6 @@ import { create } from 'zustand'
 import type { ReadingPosition } from '@/lib/research-map/reading-position'
 import { isResearchMapAvailableNow } from '@/lib/research-map/availability'
 import { ResearchError } from '@/lib/research-map/errors'
-import { layoutResearchGraph } from '@/lib/research-map/layout'
 import { applyQuestionEdit } from '@/lib/research-map/model'
 import { projectResearchGraph } from '@/lib/research-map/projection'
 import type { ResearchRepository } from '@/lib/research-map/repository'
@@ -241,8 +240,8 @@ export const useResearchMapStore = create<ResearchMapState>((set, get) => {
         set(state => ({ viewCollapsed: { ...state.viewCollapsed, [instanceId]: collapsed } }))
         return
       }
-      const position = layoutResearchGraph(view.data.graph, view.data.workspace.layout)[instanceId] ?? { x: 0, y: 0 }
-      await edit({ type: 'set-layout', id: instanceId, layout: { ...position, collapsed } })
+      // 只改 collapsed：拖曳定過位的保留座標，沒定過位的不寫座標（自動位置不能變成使用者位置）。
+      await edit({ type: 'set-layout', id: instanceId, layout: { ...view.data.workspace.layout[instanceId], collapsed } })
     },
     saveSelectedMaterials: async materials => {
       const data = editable()

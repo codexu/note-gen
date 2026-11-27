@@ -9940,8 +9940,8 @@
       "sources": "选择来源",
       "export": "导出备份",
       "import": "导入备份",
-      "hint": "先在大纲中选择一个领域、章节或问题，再编辑。",
-      "readonly": "这份工作稿是只读的，只能查看和导出。"
+      "readonly": "这份工作稿是只读的，只能查看和导出。",
+      "draftLabel": "研究工作稿"
     },
     "form": {
       "addLabel": "子问题内容",
@@ -10045,6 +10045,23 @@
       "imported": "已导入为新的工作稿。",
       "importedElsewhere": "已导入到领域“{name}”，请到该领域的研究图查看。",
       "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。"
+    },
+    "side": "节点与大纲",
+    "graph": {
+      "title": "问题与材料",
+      "canvas": "研究图形",
+      "caption": "实线是问题与章节的关系 · 虚线卡片是引用材料 · 点击节点在面板查看，键盘请用文字大纲",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fitAll": "显示全部",
+      "fitSelected": "定位所选",
+      "material": "笔记 · 引用材料",
+      "hidden": "已收起 {count} 项"
+    },
+    "inspector": {
+      "title": "所选节点",
+      "empty": "在图上或大纲中选择一个节点。",
+      "openNote": "打开原笔记"
     }
   }
 }

@@ -1,17 +1,20 @@
 'use client'
 
-// Fork（almanac ALMNC-96.3／96.4）：研究圖頁面的最小外框——標題、返回、狀態區、編輯工具列、文字大綱、問題清單。
-// 圖形、節點卡與最終排版是下一步（S5），掛在 ReadyContent 裡、和大綱共用同一份 graph、store 的 selectedId 與編輯動作；
-// 節點位置用 lib/research-map/layout 的 layoutResearchGraph。
+// Fork（almanac ALMNC-96.3／96.4）：研究圖頁面——標題、返回、狀態區與版面。
+// 版面組合全部在 ReadyContent：圖形區、選定節點、文字大綱各自獨立，只靠同一份 data 和 store 的 selectedId 同步；
+// 目前是版面 A（暫定，尚未正式選定），要改版面只動 ReadyContent。
 import { useRef } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { EmptyState } from '@/components/v3/empty-state'
 import { SectionLabel } from '@/components/v3/section-label'
 import type { ResearchMapData } from '@/lib/research-map/load'
+import { cn } from '@/lib/utils'
 import { useResearchMapStore, type ResearchMapView } from '@/stores/research-map'
 import { PageHeader, PageSurface } from '../page-ui'
 import { useResearchBackup, type ResearchBackup } from './research-backup'
+import { ResearchGraph } from './research-graph'
+import { ResearchInspector } from './research-inspector'
 import { ResearchOutline } from './research-outline'
 import { ResearchProblems } from './research-problems'
 import { ResearchToolbar } from './research-toolbar'
@@ -41,18 +44,33 @@ function Status({ view }: { view: ResearchMapView }) {
   )
 }
 
+/**
+ * 版面 A：左邊圖形、右邊面板（上：選定節點；下：文字大綱與問題清單）。
+ * 依研究圖自己的寬度（container query）決定左右或上下，不看視窗寬度：左右側欄開著時可用寬度差很多。
+ */
 function ReadyContent({ data, backup }: { data: ResearchMapData, backup: ResearchBackup }) {
   const t = useTranslations('researchMap')
   return (
     <>
       <ResearchToolbar data={data} backup={backup} />
       {isEmpty(data) && <EmptyState text={t('empty')} />}
-      {/* 空領域仍列出領域本身：第一個問題要掛在它底下。 */}
-      <section className="flex flex-col gap-2">
-        <SectionLabel as="h2" underline>{t('outline.title')}</SectionLabel>
-        <ResearchOutline graph={data.graph} scope={data.scope} />
-      </section>
-      <ResearchProblems graph={data.graph} />
+      <div className="@container flex flex-1 flex-col">
+        <div className="flex flex-col gap-3 @[36rem]:grid @[36rem]:min-h-112 @[36rem]:flex-1 @[36rem]:basis-0 @[36rem]:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.8fr)] @[36rem]:grid-rows-[minmax(0,1fr)]">
+          <ResearchGraph data={data} className="h-104 @[36rem]:h-auto @[36rem]:min-h-0" />
+          <aside aria-label={t('side')} className="flex min-w-0 flex-col gap-3 @[36rem]:min-h-0 @[36rem]:border-l @[36rem]:border-line-soft @[36rem]:pl-3">
+            {/* 兩塊各自捲動：捲大綱時選定節點的動作不會跑掉，也不會蓋住聚焦中的大綱項目。 */}
+            <ResearchInspector data={data} className="flex flex-col gap-2 @[36rem]:max-h-[60%] @[36rem]:shrink-0 @[36rem]:overflow-y-auto @[36rem]:p-0.5" />
+            <div className="flex flex-col gap-3 @[36rem]:min-h-0 @[36rem]:flex-1 @[36rem]:overflow-y-auto @[36rem]:p-0.5">
+              {/* 空領域仍列出領域本身：第一個問題要掛在它底下。 */}
+              <section className="flex flex-col gap-2">
+                <SectionLabel as="h2" underline>{t('outline.title')}</SectionLabel>
+                <ResearchOutline graph={data.graph} scope={data.scope} />
+              </section>
+              <ResearchProblems graph={data.graph} />
+            </div>
+          </aside>
+        </div>
+      </div>
     </>
   )
 }
@@ -96,7 +114,8 @@ export function ResearchMapPage() {
         )}
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-ui-reading flex-col gap-4 p-4">
+        {/* 讀好之後用滿整頁寬度和高度；載入與錯誤訊息維持閱讀寬度。 */}
+        <div className={cn('flex flex-col gap-3 p-4', view.status === 'ready' ? 'min-h-full' : 'mx-auto max-w-ui-reading')}>
           <Status view={view} />
           {view.status === 'error' && (
             <div role="alert" className="flex flex-col items-start gap-2">

@@ -54,7 +54,7 @@ const importOrigin = z.object({ sourceWorkspaceId: id, sourceVaultIdentity: id, 
 const workspaceSchema = z.object({
   id, schemaVersion: z.literal(1), scope, mocId: id, revision: count,
   questions: z.array(z.object({ id, parentRef, text: z.string(), origin: z.enum(['manual', 'suggested']) })),
-  layout: z.record(z.string(), z.object({ x: z.number(), y: z.number(), collapsed: z.boolean() })),
+  layout: z.record(z.string(), z.object({ x: z.number().optional(), y: z.number().optional(), collapsed: z.boolean() })),
   selectedMaterials: z.array(material), createdAt: time, updatedAt: time,
   conflict: conflict.optional(), importOrigin: importOrigin.optional(),
 })

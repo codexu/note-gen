@@ -9940,8 +9940,8 @@
       "sources": "Choose sources",
       "export": "Export backup",
       "import": "Import backup",
-      "hint": "Select a domain, chapter or question in the outline to edit.",
-      "readonly": "This draft is read-only. You can view and export it."
+      "readonly": "This draft is read-only. You can view and export it.",
+      "draftLabel": "Research draft"
     },
     "form": {
       "addLabel": "Sub-question",
@@ -10045,6 +10045,23 @@
       "imported": "Imported as a new draft.",
       "importedElsewhere": "Imported into the domain “{name}”. Open its research map to see it.",
       "importedUnknown": "Imported, but its domain is not in this vault."
+    },
+    "side": "Node and outline",
+    "graph": {
+      "title": "Questions and materials",
+      "canvas": "Research graph",
+      "caption": "Solid lines link questions and chapters · dashed cards are cited material · click a node to see it in the panel; with a keyboard, use the text outline",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fitAll": "Fit all",
+      "fitSelected": "Locate selection",
+      "material": "Note · cited material",
+      "hidden": "{count} collapsed"
+    },
+    "inspector": {
+      "title": "Selected node",
+      "empty": "Select a node in the graph or the outline.",
+      "openNote": "Open note"
     }
   }
 }

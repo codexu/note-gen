@@ -1,6 +1,8 @@
 import { contentVersion } from '@/lib/ops/version'
 import type { OpRecord, UndoResult } from '@/lib/ops/types'
 import { ResearchError } from './errors'
+import { researchStepRefOfOp } from './op-ref'
+import { ResearchUndoRefused } from './publication-errors'
 import { withOutboxLock } from './outbox'
 import { researchItemId, researchProposalId } from './proposal-adapter'
 import type { ResearchRepository } from './repository'
@@ -138,4 +140,14 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
     for (const id of withdrawn) await deps.materializeRemoval(next, id)
     return { status: 'undone', path: step.preparedPath }
   })
+}
+
+/** 活動紀錄的復原：從 op 找回步驟，走同一條研究復原。沒有「仍要復原」：有後續編輯就不覆蓋，丟出原因。 */
+export async function undoResearchOps(records: readonly OpRecord[], deps: DecisionDeps): Promise<UndoResult> {
+  const ref = records.length ? researchStepRefOfOp(records[0]) : null
+  if (!ref) return { status: 'not-found' }
+  const outcome = await undoResearchStep(await deps.currentScope(), ref, deps)
+  if (outcome.status === 'expired' || outcome.status === 'not-found') return { status: outcome.status }
+  if (outcome.status !== 'undone') throw new ResearchUndoRefused(outcome.status)
+  return { status: 'undone', ops: records.map(record => ({ ...record, undoneAt: record.undoneAt ?? deps.now() })) }
 }

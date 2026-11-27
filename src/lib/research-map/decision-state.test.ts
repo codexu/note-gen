@@ -5,7 +5,7 @@ import { createOpsService } from '@/lib/ops/service'
 import { createMemoryOpsIo, createMemoryOpsStore } from '@/lib/ops/testing'
 import { snapshotInputs } from '@/lib/ops/refs'
 import { UNDO_WINDOW_MS } from '@/lib/ops/types'
-import { actOnResearchStep, undoResearchStep, type DecisionDeps } from './decision-state'
+import { actOnResearchStep, undoResearchOps, undoResearchStep, type DecisionDeps } from './decision-state'
 import { commanderPublication } from './proposal.test-data'
 import type { ResearchPublication, ResearchScope } from './types'
 
@@ -182,6 +182,22 @@ describe('research journal decisions', () => {
       // 只動這一步寫的檔：來源與整份出版紀錄都在。
       expect(h.publication().steps).toHaveLength(1)
     }
+  })
+
+  it('activity_log_op_resolves_to_the_exact_step_and_revision', async () => {
+    const h = harness()
+    h.setApplied()
+    const op = { id: 'op-1', batchId: 'batch', proposalId: 'collect:research:pub:s1:r0:research:pub:s1:r0:proposal', undoneAt: null } as OpRecord
+    await expect(undoResearchOps([op], h.deps)).rejects.toMatchObject({ status: 'conflict' })
+    h.undoBatch.mockImplementationOnce(async () => { h.file.delete('notes/a.md'); return { status: 'undone' as const, ops: [] } })
+    expect(await undoResearchOps([op], h.deps)).toMatchObject({ status: 'undone', ops: [{ id: 'op-1', undoneAt: 100 }] })
+    expect(h.publication().steps[0].status).toBe('undone')
+    // 舊版本的 op 不能復原到新版本的步驟上。
+    const stale = harness()
+    stale.setApplied()
+    stale.setStep({ review: { ...stale.publication().steps[0].review!, itemRevision: 1 } })
+    await expect(undoResearchOps([op], stale.deps)).rejects.toMatchObject({ code: 'STALE_REVISION' })
+    expect(stale.undoBatch).not.toHaveBeenCalled()
   })
 
   it('membership_undo_writes_inside_the_moc_queue_and_rebuilds_outside_it', async () => {

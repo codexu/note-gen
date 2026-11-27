@@ -1,4 +1,4 @@
-import type { OpContext } from '@/lib/ops/types'
+import type { OpContext, OpRecord, UndoResult } from '@/lib/ops/types'
 import { capturePath, noteFileName } from '@/lib/home/capture'
 import { noteExists, removeNote, writeNote } from '@/lib/daily/note-io'
 import { newId } from '@/lib/v3-model/identity'
@@ -17,7 +17,7 @@ import { withResearchEditorMutation, markResearchEditorMutation } from './editor
 import { publishResearchStep } from './publication'
 import { ResearchPublishRefused, ResearchUndoRefused } from './publication-errors'
 import type { PublicationRecoveryDeps } from './recovery-publication'
-import { actOnResearchStep, undoResearchStep, type DecisionDeps } from './decision-state'
+import { actOnResearchStep, undoResearchOps, undoResearchStep, type DecisionDeps } from './decision-state'
 import { researchProposalDeps } from './proposal-runtime'
 import { submitResearchCollectStep, withOutboxLock } from './outbox'
 import { isResearchMapAvailableNow } from './availability'
@@ -107,6 +107,12 @@ export function appDecisionDeps(): DecisionDeps {
     rebuildMoc: publication.rebuildMoc,
     now: Date.now,
   }
+}
+
+/** 活動紀錄復原研究 op 的入口。研究功能關著或還沒對完帳時回 null（呼叫端改用不強制的一般復原，下次啟動對帳補記）。 */
+export async function undoResearchRecords(records: readonly OpRecord[]): Promise<UndoResult | null> {
+  const deps = appDecisionDeps()
+  return deps.ready(await deps.currentScope()) ? undoResearchOps(records, deps) : null
 }
 
 export async function rejectResearchCard(ref: ResearchProposalRef): Promise<void> {

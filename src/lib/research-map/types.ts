@@ -8,7 +8,7 @@ export interface ResearchQuestion { id: string; parentRef: `m:${string}` | `c:${
 /** x／y 只有使用者拖曳定位時才寫（ALMNC-96.4）；只因折疊寫下的紀錄沒有座標，位置照自動排。 */
 export type ResearchLayout = Record<string, { x?: number; y?: number; collapsed: boolean }>
 export interface SelectedMaterial { ref: string; kind: 'note' | 'source'; versionHash: string; excerpt?: string }
-export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
+export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; selectionHash?: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
 export type ResearchStatus = 'queued' | 'running' | 'ready' | 'insufficient' | 'unavailable' | 'failed' | 'cancelled' | 'interrupted' | 'stale'
 export interface ResearchRun { id: string; revision: number; input: FrozenResearchInput; taskId?: string; status: ResearchStatus; stopReason?: string; answer?: ResearchAnswer; evidenceIds: string[]; createdAt: number; updatedAt: number }
 export interface ResearchEvidence { id: string; runId: string; sourceId?: string; noteId?: string; versionHash: string; url?: string; title: string; quote: string; checkedAt: number; check: 'selected_note' | 'page_match' | 'metadata_only' | 'unverified' }
@@ -66,9 +66,13 @@ export interface ResearchNoteVersion { id: string; contentHash: string | null }
 /** 匯出當時來源庫的 MOC 與引用筆記版本；contentHash 一律用 lib/ops/version 的 contentVersion。 */
 export interface ResearchBaseline { moc: ResearchNoteVersion; notes: ResearchNoteVersion[] }
 export interface ResearchVersionMismatch { id: string; expected: string | null; actual: string | null }
-export interface ResearchWorkspaceConflict { reason: 'version-mismatch'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
-/** runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。 */
-export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline }
+export interface ResearchWorkspaceConflict { reason: 'version-mismatch' | 'version-unreadable'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
+/**
+ * runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。
+ * verifiedAt（P06）：匯入後第一次讀得到目標庫的啟動，基準版本比對通過的時間。有值就不再比對。
+ * 只是這一庫的本機紀錄，不在備份格式裡。
+ */
+export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline; verifiedAt?: number }
 /** 在上面的 ResearchWorkspace 之外多兩個可選欄位，原欄位形狀不變。 */
 export interface ResearchWorkspace {
   /** 有值就是凍結：不能改工作稿、不能新開 run 或出版。 */

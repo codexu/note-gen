@@ -7931,7 +7931,8 @@
       "handoff": "交给 Agent",
       "unsummarized": "未摘要对话",
       "summarize": "摘要",
-      "messages": "{count} 条消息"
+      "messages": "{count} 条消息",
+      "view": "查看"
     },
     "handoff": {
       "title": "交给 Agent",
@@ -10035,7 +10036,9 @@
         "noteMissing": "笔记 {id}：这个笔记库找不到",
         "noteChanged": "笔记 {id}：版本与备份不同",
         "mocMissing": "领域 MOC：这个笔记库找不到",
-        "mocChanged": "领域 MOC：版本与备份不同"
+        "mocChanged": "领域 MOC：版本与备份不同",
+        "noteUnreadable": "笔记 {id}：现在读不到",
+        "mocUnreadable": "领域 MOC：现在读不到"
       },
       "willBeReadonly": "引用与备份不一致，导入后只能只读查看。",
       "unbound": "未绑定的问题",
@@ -10046,7 +10049,8 @@
       "failed": "导入失败，没有导入任何数据。",
       "imported": "已导入为新的工作稿。",
       "importedElsewhere": "已导入到领域“{name}”，请到该领域的研究图查看。",
-      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。"
+      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。",
+      "willRecheck": "这些引用现在读不到。导入后仍可编辑，下次启动时再比对；比对不符就会变成只读。"
     },
     "side": "节点与大纲",
     "graph": {
@@ -10065,6 +10069,41 @@
       "empty": "在图上或大纲中选择一个节点。",
       "openNote": "打开原笔记",
       "resetPosition": "重置位置"
+    },
+    "runs": {
+      "title": "研究记录",
+      "status": {
+        "queued": "排队中",
+        "running": "研究中",
+        "ready": "研究完成",
+        "insufficient": "资料不足",
+        "unavailable": "来源不可用",
+        "failed": "研究失败",
+        "cancelled": "已取消",
+        "interrupted": "已中断",
+        "stale": "已过期（问题改版）"
+      },
+      "cancel": "取消研究",
+      "cancelNamed": "取消研究：{name}",
+      "retry": "重新执行",
+      "retryNamed": "重新执行：{name}",
+      "loadFailed": "读不到研究记录。",
+      "refused": {
+        "feature-disabled": "研究功能目前关闭。",
+        "scope-changed": "笔记库已经切换，没有发起研究。",
+        "role-disabled": "研究员角色已停用。启用后才能研究。",
+        "stale-input": "工作稿刚刚改过，请再试一次。",
+        "public-web-disabled": "公开网络研究尚未开放。",
+        "model-unavailable": "研究模型还没接上，功能尚未开放。没有扣次数。",
+        "active-run": "这份工作稿已经有一个进行中的研究。",
+        "budget-exhausted": "今天的手动研究次数已用完。",
+        "input-changed": "问题已经改过。请重新选择来源后再研究。",
+        "materials-changed": "选取的笔记内容已经改变。请重新选择来源后再研究。",
+        "run-active": "这个研究还在进行中。",
+        "frozen": "这份工作稿是只读的。",
+        "not-found": "找不到这个研究或工作稿。",
+        "other": "没有完成这个操作，请再试一次。"
+      }
     }
   }
 }

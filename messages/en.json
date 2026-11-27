@@ -7931,7 +7931,8 @@
       "handoff": "Hand off",
       "unsummarized": "Not summarized",
       "summarize": "Summarize",
-      "messages": "{count} messages"
+      "messages": "{count} messages",
+      "view": "View"
     },
     "handoff": {
       "title": "Hand off to Agent",
@@ -10035,7 +10036,9 @@
         "noteMissing": "Note {id}: not found in this vault",
         "noteChanged": "Note {id}: differs from the backup",
         "mocMissing": "Domain MOC: not found in this vault",
-        "mocChanged": "Domain MOC: differs from the backup"
+        "mocChanged": "Domain MOC: differs from the backup",
+        "noteUnreadable": "Note {id}: cannot be read right now",
+        "mocUnreadable": "Domain MOC: cannot be read right now"
       },
       "willBeReadonly": "References do not match the backup, so the imported draft is read-only.",
       "unbound": "Unbound questions",
@@ -10046,7 +10049,8 @@
       "failed": "Import failed. Nothing was imported.",
       "imported": "Imported as a new draft.",
       "importedElsewhere": "Imported into the domain “{name}”. Open its research map to see it.",
-      "importedUnknown": "Imported, but its domain is not in this vault."
+      "importedUnknown": "Imported, but its domain is not in this vault.",
+      "willRecheck": "These references cannot be read right now. The import stays editable and is checked again at the next start; it becomes read-only if they do not match."
     },
     "side": "Node and outline",
     "graph": {
@@ -10065,6 +10069,41 @@
       "empty": "Select a node in the graph or the outline.",
       "openNote": "Open note",
       "resetPosition": "Reset position"
+    },
+    "runs": {
+      "title": "Research runs",
+      "status": {
+        "queued": "Queued",
+        "running": "Researching",
+        "ready": "Finished",
+        "insufficient": "Not enough evidence",
+        "unavailable": "Sources unavailable",
+        "failed": "Failed",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted",
+        "stale": "Outdated (question changed)"
+      },
+      "cancel": "Cancel research",
+      "cancelNamed": "Cancel research: {name}",
+      "retry": "Run again",
+      "retryNamed": "Run again: {name}",
+      "loadFailed": "Could not read research runs.",
+      "refused": {
+        "feature-disabled": "Research is currently turned off.",
+        "scope-changed": "The vault changed, so no research was started.",
+        "role-disabled": "The researcher role is disabled. Enable it to run research.",
+        "stale-input": "The draft just changed. Try again.",
+        "public-web-disabled": "Public web research is not available yet.",
+        "model-unavailable": "The research model is not connected yet. No run was counted.",
+        "active-run": "This draft already has research in progress.",
+        "budget-exhausted": "Today’s manual research limit is used up.",
+        "input-changed": "The question changed. Choose sources again before researching.",
+        "materials-changed": "The selected notes changed. Choose sources again before researching.",
+        "run-active": "This research is still in progress.",
+        "frozen": "This draft is read-only.",
+        "not-found": "This research or draft no longer exists.",
+        "other": "That did not work. Try again."
+      }
     }
   }
 }

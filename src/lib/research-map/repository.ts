@@ -4,6 +4,7 @@ import type { RecordStatement } from '@/db'
 import { isExpectedRowsMismatch } from '@/db/record-errors'
 import * as sql from '@/db/research-map'
 import { ResearchError } from './errors'
+import { isResearchSubjectCurrent } from './freeze'
 import { validateImportedBundle } from './portable'
 import type {
   BudgetReservation, ResearchBaseline, ResearchBudgetRequest, ResearchBundle, ResearchEvidence, ResearchPublication, ResearchRun,
@@ -41,6 +42,26 @@ export interface ResearchRepository {
   listRuns(scope: ResearchScope, workspaceId?: string): Promise<ResearchRun[]>
   /** expectedRevision＝null 是新增。 */
   saveRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number | null): Promise<void>
+  /**
+   * P06：新增一個全新的 queued run，同時佔住工作稿唯一的活躍名額。同一個交易裡擋：問題或材料已變（STALE_INPUT）、
+   * 已有活躍 run（ACTIVE_RUN）、requestId 用過（DUPLICATE_REQUEST）、同 id（ID_CONFLICT）、凍結（WORKSPACE_FROZEN）。
+   */
+  claimRun(scope: ResearchScope, run: ResearchRun): Promise<void>
+  /**
+   * P06：寫入執行中 run 的進度或結果，和證據同一個交易。除了 CAS，run 還要是 running、凍結輸入沒變、
+   * 問題與材料沒變；取消先落地回 STALE_REVISION，問題或材料改過回 STALE_INPUT（只改版面照常寫入）。
+   * saveEvidence 不看這些，研究執行一律走這裡。
+   */
+  commitRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number, evidence: readonly ResearchEvidence[]): Promise<void>
+  /** P06：有匯入來、沒凍結、還沒驗過的工作稿的筆記庫（啟動時要重驗基準版本）。研究表不存在時回空，不建表。 */
+  listImportedScopes(): Promise<ResearchScope[]>
+  /**
+   * P06：記下匯入稿的基準版本在目標庫驗過一次了，之後的啟動不再比對。不升版本。
+   * 已經凍結或已經驗過就什麼都不做。
+   */
+  markImportVerified(scope: ResearchScope, id: string, verifiedAt: number): Promise<void>
+  /** P06：還有 queued／running run 的筆記庫（啟動對帳要逐一處理）。研究表不存在時回空，不建表。 */
+  listUnfinishedScopes(): Promise<ResearchScope[]>
   /** 只把 queued／running 改成 interrupted，回傳改到的 run id；不重新送出任何東西。接線在啟動流程（P06）。 */
   markInterrupted(scope: ResearchScope, now: number): Promise<string[]>
   /** 整批一個交易。證據不可改：同 id 同內容可重送，不同內容回 EVIDENCE_CONFLICT。 */
@@ -101,6 +122,9 @@ function decode<T>(row: sql.PayloadRow): T {
   }
 }
 
+/** 寫入途中工作稿一直在變時最多重試幾次；每次都是使用者的一個編輯落在讀和寫之間，實際上遠低於這個數。 */
+const SUBJECT_ATTEMPTS = 20
+
 export function createResearchRepository(deps: ResearchDbDeps): ResearchRepository {
   let initialized: Promise<void> | null = null
 
@@ -144,8 +168,40 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     return one(db => sql.selectWorkspace(db, vault, id))
   }
 
+  /**
+   * 研究 run 的寫入（P06）：先確認工作稿仍是這份輸入研究的對象，再用「剛驗過的那一版」做 CAS。
+   * SQL 比不了問題與材料，所以由版本守住「驗完到寫入之間沒人改過」；中間只改了版面就重讀、重驗、再寫一次。
+   */
+  async function transactOnSubject(
+    scope: ResearchScope, input: ResearchRun['input'], statements: (workspaceRevision: number) => RecordStatement[],
+    failure: () => Promise<ResearchError>,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < SUBJECT_ATTEMPTS; attempt++) {
+      const workspace = await getWorkspace(scope, input.workspaceId)
+      if (!workspace) throw new ResearchError('NOT_FOUND')
+      if (workspace.conflict) throw new ResearchError('WORKSPACE_FROZEN')
+      if (!isResearchSubjectCurrent(workspace, input)) throw new ResearchError('STALE_INPUT')
+      let moved = false
+      await transact(statements(workspace.revision), async () => {
+        moved = (await getWorkspace(scope, input.workspaceId))?.revision !== workspace.revision
+        return moved ? null : failure()
+      })
+      if (!moved) return
+    }
+    throw new ResearchError('DB_ERROR', 'research workspace kept changing during the write')
+  }
+
   async function many<T>(query: (db: ResearchSqlDb) => Promise<sql.PayloadRow[]>): Promise<T[]> {
     return (await read(query)).map(row => decode<T>(row))
+  }
+
+  /** 啟動時的盤點不走 read()：那會順手建表。 */
+  async function scopesWithoutCreatingTables(query: (db: ResearchSqlDb) => Promise<string[]>): Promise<ResearchScope[]> {
+    try {
+      return (await query(await deps.getDb())).map(vaultIdentity => ({ vaultIdentity }))
+    } catch (error) {
+      throw asDbError(error)
+    }
   }
 
   const getRun: ResearchRepository['getRun'] = async (scope, id) => {
@@ -168,7 +224,9 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     if (state?.imported) return new ResearchError('READONLY_HISTORY')
     const owner = workspaceId ?? state?.workspaceId
     const workspace = owner === undefined ? null : await getWorkspace(scope, owner)
-    return new ResearchError(workspace?.conflict ? 'WORKSPACE_FROZEN' : 'STALE_REVISION')
+    if (workspace?.conflict) return new ResearchError('WORKSPACE_FROZEN')
+    const run = runId === null ? null : await getRun(scope, runId)
+    return new ResearchError(run?.status === 'cancelled' || run?.status === 'stale' ? 'RUN_CLOSED' : 'STALE_REVISION')
   }
 
   /** 版本相同卻沒改到：是不可變欄位（所屬工作稿或 run）被換掉。 */
@@ -226,8 +284,15 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     importBundle: async (scope, bundle) => {
       const vault = assertOwned(scope, bundle.workspace?.scope)
       const checked = validateImportedBundle(bundle)
+      // 「驗過」是匯入這一步在本庫算出來的結果，不在備份格式裡（守門時會被丟掉），在這裡接回去。凍結的稿不能同時算驗過。
+      const verifiedAt = bundle.workspace.importOrigin?.verifiedAt
+      if (verifiedAt !== undefined && (!Number.isSafeInteger(verifiedAt) || checked.workspace.conflict)) {
+        throw new ResearchError('INVALID_IMPORT')
+      }
+      const workspace: ResearchWorkspace = verifiedAt === undefined ? checked.workspace
+        : { ...checked.workspace, importOrigin: { ...checked.workspace.importOrigin!, verifiedAt } }
       await transact([
-        sql.insertWorkspaceStatement(checked.workspace),
+        sql.insertWorkspaceStatement(workspace),
         ...checked.runs.map(run => sql.insertRunStatement(vault, run, true)),
         ...checked.evidence.map(item => sql.insertImportedEvidenceStatement(vault, item)),
         ...checked.publications.map(publication => sql.insertPublicationStatement(publication)),
@@ -279,6 +344,53 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
         const stored = await getRun(scope, run.id)
         if (expectedRevision === null) return stored ? new ResearchError('STALE_REVISION') : closedFor(scope, null, run.input.workspaceId)
         return (await runState(vault, run.id))?.imported ? new ResearchError('READONLY_HISTORY') : casFailure(stored?.revision, expectedRevision)
+      })
+    },
+
+    claimRun: async (scope, run) => {
+      const vault = assertOwned(scope, run.input?.scope)
+      if (run.input.runId !== run.id || !run.input.requestId || run.status !== 'queued' || run.revision !== 0
+        || run.evidenceIds.length || run.answer) throw new ResearchError('INVALID_VALUE')
+      await transactOnSubject(scope, run.input,
+        revision => [sql.insertRunStatement(vault, run), sql.assertRunClaimableStatement(vault, run, revision)],
+        async () => {
+          if (await getRun(scope, run.id)) return new ResearchError('ID_CONFLICT')
+          return new ResearchError(await read(db => sql.hasActiveRun(db, vault, run.input.workspaceId)) ? 'ACTIVE_RUN' : 'DUPLICATE_REQUEST')
+        })
+    },
+
+    commitRun: async (scope, run, expectedRevision, evidence) => {
+      const vault = assertOwned(scope, run.input?.scope)
+      assertRevision(run.revision, expectedRevision)
+      if (run.input.runId !== run.id || evidence.some(item => item.runId !== run.id)) throw new ResearchError('INVALID_VALUE')
+      if ((await runState(vault, run.id))?.imported) throw new ResearchError('READONLY_HISTORY')
+      const stored = await getRun(scope, run.id)
+      if (!stored) throw new ResearchError('STALE_REVISION')
+      if (stored.input.inputHash !== run.input.inputHash) throw new ResearchError('STALE_INPUT')
+      // 研究對象以資料庫裡那份凍結輸入為準，不看呼叫端傳進來的。
+      await transactOnSubject(scope, stored.input,
+        revision => [
+          sql.commitRunStatement(vault, run, expectedRevision, revision),
+          ...evidence.flatMap(item => sql.insertEvidenceStatements(vault, item)),
+        ],
+        async () => {
+          const latest = await getRun(scope, run.id)
+          return new ResearchError(latest?.revision !== expectedRevision || latest.status !== 'running' ? 'STALE_REVISION' : 'EVIDENCE_CONFLICT')
+        })
+    },
+
+    listUnfinishedScopes: () => scopesWithoutCreatingTables(sql.selectUnfinishedRunVaults),
+
+    listImportedScopes: () => scopesWithoutCreatingTables(sql.selectOpenImportVaults),
+
+    markImportVerified: async (scope, id, verifiedAt) => {
+      const vault = assertScope(scope)
+      if (!Number.isSafeInteger(verifiedAt)) throw new ResearchError('INVALID_VALUE')
+      await transact([sql.markImportVerifiedStatement(vault, id, verifiedAt)], async () => {
+        const stored = await getWorkspace(scope, id)
+        if (!stored) return new ResearchError('NOT_FOUND')
+        if (stored.conflict || stored.importOrigin?.verifiedAt !== undefined) return null
+        return new ResearchError('INVALID_VALUE')
       })
     },
 

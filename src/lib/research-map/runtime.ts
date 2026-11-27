@@ -1,0 +1,140 @@
+// Fork（almanac ALMNC-96.6／P06）：研究執行的預設接線（App 用的那一份依賴）與生命週期監看。
+// 邏輯在 coordinator.ts／task-runner.ts；這裡只決定每個邊界接到哪裡。
+import { isTauri } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { researchDbDeps } from '@/db/research-map'
+import { agentTaskCenter, startAgentTaskCenter } from '@/lib/agent-tasks'
+import type { TaskRunner } from '@/lib/agent-tasks/task-center'
+import type { AgentTask } from '@/lib/agent-tasks/types'
+import { useUiModeStore } from '@/lib/fork-ui'
+import useSettingStore from '@/stores/setting'
+import { isResearchMapAvailableNow } from './availability'
+import { RESEARCH_POLICY } from './budget'
+import {
+  cancelResearchRun, createResearchRecovery, researchTaskCancelled, retryResearch as retryWith, startResearch as startWith,
+  type RecoverySummary, type ResearchRuntimeDeps,
+} from './coordinator'
+import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
+import { loadMaterialCandidates } from './material-sources'
+import { createResearchRepository, type ResearchRepository } from './repository'
+import { currentResearchScope } from './scope'
+import { defaultSourceDeps } from './source-adapter'
+import { createResearchTaskRunner } from './task-runner'
+import type { FrozenResearchInput, ResearchScope, SelectedMaterial } from './types'
+
+/**
+ * 公開網路搜尋的總開關。擷取服務的轉址安全修正（ALMNC-96.5）要先在原生 App 驗過（含中文 Location）
+ * 才能改成 true；在那之前只能用「不網搜」模式。
+ */
+export const PUBLIC_WEB_RESEARCH_ENABLED: boolean = false
+
+/** 目前材料版本是否和凍結時一致。現階段材料只有筆記。 */
+export async function materialsMatch(scope: ResearchScope, materials: readonly SelectedMaterial[]): Promise<boolean> {
+  if (materials.some(material => material.kind !== 'note' || !material.ref.startsWith('n:'))) return false
+  if (!materials.length) return true
+  const { candidates } = await loadMaterialCandidates(scope, materials.map(material => material.ref.slice(2)))
+  const versions = new Map<string, string>(candidates.map(candidate => [candidate.ref, candidate.versionHash]))
+  return materials.every(material => versions.get(material.ref) === material.versionHash)
+}
+
+let repository: ResearchRepository | undefined
+const researchRepository = () => repository ??= createResearchRepository(researchDbDeps)
+
+function isMainWindow(): boolean {
+  return isTauri() && getCurrentWindow().label === 'main'
+}
+
+/** App 的啟動對帳接線；每次呼叫是一個新的「程序」（App 只用 processRecovery 那一個）。 */
+export const createAppRecovery = () => createResearchRecovery({
+  isMainWindow, repository: researchRepository(), now: () => Date.now(),
+  verifyImports: () => verifyImportedWorkspaces({
+    repository: researchRepository(), currentScope: currentResearchScope, openVault: openReadyVault, now: () => Date.now(),
+  }),
+})
+
+let recovery: ReturnType<typeof createResearchRecovery> | undefined
+const processRecovery = () => recovery ??= createAppRecovery()
+
+/** 主視窗啟動時呼叫；整個程序只會真的對帳一次。 */
+export function startResearchRecovery(): Promise<RecoverySummary[]> {
+  return processRecovery().run()
+}
+
+/** 回傳這個筆記庫在啟動對帳改到的 run。程序已經對過帳就不再動任何 run。 */
+export function reconcileResearchRuns(scope: ResearchScope): Promise<RecoverySummary> {
+  return processRecovery().reconcile(scope)
+}
+
+/**
+ * 換庫、切回舊介面、關掉實驗開關：排隊中和執行中的研究立刻取消（同步 abort），
+ * 就算馬上切回來也不會接著寫。研究員停用由執行器在每個步驟之間檢查。
+ */
+export function watchResearchLifecycle(tasks: () => readonly AgentTask[], deps: ResearchRuntimeDeps): () => void {
+  const cancelActive = (reason: 'scope-changed' | 'feature-disabled') => {
+    for (const task of tasks()) {
+      if (task.kind !== 'research' || !task.research || (task.status !== 'queued' && task.status !== 'running')) continue
+      const { vaultIdentity, runId } = task.research
+      void cancelResearchRun({ vaultIdentity }, runId, deps, reason)
+        .catch(error => console.error('[research-map] could not cancel a run:', error))
+    }
+  }
+  const unwatchSettings = useSettingStore.subscribe((state, previous) => {
+    if (state.workspacePath !== previous.workspacePath) cancelActive('scope-changed')
+    else if (previous.almanacResearchMapV1 && !state.almanacResearchMapV1) cancelActive('feature-disabled')
+  })
+  const unwatchUiMode = useUiModeStore.subscribe((state, previous) => {
+    if (previous.mode === 'v3' && state.mode !== 'v3') cancelActive('feature-disabled')
+  })
+  return () => {
+    unwatchSettings()
+    unwatchUiMode()
+  }
+}
+
+let defaults: ResearchRuntimeDeps | undefined
+
+/** App 用的依賴；第一次取用時掛上生命週期監看（有研究任務之前一定取用過）。 */
+export function researchRuntimeDeps(): ResearchRuntimeDeps {
+  if (defaults) return defaults
+  defaults = {
+    repository: researchRepository(),
+    currentScope: currentResearchScope,
+    enabled: isResearchMapAvailableNow,
+    researcherEnabled: async () => {
+      const { listAgentSettings } = await import('@/db/agents')
+      return (await listAgentSettings()).some(agent => agent.role === 'researcher' && agent.enabled)
+    },
+    publicWebEnabled: () => PUBLIC_WEB_RESEARCH_ENABLED,
+    sources: defaultSourceDeps,
+    // P07 在這裡接上回答模型（createResearchModelAdapter().answer）。沒接上時發起會被拒絕、不扣次。
+    answer: undefined,
+    now: () => Date.now(),
+    policy: RESEARCH_POLICY,
+    materialsCurrent: materialsMatch,
+    tasks: {
+      enqueue: async task => {
+        // 任務中心要先載入完，不然剛排進去的任務會被當成上次沒跑完的。
+        await startAgentTaskCenter()
+        await agentTaskCenter.enqueue({ ...task, kind: 'research' })
+      },
+      cancel: id => agentTaskCenter.cancel(id),
+    },
+    ready: async () => { await startResearchRecovery() },
+  }
+  watchResearchLifecycle(() => agentTaskCenter.list(), defaults)
+  return defaults
+}
+
+export const startResearch = (input: FrozenResearchInput) => startWith(input, researchRuntimeDeps())
+export const retryResearch = (scope: ResearchScope, runId: string) => retryWith(scope, runId, researchRuntimeDeps())
+
+export function cancelResearch(scope: ResearchScope, runId: string): Promise<void> {
+  return cancelResearchRun(scope, runId, researchRuntimeDeps())
+}
+
+/** 任務中心的 research 執行器。功能關閉時照樣掛著，關卡會拒絕執行。 */
+export const runResearchTask: TaskRunner = (task, context) => createResearchTaskRunner(researchRuntimeDeps())(task, context)
+
+export function handleResearchTaskCancel(task: AgentTask): Promise<void> {
+  return researchTaskCancelled(task, researchRuntimeDeps())
+}

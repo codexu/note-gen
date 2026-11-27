@@ -7,6 +7,7 @@ import { readNote } from '@/lib/daily/note-io'
 import { deleteAgentTask, listAgentTasks, saveAgentTask } from '@/db/agent-tasks'
 import { AgentTaskCenter, DEFAULT_CONCURRENCY, type TaskEvent } from './task-center'
 import { applyBulk, applyDraft, discardDraft, inspectDrafts, type DraftReviewView, type ReviewDeps } from './review'
+import { RESEARCH_DRAFT_REJECTED } from './draft'
 import { isAgentRunnerKind, type AgentTask } from './types'
 import { createAgentRunner } from '@/lib/agents/runner'
 import { isTauri } from '@tauri-apps/api/core'
@@ -26,6 +27,10 @@ export const agentTaskCenter = new AgentTaskCenter({
   createRuntime: () => new AgentRuntime(),
   persist: saveAgentTask,
   load: async () => {
+    // Fork（almanac ALMNC-96.6）：研究執行器在載入時就註冊，不跟研究圖頁面的掛載走。
+    // 動態載入：研究層反過來要用任務中心，靜態匯入會繞成一圈。
+    agentTaskCenter.registerRunner('research', async (task, context) =>
+      (await import('@/lib/research-map/runtime')).runResearchTask(task, context))
     const tasks = await listAgentTasks()
     const kinds = new Set(tasks.map(task => task.kind).filter(isAgentRunnerKind))
     for (const kind of kinds) agentTaskCenter.registerRunner(kind, createAgentRunner(kind))
@@ -57,6 +62,14 @@ export const agentTaskCenter = new AgentTaskCenter({
     }
   },
   now: () => Date.now(),
+  // 收尾失敗只記錄：任務照樣取消；停在 queued／running 的 run 可以在研究圖再取消一次，重開也會標成中斷。
+  onResearchCancel: async task => {
+    try {
+      await (await import('@/lib/research-map/runtime')).handleResearchTaskCancel(task)
+    } catch (error) {
+      console.error('[research-map] could not close a cancelled run:', error)
+    }
+  },
 })
 
 const reviewDeps: ReviewDeps = {
@@ -84,8 +97,14 @@ async function waitForDisk(draft: AgentTask['drafts'][number]) {
   }
 }
 
+/** research 任務沒有可以收的草稿：單筆與整批都在讀任何檔案、呼叫任何工具之前拒絕。 */
+function rejectResearch(task: AgentTask | undefined) {
+  if (task?.kind === 'research') throw new Error(RESEARCH_DRAFT_REJECTED)
+}
+
 export async function applyTaskDraft(taskId: string, draftId: string, confirmedConflict = false) {
   const task = agentTaskCenter.get(taskId)
+  rejectResearch(task)
   if (task?.kind === 'organize') return
   const draft = task?.drafts.find(item => item.id === draftId)
   if (!task || !draft) return
@@ -96,6 +115,7 @@ export async function applyTaskDraft(taskId: string, draftId: string, confirmedC
 
 export async function applyTaskDraftsInBulk(taskId: string) {
   const task = agentTaskCenter.get(taskId)
+  rejectResearch(task)
   if (task?.kind === 'organize') return
   if (!task) return
   const results = await applyBulk(await inspectTaskDrafts(task), reviewDeps)

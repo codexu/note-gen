@@ -34,6 +34,41 @@ export function composeFrozenText(
   ].join('\n\n')
 }
 
+type HashedInput = Pick<FrozenResearchInput,
+  'workspaceId' | 'scope' | 'nodeId' | 'inputRevision' | 'materials' | 'frozenText' | 'selectionHash'>
+
+export function researchInputHash({ workspaceId, scope, nodeId, inputRevision, materials, frozenText, selectionHash }: HashedInput): string {
+  return hashText(JSON.stringify([
+    workspaceId, scope.vaultIdentity, nodeId, inputRevision, materials, frozenText, ...(selectionHash ? [selectionHash] : []),
+  ]))
+}
+
+/** 工作稿材料選取的指紋：和勾選順序無關；加減、版本、全文↔節錄、節錄內容任何一項改了就不同。 */
+export function researchSelectionHash(selected: readonly SelectedMaterial[]): string {
+  const entries = selected.map(({ ref, kind, versionHash, excerpt }) => JSON.stringify([ref, kind, versionHash, excerpt ?? null]))
+  return hashText(JSON.stringify(entries.sort()))
+}
+
+/**
+ * 工作稿現在是否仍是這份輸入研究的對象（P06）：沒凍結、問題還在且文字沒變、材料選取沒變。
+ * 收合、拖曳、重設位置和其他節點的修改不算過期。材料選取是整份工作稿共用的一組，所以替別的問題改選來源也算材料變更。
+ * 沒有材料指紋的輸入（匯入的舊紀錄）無從比對，只認同一版。
+ */
+export function isResearchSubjectCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
+  return workspace !== null && !workspace.conflict && workspace.id === input.workspaceId
+    && workspace.questions.find(item => item.id === input.nodeId)?.text === input.question
+    && (input.selectionHash === undefined
+      ? workspace.revision === input.inputRevision
+      : researchSelectionHash(workspace.selectedMaterials) === input.selectionHash)
+}
+
+/** 研究對象沒變，而且輸入自己沒被換過（inputHash 蓋住材料、傳送內容與材料指紋）。 */
+export function isResearchInputCurrent(workspace: ResearchWorkspace | null, input: FrozenResearchInput): boolean {
+  return isResearchSubjectCurrent(workspace, input)
+    && input.frozenText === composeFrozenText(input.question, input.materials)
+    && input.inputHash === researchInputHash(input)
+}
+
 /** 凍結目前版本工作稿裡的一個問題與列出的材料。mode／intent 是預設值，執行端可改（不影響 inputHash）。 */
 export function freezeResearchInput(workspace: ResearchWorkspace, nodeId: string, scope: SelectedMaterial[]): FrozenResearchInput {
   if (workspace.conflict) throw new ResearchError('WORKSPACE_FROZEN')
@@ -45,9 +80,10 @@ export function freezeResearchInput(workspace: ResearchWorkspace, nodeId: string
   const materials = scope.map(({ ref, kind, versionHash, excerpt }) => ({ ref, kind, versionHash, excerpt }))
   const frozenText = composeFrozenText(question, materials)
   if (countCharacters(frozenText) > RESEARCH_INPUT_CHAR_LIMIT) throw new ResearchError('INPUT_TOO_LARGE')
-  return {
+  const input = {
     runId: crypto.randomUUID(), requestId: crypto.randomUUID(), workspaceId: workspace.id, scope: { ...workspace.scope },
-    nodeId, inputRevision: workspace.revision, mode: 'selected', intent: 'research', question, materials, frozenText,
-    inputHash: hashText(JSON.stringify([workspace.id, workspace.scope.vaultIdentity, nodeId, workspace.revision, materials, frozenText])),
+    nodeId, inputRevision: workspace.revision, mode: 'selected' as const, intent: 'research' as const, question, materials, frozenText,
+    selectionHash: researchSelectionHash(workspace.selectedMaterials),
   }
+  return { ...input, inputHash: researchInputHash(input) }
 }

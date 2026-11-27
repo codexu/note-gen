@@ -13,6 +13,10 @@ export function AgentTaskService() {
 
   useEffect(() => {
     void startAgentTaskCenter().catch(error => console.error('[agent-tasks] failed to start:', error))
+    // Fork（almanac ALMNC-96.6）：上一個程序沒跑完的研究標成中斷（只在主視窗、每次啟動一次；不重送）。
+    void import('@/lib/research-map/runtime')
+      .then(runtime => runtime.startResearchRecovery())
+      .catch(error => console.error('[research-map] startup recovery failed:', error))
   }, [])
 
   useEffect(() => {

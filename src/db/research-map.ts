@@ -72,12 +72,32 @@ export const insertWorkspaceStatement = (value: ResearchWorkspace): RecordStatem
 
 export const updateWorkspaceStatement = (value: ResearchWorkspace, expectedRevision: number): RecordStatement => ({
   // 一般儲存：凍結的不能改，也不能藉此加上凍結或改掉匯入資訊。
-  sql: `update research_workspaces set revision = $1, payload = $2, updated_at = $3
+  // importOrigin.verifiedAt 由資料庫保管（markImportVerifiedStatement，不升版本）：手上的副本沒有它照常能存、
+  // 存完沿用資料庫的值；想自己寫或改掉它的儲存改到 0 列。
+  sql: `update research_workspaces set revision = $1,
+      payload = case when json_extract(payload, '$.importOrigin.verifiedAt') is null then $2
+        else json_set($2, '$.importOrigin.verifiedAt', json_extract(payload, '$.importOrigin.verifiedAt')) end,
+      updated_at = $3
     where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8
       and json_extract(payload, '$.conflict') is null and json_extract($2, '$.conflict') is null
-      and json_extract(payload, '$.importOrigin') is json_extract($2, '$.importOrigin')`,
+      and (json_extract($2, '$.importOrigin.verifiedAt') is null
+        or json_extract($2, '$.importOrigin.verifiedAt') is json_extract(payload, '$.importOrigin.verifiedAt'))
+      and json_remove(json_extract(payload, '$.importOrigin'), '$.verifiedAt')
+        is json_remove(json_extract($2, '$.importOrigin'), '$.verifiedAt')`,
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision,
     value.mocId, RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})
+
+/**
+ * 匯入稿的基準版本驗過了（P06）。直接改資料庫現有的 payload、不升版本：開著這份稿的畫面照常能存，
+ * 同時發生的編輯也不會被蓋掉。只對匯入來、沒凍結、還沒驗過的稿生效。
+ */
+export const markImportVerifiedStatement = (vault: string, id: string, verifiedAt: number): RecordStatement => ({
+  sql: `update research_workspaces set payload = json_set(payload, '$.importOrigin.verifiedAt', $1)
+    where vault = $2 and id = $3 and schema_version = $4 and json_extract(payload, '$.importOrigin') is not null
+      and json_extract(payload, '$.importOrigin.verifiedAt') is null and json_extract(payload, '$.conflict') is null`,
+  values: [verifiedAt, vault, id, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
 
@@ -111,6 +131,42 @@ export const assertRunWorkspaceOpenStatement = (vault: string, run: ResearchRun)
   expectedRows: 1,
 })
 
+/**
+ * 放在 insert 之後（P06）：工作稿還是呼叫端剛驗過內容的那一版（workspaceRevision）且沒凍結、
+ * 這份工作稿沒有別的活躍 run、requestId 沒被任何 run 用過也沒扣過次數。任何一項不成立就整筆還原。
+ * 額度帳本對同一個 requestId 重送會回原本的預留、看不出是重送，所以重放要在這裡擋。
+ */
+export const assertRunClaimableStatement = (vault: string, run: ResearchRun, workspaceRevision: number): RecordStatement => ({
+  sql: `update research_runs set revision = revision where vault = $1 and id = $2
+    and exists (select 1 from research_workspaces w where w.vault = $1 and w.id = $3 and w.revision = $4
+      and json_extract(w.payload, '$.conflict') is null)
+    and not exists (select 1 from research_runs o where o.vault = $1 and o.id <> $2 and o.workspace_id = $3
+      and o.imported = 0 and o.status in ('queued', 'running'))
+    and not exists (select 1 from research_runs o where o.vault = $1 and o.id <> $2 and json_extract(o.payload, '$.input.requestId') = $5)
+    and not exists (select 1 from research_budget b where b.vault = $1 and b.request_id = $5)`,
+  values: [vault, run.id, run.input.workspaceId, workspaceRevision, run.input.requestId],
+  expectedRows: 1,
+})
+
+export const hasActiveRun = async (db: ResearchSqlDb, vault: string, workspaceId: string) => (await db.select<Array<{ id: string }>>(
+  `select id from research_runs where vault = $1 and workspace_id = $2 and imported = 0 and status in ('queued', 'running') limit 1`,
+  [vault, workspaceId])).length > 0
+
+/**
+ * 寫結果（P06）：CAS 之外，run 必須還在 running、凍結輸入沒被換掉、工作稿還是呼叫端剛驗過內容的那一版且沒凍結。
+ * 檢查和寫入是同一句，取消或工作稿修改只要先落地，這句就改到 0 列（工作稿的修改由呼叫端重讀重驗）。
+ */
+export const commitRunStatement = (vault: string, run: ResearchRun, expectedRevision: number, workspaceRevision: number): RecordStatement => ({
+  sql: `update research_runs set revision = $1, status = $2, payload = $3, updated_at = $4
+    where vault = $5 and id = $6 and revision = $7 and workspace_id = $8 and schema_version = $9 and imported = 0
+      and status = 'running' and json_extract(payload, '$.input.inputHash') = $10
+      and exists (select 1 from research_workspaces w where w.vault = $5 and w.id = $8 and w.revision = $11
+        and json_extract(w.payload, '$.conflict') is null)`,
+  values: [run.revision, run.status, JSON.stringify(run), run.updatedAt, vault, run.id, expectedRevision, run.input.workspaceId,
+    RESEARCH_SCHEMA_VERSION, run.input.inputHash, workspaceRevision],
+  expectedRows: 1,
+})
+
 export const selectRunState = (db: ResearchSqlDb, vault: string, id: string) => db.select<Array<{ imported: number; workspaceId: string }>>(
   'select imported, workspace_id as workspaceId from research_runs where vault = $1 and id = $2', [vault, id])
 
@@ -128,6 +184,29 @@ export const interruptUnfinishedRuns = (db: ResearchSqlDb, vault: string, now: n
       payload = json_set(payload, '$.status', 'interrupted', '$.revision', revision + 1, '$.updatedAt', $1)
     where vault = $2 and status in ('queued', 'running') and schema_version = $3 returning id`,
   [now, vault, RESEARCH_SCHEMA_VERSION])
+
+/** 啟動對帳用（P06）。研究表是延遲建立的：還沒用過研究的 App 不能因為對帳就建表。 */
+async function hasResearchTable(db: ResearchSqlDb, name: 'research_runs' | 'research_workspaces'): Promise<boolean> {
+  const tables = await db.select<unknown[]>(`select name from sqlite_master where type = 'table' and name = $1`, [name])
+  return tables.length > 0
+}
+
+/** 有「匯入來的、沒凍結、也還沒驗過」工作稿的筆記庫。 */
+export async function selectOpenImportVaults(db: ResearchSqlDb): Promise<string[]> {
+  if (!await hasResearchTable(db, 'research_workspaces')) return []
+  const rows = await db.select<Array<{ vault: string }>>(
+    `select distinct vault from research_workspaces
+      where json_extract(payload, '$.importOrigin') is not null and json_extract(payload, '$.importOrigin.verifiedAt') is null
+        and json_extract(payload, '$.conflict') is null order by vault`)
+  return rows.map(row => row.vault)
+}
+
+export async function selectUnfinishedRunVaults(db: ResearchSqlDb): Promise<string[]> {
+  if (!await hasResearchTable(db, 'research_runs')) return []
+  const rows = await db.select<Array<{ vault: string }>>(
+    `select distinct vault from research_runs where imported = 0 and status in ('queued', 'running') order by vault`)
+  return rows.map(row => row.vault)
+}
 
 export const selectEvidence = (db: ResearchSqlDb, vault: string, runId: string) => db.select<PayloadRow[]>(
   `select ${PAYLOAD} from research_evidence where vault = $1 and run_id = $2 order by rowid`, [vault, runId])
@@ -170,10 +249,12 @@ export const insertPublicationStatement = (value: ResearchPublication): RecordSt
   expectedRows: 1,
 })
 
+/** 放在 insert 之後：run 是匯入的歷史、已取消或過期、或工作稿已凍結，就整筆還原。只管新增，既有提案照常更新。 */
 export const assertPublicationRunOpenStatement = (value: ResearchPublication): RecordStatement => ({
   sql: `update research_publications set revision = revision where vault = $1 and id = $2 and exists (
     select 1 from research_runs r join research_workspaces w on w.vault = r.vault and w.id = r.workspace_id
-    where r.vault = $1 and r.id = $3 and r.imported = 0 and json_extract(w.payload, '$.conflict') is null)`,
+    where r.vault = $1 and r.id = $3 and r.imported = 0 and r.status not in ('cancelled', 'stale')
+      and json_extract(w.payload, '$.conflict') is null)`,
   values: [value.scope.vaultIdentity, value.id, value.runId],
   expectedRows: 1,
 })

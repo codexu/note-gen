@@ -18,6 +18,8 @@ export interface ImportOptions {
   /** 來源是別的筆記庫時必須明確同意改綁，否則回 SCOPE_MISMATCH。 */
   rebind?: boolean
   targetVersions: ResearchTargetVersions
+  /** targetVersions 裡是 null、但只是「現在讀不到」而不是確定缺檔的編號（P06）。 */
+  undetermined?: ReadonlySet<string>
   now: number
   newId?: () => string
 }
@@ -47,9 +49,10 @@ const material = z.object({ ref: id, kind: z.enum(['note', 'source']), versionHa
 const noteVersion = z.object({ id, contentHash: z.string().nullable() })
 const baselineSchema = z.object({ moc: noteVersion, notes: z.array(noteVersion) })
 const conflict = z.object({
-  reason: z.literal('version-mismatch'), detectedAt: time,
+  reason: z.enum(['version-mismatch', 'version-unreadable']), detectedAt: time,
   mismatches: z.array(z.object({ id, expected: z.string().nullable(), actual: z.string().nullable() })),
 })
+// importOrigin.verifiedAt 刻意不在格式裡（P06）：它只代表「在這個筆記庫驗過」，匯出時丟掉，匯到哪裡都要重新驗。
 const importOrigin = z.object({ sourceWorkspaceId: id, sourceVaultIdentity: id, importedAt: time, runIds: z.array(id), baseline: baselineSchema })
 const workspaceSchema = z.object({
   id, schemaVersion: z.literal(1), scope, mocId: id, revision: count,
@@ -67,7 +70,7 @@ const answer = z.object({
 const runSchema = z.object({
   id, revision: count,
   input: z.object({
-    runId: id, requestId: id, workspaceId: id, scope, nodeId: z.string(), inputRevision: count, inputHash: z.string(),
+    runId: id, requestId: id, workspaceId: id, scope, nodeId: z.string(), inputRevision: count, inputHash: z.string(), selectionHash: z.string().optional(),
     mode: z.enum(['selected', 'public-web']), intent: z.enum(['research', 'expand', 'propose']), question: z.string(),
     materials: z.array(material), frozenText: z.string(),
   }),
@@ -259,13 +262,16 @@ export function importResearchWorkspace(raw: string, target: ResearchScope, opti
   })
 
   const mismatches = researchBaselineMismatches(source.baseline, options.targetVersions)
+  // 全部一致＝匯入當下就驗過了。失配全都只是現在讀不到＝不凍結也不記，留給啟動重驗。只要有一項確定失配就照樣凍結。
+  const confirmed = mismatches.some(item => !(item.actual === null && options.undetermined?.has(item.id)))
   const workspace: ResearchWorkspace = {
     ...without(source.workspace, 'conflict', 'importOrigin'), id: workspaceId, scope: { ...target }, updatedAt: options.now,
     importOrigin: {
       sourceWorkspaceId: source.workspace.id, sourceVaultIdentity, importedAt: options.now,
       runIds: runs.map(run => run.id), baseline: source.baseline,
+      ...(mismatches.length ? {} : { verifiedAt: options.now }),
     },
-    ...(mismatches.length ? { conflict: { reason: 'version-mismatch', mismatches, detectedAt: options.now } } : {}),
+    ...(confirmed ? { conflict: { reason: 'version-mismatch', mismatches, detectedAt: options.now } } : {}),
   }
 
   return {

@@ -10,7 +10,7 @@ import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useMocStore from '@/stores/moc'
 import useVaultIndexStore from '@/stores/vault-index'
 import { openResearchMap, useResearchMapStore } from '@/stores/research-map'
-import { C1, M1, M2, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
+import { C1, indexed, M1, M2, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
 import { ResearchMapScreen } from './research-map-service'
 
 const env = vi.hoisted(() => ({
@@ -933,6 +933,8 @@ describe('匯入備份（AC3）', () => {
       selectedMaterials: [{ ref: `n:${N1}`, kind: 'note', versionHash: 'old' }],
     }, '來源庫當時的 MOC 內容')
     env.rows = []
+    env.vault.delete(NOTE_PATH)
+    useVaultIndexStore.setState({ notes: new Map([...vaultNotes()].filter(([path]) => path !== NOTE_PATH)) })
     useMocStore.setState({ mocs: MOCS })
     const { parseMoc } = await import('@/lib/moc/parse')
     useMocStore.setState({ mocs: [parseMoc(`---\nid: ${M1}\nkind: domain\ntitle: 資料工程\n---\n## ③ 章節\n`, MOCS[0].path)] })
@@ -958,6 +960,27 @@ describe('匯入備份（AC3）', () => {
     await waitFor(() => expect(queryItem('問題 正常的問題')).not.toBeInTheDocument())
     await user.click(item('領域 資料工程'))
     expect(tool('新增子問題')).toBeEnabled()
+  })
+
+  it('引用現在讀不到：預覽說明下次啟動再比對、不說會唯讀；匯入後仍可編輯', async () => {
+    const raw = bundleText({ selectedMaterials: [{ ref: `n:${N2}`, kind: 'note', versionHash: 'v' }] })
+    // 索引裡有這則引用的筆記（沒收錄在 MOC），但身分登記表和內容都還讀不到。
+    useVaultIndexStore.setState({ notes: new Map([...vaultNotes(), [SECOND_PATH, indexed(SECOND_PATH, { id: N2 })]]) })
+    const { user } = await openPage()
+
+    const dialog = await openImport(user, raw)
+
+    expect(within(dialog).getByRole('list', { name: '找不到或版本不同的引用' })).toHaveTextContent(`筆記 ${N2}：現在讀不到`)
+    expect(dialog).toHaveTextContent('匯入後仍可編輯，下次啟動時再比對')
+    expect(dialog).not.toHaveTextContent('匯入後只能唯讀檢視')
+
+    await user.click(importButton(dialog)!)
+    await waitFor(() => expect(item('問題 備份裡的問題')).toBeInTheDocument())
+    const imported = await only()
+    expect(imported.conflict).toBeUndefined()
+    expect(imported.importOrigin).not.toHaveProperty('verifiedAt')
+    await user.click(item('問題 備份裡的問題'))
+    expect(tool('改名')).toBeEnabled()
   })
 
   it('屬於別的領域的備份：說明匯入到哪裡，目前畫面不換', async () => {

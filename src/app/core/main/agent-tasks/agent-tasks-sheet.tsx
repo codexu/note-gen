@@ -45,6 +45,8 @@ const GROUP_TONE: Record<Group, string> = {
 function TaskRow({ task, onReview }: { task: AgentTask; onReview: () => void }) {
   const t = useTranslations('agentTasks')
   const managed = isJobTaskId(task.id)
+  // Fork（almanac ALMNC-96.6）：research 沒有草稿可審，也不能「繼續」；重新執行只能在研究圖裡做。
+  const research = task.kind === 'research'
   const pending = task.drafts.filter(draft => draft.state === 'pending').length
   return (
     <div className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent">
@@ -57,14 +59,14 @@ function TaskRow({ task, onReview }: { task: AgentTask; onReview: () => void }) 
           {task.error && ` · ${task.error}`}
         </div>
       </div>
-      {task.status === 'awaiting_review' && <Button size="sm" onClick={onReview}>{t('actions.review')}</Button>}
+      {!research && task.status === 'awaiting_review' && <Button size="sm" onClick={onReview}>{t('actions.review')}</Button>}
       {!managed && (task.status === 'running' || task.status === 'queued') && (
         <Button size="sm" variant="ghost" onClick={() => void agentTaskCenter.cancel(task.id)}>
           {task.status === 'running' ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
           {t('actions.cancel')}
         </Button>
       )}
-      {!managed && (task.status === 'interrupted' || task.status === 'failed') && (
+      {!managed && !research && (task.status === 'interrupted' || task.status === 'failed') && (
         <Button size="sm" variant="secondary" onClick={() => void agentTaskCenter.resume(task.id)}><Play className="size-3.5" />{t('actions.resume')}</Button>
       )}
       {!managed && (task.status === 'completed' || task.status === 'cancelled' || task.status === 'interrupted' || task.status === 'failed') && (
@@ -197,7 +199,7 @@ export function AgentTasksSheet() {
   const v3 = useUiV3()
   const { tasks: allTasks, sheetOpen, reviewTaskId, closeSheet, setReviewTask } = useAgentTaskStore()
   const tasks = allTasks.filter(task => task.kind !== 'organize' && (v3 || !isJobTaskId(task.id)))
-  const reviewTask = reviewTaskId ? tasks.find(task => task.id === reviewTaskId) : undefined
+  const reviewTask = reviewTaskId ? tasks.find(task => task.id === reviewTaskId && task.kind !== 'research') : undefined
 
   return (
     <Sheet open={sheetOpen} onOpenChange={open => { if (!open) closeSheet() }}>

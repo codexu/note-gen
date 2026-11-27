@@ -11,8 +11,12 @@ const DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 
 function isPrivateHostname(hostname: string) {
-  const normalized = hostname.toLowerCase()
-  if (normalized === 'localhost' || normalized.endsWith('.local')) return true
+  // Fork（almanac ALMNC-96.5）：尾端的點不改變指向（localhost. 就是 localhost）。
+  const normalized = hostname.toLowerCase().replace(/\.+$/, '')
+  if (normalized === 'localhost' || normalized.endsWith('.local') || normalized === '0.0.0.0') return true
+  // 100.64.0.0/10（電信級 NAT；Tailscale 這類內網也用這段）。只認完整的 IPv4，不擋 100.example.com。
+  const shared = normalized.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/)
+  if (shared && Number(shared[1]) >= 64 && Number(shared[1]) <= 127) return true
 
   const ipv4MappedMatch = normalized.match(
     /^\[?::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]?$/
@@ -71,7 +75,8 @@ function createTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number)
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   const abort = () => controller.abort()
-  parent?.addEventListener('abort', abort, { once: true })
+  if (parent?.aborted) abort()
+  else parent?.addEventListener('abort', abort, { once: true })
 
   return {
     signal: controller.signal,
@@ -195,10 +200,17 @@ export async function capturePublicWebPage(
 
   try {
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+      // Fork（almanac ALMNC-96.5）：取消或逾時之後不再發請求（呼叫前就取消也一樣）。
+      if (timeout.signal.aborted) {
+        throw new WebCaptureRequestError('timeout', 'Web page request timed out')
+      }
       finalUrl = url.href
       const response = await httpFetch(url.href, {
         method: 'GET',
         redirect: 'manual',
+        // Fork（almanac ALMNC-96.5）：plugin-http 不看上面的 redirect，沒給這個值時原生端會自己跟隨轉向，
+        // 只有第一個網址被檢查過。設 0 讓 3xx 回到這裡逐跳檢查，finalUrl 也才是真正請求的網址。
+        maxRedirections: 0,
         headers: {
           Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
@@ -212,7 +224,11 @@ export async function capturePublicWebPage(
         if (!location) {
           throw new WebCaptureRequestError('http-error', 'Web page redirected without a location')
         }
-        url = assertPublicWebUrl(new URL(location, url).href)
+        try {
+          url = assertPublicWebUrl(new URL(location, url).href)
+        } catch {
+          throw new WebCaptureRequestError('invalid-url', 'Web page redirected to a URL that is not public HTTP(S)')
+        }
         continue
       }
 

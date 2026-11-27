@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { DECIDED_KEEP_MS, loadItems, saveItems, type CollectStorage } from '@/lib/collect/persist'
 import { researchMocFixture } from '@/lib/research-map/fixtures'
 import { applyQuestionEdit, createResearchWorkspace } from '@/lib/research-map/model'
+import { ResearchError } from '@/lib/research-map/errors'
 import { createResearchRepository } from '@/lib/research-map/repository'
 import type { ResearchEvidence, ResearchPublication, ResearchPublicationStep, ResearchRun, ResearchScope, ResearchStatus, ResearchStepStatus, ResearchWorkspace } from '@/lib/research-map/types'
-import { createTestResearchDb } from './research-map.test-db'
+import { createTestResearchDb, NATIVE_MISMATCH } from './research-map.test-db'
 import { researchEvidence, researchPublication, researchRun, researchStep } from './research-map.test-data'
 
 const scopeA: ResearchScope = { vaultIdentity: '/vault-a' }
@@ -262,5 +263,91 @@ describe('publication journal', () => {
     const reopened = createResearchRepository(db.deps)
     expect(await reopened.getPublication(scopeA, 'p1')).toEqual(publication)
     expect(await repo.listPublications(scopeA, 'r1')).toEqual([publication])
+  })
+})
+
+describe('額度帳本', () => {
+  const policy = (over: Partial<{ day: string, limit: number, now: number }> = {}) => ({ day: '2026-11-27', limit: 10, now: 1000, ...over })
+
+  it('budget_reservation_without_run_has_valid_schema', async () => {
+    const { db, repo } = setup()
+    // 沒有任何工作稿或 run：展開、指揮官、再討論一樣能預留。
+    for (const operation of ['research', 'expand', 'propose', 'revise'] as const) {
+      expect(await repo.reserveBudget(scopeA, { requestId: operation, operation }, policy()))
+        .toEqual({ requestId: operation, scope: scopeA, day: '2026-11-27', operation, reservedAt: 1000 })
+    }
+    expect(db.rows('select count(*) as count from research_runs')).toEqual([{ count: 0 }])
+    expect(db.rows("select name from pragma_table_info('research_budget') order by cid").map(row => row.name))
+      .toEqual(['vault', 'request_id', 'day', 'operation', 'reserved_at', 'schema_version'])
+    expect(db.rows("select name from pragma_table_info('research_budget') where pk > 0 order by pk").map(row => row.name))
+      .toEqual(['vault', 'request_id'])
+    expect(db.rows("select * from pragma_foreign_key_list('research_budget')")).toEqual([])
+    expect(db.rows('pragma foreign_key_check')).toEqual([])
+  })
+
+  it('同 requestId 回原預留；第 11 次回 BUDGET_EXHAUSTED；每庫、每日分開計', async () => {
+    const { repo } = setup()
+    const first = await repo.reserveBudget(scopeA, { requestId: 'r1', operation: 'research' }, policy())
+    expect(await repo.reserveBudget(scopeA, { requestId: 'r1', operation: 'expand' }, policy({ now: 9999 }))).toEqual(first)
+    for (let index = 2; index <= 10; index++) await repo.reserveBudget(scopeA, { requestId: `r${index}`, operation: 'research' }, policy())
+    await expect(repo.reserveBudget(scopeA, { requestId: 'r11', operation: 'research' }, policy())).rejects.toMatchObject({ code: 'BUDGET_EXHAUSTED' })
+    // 已滿之後重送舊的 requestId 仍回原預留；隔天重送也不重新計次。
+    expect(await repo.reserveBudget(scopeA, { requestId: 'r1', operation: 'research' }, policy({ day: '2026-11-28' }))).toEqual(first)
+    await repo.reserveBudget(scopeB, { requestId: 'r11', operation: 'research' }, policy())
+    await repo.reserveBudget(scopeA, { requestId: 'r11', operation: 'research' }, policy({ day: '2026-11-28' }))
+  })
+
+  it('同時送出也不超過上限', async () => {
+    const { db, repo } = setup()
+    const results = await Promise.allSettled(Array.from({ length: 15 }, (_, index) =>
+      repo.reserveBudget(scopeA, { requestId: `r${index}`, operation: 'research' }, policy())))
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(10)
+    expect(db.rows('select count(*) as count from research_budget')).toEqual([{ count: 10 }])
+  })
+
+  it('cas_budget_and_io_errors_are_distinguishable', async () => {
+    const { db, repo } = setup()
+    const original = workspace(scopeA, 'w1')
+    await repo.createWorkspace(original)
+    const code = async (action: Promise<unknown>) => action.then(() => 'ok', error => error instanceof ResearchError ? error.code : error)
+    const reserve = (requestId: string, limit = 1) => repo.reserveBudget(scopeA, { requestId, operation: 'research' }, policy({ limit }))
+    await reserve('kept')
+
+    expect(await code(repo.saveWorkspace(scopeA, { ...edit(original, '舊'), revision: 8 }, 7))).toBe('STALE_REVISION')
+    expect(await code(reserve('full'))).toBe('BUDGET_EXHAUSTED')
+
+    // 交易本身 I/O 失敗：不管額度滿不滿都是 DB_ERROR。
+    db.fail.statement = () => 'disk I/O error'
+    for (const action of [reserve('kept'), reserve('full'), reserve('room', 5), repo.saveWorkspace(scopeA, edit(original, '新'), 0)]) {
+      expect(await code(action)).toBe('DB_ERROR')
+    }
+    // 訊息裡有舊原句、但沒有開頭代碼：不當成列數不符。
+    db.fail.statement = () => 'wrapped: Record tags changed. Reopen the tag editor and try again.'
+    expect(await code(reserve('full'))).toBe('DB_ERROR')
+    // 回報列數不符，但沒有同 requestId、當日也還沒滿：不是額度問題。
+    db.fail.statement = () => NATIVE_MISMATCH
+    expect(await code(reserve('room', 5))).toBe('DB_ERROR')
+    db.fail.statement = undefined
+
+    // 列數不符後重讀失敗（兩段重讀各一次）：不能猜成額度用完或版本衝突。
+    for (const broken of ['select request_id', 'select count']) {
+      db.fail.select = statement => statement.trimStart().startsWith(broken) ? 'disk I/O error' : undefined
+      expect(await code(reserve('full'))).toBe('DB_ERROR')
+    }
+    db.fail.select = statement => statement.includes('from research_workspaces') ? 'disk I/O error' : undefined
+    expect(await code(repo.saveWorkspace(scopeA, { ...edit(original, '舊'), revision: 8 }, 7))).toBe('DB_ERROR')
+    db.fail.select = undefined
+    expect(await code(reserve('full'))).toBe('BUDGET_EXHAUSTED')
+    expect(db.rows('select request_id from research_budget')).toEqual([{ request_id: 'kept' }])
+  })
+
+  it('日期、上限、requestId 不合法就不寫帳本', async () => {
+    const { db, repo } = setup()
+    await expect(repo.reserveBudget(scopeA, { requestId: '', operation: 'research' }, policy())).rejects.toThrow('INVALID_VALUE')
+    await expect(repo.reserveBudget(scopeA, { requestId: 'r', operation: 'research' }, policy({ day: '11/27' }))).rejects.toThrow('INVALID_VALUE')
+    await expect(repo.reserveBudget(scopeA, { requestId: 'r', operation: 'research' }, policy({ limit: Number.NaN }))).rejects.toThrow('INVALID_VALUE')
+    await expect(repo.reserveBudget(scopeA, { requestId: 'r', operation: 'other' as never }, policy())).rejects.toMatchObject({ code: 'DB_ERROR' })
+    await repo.listWorkspaces(scopeA)
+    expect(db.rows('select * from research_budget')).toEqual([])
   })
 })

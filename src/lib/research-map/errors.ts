@@ -5,6 +5,7 @@ export type ResearchErrorCode =
   | 'SCOPE_MISMATCH'
   | 'INVALID_VALUE'
   | 'EVIDENCE_CONFLICT'
+  | 'BUDGET_EXHAUSTED'
   | 'UNSUPPORTED_SCHEMA'
 
 export class ResearchError extends Error {

@@ -4,7 +4,7 @@ import type { RecordStatement } from '@/db'
 import { isExpectedRowsMismatch } from '@/db/record-errors'
 import * as sql from '@/db/research-map'
 import { ResearchError } from './errors'
-import type { ResearchEvidence, ResearchPublication, ResearchRun, ResearchScope, ResearchWorkspace } from './types'
+import type { BudgetReservation, ResearchBudgetRequest, ResearchEvidence, ResearchPublication, ResearchRun, ResearchScope, ResearchWorkspace } from './types'
 
 export interface ResearchSqlDb {
   execute(sql: string, values?: unknown[]): Promise<unknown>
@@ -16,7 +16,12 @@ export interface ResearchDbDeps {
   executeRecordTransaction(statements: RecordStatement[]): Promise<void>
 }
 
+/** 日期（Asia/Taipei 的 YYYY-MM-DD）與每日上限由呼叫端決定（P05）。 */
+export interface ResearchBudgetPolicy { day: string; limit: number; now: number }
+
 export interface ResearchRepository {
+  /** 同 requestId 回原預留；當日已滿回 BUDGET_EXHAUSTED。取消、失敗不退次數。 */
+  reserveBudget(scope: ResearchScope, request: ResearchBudgetRequest, policy: ResearchBudgetPolicy): Promise<BudgetReservation>
   createWorkspace(value: ResearchWorkspace): Promise<void>
   getWorkspace(scope: ResearchScope, id: string): Promise<ResearchWorkspace | null>
   listWorkspaces(scope: ResearchScope): Promise<ResearchWorkspace[]>
@@ -92,15 +97,17 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
   }
 
   /**
-   * 一個交易。只有 native 的「列數不符」代碼交給 onMismatch 分類（它自己決定要重讀什麼）；
-   * 其他一律 DB_ERROR，不把 I/O 故障誤認成版本衝突。
+   * 一個交易。只有 native 的「列數不符」代碼交給 onMismatch 分類（它自己決定要重讀什麼；回 null 表示不算失敗）；
+   * 其他一律 DB_ERROR，不把 I/O 故障誤認成版本衝突或額度用完。
    */
-  async function transact(statements: RecordStatement[], onMismatch: () => Promise<ResearchError>): Promise<void> {
+  async function transact(statements: RecordStatement[], onMismatch: (cause: unknown) => Promise<ResearchError | null>): Promise<void> {
     await read(async () => {})
     try {
       await deps.executeRecordTransaction(statements)
     } catch (error) {
-      throw isExpectedRowsMismatch(error) ? await onMismatch() : asDbError(error)
+      if (!isExpectedRowsMismatch(error)) throw asDbError(error)
+      const failure = await onMismatch(error)
+      if (failure) throw failure
     }
   }
 
@@ -137,6 +144,25 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
   }
 
   return {
+    reserveBudget: async (scope, request, { day, limit, now }) => {
+      const vault = assertScope(scope)
+      if (!request.requestId || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(now)) {
+        throw new ResearchError('INVALID_VALUE')
+      }
+      let reservation: BudgetReservation = { requestId: request.requestId, scope: { ...scope }, day, operation: request.operation, reservedAt: now }
+      await transact([sql.reserveBudgetStatement(reservation, limit)], async cause => {
+        const [existing] = await read(db => sql.selectReservation(db, vault, request.requestId))
+        if (existing) {
+          const { schemaVersion, ...stored } = existing
+          if (schemaVersion !== sql.RESEARCH_SCHEMA_VERSION) return new ResearchError('UNSUPPORTED_SCHEMA')
+          reservation = { ...stored, scope: { ...scope } }
+          return null
+        }
+        const [used] = await read(db => sql.countReservations(db, vault, day))
+        return used.count >= limit ? new ResearchError('BUDGET_EXHAUSTED') : new ResearchError('DB_ERROR', cause)
+      })
+      return reservation
+    },
     getRun,
     getPublication,
     savePublication,

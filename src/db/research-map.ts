@@ -4,7 +4,7 @@
 // 每張表的鍵都以 vault（ResearchScope.vaultIdentity）開頭：同 UUID 在不同筆記庫是不同列。
 import { executeRecordTransaction, getDb, type RecordStatement } from './index'
 import type { ResearchDbDeps, ResearchSqlDb } from '@/lib/research-map/repository'
-import type { ResearchEvidence, ResearchPublication, ResearchRun, ResearchWorkspace } from '@/lib/research-map/types'
+import type { BudgetReservation, ResearchEvidence, ResearchPublication, ResearchRun, ResearchWorkspace } from '@/lib/research-map/types'
 
 export const researchDbDeps: ResearchDbDeps = { getDb, executeRecordTransaction }
 
@@ -146,3 +146,25 @@ export const updatePublicationStatement = (value: ResearchPublication, expectedR
   values: [value.revision, JSON.stringify(value), value.scope.vaultIdentity, value.id, expectedRevision, value.runId, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
+
+/**
+ * 計次檢查和寫入是同一句：當日未滿才插入。同 requestId 已存在或已滿都改到 0 列（expectedRows 擋下），
+ * 由呼叫端重讀分辨。
+ */
+export const reserveBudgetStatement = (reservation: BudgetReservation, limit: number): RecordStatement => ({
+  sql: `insert into research_budget (vault, request_id, day, operation, reserved_at, schema_version)
+    select $1, $2, $3, $4, $5, $6 where (select count(*) from research_budget where vault = $1 and day = $3) < $7
+    on conflict (vault, request_id) do nothing`,
+  values: [reservation.scope.vaultIdentity, reservation.requestId, reservation.day, reservation.operation, reservation.reservedAt,
+    RESEARCH_SCHEMA_VERSION, limit],
+  expectedRows: 1,
+})
+
+export type ReservationRow = Omit<BudgetReservation, 'scope'> & { schemaVersion: number }
+
+export const selectReservation = (db: ResearchSqlDb, vault: string, requestId: string) => db.select<ReservationRow[]>(
+  `select request_id as requestId, day, operation, reserved_at as reservedAt, schema_version as schemaVersion
+    from research_budget where vault = $1 and request_id = $2`, [vault, requestId])
+
+export const countReservations = (db: ResearchSqlDb, vault: string, day: string) => db.select<Array<{ count: number }>>(
+  'select count(*) as count from research_budget where vault = $1 and day = $2', [vault, day])

@@ -21,6 +21,14 @@ export type ResearchStepStatus = 'pending' | 'applying' | 'applied' | 'partial' 
 export type ResearchDecisionAction = 'reject' | 'restore' | 'remove'
 export interface ResearchProposalRef { version: 1; scope: ResearchScope; publicationId: string; stepId: string; publicationRevision: number; evidenceIds: string[]; dependsOnStepId?: string }
 export interface QuestionSuggestion { text: string; parentRef: ResearchQuestion['parentRef'] }
+/** 畫面上顯示、以及結果上記下的模型身分（P07）。不含端點或金鑰。 */
+export interface ResearchModelInfo { provider: string; model: string }
+/** 扣次數之前與呼叫模型之前的模型檢查（P07）；token 數是估計值。 */
+export interface ResearchInputSize { model: ResearchModelInfo; estimatedTokens: number; budgetTokens: number }
+export type ResearchModelCheck =
+  | ({ ok: true } & ResearchInputSize)
+  | ({ ok: false; reason: 'input-too-large' } & ResearchInputSize)
+  | { ok: false; reason: 'model-unavailable' }
 export interface PublicationRequest { scope: ResearchScope; runId: string; answerRevision: number; requestedTargets: string[]; requestId: string }
 export interface PublicationPlan { steps: unknown[] }
 export interface ResearchModelPort { answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>; expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>; propose(input: PublicationRequest, signal: AbortSignal): Promise<PublicationPlan> }

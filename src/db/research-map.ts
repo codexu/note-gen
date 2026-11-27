@@ -1,0 +1,79 @@
+// 研究工作稿的五張表（ALMNC-96.2）與 SQL。邏輯在 src/lib/research-map/repository.ts。
+// 延遲初始化（同 ops.ts）：第一次用到才建表，不掛進 initializeAllDatabases；
+// 全部是新表、create … if not exists，可重跑、不碰既有資料。
+// 每張表的鍵都以 vault（ResearchScope.vaultIdentity）開頭：同 UUID 在不同筆記庫是不同列。
+import { executeRecordTransaction, getDb, type RecordStatement } from './index'
+import type { ResearchDbDeps, ResearchSqlDb } from '@/lib/research-map/repository'
+import type { ResearchWorkspace } from '@/lib/research-map/types'
+
+export const researchDbDeps: ResearchDbDeps = { getDb, executeRecordTransaction }
+
+export const RESEARCH_SCHEMA_VERSION = 1
+
+const SCHEMA = [
+  `create table if not exists research_workspaces (
+    vault text not null, id text not null, schema_version integer not null, revision integer not null,
+    moc_id text not null, payload text not null, updated_at integer not null,
+    primary key (vault, id)
+  )`,
+  // imported＝1 是匯入的歷史紀錄：只讀。
+  `create table if not exists research_runs (
+    vault text not null, id text not null, workspace_id text not null, imported integer not null default 0,
+    schema_version integer not null, revision integer not null, status text not null, payload text not null,
+    created_at integer not null, updated_at integer not null,
+    primary key (vault, id),
+    foreign key (vault, workspace_id) references research_workspaces (vault, id)
+  )`,
+  `create table if not exists research_evidence (
+    vault text not null, id text not null, run_id text not null, schema_version integer not null, payload text not null,
+    primary key (vault, id),
+    foreign key (vault, run_id) references research_runs (vault, id)
+  )`,
+  `create table if not exists research_publications (
+    vault text not null, id text not null, run_id text not null, schema_version integer not null,
+    revision integer not null, payload text not null, created_at integer not null,
+    primary key (vault, id),
+    foreign key (vault, run_id) references research_runs (vault, id)
+  )`,
+  // 額度帳本獨立於 run：展開、指揮官、再討論沒有 run 也要計次，所以沒有任何外鍵。
+  `create table if not exists research_budget (
+    vault text not null, request_id text not null, day text not null,
+    operation text not null check (operation in ('research', 'expand', 'propose', 'revise')),
+    reserved_at integer not null, schema_version integer not null,
+    primary key (vault, request_id)
+  )`,
+  'create index if not exists idx_research_runs_workspace on research_runs (vault, workspace_id, created_at)',
+  'create index if not exists idx_research_runs_status on research_runs (vault, status)',
+  'create index if not exists idx_research_evidence_run on research_evidence (vault, run_id)',
+  'create index if not exists idx_research_publications_run on research_publications (vault, run_id)',
+  'create index if not exists idx_research_budget_day on research_budget (vault, day)',
+]
+
+export async function createResearchTables(db: ResearchSqlDb): Promise<void> {
+  for (const sql of SCHEMA) await db.execute(sql)
+}
+
+export interface PayloadRow { schemaVersion: number; payload: string }
+const PAYLOAD = 'schema_version as schemaVersion, payload'
+
+export const selectWorkspace = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_workspaces where vault = $1 and id = $2`, [vault, id])
+
+export const selectWorkspaces = (db: ResearchSqlDb, vault: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_workspaces where vault = $1 order by updated_at desc, id`, [vault])
+
+/** 已存在同鍵時 0 列（由 expectedRows 擋下整筆交易），絕不覆蓋。 */
+export const insertWorkspaceStatement = (value: ResearchWorkspace): RecordStatement => ({
+  sql: `insert into research_workspaces (vault, id, schema_version, revision, moc_id, payload, updated_at)
+    values ($1, $2, $3, $4, $5, $6, $7) on conflict (vault, id) do nothing`,
+  values: [value.scope.vaultIdentity, value.id, RESEARCH_SCHEMA_VERSION, value.revision, value.mocId, JSON.stringify(value), value.updatedAt],
+  expectedRows: 1,
+})
+
+export const updateWorkspaceStatement = (value: ResearchWorkspace, expectedRevision: number): RecordStatement => ({
+  sql: `update research_workspaces set revision = $1, payload = $2, updated_at = $3
+    where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8`,
+  values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision,
+    value.mocId, RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})

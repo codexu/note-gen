@@ -46,7 +46,8 @@ export async function refreshJournal(now: Date = new Date()): Promise<void> {
 
 /** Fork（almanac ALMNC-96.8）：研究卡的決策不走這裡（P09 另接研究自己的流程）。 */
 function assertDecidable(item: DecideItem) {
-  if (item.research || (item.ref.source === 'collect' && isResearchId(item.ref.itemId))) throw new ResearchDecisionUnavailable()
+  if (item.research || (item.ref.source === 'collect' && isResearchId(item.ref.itemId))
+    || item.duplicates.some(ref => ref.source === 'collect' && isResearchId(ref.itemId))) throw new ResearchDecisionUnavailable()
 }
 
 function refs(item: DecideItem): DecideRef[] {
@@ -57,7 +58,12 @@ function refs(item: DecideItem): DecideRef[] {
  * options.journalTag: false＝收集提案這次不貼日誌標籤（ALMNC-65.2 批次卡整批接受時，最後一起貼一次）。
  * options.ops（ALMNC-69.9）：收集提案的寫入記成這個情境的操作（工作台接受時給；其他路徑照舊）。
  */
-export async function acceptDecision(item: DecideItem, options?: { journalTag?: boolean, ops?: OpContext }): Promise<AcceptOutcome> {
+export async function acceptDecision(item: DecideItem, options?: { journalTag?: boolean, ops?: OpContext, surface?: 'workbench' | 'other' }): Promise<AcceptOutcome> {
+  if (item.research) {
+    if (options?.surface !== 'workbench' || !options.ops || item.ref.source !== 'collect' || item.duplicates.length) throw new ResearchDecisionUnavailable()
+    const { acceptResearchCard } = await import('@/lib/research-map/publication-runtime')
+    return acceptResearchCard(item.research, options.ops)
+  }
   assertDecidable(item)
   const { ref } = item
   if (ref.source === 'collect') {

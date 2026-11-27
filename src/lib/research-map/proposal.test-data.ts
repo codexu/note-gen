@@ -50,3 +50,19 @@ export function researchCollectItem(publication: ResearchPublication, stepId: st
     proposals: [{ ...toResearchProposal(publication, stepId), status: 'wait' as 'wait' | 'ok' | 'no' }],
   }
 }
+
+export const MOC_BEFORE = '---\nid: M-20261127-000000-AAAA\nkind: domain\n---\n# 健康\n\n## ③ 章節\n\n### 運動\n<!-- C-20261127-000000-BBBB -->\n- [[舊筆記]] ── 原本就在\n\n## ④ 重點結論\n\n先留著。\n'
+
+/** P09：筆記接受後生出的收錄步驟（只在 MOC 章節裡插一行）。 */
+export function membershipStep(publicationId: string, stepId = 'm1', dependsOn = 's1'): ResearchPublicationStep {
+  const notePath = '10 Inbox/步行與心血管風險.md'
+  const chapter = { mocId: 'M-20261127-000000-AAAA', mocTitle: '健康', chapterId: 'C-20261127-000000-BBBB', chapterTitle: '運動', relation: '研究整理' }
+  const review = reviewFixture({ chapter, body: chapter.relation, noteId: REVIEW_NOTE_ID, notePath, mocPath: '健康.md' })
+  const after = MOC_BEFORE.replace('- [[舊筆記]] ── 原本就在\n', '- [[舊筆記]] ── 原本就在\n- [[10 Inbox/步行與心血管風險]] ── 研究整理\n')
+  const itemId = researchItemId(publicationId, stepId, review.itemRevision)
+  return {
+    id: stepId, type: 'moc.entry.add', targetRef: `c:${chapter.chapterId}`, status: 'pending', before: MOC_BEFORE, after,
+    beforeHash: contentVersion(MOC_BEFORE), afterHash: contentVersion(after), opIds: [], dependsOn: [dependsOn], review,
+    outboxState: 'pending', collectItemId: itemId, proposalId: researchProposalId(itemId), preparedPath: '健康.md',
+  }
+}

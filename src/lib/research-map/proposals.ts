@@ -47,7 +47,7 @@ export type ResearchProposalRefusal =
   | 'commander-disabled' | 'answer-changed' | 'already-proposed' | 'invalid-targets' | 'moc-unavailable' | 'materials-changed'
   | 'model-unavailable' | 'input-too-large' | 'budget-exhausted' | 'duplicate-request' | 'frozen'
   | 'cancelled' | 'timeout' | 'model-error' | 'invalid-output' | 'submit-failed' | 'start-failed'
-  | 'stale-card' | 'needs-repair' | 'decided' | 'readonly'
+  | 'stale-card' | 'needs-repair' | 'decided' | 'readonly' | 'membership-no-revise'
 
 export class ResearchProposalRefusedError extends Error {
   constructor(readonly reason: ResearchProposalRefusal, cause?: unknown) {
@@ -382,6 +382,8 @@ export async function reviseResearchProposal(
     return await withSession(signal, deps.policy.timeoutMs, async session => {
       await deps.ready()
       const { publication, step } = await checkResearchStepForAction(scope, original, deps.repository)
+      // 收錄步驟沒有可以改寫的內文；照筆記的方式改版會把它變成「往筆記追加段落」。
+      if (step.type === 'moc.entry.add') refuse('membership-no-revise')
       const review = step.review!
       const { runId } = publication
       const prepared = await prepare(scope, runId, review.noteId ? [review.noteId] : [], deps, session)

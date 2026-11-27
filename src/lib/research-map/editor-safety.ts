@@ -8,21 +8,8 @@ import useArticleStore from '@/stores/article'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 import useSettingStore from '@/stores/setting'
 import { currentResearchScope } from './scope'
+import { ResearchEditorBusy, ResearchTargetReadonly } from './publication-errors'
 import type { ResearchScope } from './types'
-
-export class ResearchEditorBusy extends Error {
-  constructor() {
-    super('EditorBusy: 請先保存並關閉目標筆記的分頁或獨立編輯視窗')
-    this.name = 'ResearchEditorBusy'
-  }
-}
-
-export class ResearchTargetReadonly extends Error {
-  constructor() {
-    super('ResearchTargetReadonly: 目標筆記設成唯讀')
-    this.name = 'ResearchTargetReadonly'
-  }
-}
 
 /** Main-webview file transaction. The lock also prevents a new separate editor window opening. */
 export async function withResearchEditorMutation<T>(

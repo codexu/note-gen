@@ -2,11 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectDecisions } from '@/lib/decide/project'
 import { researchItemId, researchProposalId, toResearchProposal } from './proposal-adapter'
-import { commanderPublication, noteStep } from './proposal.test-data'
+import { commanderPublication, membershipStep, noteStep } from './proposal.test-data'
 import { CHAPTER_ID, createProposalHarness, MOC_ID, NOTE_ID, NOTE_PATH, NOTE_RAW, type ProposalHarness } from './proposals.test-harness'
 import { NOTE, OTHER_SCOPE, SCOPE } from './lifecycle.test-harness'
 import { reconcileResearchOutbox, type ResearchCollectItem } from './outbox'
-import { checkResearchStepForAction, draftResearchPublication } from './proposals'
+import { checkResearchStepForAction, draftResearchPublication, reviseResearchProposal } from './proposals'
 import { materializeResearchDecision } from '@/stores/collect'
 import { parseCollectItemsWithQuarantine } from '@/lib/collect/persist'
 
@@ -563,6 +563,19 @@ describe('送給指揮官的內容', () => {
     expect(prompt).toContain(CHAPTER_ID)
     expect(prompt).toContain('note.create')
     expect(prompt).not.toContain('note.delete')
+  })
+})
+
+describe('收錄提案', () => {
+  it('membership_cards_cannot_be_revised_into_note_edits', async () => {
+    const step = { ...membershipStep('moc-pub'), outboxState: 'submitted' as const }
+    const publication = commanderPublication(SCOPE, 'moc-pub', p.runId, { steps: [step] })
+    await p.h.repo.savePublication(SCOPE, publication, null)
+    const original = toResearchProposal(publication, step.id)
+    await expect(reviseResearchProposal({ original, note: '換個說法', history: [], requestId: 'revise-moc', scope: SCOPE }, p.deps, signal()))
+      .rejects.toEqual(refusal('membership-no-revise'))
+    expect(p.ask).not.toHaveBeenCalled()
+    expect(p.charged()).toEqual([])
   })
 })
 

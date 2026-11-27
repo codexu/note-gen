@@ -15,6 +15,7 @@ import useDailySettingsStore from '@/stores/daily-settings'
 import { materializeResearchCollectStep, materializeResearchDecision } from '@/stores/collect'
 import { withResearchEditorMutation, markResearchEditorMutation } from './editor-safety'
 import { publishResearchStep } from './publication'
+import { ResearchPublishRefused, ResearchUndoRefused } from './publication-errors'
 import type { PublicationRecoveryDeps } from './recovery-publication'
 import { actOnResearchStep, undoResearchStep, type DecisionDeps } from './decision-state'
 import { researchProposalDeps } from './proposal-runtime'
@@ -124,7 +125,12 @@ export async function removeResearchCard(ref: ResearchProposalRef): Promise<void
 export async function acceptResearchCard(ref: ResearchProposalRef, ops: OpContext): Promise<{ path?: string; undo?: () => Promise<boolean> }> {
   const deps = appPublicationDeps()
   const outcome = await publishResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, deps)
-  if (outcome.status !== 'applied') throw new Error(`RESEARCH_${outcome.status.toUpperCase()}`)
-  return { path: outcome.path, undo: async () => (await undoResearchStep(ref.scope,
-    { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, appDecisionDeps())).status === 'undone' }
+  if (outcome.status !== 'applied') throw new ResearchPublishRefused(outcome.status)
+  return { path: outcome.path, undo: async () => {
+    const undone = await undoResearchStep(ref.scope,
+      { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, appDecisionDeps())
+    // 和一般 ops 復原一樣：沒復原就丟出原因，畫面不能說「已復原」。
+    if (undone.status !== 'undone') throw new ResearchUndoRefused(undone.status)
+    return true
+  } }
 }

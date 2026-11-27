@@ -7,6 +7,7 @@ import { readNote } from '@/lib/daily/note-io'
 import { deleteAgentTask, listAgentTasks, saveAgentTask } from '@/db/agent-tasks'
 import { AgentTaskCenter, DEFAULT_CONCURRENCY, type TaskEvent } from './task-center'
 import { applyBulk, applyDraft, discardDraft, inspectDrafts, type DraftReviewView, type ReviewDeps } from './review'
+import { RESEARCH_DRAFT_REJECTED } from './draft'
 import { isAgentRunnerKind, type AgentTask } from './types'
 import { createAgentRunner } from '@/lib/agents/runner'
 import { isTauri } from '@tauri-apps/api/core'
@@ -84,8 +85,14 @@ async function waitForDisk(draft: AgentTask['drafts'][number]) {
   }
 }
 
+/** research 任務沒有可以收的草稿：單筆與整批都在讀任何檔案、呼叫任何工具之前拒絕。 */
+function rejectResearch(task: AgentTask | undefined) {
+  if (task?.kind === 'research') throw new Error(RESEARCH_DRAFT_REJECTED)
+}
+
 export async function applyTaskDraft(taskId: string, draftId: string, confirmedConflict = false) {
   const task = agentTaskCenter.get(taskId)
+  rejectResearch(task)
   if (task?.kind === 'organize') return
   const draft = task?.drafts.find(item => item.id === draftId)
   if (!task || !draft) return
@@ -96,6 +103,7 @@ export async function applyTaskDraft(taskId: string, draftId: string, confirmedC
 
 export async function applyTaskDraftsInBulk(taskId: string) {
   const task = agentTaskCenter.get(taskId)
+  rejectResearch(task)
   if (task?.kind === 'organize') return
   if (!task) return
   const results = await applyBulk(await inspectTaskDrafts(task), reviewDeps)

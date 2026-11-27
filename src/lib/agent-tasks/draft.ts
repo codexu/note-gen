@@ -183,6 +183,18 @@ export function markInterrupted(task: AgentTask, now: number): AgentTask {
   return { ...task, status: 'interrupted', updatedAt: now }
 }
 
+/** research 任務永遠沒有草稿：任何寫草稿、收草稿的途徑都丟這個錯誤。 */
+export const RESEARCH_DRAFT_REJECTED = 'RESEARCH_DRAFT_REJECTED'
+
+/**
+ * 讀到非法的 research 舊草稿或「等你審」狀態時隔離：記憶體裡拿掉草稿、不再等審，所以任何清單都投影不到。
+ * 只是拿掉非法內容，不會重跑任何東西。
+ */
+export function quarantineResearchTask(task: AgentTask): AgentTask {
+  if (task.kind !== 'research' || (!task.drafts.length && task.status !== 'awaiting_review')) return task
+  return { ...task, drafts: [], status: task.status === 'awaiting_review' ? 'interrupted' : task.status }
+}
+
 /** 「繼續」時附給模型的說明，避免重做已經存成草稿的修改。 */
 export function buildResumeNote(drafts: DraftChange[]): string {
   const pending = drafts.filter(draft => draft.state === 'pending')

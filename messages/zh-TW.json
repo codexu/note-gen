@@ -9933,5 +9933,11 @@
     "repaired": "「{moc}」有 {count} 條斷掉的連結已依編號修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 個 MOC、共 {changes} 處（移除 {removals} 條），先不生效，請到工作台的「整批檢查」卡確認",
     "applied": "已套用在 Obsidian 對 MOC 的 {count} 處修改，30 天內可在活動紀錄復原"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究圖（實驗）",
+      "description": "在領域頁顯示「研究圖」入口。僅限桌面版新介面，此設定只在目前裝置生效。"
+    }
   }
 }

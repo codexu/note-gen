@@ -9867,5 +9867,11 @@
     "repaired": "“{moc}”有 {count} 条断掉的链接已按编号修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 个 MOC、共 {changes} 处（移除 {removals} 条），先不生效，请到工作台的“整批检查”卡确认",
     "applied": "已应用在 Obsidian 对 MOC 的 {count} 处修改，30 天内可在活动记录撤销"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究图（实验）",
+      "description": "在领域页显示“研究图”入口。仅限桌面版新界面，此设置仅在当前设备生效。"
+    }
   }
 }

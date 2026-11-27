@@ -31,6 +31,10 @@ const env = vi.hoisted(() => ({
   invoke: vi.fn(),
   /** 筆記索引和研究工作稿在同一個資料庫。 */
   indexFailure: false,
+  /** 目前的筆記庫路徑；null＝讀不到。 */
+  vaultPath: '/vault' as string | null,
+  /** 下一次讀筆記先等它（只擋一次），用來在非同步讀取途中改變狀態。 */
+  holdRead: null as Promise<void> | null,
 }))
 
 // React Flow 需要真的版面；這裡驗的是大綱與面板，圖形另有 research-graph.test.tsx。
@@ -57,8 +61,11 @@ vi.mock('@tauri-apps/plugin-fs', async importOriginal => ({
 }))
 vi.mock('@/lib/workspace', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/workspace')>(),
-  getWorkspacePath: async () => ({ path: '/vault', isCustom: true }),
-  getWorkspaceAbsolutePath: async () => '/vault',
+  getWorkspacePath: async () => {
+    if (env.vaultPath === null) throw new Error('settings unavailable')
+    return { path: env.vaultPath, isCustom: true }
+  },
+  getWorkspaceAbsolutePath: async () => env.vaultPath ?? '/vault',
 }))
 vi.mock('@/db/research-map', async importOriginal => ({
   ...await importOriginal<typeof import('@/db/research-map')>(),
@@ -77,7 +84,12 @@ vi.mock('@/db/id-index', () => ({
   },
 }))
 vi.mock('@/lib/daily/note-io', () => ({
-  readNote: async (path: string) => env.vault.get(path) ?? null,
+  readNote: async (path: string) => {
+    const hold = env.holdRead
+    env.holdRead = null
+    if (hold) await hold
+    return env.vault.get(path) ?? null
+  },
   writeNote: env.onWriteNote,
   removeNote: env.onDeleteNote,
   revealInFileTree: async () => {},
@@ -121,6 +133,8 @@ beforeEach(() => {
   ])
   env.disk = new Map()
   env.indexFailure = false
+  env.vaultPath = '/vault'
+  env.holdRead = null
   env.invoke.mockImplementation(async (command: string) => {
     if (command === 'inspect_research_root') return { canonicalPath: '/vault', isSymlinkAlias: false }
     if (command === 'move_paths_to_trash') return env.onDeleteNote(command)
@@ -625,6 +639,130 @@ describe('來源選取（AC2）', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('沒有存進工作稿')
     expect(useResearchMapStore.getState().frozenInput).toBeNull()
+  })
+})
+
+describe('來源選取不能寫進別的筆記庫或工作稿（審查 1，P02-AC1）', () => {
+  async function selectNote(user: User) {
+    await user.click(item('問題 管線怎麼重跑'))
+    await user.click(tool('選擇來源'))
+    const dialog = await screen.findByRole('dialog', { name: '選擇研究來源' })
+    await user.click(await within(dialog).findByRole('checkbox', { name: '舊名稱' }))
+    return dialog
+  }
+  const confirmButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: '確認傳送範圍' })
+  function holdNextRead() {
+    let release!: () => void
+    env.holdRead = new Promise<void>(resolve => { release = resolve })
+    return () => release()
+  }
+  const materialsOf = async (id: string) => (await repo().getWorkspace(SCOPE, id))!.selectedMaterials
+
+  it('source_scope_rejects_save_after_workspace_revision_changes', async () => {
+    await seed()
+    const { user } = await openPage()
+    const dialog = await selectNote(user)
+    await act(async () => { await useResearchMapStore.getState().edit({ type: 'rename', id: 'q:3', text: '對話框開著時被改了' }) })
+
+    await user.click(confirmButton(dialog))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('請關閉後重新選取')
+    expect(await materialsOf('stored')).toEqual([])
+    expect(useResearchMapStore.getState().frozenInput).toBeNull()
+    expect(confirmButton(dialog)).toBeDisabled()
+    expect(within(dialog).getByRole('checkbox', { name: '舊名稱' })).not.toBeChecked()
+  })
+
+  it('source_scope_never_writes_old_selection_into_a_switched_workspace', async () => {
+    await seed({ updatedAt: 5 })
+    await seed({ id: 'other', updatedAt: 1 })
+    const { user } = await openPage()
+    const dialog = await selectNote(user)
+    const release = holdNextRead()
+    await user.click(confirmButton(dialog))
+
+    await act(async () => { await useResearchMapStore.getState().chooseWorkspace('other') })
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 30)) })
+
+    expect(await materialsOf('other')).toEqual([])
+    expect(await materialsOf('stored')).toEqual([])
+    expect(useResearchMapStore.getState().frozenInput).toBeNull()
+  })
+
+  it('source_scope_store_refuses_unexpected_vault_workspace_or_revision', async () => {
+    await seed()
+    await openPage()
+    const material = [{ ref: `n:${N1}`, kind: 'note' as const, versionHash: 'v' }]
+    const current = { vaultIdentity: SCOPE.vaultIdentity, workspaceId: 'stored', revision: 0 }
+    const save = (expected: typeof current) => useResearchMapStore.getState().saveSelectedMaterials(material, expected)
+
+    for (const wrong of [{ vaultIdentity: 'custom:/other' }, { workspaceId: 'other' }, { revision: 7 }]) {
+      await expect(save({ ...current, ...wrong })).resolves.toEqual({ status: 'stale' })
+    }
+    // 畫面資料還是舊庫的，但目前的筆記庫已經換了。
+    env.vaultPath = '/other'
+    await expect(save(current)).resolves.toEqual({ status: 'stale' })
+    env.vaultPath = null
+    await expect(save(current)).resolves.toEqual({ status: 'stale' })
+    expect(await materialsOf('stored')).toEqual([])
+
+    env.vaultPath = '/vault'
+    await act(async () => { await expect(save(current)).resolves.toMatchObject({ status: 'saved' }) })
+    expect(await materialsOf('stored')).toEqual(material)
+  })
+})
+
+describe('讀取失敗時只能匯出目前筆記庫的草稿（審查 3，P02-AC1）', () => {
+  const rescue = () => screen.queryByRole('button', { name: '匯出未儲存的草稿' })
+  async function unsavedDraftInVaultA() {
+    await seed()
+    const view = await openPage()
+    env.db.fail.statement = () => 'disk I/O error'
+    await addChild(view.user, '問題 怎麼監控延遲', 'A 庫的草稿')
+    await screen.findByRole('alert')
+    env.db.fail.select = () => 'database is locked'
+    env.indexFailure = true
+    return view
+  }
+
+  it('draft_rescue_is_scoped_to_the_current_vault', async () => {
+    await unsavedDraftInVaultA()
+    // 另一個筆記庫裡有同一個 MOC 編號。
+    env.vaultPath = '/other'
+
+    await reopenPage()
+
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    await act(() => new Promise(resolve => setTimeout(resolve, 30)))
+    expect(rescue()).not.toBeInTheDocument()
+
+    env.vaultPath = '/vault'
+    await reopenPage()
+    expect(await screen.findByRole('button', { name: '匯出未儲存的草稿' })).toBeInTheDocument()
+  })
+
+  it('draft_rescue_is_hidden_when_the_scope_is_unknown', async () => {
+    await unsavedDraftInVaultA()
+    env.vaultPath = null
+
+    await reopenPage()
+
+    await act(() => new Promise(resolve => setTimeout(resolve, 30)))
+    expect(rescue()).not.toBeInTheDocument()
+  })
+
+  it('draft_rescue_rechecks_the_vault_when_clicked', async () => {
+    const { user } = await unsavedDraftInVaultA()
+    await reopenPage()
+    const button = await screen.findByRole('button', { name: '匯出未儲存的草稿' })
+    env.vaultPath = '/other'
+
+    await user.click(button)
+
+    await act(() => new Promise(resolve => setTimeout(resolve, 30)))
+    expect(env.save).not.toHaveBeenCalled()
+    expect(env.writeTextFile).not.toHaveBeenCalled()
+    expect(rescue()).not.toBeInTheDocument()
   })
 })
 

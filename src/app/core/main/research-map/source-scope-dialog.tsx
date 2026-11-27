@@ -2,7 +2,7 @@
 
 // Fork（almanac ALMNC-96.4／P04 AC2）：研究來源選取。預覽就是會傳送的完整內容；
 // 超過上限只能縮小範圍或由使用者確認節錄，這裡不會自動截短。確認後只凍結輸入，不呼叫模型或搜尋。
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { composeFrozenText, countCharacters, excerptOf, freezeResearchInput, RESEARCH_INPUT_CHAR_LIMIT } from '@/lib/research-map/freeze'
@@ -19,7 +19,7 @@ const PREVIEW = 'max-h-48 overflow-auto rounded-(--r) border border-line bg-bg p
 type Sources = { candidates: MaterialCandidate[], unavailable: string[] }
 /** 有鍵＝勾選；值是使用者確認過的節錄，null＝全文。 */
 type Selection = Record<string, string | null>
-type Failure = 'changed' | 'unsaved' | 'load' | 'failed'
+type Failure = 'changed' | 'stale' | 'unsaved' | 'load' | 'failed'
 
 /** 之前存下的選取只在版本沒變時帶回來。 */
 function restoreSelection(candidates: MaterialCandidate[], stored: readonly SelectedMaterial[]): Selection {
@@ -63,6 +63,8 @@ export function SourceScopeDialog({ data, nodeId, onClose }: { data: ResearchMap
   // 同一則筆記可能收錄在多個章節。
   const noteIds = useMemo(() => [...new Set(data.graph.nodes.flatMap(node => node.noteId ? [node.noteId] : []))], [data.graph])
   const [opened] = useState(() => ({ scope: data.scope, noteIds, stored: data.workspace.selectedMaterials }))
+  // 使用者看到材料時的目標；只有這個視窗自己存成功才往前移。
+  const target = useRef({ vaultIdentity: data.scope.vaultIdentity, workspaceId: data.workspace.id, revision: data.workspace.revision })
 
   useEffect(() => {
     let cancelled = false
@@ -117,16 +119,25 @@ export function SourceScopeDialog({ data, nodeId, onClose }: { data: ResearchMap
         return
       }
       // 工作稿只記節錄；全文不複製進工作稿（備份也就不會帶走整篇筆記）。
-      const workspace = await saveSelectedMaterials(chosen.map(({ ref, versionHash }) => {
+      const result = await saveSelectedMaterials(chosen.map(({ ref, versionHash }) => {
         const excerpt = selection[ref]
         return { ref, kind: 'note', versionHash, ...(excerpt === null ? {} : { excerpt }) }
-      }))
-      if (!workspace) {
+      }), target.current)
+      if (result.status === 'unsaved') {
         setFailure('unsaved')
         return
       }
-      setFrozenInput(freezeResearchInput(workspace, nodeId, materials))
-      setConfirmed({ count: materials.length, total })
+      if (result.status === 'saved') {
+        target.current = { ...target.current, revision: result.workspace.revision }
+        if (setFrozenInput(freezeResearchInput(result.workspace, nodeId, materials))) {
+          setConfirmed({ count: materials.length, total })
+          return
+        }
+      }
+      // 筆記庫或工作稿換了：清掉選取，這個視窗不能再確認。
+      setSelection({})
+      setProposals({})
+      setFailure('stale')
     } catch (error) {
       console.warn('[research-map] freeze input failed:', error)
       setFailure('failed')
@@ -159,7 +170,7 @@ export function SourceScopeDialog({ data, nodeId, onClose }: { data: ResearchMap
               <li key={candidate.ref} className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <label className={`${TEXT} flex min-w-0 items-center gap-2`}>
-                    <input type="checkbox" className={CHECKBOX} aria-label={candidate.title} checked={checked} disabled={busy} onChange={event => toggle(candidate.ref, event.target.checked)} />
+                    <input type="checkbox" className={CHECKBOX} aria-label={candidate.title} checked={checked} disabled={busy || failure === 'stale'} onChange={event => toggle(candidate.ref, event.target.checked)} />
                     <span className="min-w-0 [overflow-wrap:anywhere]">{candidate.title}</span>
                   </label>
                   <span className={NOTICE}>{t('size', { length: countCharacters(candidate.content) })}</span>
@@ -201,7 +212,7 @@ export function SourceScopeDialog({ data, nodeId, onClose }: { data: ResearchMap
         {confirmed && <p role="status" className={TEXT}>{t('confirmed', confirmed)}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={BUTTON} onClick={onClose}>{t('close')}</button>
-          <button type="button" className={BUTTON} disabled={!sources || busy || over > 0 || deciding || confirmed !== null} onClick={() => void confirm()}>{t('confirm')}</button>
+          <button type="button" className={BUTTON} disabled={!sources || busy || over > 0 || deciding || confirmed !== null || failure === 'stale'} onClick={() => void confirm()}>{t('confirm')}</button>
         </div>
       </DialogContent>
     </Dialog>

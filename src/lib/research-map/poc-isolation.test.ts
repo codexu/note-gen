@@ -114,6 +114,34 @@ describe('poc_bundle_refuses_production_appdata_and_aliases', () => {
     expect(tauri.stored.size).toBe(0)
   })
 
+  it.each([
+    ['讀 identifier 失敗', () => tauri.getIdentifier.mockRejectedValue(new Error('ipc unavailable'))],
+    ['identifier 是空字串', () => tauri.getIdentifier.mockResolvedValue('')],
+  ])('workspace_guard_asks_rust_when_the_build_is_unknown：%s', async (_name, arrange) => {
+    arrange()
+    tauri.invoke.mockRejectedValue('RESEARCH_POC_ISOLATION: 工作區與正式版資料重疊')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(useSettingStore.getState().setWorkspacePath('/Users/me/ProductionVault'))
+      .rejects.toBe('RESEARCH_POC_ISOLATION: 工作區與正式版資料重疊')
+
+    expect(tauri.invoke).toHaveBeenCalledWith('assert_research_poc_workspace', { path: '/Users/me/ProductionVault' })
+    expect(tauri.storeLoad).not.toHaveBeenCalled()
+    expect(tauri.stored.size).toBe(0)
+    error.mockRestore()
+  })
+
+  it('讀不到 identifier 時由 Rust 放行才放行（正式版的 Rust 直接回 Ok）', async () => {
+    tauri.getIdentifier.mockRejectedValue(new Error('ipc unavailable'))
+    tauri.invoke.mockResolvedValue(undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(assertWorkspaceAllowedForBuild('/Users/me/Vault')).resolves.toBeUndefined()
+
+    expect(tauri.invoke).toHaveBeenCalledOnce()
+    error.mockRestore()
+  })
+
   it('正式版改選工作區不呼叫 PoC 指令', async () => {
     tauri.getIdentifier.mockResolvedValue(PRODUCTION_IDENTIFIER)
 

@@ -10004,6 +10004,7 @@
       "confirmed": "Confirmed: {count} notes, {total} characters. Nothing has been sent; research is not available yet.",
       "errors": {
         "changed": "A note changed just now. The list was refreshed; select and review again.",
+        "stale": "The vault or draft changed, so nothing was saved. Close this and select again.",
         "unsaved": "The selection was not saved to the draft, so nothing was confirmed.",
         "load": "Could not read the notes.",
         "failed": "Could not confirm the selection."

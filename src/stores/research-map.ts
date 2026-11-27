@@ -6,6 +6,7 @@ import { isResearchMapAvailableNow } from '@/lib/research-map/availability'
 import { ResearchError } from '@/lib/research-map/errors'
 import { applyQuestionEdit } from '@/lib/research-map/model'
 import { projectResearchGraph } from '@/lib/research-map/projection'
+import { currentResearchScope } from '@/lib/research-map/scope'
 import type { ResearchRepository } from '@/lib/research-map/repository'
 import type { FrozenResearchInput, QuestionEdit, ResearchScope, ResearchWorkspace, SelectedMaterial } from '@/lib/research-map/types'
 import { showDomainPage } from '@/lib/sidebar-v3/domain-page'
@@ -26,6 +27,16 @@ export interface ResearchDraft {
   /** null＝正在儲存。 */
   failure: ResearchSaveFailure | null
 }
+
+/** 使用者看到材料時的筆記庫、工作稿與版本；寫入前三者都要和現在一致。 */
+export interface ResearchDraftTarget { vaultIdentity: string, workspaceId: string, revision: number }
+
+export type ResearchSelectionSave =
+  | { status: 'saved', workspace: ResearchWorkspace }
+  /** 筆記庫或工作稿已經不是使用者看到的那一份：沒有寫入任何東西。 */
+  | { status: 'stale' }
+  /** 寫入失敗，修改留在未儲存草稿裡。 */
+  | { status: 'unsaved' }
 
 interface ResearchMapState {
   visible: boolean
@@ -56,9 +67,10 @@ interface ResearchMapState {
   /** 套用一個問題編輯並儲存。唯讀或不合法的編輯回 false；儲存失敗也回 false，但草稿會留著。 */
   edit: (edit: QuestionEdit) => Promise<boolean>
   setCollapsed: (instanceId: string, collapsed: boolean) => Promise<void>
-  /** 記下選取的材料並儲存；回傳已落庫的工作稿，沒存成回 null。 */
-  saveSelectedMaterials: (materials: SelectedMaterial[]) => Promise<ResearchWorkspace | null>
-  setFrozenInput: (input: FrozenResearchInput | null) => void
+  /** 記下選取的材料並儲存。expected 和目前的筆記庫或工作稿不符就拒絕。 */
+  saveSelectedMaterials: (materials: SelectedMaterial[], expected: ResearchDraftTarget) => Promise<ResearchSelectionSave>
+  /** 只接受屬於目前畫面上這一庫、這一份、這一版的輸入；不符回 false。 */
+  setFrozenInput: (input: FrozenResearchInput | null) => boolean
   retrySave: () => Promise<boolean>
   /** 丟掉目前領域的未儲存草稿，改讀資料庫。呼叫前要先讓使用者確認。 */
   discardDraft: () => Promise<void>
@@ -89,6 +101,13 @@ function withWorkspace(data: ResearchMapData, workspace: ResearchWorkspace): Res
 }
 
 export const useResearchMapStore = create<ResearchMapState>((set, get) => {
+  /** 畫面上開著的可寫稿正好是 expected 指的那一份時回它的資料。 */
+  const matching = (expected: ResearchDraftTarget) => {
+    const data = get().visible ? editable() : null
+    return data && data.scope.vaultIdentity === expected.vaultIdentity && data.workspace.id === expected.workspaceId
+      && data.workspace.revision === expected.revision ? data : null
+  }
+
   /** 目前畫面上可寫的資料；唯讀或還沒載入好是 null。 */
   const editable = () => {
     const { view } = get()
@@ -243,15 +262,22 @@ export const useResearchMapStore = create<ResearchMapState>((set, get) => {
       // 只改 collapsed：拖曳定過位的保留座標，沒定過位的不寫座標（自動位置不能變成使用者位置）。
       await edit({ type: 'set-layout', id: instanceId, layout: { ...view.data.workspace.layout[instanceId], collapsed } })
     },
-    saveSelectedMaterials: async materials => {
-      const data = editable()
-      if (!data) return null
+    saveSelectedMaterials: async (materials, expected) => {
+      // 畫面資料可能還沒跟上筆記庫切換，另外問目前的筆記庫；讀不到就當不符。
+      const current = await currentResearchScope().catch(() => null)
+      // 從這裡到寫入之間不能再有 await。
+      const data = current?.vaultIdentity === expected.vaultIdentity ? matching(expected) : null
+      if (!data) return { status: 'stale' }
       const workspace: ResearchWorkspace = {
         ...data.workspace, selectedMaterials: materials, revision: data.workspace.revision + 1, updatedAt: Date.now(),
       }
-      return await commit(data, workspace) ? workspace : null
+      return await commit(data, workspace) ? { status: 'saved', workspace } : { status: 'unsaved' }
     },
-    setFrozenInput: frozenInput => set({ frozenInput }),
+    setFrozenInput: input => {
+      if (input && !matching({ vaultIdentity: input.scope.vaultIdentity, workspaceId: input.workspaceId, revision: input.inputRevision })) return false
+      set({ frozenInput: input })
+      return true
+    },
     retrySave: async () => {
       const { view, drafts } = get()
       if (view.status !== 'ready') return false

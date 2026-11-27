@@ -3,14 +3,16 @@
 // Fork（almanac ALMNC-96.3／96.4）：研究圖頁面——標題、返回、狀態區與版面。
 // 版面組合全部在 ReadyContent：圖形區、選定節點、文字大綱各自獨立，只靠同一份 data 和 store 的 selectedId 同步；
 // 目前是版面 A（暫定，尚未正式選定），要改版面只動 ReadyContent。
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { EmptyState } from '@/components/v3/empty-state'
 import { SectionLabel } from '@/components/v3/section-label'
 import type { ResearchMapData } from '@/lib/research-map/load'
+import { currentResearchScope } from '@/lib/research-map/scope'
+import type { ResearchScope } from '@/lib/research-map/types'
 import { cn } from '@/lib/utils'
-import { useResearchMapStore, type ResearchMapView } from '@/stores/research-map'
+import { researchDraftKey, useResearchMapStore, type ResearchMapView } from '@/stores/research-map'
 import { PageHeader, PageSurface } from '../page-ui'
 import { useResearchBackup, type ResearchBackup } from './research-backup'
 import { ResearchGraph } from './research-graph'
@@ -75,17 +77,41 @@ function ReadyContent({ data, backup }: { data: ResearchMapData, backup: Researc
   )
 }
 
-/** 讀不到資料庫時，記憶體裡還沒存好的草稿仍要拿得出來。 */
+/**
+ * 讀不到資料庫時，記憶體裡還沒存好的草稿仍要拿得出來。
+ * 只認目前筆記庫的草稿（兩庫可能有同一個 MOC 編號）；還不知道目前是哪一庫就不顯示。
+ */
 function DraftRescue({ backup }: { backup: ResearchBackup }) {
   const t = useTranslations('researchMap.backup')
-  const draft = useResearchMapStore(state => Object.values(state.drafts).find(item => item.workspace.mocId === state.mocId))
-  if (!draft) return null
+  const mocId = useResearchMapStore(state => state.mocId)
+  const [scope, setScope] = useState<ResearchScope | null>(null)
+  const key = scope && mocId ? researchDraftKey(scope, mocId) : null
+  const draft = useResearchMapStore(state => key ? state.drafts[key] : undefined)
+
+  useEffect(() => {
+    let cancelled = false
+    void readScope().then(value => { if (!cancelled) setScope(value) })
+    return () => { cancelled = true }
+  }, [])
+
+  if (!draft || !mocId) return null
+  const exportDraft = async () => {
+    // 按下去的當下再確認一次：畫出按鈕之後筆記庫可能又換了。
+    const current = await readScope()
+    if (!current || researchDraftKey(current, mocId) !== key) {
+      setScope(current)
+      return
+    }
+    await backup.exportDraft(draft.workspace, true)
+  }
   return (
-    <button type="button" className={BUTTON} disabled={backup.busy} onClick={() => void backup.exportDraft(draft.workspace, true)}>
+    <button type="button" className={BUTTON} disabled={backup.busy} onClick={() => void exportDraft()}>
       {t('rescue')}
     </button>
   )
 }
+
+const readScope = () => currentResearchScope().catch(() => null)
 
 export function ResearchMapPage() {
   const t = useTranslations('researchMap')

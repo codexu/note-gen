@@ -240,6 +240,21 @@ fn check_shared_files(app_dir: &Path, dirs: &BaseDirs) -> Result<(), String> {
     Ok(())
 }
 
+/// 執行中改選工作區的授權判定，判定不了就拒絕。非 PoC 的 identifier 直接放行，不讀任何檔案。
+pub fn authorize_workspace(
+    identifier: &str,
+    path: &Path,
+    dirs: impl FnOnce() -> Result<BaseDirs, String>,
+) -> Result<(), String> {
+    if identifier.trim().is_empty() {
+        return Err(refusal("無法判定 App identifier，不放行工作區切換"));
+    }
+    if !is_research_poc(identifier) {
+        return Ok(());
+    }
+    check_workspace(path, &dirs()?)
+}
+
 /// Builder 初始化前的拒絕：此時還沒有任何 Tauri 視窗或外掛，用系統對話框說明原因後結束。
 pub fn refuse_to_start(error: &str) -> ! {
     eprintln!("[research-poc] 拒絕啟動：{error}");
@@ -259,13 +274,10 @@ pub fn refuse_to_start(error: &str) -> ! {
     std::process::exit(78);
 }
 
-/// 執行中改選工作區的檢查（JS 只在 PoC 呼叫）。
+/// 執行中改選工作區的檢查。JS 只有確定是一般版本時才不呼叫；放行與否由這裡用自己的 context identifier 決定。
 #[tauri::command]
 pub fn assert_research_poc_workspace(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    if !is_research_poc(&app.config().identifier) {
-        return Ok(());
-    }
-    check_workspace(Path::new(&path), &BaseDirs::system()?)
+    authorize_workspace(&app.config().identifier, Path::new(&path), BaseDirs::system)
 }
 
 /// 原生檢查的證據：從實際執行中的 App 讀 appDataDir 與兩個系統整合外掛是否存在。
@@ -474,6 +486,28 @@ mod tests {
         for identifier in [PRODUCTION_IDENTIFIER, "tw.scottchen.NoteGen.dev", "tw.scottchen.NoteGen.accept"] {
             assert_eq!(starts(identifier), 1, "{identifier} 應照原流程啟動一次");
         }
+    }
+
+    #[test]
+    fn poc_workspace_command_fails_closed() {
+        let fixture = Fixture::new();
+        let dirs = || Ok(fixture.dirs.clone());
+        let own = fixture.root.join("Documents/PocVault");
+
+        // 正式與其他非 PoC identifier 直接放行，連系統目錄都不用讀
+        for identifier in [PRODUCTION_IDENTIFIER, "tw.scottchen.NoteGen.dev", "tw.scottchen.NoteGen.accept"] {
+            authorize_workspace(identifier, &fixture.vault(), || panic!("非 PoC 不該讀系統目錄")).unwrap();
+        }
+        // PoC 照啟動 guard 的規則比對
+        assert_refused(authorize_workspace(POC_IDENTIFIER, &fixture.vault(), dirs));
+        authorize_workspace(POC_IDENTIFIER, &own, dirs).unwrap();
+        // 判定不了就拒絕：identifier 是空的、拿不到系統目錄、讀不懂正式版設定
+        for identifier in ["", "   "] {
+            assert_refused(authorize_workspace(identifier, &own, dirs));
+        }
+        assert_refused(authorize_workspace(POC_IDENTIFIER, &own, || Err("RESEARCH_POC_ISOLATION: 無法取得系統資料目錄".into())));
+        fs::write(fixture.production().join("store.json"), "{ broken").unwrap();
+        assert_refused(authorize_workspace(POC_IDENTIFIER, &own, dirs));
     }
 
     #[test]

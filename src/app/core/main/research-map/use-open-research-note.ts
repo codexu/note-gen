@@ -12,7 +12,12 @@ export function useOpenResearchNote(scope: ResearchScope) {
   const [failed, setFailed] = useState<{ noteId: string, reason: ResearchOpenFailure } | null>(null)
   const open = async (noteId: string) => {
     setFailed(null)
-    const result = await openResearchNote(scope, noteId, undefined, () => useResearchMapStore.getState().visible)
+    const openedFrom = useResearchMapStore.getState().mocId
+    // 研究圖還開著、而且還是同一個領域；筆記庫有沒有換由 openResearchNote 比對 scope。
+    const result = await openResearchNote(scope, noteId, undefined, () => {
+      const state = useResearchMapStore.getState()
+      return state.visible && state.mocId === openedFrom
+    })
     if (result === 'not-found' || result === 'failed') setFailed({ noteId, reason: result })
   }
   return { open, failureOf: (noteId: string | undefined) => failed && failed.noteId === noteId ? failed.reason : null }

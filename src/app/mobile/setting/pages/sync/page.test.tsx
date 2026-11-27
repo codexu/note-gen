@@ -96,7 +96,8 @@ describe('行動版同步設定頁：V3 跨裝置同步', () => {
   it('自架同步：顯示 V3 同步開關、主力裝置，以及「改由這台跑背景工作」', async () => {
     usePlatform('selfHosted')
     renderV3(<SyncPage />)
-    expect(await screen.findByRole('switch', { name: 'V3 跨裝置同步' })).toBeChecked()
+    // 狀態讀回來前開關就畫得出來（未勾選）：要等到勾選的那個狀態，不能一找到開關就斷言。
+    expect(await screen.findByRole('switch', { name: 'V3 跨裝置同步', checked: true })).toBeInTheDocument()
     expect(await screen.findByText('主力裝置：Scott 的 MacBook')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '改由這台跑背景工作' })).toBeInTheDocument()
   })

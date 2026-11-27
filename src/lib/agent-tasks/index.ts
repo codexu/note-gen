@@ -62,7 +62,14 @@ export const agentTaskCenter = new AgentTaskCenter({
     }
   },
   now: () => Date.now(),
-  onResearchCancel: async task => (await import('@/lib/research-map/runtime')).handleResearchTaskCancel(task),
+  // 收尾失敗只記錄：任務照樣取消；停在 queued／running 的 run 可以在研究圖再取消一次，重開也會標成中斷。
+  onResearchCancel: async task => {
+    try {
+      await (await import('@/lib/research-map/runtime')).handleResearchTaskCancel(task)
+    } catch (error) {
+      console.error('[research-map] could not close a cancelled run:', error)
+    }
+  },
 })
 
 const reviewDeps: ReviewDeps = {

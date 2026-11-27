@@ -1,5 +1,6 @@
 // ALMNC-96.6（P06）：研究執行器。真的研究庫、真的任務中心、真的 P05 收集；搜尋、擷取和回答模型是假的。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { researchPublication } from '@/db/research-map.test-data'
 import { RESEARCH_POLICY } from './budget'
 import { cancelResearchRun, researchContinuationBlock, researchTaskId, startResearch } from './coordinator'
 import {
@@ -147,6 +148,7 @@ describe('取消', () => {
     // 取消前已經提交的證據保留；取消後沒有新增。
     expect(await evidence(runId)).toHaveLength(1)
     expect(await researchContinuationBlock(SCOPE, runId, h.deps)).toBe('not-finished')
+    await expect(h.repo.savePublication(SCOPE, researchPublication(SCOPE, 'p1', runId), null)).rejects.toMatchObject({ code: 'RUN_CLOSED' })
     expect(await h.repo.listPublications(SCOPE)).toEqual([])
     expect(task(taskId)).toMatchObject({ status: 'cancelled', drafts: [] })
   })

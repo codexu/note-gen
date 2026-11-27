@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createResearchRepository, type ResearchRepository } from '@/lib/research-map/repository'
 import type { ResearchRun, ResearchWorkspace } from '@/lib/research-map/types'
 import { createTestResearchDb, type TestResearchDb } from './research-map.test-db'
-import { researchEvidence, researchRun } from './research-map.test-data'
+import { researchEvidence, researchPublication, researchRun } from './research-map.test-data'
 
 const scope = { vaultIdentity: 'default:article' }
 const workspace = (id: string, over: Partial<ResearchWorkspace> = {}): ResearchWorkspace => ({
@@ -129,5 +129,22 @@ describe('commitRun', () => {
     await expect(repo.commitRun(scope, finished(run), run.revision, evidence())).rejects.toMatchObject({ code: 'EVIDENCE_CONFLICT' })
     expect(await repo.getRun(scope, 'r1')).toMatchObject({ revision: 1, status: 'running' })
     await expect(repo.commitRun(scope, finished(run), run.revision, [researchEvidence('e2', 'other')])).rejects.toMatchObject({ code: 'INVALID_VALUE' })
+  })
+})
+
+describe('取消或過期之後的提案', () => {
+  it.each(['cancelled', 'stale'] as const)('%s 的 run 不能再寫出新的提案', async status => {
+    await repo.claimRun(scope, queued('r1'))
+    await repo.saveRun(scope, { ...queued('r1'), status, revision: 1 }, 0)
+    await expect(repo.savePublication(scope, researchPublication(scope, 'p1', 'r1'), null)).rejects.toMatchObject({ code: 'RUN_CLOSED' })
+    expect(await repo.listPublications(scope)).toEqual([])
+  })
+
+  it('停下來之前已經存在的提案保留，仍可更新（決策照常做）', async () => {
+    await repo.claimRun(scope, queued('r1'))
+    await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1'), null)
+    await repo.saveRun(scope, { ...queued('r1'), status: 'cancelled', revision: 1 }, 0)
+    await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1', { revision: 1 }), 0)
+    expect(await repo.listPublications(scope)).toHaveLength(1)
   })
 })

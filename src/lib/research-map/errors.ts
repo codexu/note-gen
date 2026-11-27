@@ -13,6 +13,7 @@ export type ResearchErrorCode =
   | 'ACTIVE_RUN'
   | 'DUPLICATE_REQUEST'
   | 'STALE_INPUT'
+  | 'RUN_CLOSED'
   | 'INVALID_BUNDLE'
   | 'UNSUPPORTED_VERSION'
   | 'INVALID_IMPORT'

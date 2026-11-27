@@ -34,7 +34,9 @@ describe('任務中心實例：research', () => {
       kind: 'research', id: 'research-hanging', prompt: '問題', research: { vaultIdentity: 'v', runId: 'r2' },
     })
     await vi.waitFor(() => expect(agentTaskCenter.get(hanging.id)!.status).toBe('running'))
-    await agentTaskCenter.cancel(hanging.id)
+    // 研究層收尾失敗（例如資料庫寫不進去）不能讓畫面上的「取消」變成沒人接的錯誤；任務照樣取消。
+    env.researchCancel.mockRejectedValueOnce(new Error('database is locked'))
+    await expect(agentTaskCenter.cancel(hanging.id)).resolves.toBeUndefined()
     expect(env.researchCancel).toHaveBeenCalledWith(expect.objectContaining({ id: hanging.id }))
   })
 

@@ -215,10 +215,12 @@ export const insertPublicationStatement = (value: ResearchPublication): RecordSt
   expectedRows: 1,
 })
 
+/** 放在 insert 之後：run 是匯入的歷史、已取消或過期、或工作稿已凍結，就整筆還原。只管新增，既有提案照常更新。 */
 export const assertPublicationRunOpenStatement = (value: ResearchPublication): RecordStatement => ({
   sql: `update research_publications set revision = revision where vault = $1 and id = $2 and exists (
     select 1 from research_runs r join research_workspaces w on w.vault = r.vault and w.id = r.workspace_id
-    where r.vault = $1 and r.id = $3 and r.imported = 0 and json_extract(w.payload, '$.conflict') is null)`,
+    where r.vault = $1 and r.id = $3 and r.imported = 0 and r.status not in ('cancelled', 'stale')
+      and json_extract(w.payload, '$.conflict') is null)`,
   values: [value.scope.vaultIdentity, value.id, value.runId],
   expectedRows: 1,
 })

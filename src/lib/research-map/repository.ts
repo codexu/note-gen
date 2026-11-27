@@ -180,7 +180,9 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     if (state?.imported) return new ResearchError('READONLY_HISTORY')
     const owner = workspaceId ?? state?.workspaceId
     const workspace = owner === undefined ? null : await getWorkspace(scope, owner)
-    return new ResearchError(workspace?.conflict ? 'WORKSPACE_FROZEN' : 'STALE_REVISION')
+    if (workspace?.conflict) return new ResearchError('WORKSPACE_FROZEN')
+    const run = runId === null ? null : await getRun(scope, runId)
+    return new ResearchError(run?.status === 'cancelled' || run?.status === 'stale' ? 'RUN_CLOSED' : 'STALE_REVISION')
   }
 
   /** 版本相同卻沒改到：是不可變欄位（所屬工作稿或 run）被換掉。 */

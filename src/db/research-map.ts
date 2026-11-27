@@ -71,10 +71,20 @@ export const insertWorkspaceStatement = (value: ResearchWorkspace): RecordStatem
 })
 
 export const updateWorkspaceStatement = (value: ResearchWorkspace, expectedRevision: number): RecordStatement => ({
+  // 一般儲存：凍結的不能改，也不能藉此加上凍結或改掉匯入資訊。
   sql: `update research_workspaces set revision = $1, payload = $2, updated_at = $3
-    where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8`,
+    where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8
+      and json_extract(payload, '$.conflict') is null and json_extract($2, '$.conflict') is null
+      and json_extract(payload, '$.importOrigin') is json_extract($2, '$.importOrigin')`,
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision,
     value.mocId, RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})
+
+export const freezeWorkspaceStatement = (value: ResearchWorkspace, expectedRevision: number): RecordStatement => ({
+  sql: `update research_workspaces set revision = $1, payload = $2, updated_at = $3
+    where vault = $4 and id = $5 and revision = $6 and schema_version = $7 and json_extract(payload, '$.conflict') is null`,
+  values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
 
@@ -85,16 +95,28 @@ export const selectRuns = (db: ResearchSqlDb, vault: string, workspaceId?: strin
   `select ${PAYLOAD} from research_runs where vault = $1${workspaceId === undefined ? '' : ' and workspace_id = $2'} order by created_at, id`,
   workspaceId === undefined ? [vault] : [vault, workspaceId])
 
-export const insertRunStatement = (vault: string, run: ResearchRun): RecordStatement => ({
-  sql: `insert into research_runs (vault, id, workspace_id, schema_version, revision, status, payload, created_at, updated_at)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (vault, id) do nothing`,
-  values: [vault, run.id, run.input.workspaceId, RESEARCH_SCHEMA_VERSION, run.revision, run.status, JSON.stringify(run), run.createdAt, run.updatedAt],
+export const insertRunStatement = (vault: string, run: ResearchRun, imported = false): RecordStatement => ({
+  sql: `insert into research_runs (vault, id, workspace_id, imported, schema_version, revision, status, payload, created_at, updated_at)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (vault, id) do nothing`,
+  values: [vault, run.id, run.input.workspaceId, imported ? 1 : 0, RESEARCH_SCHEMA_VERSION, run.revision, run.status, JSON.stringify(run),
+    run.createdAt, run.updatedAt],
   expectedRows: 1,
 })
 
+/** 放在 insert 之後：所屬工作稿已凍結就整筆還原（工作稿不存在由外鍵擋下）。 */
+export const assertRunWorkspaceOpenStatement = (vault: string, run: ResearchRun): RecordStatement => ({
+  sql: `update research_runs set revision = revision where vault = $1 and id = $2 and not exists (
+    select 1 from research_workspaces w where w.vault = $1 and w.id = $3 and json_extract(w.payload, '$.conflict') is not null)`,
+  values: [vault, run.id, run.input.workspaceId],
+  expectedRows: 1,
+})
+
+export const selectRunState = (db: ResearchSqlDb, vault: string, id: string) => db.select<Array<{ imported: number; workspaceId: string }>>(
+  'select imported, workspace_id as workspaceId from research_runs where vault = $1 and id = $2', [vault, id])
+
 export const updateRunStatement = (vault: string, run: ResearchRun, expectedRevision: number): RecordStatement => ({
   sql: `update research_runs set revision = $1, status = $2, payload = $3, updated_at = $4
-    where vault = $5 and id = $6 and revision = $7 and workspace_id = $8 and schema_version = $9`,
+    where vault = $5 and id = $6 and revision = $7 and workspace_id = $8 and schema_version = $9 and imported = 0`,
   values: [run.revision, run.status, JSON.stringify(run), run.updatedAt, vault, run.id, expectedRevision, run.input.workspaceId,
     RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
@@ -111,7 +133,7 @@ export const selectEvidence = (db: ResearchSqlDb, vault: string, runId: string) 
   `select ${PAYLOAD} from research_evidence where vault = $1 and run_id = $2 order by rowid`, [vault, runId])
 
 /**
- * 證據不可改：同 id 同內容可重送；同 id 不同內容時第二句改到 0 列，整批還原。
+ * 證據不可改：同 id 同內容可重送；同 id 不同內容、或所屬 run 是匯入的歷史時，第二句改到 0 列，整批還原。
  */
 export function insertEvidenceStatements(vault: string, evidence: ResearchEvidence): RecordStatement[] {
   const payload = JSON.stringify(evidence)
@@ -120,11 +142,19 @@ export function insertEvidenceStatements(vault: string, evidence: ResearchEviden
       values ($1, $2, $3, $4, $5) on conflict (vault, id) do nothing`,
     values: [vault, evidence.id, evidence.runId, RESEARCH_SCHEMA_VERSION, payload],
   }, {
-    sql: 'update research_evidence set payload = payload where vault = $1 and id = $2 and payload = $3',
+    sql: `update research_evidence set payload = payload where vault = $1 and id = $2 and payload = $3 and exists (
+      select 1 from research_runs r where r.vault = $1 and r.id = research_evidence.run_id and r.imported = 0)`,
     values: [vault, evidence.id, payload],
     expectedRows: 1,
   }]
 }
+
+export const insertImportedEvidenceStatement = (vault: string, evidence: ResearchEvidence): RecordStatement => ({
+  sql: `insert into research_evidence (vault, id, run_id, schema_version, payload)
+    values ($1, $2, $3, $4, $5) on conflict (vault, id) do nothing`,
+  values: [vault, evidence.id, evidence.runId, RESEARCH_SCHEMA_VERSION, JSON.stringify(evidence)],
+  expectedRows: 1,
+})
 
 export const selectPublication = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
   `select ${PAYLOAD} from research_publications where vault = $1 and id = $2`, [vault, id])
@@ -140,9 +170,18 @@ export const insertPublicationStatement = (value: ResearchPublication): RecordSt
   expectedRows: 1,
 })
 
+export const assertPublicationRunOpenStatement = (value: ResearchPublication): RecordStatement => ({
+  sql: `update research_publications set revision = revision where vault = $1 and id = $2 and exists (
+    select 1 from research_runs r join research_workspaces w on w.vault = r.vault and w.id = r.workspace_id
+    where r.vault = $1 and r.id = $3 and r.imported = 0 and json_extract(w.payload, '$.conflict') is null)`,
+  values: [value.scope.vaultIdentity, value.id, value.runId],
+  expectedRows: 1,
+})
+
 export const updatePublicationStatement = (value: ResearchPublication, expectedRevision: number): RecordStatement => ({
   sql: `update research_publications set revision = $1, payload = $2
-    where vault = $3 and id = $4 and revision = $5 and run_id = $6 and schema_version = $7`,
+    where vault = $3 and id = $4 and revision = $5 and run_id = $6 and schema_version = $7
+      and json_extract(payload, '$.historical') is null`,
   values: [value.revision, JSON.stringify(value), value.scope.vaultIdentity, value.id, expectedRevision, value.runId, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })

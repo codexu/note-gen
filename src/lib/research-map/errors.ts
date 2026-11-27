@@ -6,6 +6,13 @@ export type ResearchErrorCode =
   | 'INVALID_VALUE'
   | 'EVIDENCE_CONFLICT'
   | 'BUDGET_EXHAUSTED'
+  | 'NOT_FOUND'
+  | 'WORKSPACE_FROZEN'
+  | 'READONLY_HISTORY'
+  | 'ID_CONFLICT'
+  | 'INVALID_BUNDLE'
+  | 'UNSUPPORTED_VERSION'
+  | 'INVALID_IMPORT'
   | 'UNSUPPORTED_SCHEMA'
 
 export class ResearchError extends Error {

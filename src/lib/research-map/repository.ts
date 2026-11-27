@@ -4,7 +4,12 @@ import type { RecordStatement } from '@/db'
 import { isExpectedRowsMismatch } from '@/db/record-errors'
 import * as sql from '@/db/research-map'
 import { ResearchError } from './errors'
-import type { BudgetReservation, ResearchBudgetRequest, ResearchEvidence, ResearchPublication, ResearchRun, ResearchScope, ResearchWorkspace } from './types'
+import { validateImportedBundle } from './portable'
+import type {
+  BudgetReservation, ResearchBaseline, ResearchBudgetRequest, ResearchBundle, ResearchEvidence, ResearchPublication, ResearchRun,
+  ResearchScope, ResearchWorkspace, ResearchWorkspaceConflict,
+} from './types'
+import { without } from './without'
 
 export interface ResearchSqlDb {
   execute(sql: string, values?: unknown[]): Promise<unknown>
@@ -20,6 +25,12 @@ export interface ResearchDbDeps {
 export interface ResearchBudgetPolicy { day: string; limit: number; now: number }
 
 export interface ResearchRepository {
+  /** 組出可攜備份；baseline 是呼叫端讀目前筆記庫算出的版本（portable.researchBaseline）。 */
+  exportBundle(scope: ResearchScope, workspaceId: string, baseline: ResearchBaseline): Promise<ResearchBundle>
+  /** 套用 importResearchWorkspace 的結果：單一交易，只收唯讀歷史，不覆蓋任何既有列。 */
+  importBundle(scope: ResearchScope, bundle: ResearchBundle): Promise<void>
+  /** 啟動時重驗版本失配用（P06 接線）。凍結沒有解除操作。 */
+  freezeWorkspace(scope: ResearchScope, id: string, conflict: ResearchWorkspaceConflict, expectedRevision: number): Promise<ResearchWorkspace>
   /** 同 requestId 回原預留；當日已滿回 BUDGET_EXHAUSTED。取消、失敗不退次數。 */
   reserveBudget(scope: ResearchScope, request: ResearchBudgetRequest, policy: ResearchBudgetPolicy): Promise<BudgetReservation>
   createWorkspace(value: ResearchWorkspace): Promise<void>
@@ -43,9 +54,16 @@ export interface ResearchRepository {
   setStepRepair(scope: ResearchScope, publicationId: string, stepId: string, repair: { reason?: string } | null, expectedRevision: number): Promise<ResearchPublication>
 }
 
-function assertScope(scope: ResearchScope, owner: ResearchScope = scope): string {
-  if (!scope.vaultIdentity || owner.vaultIdentity !== scope.vaultIdentity) throw new ResearchError('SCOPE_MISMATCH')
+function assertScope(scope: ResearchScope): string {
+  if (!scope.vaultIdentity) throw new ResearchError('SCOPE_MISMATCH')
   return scope.vaultIdentity
+}
+
+/** 要寫入的資料自己帶的 scope 必須就是這一庫；沒帶也不放行。 */
+function assertOwned(scope: ResearchScope, owner: ResearchScope | undefined): string {
+  const vault = assertScope(scope)
+  if (owner?.vaultIdentity !== vault) throw new ResearchError('SCOPE_MISMATCH')
+  return vault
 }
 
 function assertRevision(revision: number, above = -1) {
@@ -58,6 +76,16 @@ function assertWritableSteps(publication: ResearchPublication) {
   if (ids.size !== publication.steps.length || publication.steps.some(step => !step.id || !step.collectItemId || !step.proposalId)) {
     throw new ResearchError('INVALID_VALUE')
   }
+}
+
+/** 凍結稿再匯出時，失配的項目沿用原本的基準版本：不能靠匯出一次把基準換成目前版本。 */
+function keepConflictBaseline(baseline: ResearchBaseline, conflict: ResearchWorkspaceConflict | undefined): ResearchBaseline {
+  if (!conflict) return baseline
+  const expected = new Map(conflict.mismatches.map(item => [item.id, item.expected]))
+  const keep = (note: ResearchBaseline['moc']) => expected.has(note.id) ? { id: note.id, contentHash: expected.get(note.id)! } : note
+  const given = new Set([baseline.moc.id, ...baseline.notes.map(note => note.id)])
+  const omitted = [...expected].filter(([id]) => !given.has(id)).map(([id, contentHash]) => ({ id, contentHash }))
+  return { moc: keep(baseline.moc), notes: [...baseline.notes.map(keep), ...omitted] }
 }
 
 function asDbError(error: unknown): ResearchError {
@@ -130,20 +158,92 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     return one(db => sql.selectPublication(db, vault, id))
   }
 
+  async function runState(vault: string, runId: string) {
+    return (await read(db => sql.selectRunState(db, vault, runId)))[0]
+  }
+
+  /** 新增被擋：已經有這一列，或所屬的 run／工作稿不開放寫入。 */
+  async function closedFor(scope: ResearchScope, runId: string | null, workspaceId?: string): Promise<ResearchError> {
+    const state = runId === null ? undefined : await runState(scope.vaultIdentity, runId)
+    if (state?.imported) return new ResearchError('READONLY_HISTORY')
+    const owner = workspaceId ?? state?.workspaceId
+    const workspace = owner === undefined ? null : await getWorkspace(scope, owner)
+    return new ResearchError(workspace?.conflict ? 'WORKSPACE_FROZEN' : 'STALE_REVISION')
+  }
+
   /** 版本相同卻沒改到：是不可變欄位（所屬工作稿或 run）被換掉。 */
   const casFailure = (storedRevision: number | undefined, expectedRevision: number | null) =>
     new ResearchError(expectedRevision !== null && storedRevision === expectedRevision ? 'INVALID_VALUE' : 'STALE_REVISION')
 
   const savePublication: ResearchRepository['savePublication'] = async (scope, publication, expectedRevision) => {
-    assertScope(scope, publication.scope)
+    assertOwned(scope, publication.scope)
+    if (publication.historical) throw new ResearchError('READONLY_HISTORY')
     assertRevision(publication.revision, expectedRevision ?? -1)
     assertWritableSteps(publication)
-    const statement = expectedRevision === null
-      ? sql.insertPublicationStatement(publication) : sql.updatePublicationStatement(publication, expectedRevision)
-    await transact([statement], async () => casFailure((await getPublication(scope, publication.id))?.revision, expectedRevision))
+    const statements = expectedRevision === null
+      ? [sql.insertPublicationStatement(publication), sql.assertPublicationRunOpenStatement(publication)]
+      : [sql.updatePublicationStatement(publication, expectedRevision)]
+    await transact(statements, async () => {
+      const stored = await getPublication(scope, publication.id)
+      if (expectedRevision === null) return stored ? new ResearchError('STALE_REVISION') : closedFor(scope, publication.runId)
+      return stored?.historical ? new ResearchError('READONLY_HISTORY') : casFailure(stored?.revision, expectedRevision)
+    })
+  }
+
+  const listRuns: ResearchRepository['listRuns'] = async (scope, workspaceId) => {
+    const vault = assertScope(scope)
+    return many(db => sql.selectRuns(db, vault, workspaceId))
+  }
+
+  const listEvidence: ResearchRepository['listEvidence'] = async (scope, runId) => {
+    const vault = assertScope(scope)
+    return many(db => sql.selectEvidence(db, vault, runId))
+  }
+
+  const listPublications: ResearchRepository['listPublications'] = async (scope, runId) => {
+    const vault = assertScope(scope)
+    return many(db => sql.selectPublications(db, vault, runId))
   }
 
   return {
+    listRuns,
+    listEvidence,
+    listPublications,
+
+    exportBundle: async (scope, workspaceId, baseline) => {
+      const workspace = await getWorkspace(scope, workspaceId)
+      if (!workspace) throw new ResearchError('NOT_FOUND')
+      const runs = await listRuns(scope, workspaceId)
+      const runIds = new Set(runs.map(run => run.id))
+      const evidence = (await Promise.all(runs.map(run => listEvidence(scope, run.id)))).flat()
+      const publications = (await listPublications(scope)).filter(publication => runIds.has(publication.runId))
+      return {
+        format: 'almanac-research', version: 1, workspace, runs, evidence, publications,
+        baseline: keepConflictBaseline(baseline, workspace.conflict),
+      }
+    },
+
+    importBundle: async (scope, bundle) => {
+      const vault = assertOwned(scope, bundle.workspace?.scope)
+      const checked = validateImportedBundle(bundle)
+      await transact([
+        sql.insertWorkspaceStatement(checked.workspace),
+        ...checked.runs.map(run => sql.insertRunStatement(vault, run, true)),
+        ...checked.evidence.map(item => sql.insertImportedEvidenceStatement(vault, item)),
+        ...checked.publications.map(publication => sql.insertPublicationStatement(publication)),
+      ], async () => new ResearchError('ID_CONFLICT'))
+    },
+
+    freezeWorkspace: async (scope, id, conflict, expectedRevision) => {
+      const stored = await getWorkspace(scope, id)
+      if (!stored || stored.revision !== expectedRevision) throw new ResearchError('STALE_REVISION')
+      if (stored.conflict) throw new ResearchError('WORKSPACE_FROZEN')
+      if (!conflict.mismatches.length) throw new ResearchError('INVALID_VALUE')
+      const frozen: ResearchWorkspace = { ...stored, conflict, revision: stored.revision + 1, updatedAt: conflict.detectedAt }
+      await transact([sql.freezeWorkspaceStatement(frozen, expectedRevision)], async () => new ResearchError('STALE_REVISION'))
+      return frozen
+    },
+
     reserveBudget: async (scope, request, { day, limit, now }) => {
       const vault = assertScope(scope)
       if (!request.requestId || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(now)) {
@@ -168,17 +268,18 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     savePublication,
     getWorkspace,
 
-    listRuns: async (scope, workspaceId) => {
-      const vault = assertScope(scope)
-      return many(db => sql.selectRuns(db, vault, workspaceId))
-    },
-
     saveRun: async (scope, run, expectedRevision) => {
-      const vault = assertScope(scope, run.input.scope)
+      const vault = assertOwned(scope, run.input?.scope)
       assertRevision(run.revision, expectedRevision ?? -1)
       if (run.input.runId !== run.id) throw new ResearchError('INVALID_VALUE')
-      const statement = expectedRevision === null ? sql.insertRunStatement(vault, run) : sql.updateRunStatement(vault, run, expectedRevision)
-      await transact([statement], async () => casFailure((await getRun(scope, run.id))?.revision, expectedRevision))
+      const statements = expectedRevision === null
+        ? [sql.insertRunStatement(vault, run), sql.assertRunWorkspaceOpenStatement(vault, run)]
+        : [sql.updateRunStatement(vault, run, expectedRevision)]
+      await transact(statements, async () => {
+        const stored = await getRun(scope, run.id)
+        if (expectedRevision === null) return stored ? new ResearchError('STALE_REVISION') : closedFor(scope, null, run.input.workspaceId)
+        return (await runState(vault, run.id))?.imported ? new ResearchError('READONLY_HISTORY') : casFailure(stored?.revision, expectedRevision)
+      })
     },
 
     markInterrupted: async (scope, now) => {
@@ -189,17 +290,12 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     saveEvidence: async (scope, evidence) => {
       const vault = assertScope(scope)
       if (!evidence.length) return
-      await transact(evidence.flatMap(item => sql.insertEvidenceStatements(vault, item)), async () => new ResearchError('EVIDENCE_CONFLICT'))
-    },
-
-    listEvidence: async (scope, runId) => {
-      const vault = assertScope(scope)
-      return many(db => sql.selectEvidence(db, vault, runId))
-    },
-
-    listPublications: async (scope, runId) => {
-      const vault = assertScope(scope)
-      return many(db => sql.selectPublications(db, vault, runId))
+      await transact(evidence.flatMap(item => sql.insertEvidenceStatements(vault, item)), async () => {
+        for (const runId of new Set(evidence.map(item => item.runId))) {
+          if ((await runState(vault, runId))?.imported) return new ResearchError('READONLY_HISTORY')
+        }
+        return new ResearchError('EVIDENCE_CONFLICT')
+      })
     },
 
     setStepRepair: async (scope, publicationId, stepId, repair, expectedRevision) => {
@@ -211,7 +307,7 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
         revision: stored.revision + 1,
         steps: stored.steps.map(step => {
           if (step.id !== stepId) return step
-          const { repairState: _state, repairReason: _reason, ...decision } = step
+          const decision = without(step, 'repairState', 'repairReason')
           return repair ? { ...decision, repairState: 'needs_repair', ...(repair.reason ? { repairReason: repair.reason } : {}) } : decision
         }),
       }
@@ -225,18 +321,21 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     },
 
     createWorkspace: async value => {
+      if (!value.scope) throw new ResearchError('SCOPE_MISMATCH')
       assertScope(value.scope)
       assertRevision(value.revision)
+      // 匯入資訊與凍結只能由 importBundle／freezeWorkspace 寫入。
+      if (value.conflict || value.importOrigin) throw new ResearchError('INVALID_VALUE')
       await transact([sql.insertWorkspaceStatement(value)], async () => new ResearchError('STALE_REVISION'))
     },
 
     saveWorkspace: async (scope, value, expectedRevision) => {
-      assertScope(scope, value.scope)
+      assertOwned(scope, value.scope)
       assertRevision(value.revision, expectedRevision)
       await transact([sql.updateWorkspaceStatement(value, expectedRevision)], async () => {
         const stored = await getWorkspace(scope, value.id)
-        // 版本相同卻沒改到：是不可變欄位（MOC）被換掉。
-        return new ResearchError(stored?.revision === expectedRevision ? 'INVALID_VALUE' : 'STALE_REVISION')
+        if (stored?.conflict && stored.revision === expectedRevision) return new ResearchError('WORKSPACE_FROZEN')
+        return casFailure(stored?.revision, expectedRevision)
       })
     },
   }

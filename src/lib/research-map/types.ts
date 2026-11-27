@@ -59,3 +59,23 @@ export interface ResearchPublication {
   steps: ResearchPublicationStep[]; sourceIds: string[]; supersededBy?: string; createdAt: number
   historical?: ResearchImportedHistory
 }
+
+// ── P02（ALMNC-96.2）：可攜備份與匯入。 ──
+export interface ResearchNoteVersion { id: string; contentHash: string | null }
+/** 匯出當時來源庫的 MOC 與引用筆記版本；contentHash 一律用 lib/ops/version 的 contentVersion。 */
+export interface ResearchBaseline { moc: ResearchNoteVersion; notes: ResearchNoteVersion[] }
+export interface ResearchVersionMismatch { id: string; expected: string | null; actual: string | null }
+export interface ResearchWorkspaceConflict { reason: 'version-mismatch'; mismatches: ResearchVersionMismatch[]; detectedAt: number }
+/** runIds：匯入進來、只讀的歷史 run；之後在這份工作稿上新開的 run 不在裡面。 */
+export interface ResearchImportOrigin { sourceWorkspaceId: string; sourceVaultIdentity: string; importedAt: number; runIds: string[]; baseline: ResearchBaseline }
+/** 在上面的 ResearchWorkspace 之外多兩個可選欄位，原欄位形狀不變。 */
+export interface ResearchWorkspace {
+  /** 有值就是凍結：不能改工作稿、不能新開 run 或出版。 */
+  conflict?: ResearchWorkspaceConflict
+  importOrigin?: ResearchImportOrigin
+}
+export interface ResearchBundle {
+  format: 'almanac-research'; version: 1
+  workspace: ResearchWorkspace; runs: ResearchRun[]; evidence: ResearchEvidence[]; publications: ResearchPublication[]
+  baseline: ResearchBaseline
+}

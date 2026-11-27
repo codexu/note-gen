@@ -5,7 +5,8 @@ import { researchMocFixture } from '@/lib/research-map/fixtures'
 import { applyQuestionEdit, createResearchWorkspace } from '@/lib/research-map/model'
 import { ResearchError } from '@/lib/research-map/errors'
 import { createResearchRepository } from '@/lib/research-map/repository'
-import type { ResearchEvidence, ResearchPublication, ResearchPublicationStep, ResearchRun, ResearchScope, ResearchStatus, ResearchStepStatus, ResearchWorkspace } from '@/lib/research-map/types'
+import { without } from '@/lib/research-map/without'
+import type { ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStatus, ResearchStepStatus, ResearchWorkspace } from '@/lib/research-map/types'
 import { createTestResearchDb, NATIVE_MISMATCH } from './research-map.test-db'
 import { researchEvidence, researchPublication, researchRun, researchStep } from './research-map.test-data'
 
@@ -122,6 +123,17 @@ describe('工作稿', () => {
     await expect(repo.saveWorkspace(scopeA, { ...original, updatedAt: 9 }, 0)).rejects.toThrow('INVALID_VALUE')
     await expect(repo.saveWorkspace(scopeA, { ...original, revision: 1, mocId: 'M-20261127-000000-ZZZZ' }, 0)).rejects.toThrow('INVALID_VALUE')
     expect(await repo.getWorkspace(scopeA, 'w1')).toEqual(original)
+  })
+
+  it('資料本身沒帶 scope 時不放行', async () => {
+    const { db, repo } = setup()
+    await repo.createWorkspace(workspace(scopeA, 'w1'))
+    const unscoped = without(workspace(scopeA, 'w1'), 'scope')
+    await expect(repo.saveWorkspace(scopeA, { ...unscoped, revision: 1 } as ResearchWorkspace, 0)).rejects.toThrow('SCOPE_MISMATCH')
+    const run = researchRun(scopeA, 'r1', 'w1')
+    await expect(repo.saveRun(scopeA, { ...run, input: { ...run.input, scope: undefined as never } }, null)).rejects.toThrow('SCOPE_MISMATCH')
+    await expect(repo.savePublication(scopeA, { ...researchPublication(scopeA, 'p1', 'r1'), scope: undefined as never }, null)).rejects.toThrow('SCOPE_MISMATCH')
+    expect(db.rows('select count(*) as count from research_runs')).toEqual([{ count: 0 }])
   })
 
   it('不認得的 schema_version 不當成可讀資料', async () => {

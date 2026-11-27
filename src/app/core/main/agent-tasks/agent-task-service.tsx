@@ -19,6 +19,19 @@ export function AgentTaskService() {
       .catch(error => console.error('[research-map] startup recovery failed:', error))
   }, [])
 
+  // Fork（almanac ALMNC-96.8）：研究卡要先解析出目前的筆記庫身分、對完送出紀錄才會出現在工作台。
+  useEffect(() => {
+    let stop: (() => void) | undefined
+    let cancelled = false
+    void import('@/lib/research-map/proposal-runtime')
+      .then(runtime => { if (!cancelled) stop = runtime.startResearchScopeWatch() })
+      .catch(error => console.error('[research-map] research scope watch failed:', error))
+    return () => {
+      cancelled = true
+      stop?.()
+    }
+  }, [])
+
   useEffect(() => {
     setAgentTaskNotifier((event, task) => {
       const title = t(`notify.${event}`)

@@ -10,7 +10,10 @@ import { currentResearchScope } from '@/lib/research-map/scope'
 import type { ResearchRepository } from '@/lib/research-map/repository'
 import type { ResearchRefusal } from '@/lib/research-map/coordinator'
 import type { ExpansionResult } from '@/lib/research-map/expansion'
-import type { FrozenResearchInput, QuestionEdit, ResearchScope, ResearchWorkspace, SelectedMaterial } from '@/lib/research-map/types'
+import type { ResearchProjectionContext } from '@/lib/research-map/proposal-adapter'
+import type { FrozenResearchInput, QuestionEdit, ResearchScope, ResearchScopeSnapshot, ResearchWorkspace, SelectedMaterial } from '@/lib/research-map/types'
+import { useUiModeStore } from '@/lib/fork-ui'
+import useSettingStore from '@/stores/setting'
 import { showDomainPage } from '@/lib/sidebar-v3/domain-page'
 import { defaultResearchLoadDeps, loadResearchMap, type ResearchLoadDeps, type ResearchLoadFailure, type ResearchMapData } from '@/lib/research-map/load'
 
@@ -57,6 +60,15 @@ interface ResearchMapState {
   reconciledEpoch: number | null
   /** P08：有撤回沒做完：研究卡整批收起來，下次對帳完成才恢復。 */
   holdResearchCards: () => void
+  /** P08：工作台投影研究卡用的筆記庫身分快照。 */
+  scopeSnapshot: ResearchScopeSnapshot
+  /** P08：這一輪的送出對帳沒有完成（失敗，或途中有撤回沒做完）；畫面提供重試。 */
+  reconcileFailed: boolean
+  /**
+   * P08：重新解析研究範圍並對帳。第一個 await 之前就先讓舊快照失效；晚到的結果（期間又開了新的一輪、
+   * 或設定已經改變）一律丟掉。
+   */
+  refreshResearchScope: (deps: ResearchScopeDeps) => Promise<void>
   visible: boolean
   mocId: string | null
   /** 從哪個領域頁開的；返回時回到那裡。 */
@@ -108,6 +120,33 @@ interface ResearchMapState {
   chooseWorkspace: (workspaceId: string) => Promise<void>
 }
 
+/** P08：研究範圍快照依賴的設定。任何一項改變，舊快照就不能再用。 */
+export const researchSettingsKey = (workspacePath: string, flag: unknown, uiMode: string) => JSON.stringify([workspacePath, flag === true, uiMode])
+
+export function currentResearchSettingsKey(): string {
+  const { workspacePath, almanacResearchMapV1 } = useSettingStore.getState()
+  return researchSettingsKey(workspacePath, almanacResearchMapV1, useUiModeStore.getState().mode)
+}
+
+/**
+ * 同步投影要的研究狀態。快照還沒就緒、或是為別的設定解析的（換庫後還沒被標成失效也算），就沒有研究範圍：
+ * 研究卡全部不顯示。原始的 workspacePath 不能代替解析過的筆記庫身分。
+ */
+export function researchProjectionContext(
+  snapshot: ResearchScopeSnapshot, reconciledEpoch: number | null, settingsKey: string,
+): ResearchProjectionContext {
+  return snapshot.status === 'ready' && snapshot.settingsKey === settingsKey && snapshot.scope
+    ? { currentResearchScope: snapshot.scope, reconciliationReady: reconciledEpoch === snapshot.epoch }
+    : { currentResearchScope: null, reconciliationReady: false }
+}
+
+export interface ResearchScopeDeps {
+  available(): boolean
+  scope(): Promise<ResearchScope>
+  indexReady(scope: ResearchScope): Promise<boolean>
+  reconcile(scope: ResearchScope): Promise<unknown>
+}
+
 export const researchDraftKey = (scope: ResearchScope, mocId: string) => `${scope.vaultIdentity}\n${mocId}`
 
 const researchRuntime = () => import('@/lib/research-map/runtime')
@@ -118,6 +157,8 @@ const SPENT: ReadonlySet<ResearchRefusal> = new Set(['budget-exhausted', 'start-
 let expanding: AbortController | undefined
 
 let sequence = 0
+/** 研究卡被整批收起的次數：對帳途中發生過，那次對帳完成也不放出來。 */
+let cardHolds = 0
 /** 每個草稿鍵的儲存排隊：同一份工作稿不能同時寫兩次。 */
 const saving = new Map<string, Promise<boolean>>()
 
@@ -234,7 +275,42 @@ export const useResearchMapStore = create<ResearchMapState>((set, get) => {
 
   return {
     reconciledEpoch: null,
-    holdResearchCards: () => set({ reconciledEpoch: null }),
+    holdResearchCards: () => {
+      cardHolds += 1
+      set({ reconciledEpoch: null, reconcileFailed: true })
+    },
+    scopeSnapshot: { status: 'invalid', settingsKey: '', epoch: 0 },
+    reconcileFailed: false,
+    refreshResearchScope: async deps => {
+      const settingsKey = currentResearchSettingsKey()
+      const epoch = get().scopeSnapshot.epoch + 1
+      set({ scopeSnapshot: { status: 'loading', settingsKey, epoch }, reconciledEpoch: null, reconcileFailed: false })
+      const latest = () => get().scopeSnapshot.epoch === epoch && currentResearchSettingsKey() === settingsKey
+      const invalid = () => {
+        if (latest()) set({ scopeSnapshot: { status: 'invalid', settingsKey, epoch } })
+      }
+      let scope: ResearchScope
+      try {
+        if (!deps.available()) return invalid()
+        scope = await deps.scope()
+        if (!latest()) return
+        if (!await deps.indexReady(scope)) return invalid()
+      } catch (error) {
+        console.warn('[research-map] resolve research scope failed:', error)
+        return invalid()
+      }
+      if (!latest()) return
+      set({ scopeSnapshot: { status: 'ready', scope, settingsKey, epoch } })
+      const holds = cardHolds
+      try {
+        await deps.reconcile(scope)
+      } catch (error) {
+        console.warn('[research-map] outbox reconcile failed:', error)
+        if (latest()) set({ reconcileFailed: true })
+        return
+      }
+      if (latest() && cardHolds === holds) set({ reconciledEpoch: epoch })
+    },
     visible: false,
     mocId: null,
     originDomainId: null,

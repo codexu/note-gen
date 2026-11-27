@@ -5,13 +5,17 @@ import { DEFAULT_LOCALE, LANGUAGE_STORAGE_KEY, loadMessagesWithFallback, normali
 import { ROLE_INSTRUCTIONS } from '@/lib/agents/instructions'
 import { contentVersion } from '@/lib/ops/version'
 import useMocStore from '@/stores/moc'
-import { useResearchMapStore } from '@/stores/research-map'
+import { useResearchMapStore, type ResearchScopeDeps } from '@/stores/research-map'
 import useVaultIndexStore from '@/stores/vault-index'
+import { isResearchMapAvailableNow } from './availability'
 import { createCollectCardPort } from './collect-cards'
 import { createResearchModelAdapter } from './model-adapter'
+import { reconcileResearchOutbox } from './outbox'
 import type { ProposalDeps } from './proposals'
 import { materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
-import { resolveResearchNotes } from './scope'
+import { inspectResearchRoot } from './root'
+import { currentResearchScope, resolveResearchNotes } from './scope'
+import { watchResearchScope } from './scope-watch'
 
 /** 工作稿所屬 MOC 目前可以收錄的章節：有 C 編號、不是尚未分章、沒長成新 MOC。MOC 不在目前筆記庫的索引裡就是 null。 */
 export const researchChapters: ProposalDeps['chapters'] = async (_scope, mocId) => {
@@ -51,6 +55,28 @@ async function loadLabels(): Promise<void> {
     console.warn('[research-map] proposal labels unavailable:', error)
   }
 }
+
+/** 研究範圍快照的預設依賴：身分用 canonical 解析，索引要是同一個根而且掃描完成（和研究圖載入同一套條件）。 */
+const scopeDeps: ResearchScopeDeps = {
+  available: isResearchMapAvailableNow,
+  scope: currentResearchScope,
+  indexReady: async () => {
+    const root = await inspectResearchRoot()
+    const index = useVaultIndexStore.getState()
+    return root.status === 'ok' && index.status === 'ready' && index.workspace === root.root.replace(/\\/g, '/').replace(/\/+$/, '')
+  },
+  reconcile: async scope => {
+    const deps = researchProposalDeps()
+    await deps.ready()
+    await reconcileResearchOutbox(scope, deps)
+  },
+}
+
+/** 主視窗啟動時掛一次。 */
+export const startResearchScopeWatch = () => watchResearchScope(scopeDeps)
+
+/** 對帳沒完成時畫面上的「重試」。 */
+export const retryResearchReconcile = () => useResearchMapStore.getState().refreshResearchScope(scopeDeps)
 
 let defaults: ProposalDeps | undefined
 

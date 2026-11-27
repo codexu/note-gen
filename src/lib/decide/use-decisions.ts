@@ -4,12 +4,13 @@
 import { useMemo } from 'react'
 import { useAgentTaskStore } from '@/lib/agent-tasks'
 import { useJobs } from '@/lib/jobs'
-import { useUiV3 } from '@/lib/fork-ui'
+import { useUiModeStore, useUiV3 } from '@/lib/fork-ui'
 import { pendingCountByConversation, staleProposals } from '@/lib/proposals/trail'
 import useChatStore from '@/stores/chat'
 import useCollectStore from '@/stores/collect'
 import useDecideStore from '@/stores/decide'
 import useProposalTrailStore from '@/stores/proposals'
+import { researchProjectionContext, researchSettingsKey, useResearchMapStore } from '@/stores/research-map'
 import useSettingStore from '@/stores/setting'
 import { projectProposals, type DecideItem } from './project'
 
@@ -28,9 +29,17 @@ export function usePendingProposals(): DecideItem[] {
   const workspace = useSettingStore(state => state.workspacePath)
   const trail = useProposalTrailStore(state => state.trail)
   const conversations = useChatStore(state => state.conversations)
+  // Fork（almanac ALMNC-96.8）：研究卡只在研究範圍快照仍屬於目前的設定、而且送出對帳完成時投影。
+  // 設定鍵在這次 render 就算出來：換庫的當下就藏起來，不等任何非同步解析。
+  const researchFlag = useSettingStore(state => state.almanacResearchMapV1)
+  const uiMode = useUiModeStore(state => state.mode)
+  const snapshot = useResearchMapStore(state => state.scopeSnapshot)
+  const reconciledEpoch = useResearchMapStore(state => state.reconciledEpoch)
+  const settingsKey = researchSettingsKey(workspace, researchFlag, uiMode)
+  const research = useMemo(() => researchProjectionContext(snapshot, reconciledEpoch, settingsKey), [snapshot, reconciledEpoch, settingsKey])
   return useMemo(
-    () => (isV3 ? projectProposals({ items, tasks, journal, jobs, workspace, trail, conversations }) : NONE),
-    [isV3, items, tasks, journal, jobs, workspace, trail, conversations],
+    () => (isV3 ? projectProposals({ items, tasks, journal, jobs, workspace, trail, conversations, ...research }) : NONE),
+    [isV3, items, tasks, journal, jobs, workspace, trail, conversations, research],
   )
 }
 

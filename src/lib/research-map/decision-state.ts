@@ -21,7 +21,8 @@ export interface DecisionDeps {
   undoBatch(batchId: string): Promise<UndoResult>
   markMutation(path: string): void
   withMocChange<T>(operation: () => Promise<T>): Promise<T>
-  rebuildMoc(): Promise<void>
+  /** extraNotes：筆記索引可能還沒收到的筆記，重建要指名帶上。 */
+  rebuildMoc(extraNotes: string[]): Promise<void>
   now(): number
 }
 
@@ -134,7 +135,7 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
         : withdrawn.has(item.id) ? { ...item, status: 'superseded', outboxState: 'withdrawn' } : item) }
     await deps.repository.savePublication(scope, next, current.revision)
     if (step.type === 'moc.entry.add') {
-      await deps.rebuildMoc().catch(error => console.warn('[research-map] MOC rebuild after undo failed:', error))
+      await deps.rebuildMoc(step.review!.notePath ? [step.review!.notePath] : []).catch(error => console.warn('[research-map] MOC rebuild after undo failed:', error))
     }
     await deps.materializeDecision(next, step.id)
     for (const id of withdrawn) await deps.materializeRemoval(next, id)

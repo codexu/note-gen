@@ -26,11 +26,14 @@ export async function readNote(relativePath: string): Promise<string | null> {
     : readTextFile(options.path)
 }
 
-/** 寫入筆記；上層資料夾不存在時一併建立。 */
-export async function writeNote(relativePath: string, content: string, options?: { createNew?: boolean }): Promise<void> {
+/**
+ * 寫入筆記；上層資料夾不存在時一併建立。
+ * previous：覆寫前讀到的原文。給了，MOC 的手動編輯比對才分得出「接在已知狀態後面的 App 寫入」和還沒比對的 App 外修改。
+ */
+export async function writeNote(relativePath: string, content: string, options?: { createNew?: boolean, previous?: string }): Promise<void> {
   // 新檔由檔案系統排他建立，避免同名舊檔被覆蓋。同步的工作區監看也會收到新檔事件。
   if (!options?.createNew && await writeSelfHostedWorkspaceText(relativePath, content)) {
-    noteAppWrite(relativePath, undefined, content)
+    noteAppWrite(relativePath, options?.previous, content)
     return
   }
 
@@ -46,7 +49,7 @@ export async function writeNote(relativePath: string, content: string, options?:
   if (workspace.isCustom) await writeTextFile(file.path, content, createNew ? { createNew } : undefined)
   else await writeTextFile(file.path, content, { baseDir: file.baseDir, createNew })
   // Fork（almanac ALMNC-69.10）：App 自己寫的 MOC 不算 Obsidian 手動編輯。
-  noteAppWrite(relativePath, createNew ? null : undefined, content)
+  noteAppWrite(relativePath, createNew ? null : options?.previous, content)
 }
 
 /** 刪除這次操作新建而需要還原的筆記（移入最近刪除）。 */

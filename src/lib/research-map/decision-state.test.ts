@@ -203,13 +203,13 @@ describe('research journal decisions', () => {
   it('membership_undo_writes_inside_the_moc_queue_and_rebuilds_outside_it', async () => {
     const h = harness()
     h.setApplied()
-    h.setStep({ type: 'moc.entry.add' })
+    h.setStep({ type: 'moc.entry.add', review: { ...h.publication().steps[0].review!, notePath: '筆記/步行筆記.md' } })
     let queued = false
     h.deps.withMocChange = async operation => { queued = true; try { return await operation() } finally { queued = false } }
     h.undoBatch.mockImplementationOnce(async () => { expect(queued).toBe(true); h.file.delete('notes/a.md'); return { status: 'undone' as const, ops: [] } })
     h.deps.rebuildMoc = vi.fn(async () => { expect(queued).toBe(false) })
     await undoResearchStep(scope, ref, h.deps)
-    expect(h.deps.rebuildMoc).toHaveBeenCalledOnce()
+    expect(h.deps.rebuildMoc).toHaveBeenCalledExactlyOnceWith(['筆記/步行筆記.md'])
   })
 
   it('remove_writes_the_tombstone_before_dropping_the_card', async () => {

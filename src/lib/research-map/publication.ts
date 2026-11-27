@@ -25,7 +25,8 @@ export interface PublicationDeps {
   linkSources(publication: ResearchPublication, step: ResearchPublicationStep, path: string): Promise<void>
   materializeDecision(publication: ResearchPublication, stepId: string): Promise<void>
   withMocChange<T>(operation: () => Promise<T>): Promise<T>
-  rebuildMoc(): Promise<void>
+  /** extraNotes：筆記索引可能還沒收到的筆記，重建要指名帶上。 */
+  rebuildMoc(extraNotes: string[]): Promise<void>
   mocPath(mocId: string): Promise<string | null>
   newStepId(): string
   submitStep(scope: ResearchScope, publicationId: string, stepId: string): Promise<void>
@@ -174,7 +175,7 @@ export async function acceptResearchStep(
     // 到這裡寫入與紀錄都完成了：之後的失敗不能把步驟改回 partial。重建可重跑（索引變動時也會跑）；
     // 卡片鏡像失敗就往外丟，重按或下次啟動對帳會補上。
     if (step.type === 'moc.entry.add') {
-      await deps.rebuildMoc().catch(error => console.warn('[research-map] MOC rebuild after publication failed:', error))
+      await deps.rebuildMoc(step.review!.notePath ? [step.review!.notePath] : []).catch(error => console.warn('[research-map] MOC rebuild after publication failed:', error))
     }
     await deps.materializeDecision(publication, stepId)
     return { status: 'applied', path, opIds: step.opIds }

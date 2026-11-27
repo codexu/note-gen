@@ -363,7 +363,8 @@ describe('research publication note step', () => {
     expect(result.status).toBe('applied')
     expect(h.files.get('Domain.md')).toContain('- [[Inbox/research]] ── supports')
     expect(h.recordOps).toHaveBeenCalledWith([expect.objectContaining({ spec: expect.objectContaining({ kind: 'moc.entry.add', chapterId: 'C-20261127-000000-AAAA' }) })], expect.objectContaining({ proposalId: ops.proposalId }))
-    expect(h.deps.rebuildMoc).toHaveBeenCalledOnce()
+    // 筆記索引可能還沒收到剛寫的新筆記：重建要指名帶上它，domains 才寫得回去。
+    expect(h.deps.rebuildMoc).toHaveBeenCalledExactlyOnceWith(['Inbox/research.md'])
   })
 
   it('moc_rebuild_does_not_reenter_same_queue', async () => {

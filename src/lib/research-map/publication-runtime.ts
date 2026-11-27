@@ -10,6 +10,7 @@ import { createAppFs, undoneActivityEntry } from '@/lib/ops/runtime'
 import { recordId, idExists } from '@/db/id-index'
 import { linkAcceptedOutputs } from '@/lib/commander/consolidate'
 import { serializeMocChange, runMocRebuild } from '@/lib/moc/runtime'
+import { runMocReconcile } from '@/lib/moc/reconcile-runtime'
 import useMocStore from '@/stores/moc'
 import useDailySettingsStore from '@/stores/daily-settings'
 import { materializeResearchCollectStep, materializeResearchDecision } from '@/stores/collect'
@@ -37,7 +38,7 @@ export function appPublicationDeps(duringRecovery = false): PublicationRecoveryD
     read: (path, scope) => readOrganizeNote(path, scope.vaultIdentity),
     write: async (path, scope, before, after) => {
       if (await readOrganizeNote(path, scope.vaultIdentity) !== before) throw new Error('RESEARCH_WRITE_CONFLICT')
-      await writeNote(path, after, { createNew: before === null })
+      await writeNote(path, after, before === null ? { createNew: true } : { previous: before })
     },
     reserveNote: async (title, scope) => {
       if (await currentWorkspaceIdentity() !== scope.vaultIdentity) throw new Error('SCOPE_MISMATCH')
@@ -62,7 +63,12 @@ export function appPublicationDeps(duringRecovery = false): PublicationRecoveryD
     linkSources: async (publication, step, path) => { await linkAcceptedOutputs({ id: step.proposalId!, kind: 'note', sourceIds: publication.sourceIds }, { path }) },
     materializeDecision: materializeResearchDecision,
     withMocChange: serializeMocChange,
-    rebuildMoc: async () => { await runMocRebuild() },
+    // 和 ops 套用 MOC 變動後一樣：先讓比對收下「App 自己寫的」事件（只在記憶體裡，重開就沒了，
+    // 沒收下會被當成 Scott 在 App 外手改），再重建 domains。
+    rebuildMoc: async extraNotes => {
+      await runMocReconcile().catch(error => console.warn('[research-map] could not reconcile the written MOC:', error))
+      await runMocRebuild({ extraNotes })
+    },
     mocPath: async mocId => useMocStore.getState().mocs.find(moc => moc.id === mocId && moc.isMoc)?.path ?? null,
     newStepId: () => crypto.randomUUID(),
     submitStep: (scope, publicationId, stepId) => withOutboxLock(scope, () =>
@@ -93,7 +99,7 @@ export function appDecisionDeps(): DecisionDeps {
           const scope = await publication.currentScope()
           if (await readOrganizeNote(path, scope.vaultIdentity) !== before) throw new Error('RESEARCH_UNDO_CONFLICT')
           if (after === null) await removeNote(path)
-          else await writeNote(path, after, { createNew: before === null })
+          else await writeNote(path, after, before === null ? { createNew: true } : { previous: before })
         },
         move: async () => { throw new Error('RESEARCH_UNDO_MOVE_UNSUPPORTED') },
       },

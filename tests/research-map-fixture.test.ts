@@ -110,6 +110,7 @@ describe('fixture_refuses_real_or_aliased_data_roots', () => {
     for (const tempRoot of [env.home, sandbox, at('home/Documents')]) {
       expect(() => assertResearchFixtureRoot(at('home/Documents/Other'), { ...env, tempRoots: [tempRoot] }), tempRoot).toThrow('REAL_DATA_ROOT')
     }
+    expect(() => assertResearchFixtureRoot(at('elsewhere'), { ...env, tempRoots: [sandbox] })).toThrow('FIXTURE_ROOT_NOT_ISOLATED')
   })
 
   it('PoC AppData 本身是正式資料的 alias 時拒絕', () => {

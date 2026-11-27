@@ -525,7 +525,8 @@
         "autostart": {
           "title": "開機啟動",
           "desc": "登入系統後自動啟動 Almanac Notes",
-          "error": "無法更新開機啟動設定"
+          "error": "無法更新開機啟動設定",
+          "pocUnavailable": "研究 PoC 版本不提供開機自動啟動"
         },
         "autostartMinimized": {
           "title": "自動啟動後隱藏主視窗",

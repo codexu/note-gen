@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Almanac Research PoC",
+  "identifier": "tw.scottchen.NoteGen.research-poc",
+  "bundle": {
+    "fileAssociations": []
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["almanac-research-poc"]
+      }
+    }
+  }
+}

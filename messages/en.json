@@ -525,7 +525,8 @@
         "autostart": {
           "title": "Launch at startup",
           "desc": "Start Almanac Notes automatically after you sign in",
-          "error": "Could not update the startup setting"
+          "error": "Could not update the startup setting",
+          "pocUnavailable": "The research PoC build does not offer launch at login"
         },
         "autostartMinimized": {
           "title": "Hide window after startup launch",

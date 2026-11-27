@@ -1,8 +1,9 @@
 // ALMNC-96.10（P10 AC1／AC3）：原生 UAT 用的研究 PoC 準備與還原。只對研究 PoC 的 AppData 動手，
 // 所有寫入先過 research-map-fixture 的守門。模型一律指向本機假端點，不使用任何真實金鑰。
 //
-//   npx vite-node -c vitest.config.ts tests/research-map-uat.ts prepare <mockPort>
-//   npx vite-node -c vitest.config.ts tests/research-map-uat.ts restore
+//   VN=node_modules/.pnpm/node_modules/.bin/vite-node（vitest 帶的，沒有放在 node_modules/.bin）
+//   $VN -c vitest.config.ts tests/research-map-uat.ts prepare <mockPort>
+//   $VN -c vitest.config.ts tests/research-map-uat.ts restore
 import fs from 'node:fs'
 import path from 'node:path'
 import {

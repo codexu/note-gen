@@ -11,6 +11,8 @@ touches:
   - src/lib/research-map/publication-runtime.ts
   - src/app/core/setting/agents/agent-memory-settings-research-undo.test.tsx
   - src/lib/research-map/publication-runtime-undo.test.ts
+  - src/app/core/main/decide/collect-load-notice.tsx
+  - src/app/core/main/decide/research-entries.test.tsx
 ---
 
 ## Decided
@@ -19,4 +21,4 @@ touches:
 
 ## Watch out
 - Playwright uses `reuseExistingServer` on port 3456: if another worktree's `next dev` holds it, E2E silently tests that worktree. Check with lsof and use a temporary config on another port.
-- Full vitest can exit 1 with all tests passing: a late `window is not defined` rejection from `collect-load-notice.tsx` retry, attributed to `research-entries.test.tsx` (seen 2 of 4 runs).
+- A UI test that ends when an alert disappears can leave the click handler running; under load its `finally` setState then lands after jsdom teardown and full vitest exits 1 with every test passing (fixed in `collect-load-notice.tsx` with a mounted ref, and `research-entries.test.tsx` now waits for the retry). React 19 no longer warns on setState after unmount: reproduce by unmounting, `vi.stubGlobal('window', undefined)`, then resolving the pending promise (`collect-load-notice.test.tsx`).

@@ -1,7 +1,7 @@
 'use client'
 
 // Fork（almanac ALMNC-96.8／P08、R5）：收集或研究提案暫停時的說明與「重試」。收集頁與工作台共用。
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { isResearchMapAvailableNow, useResearchMapAvailable } from '@/lib/research-map/availability'
 import useCollectStore from '@/stores/collect'
@@ -14,6 +14,12 @@ export function CollectLoadNotice() {
   const reconcileFailed = useResearchMapStore(state => state.reconcileFailed)
   const available = useResearchMapAvailable()
   const [busy, setBusy] = useState(false)
+  // 重試要讀檔和對帳，回來時提示可能已經不在畫面上。
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const message = loadError ? t('quarantine') : available && reconcileFailed ? t('reconcile') : null
   if (!message) return null
 
@@ -28,7 +34,7 @@ export function CollectLoadNotice() {
     } catch (error) {
       console.warn('[research-map] retry failed:', error)
     } finally {
-      setBusy(false)
+      if (mounted.current) setBusy(false)
     }
   }
 

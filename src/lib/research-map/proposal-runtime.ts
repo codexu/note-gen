@@ -63,7 +63,7 @@ async function loadLabels(): Promise<void> {
 /** 研究範圍快照的預設依賴：身分用 canonical 解析，索引要是同一個根而且掃描完成（和研究圖載入同一套條件）。 */
 const scopeDeps: ResearchScopeDeps = {
   // 對帳會寫收集項目：只在主視窗做。isResearchMapAvailableNow 成立時一定在桌面 Tauri 裡。
-  available: () => isResearchMapAvailableNow() && getCurrentWindow().label === 'main',
+  available: () => typeof window !== 'undefined' && isResearchMapAvailableNow() && getCurrentWindow().label === 'main',
   scope: currentResearchScope,
   indexReady: async () => {
     const root = await inspectResearchRoot()

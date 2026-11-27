@@ -11,6 +11,8 @@ import { OrganizeConflict } from '@/lib/organize/transaction'
 import { SlotUnavailable } from '@/lib/timeslots/apply'
 import { useAgentTaskStore } from '@/lib/agent-tasks'
 import { discussProposal } from '@/lib/proposals/actions'
+import { openResearchInWorkbench } from '@/lib/research-map/open-workbench'
+import { researchRefusalOf } from '@/lib/research-map/proposal-refusal'
 
 export const KIND_ICON: Record<DecideKind, typeof FileText> = {
   job: ListTodo, note: FileText, task: ListTodo, event: CalendarClock,
@@ -44,9 +46,12 @@ export function useDecideActions() {
   const t = useTranslations('decide')
   const week = useTranslations('week')
   const organize = useTranslations('organize')
+  const researchT = useTranslations('researchMap.proposal')
   const [busy, setBusy] = useState<string | null>(null)
 
   async function accept(item: DecideItem) {
+    // Fork（almanac ALMNC-96.8）：研究卡的決定只在工作台做。
+    if (item.research) return openResearchInWorkbench(item.key)
     setBusy(item.key)
     try {
       const outcome = await acceptDecision(item)
@@ -73,6 +78,7 @@ export function useDecideActions() {
   }
 
   async function reject(item: DecideItem) {
+    if (item.research) return openResearchInWorkbench(item.key)
     setBusy(item.key)
     try {
       await rejectDecision(item)
@@ -96,7 +102,8 @@ export function useDecideActions() {
       if (id !== null) toast(t('discuss.done', { title }))
     } catch (error) {
       console.error('[decide] discuss failed:', error)
-      toast.error(t('failed'))
+      const research = researchRefusalOf(error)
+      toast.error(research ? researchT(`refused.${research}`) : t('failed'))
     } finally {
       setBusy(null)
     }

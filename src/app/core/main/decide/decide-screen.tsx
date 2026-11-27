@@ -36,6 +36,7 @@ import { Desk } from './desk'
 import { currentOf, ReviewTab } from './review-tab'
 import { materialOf, SourcesTab } from './sources-tab'
 import { useCardActions } from './use-card-actions'
+import { CollectLoadNotice } from './collect-load-notice'
 
 function anyDialogOpen(): boolean {
   return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]'))
@@ -211,6 +212,8 @@ function WorkbenchPage() {
               )}
             />
           </div>
+          {/* Fork（almanac ALMNC-96.8）：收集或研究提案暫停時的說明與重試。 */}
+          <CollectLoadNotice />
           {tab === 'review'
             ? <ReviewTab data={data} actions={actions} commanderName={commanderName} />
             : <SourcesTab rows={rows} commanderName={commanderName} onDesk={onDesk} />}

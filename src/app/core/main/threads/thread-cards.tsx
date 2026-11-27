@@ -11,6 +11,7 @@ import { useUiV3 } from '@/lib/fork-ui'
 import { resolveThreadCard, threadProposalKey, type CardAction, type DirectEditCardView, type KickoffCardView, type ProposalCardView, type ThreadCard } from '@/lib/threads/cards'
 import { cn } from '@/lib/utils'
 import { discussProposal } from '@/lib/proposals/actions'
+import { isResearchThreadCard, openResearchInWorkbench } from '@/lib/research-map/open-workbench'
 import useChatStore from '@/stores/chat'
 import useThreadsStore from '@/stores/threads'
 import useCollectStore from '@/stores/collect'
@@ -164,6 +165,26 @@ function DirectEditCard({ view, onAction }: { view: DirectEditCardView, onAction
   )
 }
 
+/** Fork（almanac ALMNC-96.8）：研究提案卡。接受、放棄、復原、再次討論都在工作台，這裡只有「前往工作台」。 */
+function ResearchThreadCard({ title, replaced, onOpen }: { title: string, replaced: boolean, onOpen: () => void }) {
+  const t = useTranslations('threads.cards')
+  const researchT = useTranslations('researchMap.proposal')
+  return (
+    <div data-slot="thread-card" data-card="research-proposal" className="rounded-(--r-kbd) border border-dashed border-line bg-bg p-3 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="rounded-(--r-kbd) bg-hover px-1.5 py-0.5 text-ui-compact text-muted-ink">{t('proposal')}</span>
+        <FileText aria-hidden className="size-3.5 shrink-0 text-muted-ink" />
+        <span className={cn('min-w-0 flex-1 truncate font-medium text-ink', replaced && 'text-muted-ink line-through')}>{title}</span>
+        {replaced && <span className="shrink-0 text-ui-compact text-muted-ink">{t('proposalReplaced')}</span>}
+      </div>
+      <p className="mt-1.5 text-ui-compact text-muted-ink">{researchT('workbenchOnly')}</p>
+      <div className="mt-2">
+        <Button size="sm" variant="outline" onClick={onOpen}>{researchT('openWorkbench')}</Button>
+      </div>
+    </div>
+  )
+}
+
 /** 掛在每則訊息下面：這則訊息沒有卡片、或不是新介面時什麼都不畫。 */
 export function ThreadMessageCards({ chatId }: { chatId: number }) {
   const isV3 = useUiV3()
@@ -181,6 +202,13 @@ export function ThreadMessageCards({ chatId }: { chatId: number }) {
       {cards.map((card: ThreadCard) => {
         const key = card.type === 'proposal' ? threadProposalKey(card) : ''
         const entry = trail?.[key]
+        if (card.type === 'proposal' && isResearchThreadCard(card, items ?? [])) {
+          return (
+            <ResearchThreadCard
+              key={card.id} title={card.title} replaced={Boolean(entry?.supersededBy)} onOpen={() => openResearchInWorkbench(key)}
+            />
+          )
+        }
         const source = card.type === 'proposal' ? card.source : undefined
         const proposal = source && items?.find(item => item.id === source.itemId)?.proposals.find(p => p.id === source.proposalId)
         const view = resolveThreadCard(card.type === 'proposal' ? {

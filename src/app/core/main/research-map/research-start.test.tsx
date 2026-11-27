@@ -11,6 +11,8 @@ import { researchRuntimeDeps } from '@/lib/research-map/runtime'
 import type { ResearchWorkspace, SelectedMaterial } from '@/lib/research-map/types'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useMocStore from '@/stores/moc'
+import useCollectStore from '@/stores/collect'
+import useDecideStore from '@/stores/decide'
 import useVaultIndexStore from '@/stores/vault-index'
 import { openResearchMap, useResearchMapStore } from '@/stores/research-map'
 import { C1, M1, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
@@ -24,6 +26,7 @@ const env = vi.hoisted(() => ({
   /** 模型這次回什麼；可以回 Promise 讓測試控制時機。 */
   reply: undefined as unknown as (prompt: string) => string | Promise<string>,
   search: vi.fn(),
+  commander: true,
 }))
 
 vi.mock('./research-graph-canvas', () => ({ ResearchGraphCanvas: () => null }))
@@ -45,7 +48,10 @@ vi.mock('@/lib/agent/runtime', () => ({ AgentRuntime: class { run = env.chat; st
 vi.mock('@/db/agent-tasks', () => ({ listAgentTasks: async () => [], saveAgentTask: async () => {}, deleteAgentTask: async () => {} }))
 vi.mock('@/db/agents', async importOriginal => ({
   ...await importOriginal<typeof import('@/db/agents')>(),
-  listAgentSettings: async () => [{ id: 'nora', name: 'Nora', role: 'researcher', enabled: true, allowedTools: [], createdAt: 1, updatedAt: 1 }],
+  listAgentSettings: async () => [
+    { id: 'nora', name: 'Nora', role: 'researcher', enabled: true, allowedTools: [], createdAt: 1, updatedAt: 1 },
+    { id: 'mia', name: 'Mia', role: 'commander', enabled: env.commander, allowedTools: [], createdAt: 1, updatedAt: 1 },
+  ],
 }))
 vi.mock('@/lib/workspace', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/workspace')>(),
@@ -65,6 +71,7 @@ vi.mock('@/lib/daily/note-io', () => ({
   readNote: async (path: string) => path === NOTE_PATH ? noteRaw(N1, '舊名稱') : `---\nid: ${M1}\n---\nMOC 內文\n`,
   revealInFileTree: async () => {},
 }))
+vi.mock('@/db/agent-memory', () => ({ loadAgentMemoryPrompt: async () => '指揮官記憶' }))
 vi.mock('@/stores/article', () => ({ default: { getState: () => ({ activeFilePath: '', setActiveFilePath: vi.fn() }) } }))
 
 const SCOPE = { vaultIdentity: 'custom:/vault' }
@@ -90,6 +97,9 @@ const writer = (contextWindow = 128_000) => ({ key: 'p', title: '供應者甲', 
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  env.commander = true
+  useCollectStore.setState({ items: [], loadError: null })
+  useDecideStore.setState({ visible: false, selected: null })
   env.db = createTestResearchDb()
   env.settings.clear()
   env.settings.set('aiModelList', [writer(), SEARCH_MODEL])
@@ -500,5 +510,104 @@ describe('研究紀錄與結果', () => {
     await waitFor(() => expect(result()).toHaveTextContent('舊結果的主張'))
     expect(modelRequests()).toHaveLength(1)
     expect(budget()).toEqual(['research'])
+  })
+})
+
+// ALMNC-96.8（P08）：研究結果上的「交給指揮官」。走正式接線（提案依賴、模型接點、嚴格解析、研究庫、collect store）。
+describe('交給指揮官', () => {
+  const planning = (prompt: string) => {
+    if (!prompt.includes('<<<BEGIN existing-notes')) return answering('舊結果')(prompt)
+    return JSON.stringify({ steps: [{ type: 'note.create', title: '指揮官整理', body: '整理後的內文', evidenceIds: [] }] })
+  }
+  const handButton = () => within(result()).getByRole('button', { name: '交給指揮官' })
+  const publications = () => repo().listPublications(SCOPE)
+
+  async function finishedResearch() {
+    env.reply = planning
+    const view = await openPage()
+    await confirmScope(view.user)
+    await enabled('開始研究')
+    await view.user.click(button('開始研究'))
+    await waitFor(() => expect(result()).toHaveTextContent('研究完成'))
+    return view
+  }
+
+  it('research_ready_alone_does_not_submit_a_proposal：研究完成不自動提案，按下去才提', async () => {
+    const { user } = await finishedResearch()
+    await waitFor(() => expect(handButton()).toBeEnabled())
+    // 多等一下：就算有什麼在背景自動送出，也要在這裡現形。
+    await act(() => new Promise(resolve => setTimeout(resolve, 500)))
+    expect(await publications()).toEqual([])
+    expect(useCollectStore.getState().items).toEqual([])
+    expect(budget()).toEqual(['research'])
+    expect(modelRequests()).toHaveLength(1)
+
+    await user.click(handButton())
+    expect(await within(result()).findByText('指揮官的提案已送到工作台。')).toBeInTheDocument()
+    expect(within(result()).queryByRole('button', { name: '交給指揮官' })).not.toBeInTheDocument()
+    const [publication] = await publications()
+    expect(publication).toMatchObject({ authorRole: 'commander', authorAgentId: 'mia' })
+    expect(publication.steps[0]).toMatchObject({ status: 'pending', outboxState: 'submitted' })
+    const [item] = useCollectStore.getState().items
+    expect(item.proposals[0]).toMatchObject({
+      title: '指揮官整理', drafter: { role: 'commander', agentId: 'mia' },
+      researchReview: { researcher: { agentId: 'nora', name: 'Nora' }, question: '管線怎麼重跑' },
+    })
+    expect(item.proposals[0].sourceIds).toBeUndefined()
+    expect(budget()).toEqual(['research', 'propose'])
+    const sent = modelRequests()[1].body
+    expect(Object.keys(sent).sort()).toEqual(['messages', 'model', 'temperature'])
+    expect(sent.messages[0].content).toContain('指揮官記憶')
+    expect(sent.messages[0].content).toContain(C1)
+
+    await user.click(within(result()).getByRole('button', { name: '前往工作台' }))
+    expect(useDecideStore.getState()).toMatchObject({ visible: true, selected: `collect:${item.id}:${item.proposals[0].id}` })
+  })
+
+  it('指揮官停用：說明原因，不扣次、不呼叫模型', async () => {
+    const { user } = await finishedResearch()
+    await waitFor(() => expect(handButton()).toBeEnabled())
+    env.commander = false
+    await user.click(handButton())
+    expect(await within(result()).findByRole('alert')).toHaveTextContent('指揮官已停用')
+    expect(await publications()).toEqual([])
+    expect(budget()).toEqual(['research'])
+    expect(modelRequests()).toHaveLength(1)
+  })
+
+  it('整理中可以取消，取消後沒有任何提案', async () => {
+    const { user } = await finishedResearch()
+    await waitFor(() => expect(handButton()).toBeEnabled())
+    env.reply = () => new Promise<string>(() => {})
+    await user.click(handButton())
+    expect(await within(result()).findByText('指揮官整理中…')).toBeInTheDocument()
+    await user.click(within(result()).getByRole('button', { name: '取消整理' }))
+    expect(await within(result()).findByRole('alert')).toHaveTextContent('已取消')
+    expect(await publications()).toEqual([])
+    expect(useCollectStore.getState().items).toEqual([])
+  })
+
+  it('研究之後問題改版：按鈕消失', async () => {
+    await finishedResearch()
+    await waitFor(() => expect(handButton()).toBeEnabled())
+    await act(async () => {
+      expect(await useResearchMapStore.getState().edit({ type: 'rename', id: 'q:1', text: '改過的問題' })).toBe(true)
+    })
+    await waitFor(() => expect(within(result()).queryByRole('button', { name: '交給指揮官' })).not.toBeInTheDocument())
+    expect(result()).toHaveTextContent('針對的是舊版本')
+    expect(await publications()).toEqual([])
+  })
+
+  it('研究沒完成（中斷、失敗）：沒有這個按鈕', async () => {
+    await finishedResearch()
+    await waitFor(() => expect(handButton()).toBeEnabled())
+    const [run] = await repo().listRuns(SCOPE)
+    await act(async () => {
+      await repo().saveRun(SCOPE, { ...run, status: 'interrupted', revision: run.revision + 1 }, run.revision)
+      useResearchMapStore.setState(state => ({ runsVersion: state.runsVersion + 1 }))
+    })
+    await waitFor(() => expect(result()).toHaveTextContent('已中斷'))
+    expect(within(result()).queryByRole('button', { name: '交給指揮官' })).not.toBeInTheDocument()
+    expect(await publications()).toEqual([])
   })
 })

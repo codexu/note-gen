@@ -11,7 +11,10 @@ import { isResearchMapAvailableNow } from './availability'
 import { createCollectCardPort } from './collect-cards'
 import { createResearchModelAdapter } from './model-adapter'
 import { reconcileResearchOutbox } from './outbox'
-import type { ProposalDeps } from './proposals'
+import { researchContinuationBlock } from './coordinator'
+import { researchProposalKey } from './proposal-adapter'
+import { draftResearchPublication, hasLiveProposal, ResearchProposalRefusedError, type ProposalDeps } from './proposals'
+import type { ResearchPublication, ResearchScope } from './types'
 import { materialsMatch, researchRuntimeDeps, startResearchRecovery } from './runtime'
 import { inspectResearchRoot } from './root'
 import { currentResearchScope, resolveResearchNotes } from './scope'
@@ -77,6 +80,40 @@ export const startResearchScopeWatch = () => watchResearchScope(scopeDeps)
 
 /** 對帳沒完成時畫面上的「重試」。 */
 export const retryResearchReconcile = () => useResearchMapStore.getState().refreshResearchScope(scopeDeps)
+
+/** 研究結果上要不要有「交給指揮官」：研究完成且沒過期才行；已經有一份還算數的提案就改給前往工作台。 */
+export async function researchHandoverState(
+  scope: ResearchScope, runId: string,
+): Promise<{ state: 'available' } | { state: 'blocked' } | { state: 'proposed'; itemKey?: string }> {
+  const deps = researchProposalDeps()
+  if (await researchContinuationBlock(scope, runId, deps)) return { state: 'blocked' }
+  const publications = await deps.repository.listPublications(scope, runId)
+  const live = publications.find(publication => hasLiveProposal([publication]))
+  if (!live) return { state: 'available' }
+  return { state: 'proposed', ...proposalItemKey(live) }
+}
+
+export function proposalItemKey(publication: ResearchPublication): { itemKey?: string } {
+  const itemId = publication.steps.find(step => step.status === 'pending' && step.outboxState === 'submitted')?.collectItemId
+  return itemId ? { itemKey: researchProposalKey(itemId) } : {}
+}
+
+/** 「交給指揮官」。範圍：研究用過的筆記（可以補充）與所屬 MOC 現有的章節（可以收錄）。每次都是新的 requestId。 */
+export async function handResearchToCommander(scope: ResearchScope, runId: string, signal: AbortSignal): Promise<ResearchPublication> {
+  const deps = researchProposalDeps()
+  await deps.ready()
+  const run = await deps.repository.getRun(scope, runId)
+  const workspace = run ? await deps.repository.getWorkspace(scope, run.input.workspaceId) : null
+  if (!run || !workspace) throw new ResearchProposalRefusedError('not-found')
+  const moc = await deps.chapters(scope, workspace.mocId)
+  return draftResearchPublication({
+    scope, runId, answerRevision: run.revision, requestId: crypto.randomUUID(),
+    requestedTargets: [
+      ...run.input.materials.filter(material => material.kind === 'note').map(material => material.ref),
+      ...(moc?.chapters.map(chapter => `c:${chapter.chapterId}`) ?? []),
+    ],
+  }, deps, signal)
+}
 
 let defaults: ProposalDeps | undefined
 

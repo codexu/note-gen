@@ -4,7 +4,12 @@
 import { create } from 'zustand'
 import { askCollectModel } from '@/lib/collect/ai'
 import { CollectQuarantineError, loadItems, mergeItems, saveItems } from '@/lib/collect/persist'
-import { isResearchId, isResearchProposal, ResearchDecisionUnavailable } from '@/lib/research-map/proposal-adapter'
+import {
+  isResearchId, isResearchProposal, readResearchProposal, researchContentHash, researchProposalId, ResearchDecisionUnavailable,
+} from '@/lib/research-map/proposal-adapter'
+import { RESEARCH_CARD_CONFLICT, type ResearchCollectItem } from '@/lib/research-map/outbox'
+import type { ResearchPublication } from '@/lib/research-map/types'
+import { without } from '@/lib/research-map/without'
 import { splitInput } from '@/lib/collect/split'
 import { acceptProposal, undoAccepted, type AcceptResult } from '@/lib/collect/write'
 import { collectLinkCandidate } from '@/lib/workbench/auto-accept-sources'
@@ -96,6 +101,7 @@ function patchProposal(items: CaptureItem[], itemId: string, proposalId: string,
 }
 
 export const COLLECT_NOT_READY = 'COLLECT_NOT_READY'
+export const RESEARCH_SUBMIT_STOPPED = 'RESEARCH_SUBMIT_STOPPED'
 /** 研究提案只能經研究的送出流程（publishResearchItem）進收集。 */
 export const RESEARCH_CHANNEL_REQUIRED = 'RESEARCH_CHANNEL_REQUIRED'
 
@@ -288,15 +294,75 @@ const useCollectStore = create<CollectState>((set, get) => ({
 }))
 
 // 項目有變動就存檔（延遲 300 ms 合併連續變動）。
+// Fork（almanac ALMNC-96.8）：研究卡的專用入口。只給研究的 outbox 用（lib/research-map/outbox.ts），不是 store 的公開動作。
+
 /** 收集讀回來了、而且寫得進去；否則研究不能送出任何東西。 */
-async function readyCollect(): Promise<void> {
+export async function readyCollect(): Promise<void> {
   await useCollectStore.getState().hydrate()
   if (!persistReady || useCollectStore.getState().loadError) throw new Error(COLLECT_NOT_READY)
 }
 
-export async function publishResearchItem(_item: CaptureItem): Promise<void> {
+export const findResearchProposal = (itemId: string): Proposal | null =>
+  useCollectStore.getState().items.find(item => item.id === itemId)?.proposals[0] ?? null
+
+function setHeld(itemId: string, held: boolean): void {
+  useCollectStore.setState(state => ({
+    items: state.items.map(item => item.id !== itemId ? item : held ? { ...item, held: true } : without(item, 'held')),
+  }))
+}
+
+/** 扣住一張研究卡：留在記憶體但畫面與投影都不顯示。 */
+export function holdResearchItem(itemId: string): void {
+  if (isResearchId(itemId)) setHeld(itemId, true)
+}
+
+/**
+ * 持久放進一張研究卡。回傳時已經存到磁碟才解除扣住；存檔失敗或 stillAllowed 不放行就丟錯，卡片維持扣住
+ * （呼叫端先在 journal 記撤回，再 materializeResearchCollectStep 拿掉）。同 id 同內容可重送。
+ */
+export async function publishResearchItem(item: ResearchCollectItem, stillAllowed: () => Promise<boolean>): Promise<void> {
   await readyCollect()
-  throw new Error('NOT_IMPLEMENTED')
+  const [proposal] = item.proposals
+  if (item.proposals.length !== 1 || !readResearchProposal(proposal) || proposal.id !== researchProposalId(item.id)) {
+    throw new Error('RESEARCH_CARD_INVALID')
+  }
+  if (!await stillAllowed()) throw new Error(RESEARCH_SUBMIT_STOPPED)
+  const existing = useCollectStore.getState().items.find(entry => entry.id === item.id)
+  if (existing) {
+    const [stored] = existing.proposals
+    if (existing.proposals.length !== 1 || !stored || researchContentHash(stored) !== researchContentHash(proposal)) {
+      throw new Error(RESEARCH_CARD_CONFLICT)
+    }
+  } else {
+    useCollectStore.setState(state => ({ items: [{ ...structuredClone(item), held: true }, ...state.items] }))
+  }
+  await useCollectStore.getState().persist()
+  if (!await stillAllowed()) {
+    holdResearchItem(item.id)
+    throw new Error(RESEARCH_SUBMIT_STOPPED)
+  }
+  setHeld(item.id, false)
+}
+
+/**
+ * 依 journal 拿掉一張研究卡。只收 journal 已經記成撤回、被取代或移除的步驟——不能拿來改決定。
+ * 存檔失敗時卡片放回記憶體並扣住，再丟出錯誤。
+ */
+export async function materializeResearchCollectStep(publication: ResearchPublication, stepId: string): Promise<void> {
+  const step = publication.steps.find(entry => entry.id === stepId)
+  if (!step?.collectItemId || !(step.outboxState === 'withdrawn' || step.status === 'superseded' || step.status === 'removed')) {
+    throw new Error('RESEARCH_MATERIALIZE_REFUSED')
+  }
+  await readyCollect()
+  const itemId = step.collectItemId
+  const current = useCollectStore.getState().items.find(item => item.id === itemId)
+  useCollectStore.setState(state => ({ items: state.items.filter(item => item.id !== itemId) }))
+  try {
+    await useCollectStore.getState().persist()
+  } catch (error) {
+    if (current) useCollectStore.setState(state => ({ items: [{ ...current, held: true }, ...state.items] }))
+    throw error
+  }
 }
 
 useCollectStore.subscribe((state, previous) => {

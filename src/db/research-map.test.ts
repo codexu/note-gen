@@ -80,7 +80,7 @@ describe('工作稿', () => {
     // run／證據／publication 在兩庫用同一組 id。
     for (const scope of [scopeA, scopeB]) {
       const label = scope.vaultIdentity
-      await repo.saveRun(scope, researchRun(scope, 'r1', 'same', { stopReason: label }), null)
+      await repo.saveRun(scope, researchRun(scope, 'r1', 'same', { status: 'ready', stopReason: label }), null)
       await repo.saveEvidence(scope, [researchEvidence('e1', 'r1', { quote: label })])
       await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1', { authorAgentId: label }), null)
     }
@@ -95,7 +95,7 @@ describe('工作稿', () => {
       expect((await repo.listPublications(scope)).map(item => item.authorAgentId)).toEqual([label])
       expect((await repo.getPublication(scope, 'p1'))?.scope).toEqual(scope)
     }
-    expect((await repo.getRun(scopeB, 'r1'))?.status).toBe('running')
+    expect((await repo.getRun(scopeB, 'r1'))?.status).toBe('ready')
     await expect(repo.saveRun(scopeB, researchRun(scopeA, 'r2', 'same'), null)).rejects.toThrow('SCOPE_MISMATCH')
     await expect(repo.savePublication(scopeB, researchPublication(scopeA, 'p2', 'r1'), null)).rejects.toThrow('SCOPE_MISMATCH')
   })
@@ -217,7 +217,8 @@ describe('run 與證據', () => {
 describe('publication journal', () => {
   async function withPublication(steps: ResearchPublicationStep[]) {
     const context = await seeded()
-    await context.repo.saveRun(scopeA, researchRun(scopeA, 'r1', 'w1'), null)
+    // ALMNC-96.8：只有完成的 run 能新增出版。
+    await context.repo.saveRun(scopeA, researchRun(scopeA, 'r1', 'w1', { status: 'ready' }), null)
     const publication = researchPublication(scopeA, 'p1', 'r1', { steps })
     await context.repo.savePublication(scopeA, publication, null)
     return { ...context, publication }

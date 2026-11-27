@@ -18,6 +18,7 @@ import { cancelExpansions, expandQuestion } from './expansion'
 import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
 import { checkResearchModel, createResearchModelAdapter, currentAnswerModel, researchModelInfo } from './model-adapter'
+import { cancelResearchProposals } from './proposals'
 import { createResearchRepository, type ResearchRepository } from './repository'
 import { currentResearchScope } from './scope'
 import { defaultSourceDeps, type SearchAvailability } from './source-adapter'
@@ -73,8 +74,9 @@ export function reconcileResearchRuns(scope: ResearchScope): Promise<RecoverySum
  */
 export function watchResearchLifecycle(tasks: () => readonly AgentTask[], deps: ResearchRuntimeDeps): () => void {
   const cancelActive = (reason: 'scope-changed' | 'feature-disabled') => {
-    // 展開不是任務中心的任務，另外中止。
+    // 展開和指揮官提案不是任務中心的任務，另外中止。
     cancelExpansions(reason)
+    cancelResearchProposals(reason)
     for (const task of tasks()) {
       if (task.kind !== 'research' || !task.research || (task.status !== 'queued' && task.status !== 'running')) continue
       const { vaultIdentity, runId } = task.research

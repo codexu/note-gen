@@ -169,8 +169,10 @@ describe('取消或過期之後的提案', () => {
 
   it('停下來之前已經存在的提案保留，仍可更新（決策照常做）', async () => {
     await repo.claimRun(scope, queued('r1'))
+    // ALMNC-96.8：只有完成的 run 能新增出版。
+    await repo.saveRun(scope, { ...queued('r1'), status: 'ready', revision: 1 }, 0)
     await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1'), null)
-    await repo.saveRun(scope, { ...queued('r1'), status: 'cancelled', revision: 1 }, 0)
+    await repo.saveRun(scope, { ...queued('r1'), status: 'cancelled', revision: 2 }, 1)
     await repo.savePublication(scope, researchPublication(scope, 'p1', 'r1', { revision: 1 }), 0)
     expect(await repo.listPublications(scope)).toHaveLength(1)
   })

@@ -21,7 +21,7 @@ export interface ResearchRun { sourceFailures?: ResearchSourceFailure[]; provena
  * 不合格的模型回覆原文（P07），只供本機診斷：另一張表，不是研究結果，不進備份。
  * id：研究是 runId，子題建議是那次扣次數的 requestId。
  */
-export interface ResearchDiagnostic { id: string; kind: 'answer' | 'expand'; code: string; raw: string; model?: ResearchModelInfo; createdAt: number }
+export interface ResearchDiagnostic { id: string; kind: 'answer' | 'expand' | 'proposal'; code: string; raw: string; model?: ResearchModelInfo; createdAt: number }
 export interface ResearchEvidence { id: string; runId: string; sourceId?: string; noteId?: string; versionHash: string; url?: string; title: string; quote: string; checkedAt: number; check: 'selected_note' | 'page_match' | 'metadata_only' | 'unverified' }
 export interface ResearchAnswer { summary: string; claims: Array<{ text: string; stance: 'supports' | 'contradicts' | 'uncertain'; evidenceIds: string[] }>; gaps: string[]; sufficiency: 'sufficient' | 'insufficient' }
 export interface ResearchPolicy { maxSearchRequests: 1; maxNewSources: 3; maxQuestionSuggestions: 5; timeoutMs: 120000; automaticRetries: 0; manualDailyLimit: 10 }
@@ -81,7 +81,28 @@ export interface ResearchStepReview {
 }
 /** 收集卡上的審核內容：步驟的快照加上接受前後的完整內容（before＝null 是新增）。 */
 export interface ResearchProposalReview extends ResearchStepReview { action: ResearchPlanStep['type']; before: string | null; after: string }
-export interface ResearchModelPort { answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>; expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>; propose(input: PublicationRequest, signal: AbortSignal): Promise<PublicationPlan> }
+/** P08：指揮官提案時看得到的東西。全部由呼叫端讀好、驗過；模型接點只負責組成文字、呼叫、解析。 */
+export interface ResearchProposalContext {
+  /** 資料段落邊界用的一次性字串。 */
+  nonce: string
+  /** 指揮官的工作指示（含個別記憶）。 */
+  instructions: string
+  question: string
+  answer: ResearchAnswer
+  evidence: ResearchEvidence[]
+  /** 可以補充的筆記（研究看過、版本沒變）。 */
+  notes: Array<{ noteId: string; title: string; content: string }>
+  /** 可以收錄的現有章節。 */
+  chapters: Array<{ chapterId: string; title: string }>
+  /** 有值＝再次討論：只改 previous 這一步的內容。 */
+  revision?: { note: string; history: ReadonlyArray<{ role: string; content: string }>; previous: ResearchPlanStep }
+}
+export interface ResearchModelPort {
+  answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>
+  expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>
+  /** P08 在 P01 的簽章後面多一個 context：模型接點不自己讀研究庫或筆記。 */
+  propose(input: PublicationRequest, signal: AbortSignal, context: ResearchProposalContext): Promise<PublicationPlan>
+}
 export type QuestionEdit = { type: 'add'; question: ResearchQuestion } | { type: 'rename'; id: string; text: string } | { type: 'move'; id: string; parentRef: ResearchQuestion['parentRef'] } | { type: 'remove'; id: string } | { type: 'set-layout'; id: string; layout: ResearchLayout[string] }
 export interface ResearchNode { instanceId: string; refId: string; kind: 'moc' | 'chapter' | 'note' | 'question'; parentRef?: string; title: string; noteId?: string; note?: ResolvedResearchNote; layout?: ResearchLayout[string] }
 export interface ResearchEdge { from: string; to: string }

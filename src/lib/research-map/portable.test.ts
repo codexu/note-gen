@@ -282,7 +282,7 @@ describe('rebind 與唯讀歷史', () => {
       expect(await repo.getPublication(target, 'fresh')).toBeNull()
 
       // 在匯入的工作稿上重新研究是新的 run，照常可寫。
-      await repo.saveRun(target, researchRun(target, 'rerun', bundle.workspace.id), null)
+      await repo.saveRun(target, researchRun(target, 'rerun', bundle.workspace.id, { status: 'ready' }), null)
       await repo.savePublication(target, researchPublication(target, 'fresh', 'rerun'), null)
     }
     expect(await snapshot(sourceRepo, scopeA)).toEqual(sourceBefore)

@@ -82,7 +82,7 @@ export async function researchBlock(input: FrozenResearchInput, deps: ResearchRu
   return deps.enabled() ? null : 'feature-disabled'
 }
 
-async function isCurrentScope(scope: ResearchScope, deps: ResearchRuntimeDeps): Promise<boolean> {
+async function isCurrentScope(scope: ResearchScope, deps: Pick<ResearchRuntimeDeps, 'currentScope'>): Promise<boolean> {
   const current = await deps.currentScope().catch(() => null)
   return current?.vaultIdentity === scope.vaultIdentity
 }
@@ -224,7 +224,7 @@ export type ResearchContinuationBlock = 'not-found' | 'not-finished' | Exclude<R
  * 取消、過期、中斷、失敗的 run 一律是 not-finished。指揮官是否啟用由 P08 自己檢查。
  */
 export async function researchContinuationBlock(
-  scope: ResearchScope, runId: string, deps: ResearchRuntimeDeps,
+  scope: ResearchScope, runId: string, deps: Pick<ResearchRuntimeDeps, 'repository' | 'currentScope' | 'enabled'>,
 ): Promise<ResearchContinuationBlock | null> {
   const run = await deps.repository.getRun(scope, runId)
   if (!run) return 'not-found'

@@ -102,7 +102,7 @@ describe('R5：隔離資料存不進去時 fail closed', () => {
     expect(store.getState().items).toEqual([])
     await expect(store.getState().addProposals('new-batch', '指揮官', [plain])).rejects.toThrow('COLLECT_NOT_READY')
     await expect(store.getState().submit({ kind: 'text', text: '新的收集' })).rejects.toThrow('COLLECT_NOT_READY')
-    await expect(collect.publishResearchItem(CARD)).rejects.toThrow('COLLECT_NOT_READY')
+    await expect(collect.publishResearchItem(CARD as never, async () => true)).rejects.toThrow('COLLECT_NOT_READY')
     await expect(store.getState().persist()).rejects.toThrow()
     expect(store.getState().items).toEqual([])
     expect(env.values.get('collectItems')).toBe(original)

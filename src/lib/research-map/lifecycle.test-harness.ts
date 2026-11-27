@@ -77,6 +77,7 @@ export async function createResearchHarness() {
     sources, answer, policy: RESEARCH_POLICY,
     now: () => state.clock,
     ready: async () => {},
+    materialsCurrent: async () => true,
     tasks: {
       enqueue: task => center.enqueue({ ...task, kind: 'research' }),
       cancel: id => center.cancel(id),

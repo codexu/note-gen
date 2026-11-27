@@ -27,6 +27,10 @@ export const agentTaskCenter = new AgentTaskCenter({
   createRuntime: () => new AgentRuntime(),
   persist: saveAgentTask,
   load: async () => {
+    // Fork（almanac ALMNC-96.6）：研究執行器在載入時就註冊，不跟研究圖頁面的掛載走。
+    // 動態載入：研究層反過來要用任務中心，靜態匯入會繞成一圈。
+    agentTaskCenter.registerRunner('research', async (task, context) =>
+      (await import('@/lib/research-map/runtime')).runResearchTask(task, context))
     const tasks = await listAgentTasks()
     const kinds = new Set(tasks.map(task => task.kind).filter(isAgentRunnerKind))
     for (const kind of kinds) agentTaskCenter.registerRunner(kind, createAgentRunner(kind))
@@ -58,6 +62,7 @@ export const agentTaskCenter = new AgentTaskCenter({
     }
   },
   now: () => Date.now(),
+  onResearchCancel: async task => (await import('@/lib/research-map/runtime')).handleResearchTaskCancel(task),
 })
 
 const reviewDeps: ReviewDeps = {

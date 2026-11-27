@@ -165,6 +165,15 @@ export const interruptUnfinishedRuns = (db: ResearchSqlDb, vault: string, now: n
     where vault = $2 and status in ('queued', 'running') and schema_version = $3 returning id`,
   [now, vault, RESEARCH_SCHEMA_VERSION])
 
+/** 啟動對帳用（P06）。研究表是延遲建立的：還沒用過研究的 App 不能因為對帳就建表。 */
+export async function selectUnfinishedRunVaults(db: ResearchSqlDb): Promise<string[]> {
+  const tables = await db.select<unknown[]>(`select name from sqlite_master where type = 'table' and name = 'research_runs'`)
+  if (!tables.length) return []
+  const rows = await db.select<Array<{ vault: string }>>(
+    `select distinct vault from research_runs where imported = 0 and status in ('queued', 'running') order by vault`)
+  return rows.map(row => row.vault)
+}
+
 export const selectEvidence = (db: ResearchSqlDb, vault: string, runId: string) => db.select<PayloadRow[]>(
   `select ${PAYLOAD} from research_evidence where vault = $1 and run_id = $2 order by rowid`, [vault, runId])
 

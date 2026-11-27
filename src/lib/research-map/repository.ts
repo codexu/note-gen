@@ -51,6 +51,8 @@ export interface ResearchRepository {
    * 工作稿版本沒變；取消先落地回 STALE_REVISION，工作稿改過回 STALE_INPUT。saveEvidence 不看這些，研究執行一律走這裡。
    */
   commitRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number, evidence: readonly ResearchEvidence[]): Promise<void>
+  /** P06：還有 queued／running run 的筆記庫（啟動對帳要逐一處理）。研究表不存在時回空，不建表。 */
+  listUnfinishedScopes(): Promise<ResearchScope[]>
   /** 只把 queued／running 改成 interrupted，回傳改到的 run id；不重新送出任何東西。接線在啟動流程（P06）。 */
   markInterrupted(scope: ResearchScope, now: number): Promise<string[]>
   /** 整批一個交易。證據不可改：同 id 同內容可重送，不同內容回 EVIDENCE_CONFLICT。 */
@@ -325,6 +327,14 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
         }
         return new ResearchError(workspace.conflict ? 'WORKSPACE_FROZEN' : 'EVIDENCE_CONFLICT')
       })
+    },
+
+    listUnfinishedScopes: async () => {
+      try {
+        return (await sql.selectUnfinishedRunVaults(await deps.getDb())).map(vaultIdentity => ({ vaultIdentity }))
+      } catch (error) {
+        throw asDbError(error)
+      }
     },
 
     markInterrupted: async (scope, now) => {

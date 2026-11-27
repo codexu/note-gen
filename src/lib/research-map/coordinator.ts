@@ -4,7 +4,7 @@ import type { ResearchTaskRef } from '@/lib/agent-tasks/types'
 import { hashText } from '@/lib/ops/version'
 import { reserveResearchBudget } from './budget'
 import { ResearchError, type ResearchErrorCode } from './errors'
-import { isResearchInputCurrent } from './freeze'
+import { freezeResearchInput, isResearchInputCurrent } from './freeze'
 import type { ResearchRepository } from './repository'
 import { preflightResearch, type CollectionReason, type SourceDeps } from './source-adapter'
 import type { FrozenResearchInput, ResearchModelPort, ResearchPolicy, ResearchRun, ResearchScope, ResearchStatus } from './types'
@@ -23,6 +23,8 @@ export interface ResearchRuntimeDeps {
   answer?: ResearchModelPort['answer']
   now(): number
   policy: ResearchPolicy
+  /** 凍結的材料和目前筆記的版本是否仍一致（「重新執行」不能送出使用者沒看過的舊內容）。 */
+  materialsCurrent(scope: ResearchScope, materials: FrozenResearchInput['materials']): Promise<boolean>
   tasks: {
     /** 任務要先存檔才排隊；同一個 id 只建一次。 */
     enqueue(task: { id: string; title: string; prompt: string; research: ResearchTaskRef }): Promise<unknown>
@@ -224,4 +226,80 @@ export async function researchContinuationBlock(
   const workspace = await deps.repository.getWorkspace(scope, run.input.workspaceId)
   if (!isResearchInputCurrent(workspace, run.input)) return 'stale-input'
   return deps.enabled() ? null : 'feature-disabled'
+}
+
+/**
+ * 「重新執行」：用同一個問題與同一份材料開一個全新的 run（新 runId、新 requestId、重新預留次數），舊 run 不動。
+ * 問題改過或筆記版本變了就拒絕：不能送出使用者沒看過的內容，得回去重新選來源。
+ */
+export async function retryResearch(
+  scope: ResearchScope, runId: string, deps: ResearchRuntimeDeps,
+): Promise<{ runId: string; taskId: string }> {
+  let input: FrozenResearchInput
+  try {
+    await deps.ready()
+    if (!await isCurrentScope(scope, deps)) throw new ResearchRefusedError('scope-changed')
+    const previous = await deps.repository.getRun(scope, runId)
+    if (!previous) throw new ResearchRefusedError('not-found')
+    if (isActiveResearchStatus(previous.status)) throw new ResearchRefusedError('run-active')
+    const { workspaceId, nodeId, question, materials, mode } = previous.input
+    const workspace = await deps.repository.getWorkspace(scope, workspaceId)
+    if (!workspace) throw new ResearchRefusedError('not-found')
+    if (workspace.conflict) throw new ResearchRefusedError('frozen')
+    if (workspace.questions.find(item => item.id === nodeId)?.text !== question) throw new ResearchRefusedError('input-changed')
+    if (!await deps.materialsCurrent(scope, materials)) throw new ResearchRefusedError('materials-changed')
+    input = { ...freezeResearchInput(workspace, nodeId, materials), mode }
+  } catch (error) {
+    throw error instanceof ResearchRefusedError ? error : new ResearchRefusedError(refusalFor(error), error)
+  }
+  return startResearch(input, deps)
+}
+
+export interface RecoverySummary { vaultIdentity: string; interruptedRunIds: string[] }
+
+/**
+ * 啟動對帳：把上一個程序沒跑完的 run 標成 interrupted。只標記，不重送、不扣次。
+ * 每個實例（App 裡就是每次程序啟動）只在主視窗做一次，一次處理所有還有未完成 run 的筆記庫；
+ * 之後切庫、開獨立視窗或再呼叫都不會再標，所以執行中的 run 不會被誤標。
+ * 這個程序的任何 run 都要等它做完才建立（deps.ready）。
+ */
+export function createResearchRecovery(deps: {
+  isMainWindow(): boolean
+  repository: Pick<ResearchRepository, 'listUnfinishedScopes' | 'markInterrupted'>
+  now(): number
+}) {
+  let done: Promise<RecoverySummary[]> | undefined
+  let finished = false
+
+  async function recover(): Promise<RecoverySummary[]> {
+    const summaries: RecoverySummary[] = []
+    for (const scope of await deps.repository.listUnfinishedScopes()) {
+      summaries.push({ vaultIdentity: scope.vaultIdentity, interruptedRunIds: await deps.repository.markInterrupted(scope, deps.now()) })
+    }
+    return summaries
+  }
+
+  /** 第一次呼叫才真的對帳；之後回空清單（這個程序已經對過了）。失敗可重試。 */
+  async function run(): Promise<RecoverySummary[]> {
+    if (!deps.isMainWindow() || finished) return []
+    done ??= recover().then(
+      summaries => {
+        finished = true
+        return summaries
+      },
+      error => {
+        done = undefined
+        throw error
+      },
+    )
+    return done
+  }
+
+  return {
+    run,
+    /** 單一筆記庫在這次啟動對帳改到的 run；已經對帳過就是空的。 */
+    reconcile: async (scope: ResearchScope): Promise<RecoverySummary> =>
+      (await run()).find(item => item.vaultIdentity === scope.vaultIdentity)
+        ?? { vaultIdentity: scope.vaultIdentity, interruptedRunIds: [] },
+  }
 }

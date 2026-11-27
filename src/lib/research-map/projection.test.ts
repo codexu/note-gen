@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { parseMoc } from '@/lib/moc/parse'
 import { researchMocFixture } from './fixtures'
 import { applyQuestionEdit, createResearchWorkspace } from './model'
 import { projectResearchGraph } from './projection'
@@ -22,8 +23,8 @@ describe('MOC read-only projection', () => {
   })
   it('reprojection_preserves_manual_questions_and_positions', () => {
     let draft = createResearchWorkspace(scope, moc, 1)
-    draft = applyQuestionEdit(draft, { type: 'add', question: { id: 'q:one', parentRef: `m:${M}`, text: '為何？', origin: 'manual' } }, 0)
-    draft = applyQuestionEdit(draft, { type: 'set-layout', id: 'q:one', layout: { x: 1, y: 2, collapsed: false } }, 1)
+    draft = applyQuestionEdit(draft, { type: 'add', question: { id: 'q:one', parentRef: `m:${M}`, text: '為何？', origin: 'manual' } }, 0, 2)
+    draft = applyQuestionEdit(draft, { type: 'set-layout', id: 'q:one', layout: { x: 1, y: 2, collapsed: false } }, 1, 3)
     const graph = projectResearchGraph(draft, moc, () => note)
     expect(graph.nodes.find(n => n.refId === 'q:one')?.layout).toEqual({ x: 1, y: 2, collapsed: false })
     expect(graph.nodes.find(n => n.refId === `c:${C}`)).toBeDefined()
@@ -31,11 +32,19 @@ describe('MOC read-only projection', () => {
   it('question_move_does_not_change_moc_membership', () => {
     const writeFormal = vi.fn()
     let draft = createResearchWorkspace(scope, moc, 1)
-    draft = applyQuestionEdit(draft, { type: 'add', question: { id: 'q:one', parentRef: `m:${M}`, text: '為何？', origin: 'manual' } }, 0)
-    draft = applyQuestionEdit(draft, { type: 'move', id: 'q:one', parentRef: `c:${C}` }, 1, moc)
+    draft = applyQuestionEdit(draft, { type: 'add', question: { id: 'q:one', parentRef: `m:${M}`, text: '為何？', origin: 'manual' } }, 0, 2)
+    draft = applyQuestionEdit(draft, { type: 'move', id: 'q:one', parentRef: `c:${C}` }, 1, 3, moc)
     const graph = projectResearchGraph(draft, moc, () => note)
     expect(graph.nodes.find(n => n.refId === 'q:one')?.parentRef).toBe(`c:${C}`)
     expect(moc.chapters[0].entries[0].target).toBe(N)
     expect(writeFormal).not.toHaveBeenCalled()
+  })
+
+  it('same_note_linked_twice_in_one_chapter_keeps_node_keys_unique', () => {
+    const doubled = parseMoc(`---\nid: ${M}\nkind: domain\ntitle: 測試領域\n---\n## ③ 章節\n### 測試章節\n<!-- ${C} -->\n- [[${N}]] ── 相關\n- [[新名稱]] ── 同一則\n`, '20 領域/測試領域.md')
+    const graph = projectResearchGraph(createResearchWorkspace(scope, doubled, 1), doubled, () => note)
+    const keys = graph.nodes.map(n => n.instanceId)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys).toContain(`c:${C}/n:${N}`)
   })
 })

@@ -28,3 +28,5 @@ export interface ResearchNode { instanceId: string; refId: string; kind: 'moc' |
 export interface ResearchEdge { from: string; to: string }
 export interface ResearchProblem { reason: 'missing-note' | 'invalid-parent' | 'cycle' | 'invalid-moc'; id: string }
 export interface ResearchGraph { nodes: ResearchNode[]; edges: ResearchEdge[]; problems: ResearchProblem[]; moc: ParsedMoc }
+
+export interface ResearchRootInfo { canonicalPath: string; isSymlinkAlias: boolean }

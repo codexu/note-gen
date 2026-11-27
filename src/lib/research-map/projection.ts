@@ -25,7 +25,10 @@ export function projectResearchGraph(workspace: ResearchWorkspace, moc: ParsedMo
     }
     const parentRef = `c:${chapter.id ?? `${moc.id}:unsorted`}`
     const refId = `n:${note.id}`
-    add({ instanceId: `${parentRef}/${refId}`, refId, kind: 'note', parentRef, title: note.title, noteId: note.id, note })
+    const instanceId = `${parentRef}/${refId}`
+    // 同章節用不同寫法（編號與標題）連到同一則時只出一個節點，節點鍵不得重複。
+    if (nodes.some(node => node.instanceId === instanceId)) continue
+    add({ instanceId, refId, kind: 'note', parentRef, title: note.title, noteId: note.id, note })
   }
   for (const question of workspace.questions) {
     if (!nodes.some(node => node.refId === question.parentRef) && !workspace.questions.some(q => q.id === question.parentRef)) problems.push({ reason: 'invalid-parent', id: question.id })

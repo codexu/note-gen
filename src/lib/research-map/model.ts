@@ -1,5 +1,6 @@
 import type { ParsedMoc } from '@/lib/moc/parse'
-import type { QuestionEdit, ResearchScope, ResearchWorkspace } from './types'
+import { projectResearchGraph } from './projection'
+import type { QuestionEdit, ResearchScope, ResearchWorkspace, ResolveNote } from './types'
 
 export function createResearchWorkspace(scope: ResearchScope, moc: ParsedMoc, now: number): ResearchWorkspace {
   if (!moc.isMoc || !moc.id || !scope.vaultIdentity) throw new Error('INVALID_MOC')
@@ -11,7 +12,8 @@ export function rebindResearchWorkspace(workspace: ResearchWorkspace, previous: 
   return { ...workspace, scope: { ...next }, revision: workspace.revision + 1 }
 }
 
-export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEdit, expectedRevision: number, moc?: ParsedMoc): ResearchWorkspace {
+/** moc 供章節父節點與 set-layout 驗證；要定位投影中的筆記節點，還需傳同一份 snapshot 的 resolveNote。 */
+export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEdit, expectedRevision: number, now: number, moc?: ParsedMoc, resolveNote: ResolveNote = () => null): ResearchWorkspace {
   if (workspace.revision !== expectedRevision) throw new Error('STALE_REVISION')
   const root = `m:${workspace.mocId}`
   const ids = new Set(workspace.questions.map(q => q.id))
@@ -22,9 +24,12 @@ export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEd
     const id = edit.type === 'add' ? edit.question.id : edit.id
     const parentId = edit.type === 'add' ? edit.question.parentRef : edit.parentRef
     if (!id.startsWith('q:') || (edit.type === 'add' ? ids.has(id) : !ids.has(id)) || !exists(parentId)) throw new Error('INVALID_PARENT')
+    // 已保存的工作稿可能含不經過 id 的循環，走訪必須有界。
+    const seen = new Set<string>()
     let cursor: string = parentId
     while (cursor.startsWith('q:')) {
-      if (cursor === id) throw new Error('CYCLE')
+      if (cursor === id || seen.has(cursor)) throw new Error('CYCLE')
+      seen.add(cursor)
       cursor = questions.find(q => q.id === cursor)?.parentRef ?? ''
     }
     if (edit.type === 'add') questions.push({ ...edit.question })
@@ -40,8 +45,9 @@ export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEd
     if (!ids.has(edit.id)) throw new Error('INVALID_PARENT')
     questions = questions.map(q => q.id === edit.id ? { ...q, text: edit.text } : q)
   } else {
-    if (!exists(edit.id)) throw new Error('INVALID_PARENT')
+    const projected = () => moc?.isMoc === true && moc.id === workspace.mocId && projectResearchGraph(workspace, moc, resolveNote).nodes.some(node => node.instanceId === edit.id)
+    if (!exists(edit.id) && !projected()) throw new Error('INVALID_PARENT')
     layout[edit.id] = { ...edit.layout }
   }
-  return { ...workspace, revision: workspace.revision + 1, updatedAt: Date.now(), questions, layout }
+  return { ...workspace, revision: workspace.revision + 1, updatedAt: now, questions, layout }
 }

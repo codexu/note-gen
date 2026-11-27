@@ -314,7 +314,10 @@ export async function draftResearchPublication(
       }
       return withOutboxLock(scope, () => commitAndSubmit({
         id: publicationId, scope: { ...scope }, runId, revision: 0, authorRole: 'commander',
-        authorAgentId: prepared.commander.agentId, steps, sourceIds: [], createdAt: deps.now(),
+        // 只帶引用到的證據本來就有的 S；沒有 S 的證據靠 journal 的研究出處連回去，不替它造 S。
+        authorAgentId: prepared.commander.agentId, steps, createdAt: deps.now(),
+        sourceIds: [...new Set(prepared.evidence.filter(item => steps.some(step => step.review!.evidenceIds.includes(item.id)))
+          .flatMap(item => item.sourceId ? [item.sourceId] : []))],
       }, deps, session))
     })
   } finally {

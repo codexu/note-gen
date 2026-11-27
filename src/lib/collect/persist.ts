@@ -86,6 +86,8 @@ export function serializeItems(items: readonly ItemLike[]): PersistedItem[] {
       ...(proposal.folder !== undefined ? { folder: proposal.folder } : {}),
       ...(proposal.suggested ? { suggested: { ...proposal.suggested } } : {}),
       ...commanderFields(proposal),
+      // Fork（almanac ALMNC-90／96.9）：萃取提案連回紀錄筆記的 related。
+      ...(proposal.related?.length ? { related: [...proposal.related] } : {}),
       ...(proposal.change ? { change: { ...proposal.change, args: { ...proposal.change.args } } } : {}),
       ...(proposal.edits ? { edits: proposal.edits } : {}),
       ...(proposal.domainEdits ? { domainEdits: proposal.domainEdits } : {}),

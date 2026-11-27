@@ -566,6 +566,19 @@ describe('送給指揮官的內容', () => {
   })
 })
 
+describe('既有來源 S', () => {
+  it('cited_evidence_with_an_existing_source_carries_its_id_into_the_publication', async () => {
+    await p.h.repo.saveEvidence(SCOPE, [{ ...p.evidence, id: 'e-source', sourceId: 'src_existing' }])
+    p.plan.reply(p.plan.create({ evidenceIds: ['e-source', p.evidence.id] }))
+    const publication = await draft()
+    expect(publication.sourceIds).toEqual(['src_existing'])
+  })
+
+  it('evidence_without_a_source_never_invents_one', async () => {
+    expect((await draft()).sourceIds).toEqual([])
+  })
+})
+
 describe('收錄提案', () => {
   it('membership_cards_cannot_be_revised_into_note_edits', async () => {
     const step = { ...membershipStep('moc-pub'), outboxState: 'submitted' as const }

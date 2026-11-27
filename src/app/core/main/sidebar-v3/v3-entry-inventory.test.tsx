@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen, within } from '@testing-library/react'
+import { act, cleanup, screen, within } from '@testing-library/react'
 import { renderV3 } from '@/test/render-v3'
 import { useKnowledgeOverlay } from '@/lib/sidebar-v3/knowledge'
 import { useAnywhereStore } from '@/lib/anywhere/store'
@@ -122,6 +122,9 @@ describe('V3 entry inventory', () => {
   })
 
   afterEach(() => {
+    cleanup()
+    useSettingStore.setState({ almanacResearchMapV1: false })
+    useMocStore.setState({ mocs: [], loaded: false })
     useKnowledgeOverlay.setState({ visible: false, tab: 'timeline' })
     useAnywhereStore.setState({ paletteOpen: false })
     useArticleStore.setState({ activeFilePath: '' })
@@ -212,8 +215,6 @@ describe('V3 entry inventory', () => {
       expect(within(group).getByRole('button', { name: label })).toBeInTheDocument()
     }
     expect(getAccessibleLabels('button', group)).toEqual([...V3_ENTRY_INVENTORY.domainActions])
-    useSettingStore.setState({ almanacResearchMapV1: false })
-    useMocStore.setState({ mocs: [], loaded: false })
   })
 
   it('新增畫布同時出現在＋選單與命令面板（ALMNC-93）', async () => {

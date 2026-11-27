@@ -1,5 +1,5 @@
 import type { ParsedMoc } from '@/lib/moc/parse'
-import { projectResearchGraph } from './projection'
+import { projectResearchGraph, researchChapters } from './projection'
 import type { QuestionEdit, ResearchScope, ResearchWorkspace, ResolveNote } from './types'
 
 export function createResearchWorkspace(scope: ResearchScope, moc: ParsedMoc, now: number): ResearchWorkspace {
@@ -17,7 +17,7 @@ export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEd
   if (workspace.revision !== expectedRevision) throw new Error('STALE_REVISION')
   const root = `m:${workspace.mocId}`
   const ids = new Set(workspace.questions.map(q => q.id))
-  const exists = (id: string) => id === root || (moc?.id === workspace.mocId && [...moc.chapters, ...(moc.unsorted ? [moc.unsorted] : [])].some(chapter => id === `c:${chapter.id ?? `${moc.id}:unsorted`}`)) || ids.has(id)
+  const exists = (id: string) => id === root || (moc?.id === workspace.mocId && researchChapters(moc).some(({ ref }) => ref === id)) || ids.has(id)
   let questions = workspace.questions.map(q => ({ ...q }))
   let layout = { ...workspace.layout }
   if (edit.type === 'add' || edit.type === 'move') {

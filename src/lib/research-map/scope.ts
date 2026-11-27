@@ -66,6 +66,36 @@ function noteRowFinder(rows: readonly ResearchNoteIndexRow[]): (target: string) 
   }
 }
 
+const nameKey = (target: string) => targetKey(lastNameOf(target))
+
+/**
+ * id_index 是只增不刪的身分登記表：在 App 外刪掉的筆記，舊列會一直記著「上次路徑」。
+ * 要找的名稱在索引裡不只一列時才讀檔確認：讀不到、或檔案裡的編號不是它的，就不是現在存在的筆記，
+ * 不能讓標題連結因此變成不明確。真的有兩個同名的檔仍然不明確。
+ */
+async function withoutStaleNamesakes(
+  rows: readonly ResearchNoteIndexRow[], targets: readonly string[], read: ResearchResolveDeps['read'],
+): Promise<readonly ResearchNoteIndexRow[]> {
+  const namesakes = new Map<string, ResearchNoteIndexRow[]>()
+  const nameOfId = new Map<string, string>()
+  for (const row of rows) {
+    if (row.kind !== 'N' || !isId(row.id, 'N') || !row.path) continue
+    const name = nameKey(row.path)
+    nameOfId.set(row.id, name)
+    namesakes.set(name, [...namesakes.get(name) ?? [], row])
+  }
+  const wanted = new Set(targets.map(target => isId(target, 'N') ? nameOfId.get(target) : nameKey(targetKey(target))))
+  const stale = new Set<ResearchNoteIndexRow>()
+  for (const [name, group] of namesakes) {
+    if (group.length < 2 || !wanted.has(name)) continue
+    for (const row of group) {
+      const raw = await read(row.path!)
+      if (!raw || readFrontmatter(raw)?.id !== row.id) stale.add(row)
+    }
+  }
+  return rows.filter(row => !stale.has(row))
+}
+
 /** Read and validate files before exposing any N to synchronous projection. noteIds 收 N 編號或 MOC 連結目標。 */
 export async function resolveResearchNotes(scope: ResearchScope, noteIds: readonly string[], deps: ResearchResolveDeps = defaultDeps): Promise<ResearchNoteSnapshot> {
   const workspace = await deps.workspace()
@@ -77,7 +107,14 @@ export async function resolveResearchNotes(scope: ResearchScope, noteIds: readon
   const index = await deps.index()
   // 索引記的是絕對根；預設工作區的 workspace.path 只是 'article'，不能拿來比。
   if (!index.ready || index.workspacePath !== root.root.replace(/\\/g, '/').replace(/\/+$/, '')) return empty()
-  const find = noteRowFinder(index.rows)
+  // 同一個檔案在一次解析裡只讀一次：確認過期列和取內容用同一份。
+  const contents = new Map<string, Promise<string | null>>()
+  const read = (path: string) => {
+    let content = contents.get(path)
+    if (!content) contents.set(path, content = deps.read(path))
+    return content
+  }
+  const find = noteRowFinder(await withoutStaleNamesakes(index.rows, noteIds, read))
   const wanted = new Map<NoteRow, string[]>()
   for (const target of noteIds) {
     const row = find(target)
@@ -86,7 +123,7 @@ export async function resolveResearchNotes(scope: ResearchScope, noteIds: readon
   const byId = new Map<string, ResolvedResearchNote>()
   const byTarget = new Map<string, ResolvedResearchNote>()
   for (const [row, targets] of wanted) {
-    const raw = await deps.read(row.path)
+    const raw = await read(row.path)
     if (!raw) continue
     const fm = readFrontmatter(raw)
     if (fm?.id !== row.id) continue

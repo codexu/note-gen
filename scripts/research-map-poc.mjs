@@ -61,6 +61,15 @@ export function validatePocBundleInfo(info) {
   return errors
 }
 
+/** @returns {string[]} 傳給 `pnpm` 的 Tauri 建置參數。 */
+export function pocTauriBuildArgs({ debug }) {
+  const args = ['tauri', 'build', '--config', OVERLAY, '--bundles', 'app']
+  if (debug) return [...args, '--debug']
+  // macOS 27.2＋Rust 1.88：release 的 strip=symbols 會把 sqlx-macros 這個建置期 proc-macro 弄到無法載入
+  // （dyld：mis-aligned LINKEDIT string pool），建置因此失敗。只對它關掉 strip；它不進 App，App 的設定照正式版。
+  return [...args, '--', '--config', 'profile.release.package.sqlx-macros.strip="none"']
+}
+
 function fail(title, errors) {
   console.error(`${title}\n${errors.map(error => `  - ${error}`).join('\n')}`)
   process.exit(1)
@@ -81,11 +90,7 @@ function main() {
 
   const debug = args.includes('--debug')
   const targetDir = path.join(root, 'src-tauri', 'target')
-  execFileSync(
-    'pnpm',
-    ['tauri', 'build', '--config', OVERLAY, '--bundles', 'app', ...(debug ? ['--debug'] : [])],
-    { cwd: root, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: targetDir } },
-  )
+  execFileSync('pnpm', pocTauriBuildArgs({ debug }), { cwd: root, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: targetDir } })
 
   const bundle = path.join(targetDir, debug ? 'debug' : 'release', 'bundle', 'macos', `${RESEARCH_POC_PRODUCT_NAME}.app`)
   const plist = path.join(bundle, 'Contents', 'Info.plist')

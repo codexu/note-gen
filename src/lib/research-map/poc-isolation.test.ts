@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { assertWorkspaceAllowedForBuild, RESEARCH_POC_IDENTIFIER } from './poc-isolation'
 import {
   mergeTauriConfig,
+  pocTauriBuildArgs,
   RESEARCH_POC_IDENTIFIER as SCRIPT_POC_IDENTIFIER,
   validatePocBundleInfo,
   validatePocConfig,
@@ -88,6 +89,17 @@ describe('poc_bundle_refuses_production_appdata_and_aliases', () => {
     ['沿用正式檔案關聯', { bundle: { fileAssociations: [{ ext: ['md'] }] } }],
   ])('建置前置檢查拒絕：%s', (_name, change) => {
     expect(validatePocConfig(production, mergeTauriConfig(overlay, change))).not.toEqual([])
+  })
+
+  it('建置指令只帶 PoC overlay；release 另外只讓 sqlx-macros 不 strip，其他建置設定照正式版', () => {
+    const base = ['tauri', 'build', '--config', 'src-tauri/tauri.research-poc.conf.json', '--bundles', 'app']
+
+    // macOS 27.2 上 strip=symbols 會把這個建置期 proc-macro 弄到無法載入（mis-aligned LINKEDIT）。
+    expect(pocTauriBuildArgs({ debug: false })).toEqual([...base, '--', '--config', 'profile.release.package.sqlx-macros.strip="none"'])
+    expect(pocTauriBuildArgs({ debug: true })).toEqual([...base, '--debug'])
+    // 正式版的 Cargo profile 不改
+    expect(readRepoText('src-tauri/Cargo.toml')).toContain('strip = "symbols"')
+    expect(readRepoText('src-tauri/Cargo.toml')).not.toContain('profile.release.package')
   })
 
   it('建好的 bundle Info.plist 檢查：拒絕正式 identifier、notegen scheme 與檔案關聯', () => {

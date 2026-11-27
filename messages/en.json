@@ -9880,6 +9880,52 @@
     "page": {
       "title": "Research map",
       "back": "Back to domain"
+    },
+    "loading": "Loading research map…",
+    "retry": "Retry",
+    "empty": "This domain has no chapters, entries or questions yet.",
+    "status": {
+      "summary": "Read-only · Chapters {chapters} · Notes {notes} · Questions {questions} · Problems {problems}",
+      "conflict": "This research draft no longer matches the current note versions, so it is view-only.",
+      "noWorkspace": "No research draft yet; showing the MOC as it is."
+    },
+    "kind": {
+      "moc": "Domain",
+      "chapter": "Chapter",
+      "note": "Note",
+      "question": "Question"
+    },
+    "outline": {
+      "title": "Text outline",
+      "label": "Research outline",
+      "children": "Under “{name}”",
+      "unplaced": "Items whose parent cannot be placed"
+    },
+    "problems": {
+      "title": "Problems",
+      "missing-note": "Note “{name}” was not found",
+      "invalid-parent": "“{name}” has no parent",
+      "cycle": "“{name}” has parents that loop back on themselves",
+      "invalid-moc": "Chapter “{name}” has no chapter ID, so renaming it may lose positions"
+    },
+    "open": {
+      "not-found": "Could not locate this note. It may be deleted, or the index is not up to date.",
+      "failed": "Could not open this note."
+    },
+    "errors": {
+      "settings-not-ready": "Settings are still loading.",
+      "index-not-ready": "The note index is not ready yet.",
+      "mocs-not-ready": "Domain data is still loading.",
+      "root-alias": "The vault path is an alias or symbolic link, which the research map does not support. Use the real folder path.",
+      "root-unsupported": "This platform cannot check the vault path, so the research map is unavailable.",
+      "root-unavailable": "The vault folder cannot be read.",
+      "index-mismatch": "The note index does not match the current vault. Wait for the index to update.",
+      "moc-unavailable": "This domain's MOC cannot be read. It may have failed to parse, moved or been deleted.",
+      "notes-unresolved": "None of the notes listed in this domain could be located.",
+      "db-error": "Research drafts could not be read (local database error).",
+      "schema-unsupported": "This research draft was created by a newer version. Update the app.",
+      "scope-changed": "The vault changed while loading.",
+      "unknown": "The research map failed to load."
     }
   }
 }

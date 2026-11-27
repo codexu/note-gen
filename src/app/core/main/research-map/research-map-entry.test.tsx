@@ -10,8 +10,9 @@ import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useMocStore from '@/stores/moc'
 import useVaultIndexStore from '@/stores/vault-index'
 import useHomeStore from '@/stores/home'
+import useArticleStore from '@/stores/article'
 import { openResearchMap, useResearchMapStore } from '@/stores/research-map'
-import { M1, M2, MOCS, N1, NOTE_PATH, noteRaw, vaultNotes } from './research-map.test-setup'
+import { M1, M2, MOCS, NOTE_PATH, vaultNotes } from './research-map.test-setup'
 
 const env = vi.hoisted(() => ({ tauri: true, mobile: false, db: undefined as unknown as TestResearchDb }))
 
@@ -40,7 +41,7 @@ vi.mock('@/lib/daily/note-io', () => ({
 }))
 vi.mock('@/stores/article', async () => {
   const { create } = await import('zustand')
-  return { default: create(() => ({ activeFilePath: '', activeTabId: '', setActiveFilePath: async () => {} })) }
+  return { default: create(set => ({ activeFilePath: '', activeTabId: '', setActiveFilePath: async (activeFilePath: string) => set({ activeFilePath }) })) }
 })
 
 // 整理頁與 HomeService 其他很重、和這裡無關的葉子元件。
@@ -185,6 +186,19 @@ describe('研究圖入口', () => {
     expect(useDomainPage.getState().domainId).toBe(M2)
     await waitFor(() => expect(detail.parentElement!.scrollTop).toBe(320))
     expect(screen.getByRole('button', { name: '研究圖' })).toHaveFocus()
+  })
+
+  it('從研究圖開原筆記後回到編輯器，之後可再回領域頁', async () => {
+    const { user } = await renderDomain(M1)
+    await user.click(screen.getByRole('button', { name: '研究圖' }))
+    const page = await screen.findByRole('region', { name: '研究圖' })
+
+    await user.click(await within(page).findByRole('button', { name: /舊名稱/ }))
+
+    await waitFor(() => expect(researchPage()).not.toBeInTheDocument())
+    expect(useArticleStore.getState().activeFilePath).toBe(NOTE_PATH)
+    act(() => showDomainPage(M1))
+    expect(await screen.findByRole('article', { name: '資料工程' })).toBeInTheDocument()
   })
 
   it('按 Escape 也回到原領域', async () => {

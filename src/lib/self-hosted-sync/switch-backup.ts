@@ -4,7 +4,7 @@ import { appDataDir, dirname, join } from '@tauri-apps/api/path'
 import { BaseDirectory, exists, mkdir, readDir, readFile, writeFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
-import { shouldExcludeFromSync } from '@/config/sync-exclusions'
+import { deleteSyncedSetting, shouldExcludeFromSync, writeSyncedSetting } from '@/config/sync-exclusions'
 import type { SwitchOperationProgress } from '@/lib/sync/platform-switch-plan'
 import { bytesToBase64Url, hashBytes } from './blob'
 import { isManagedPersonalAssetPath, readPersonalAsset } from './personal-assets'
@@ -312,10 +312,10 @@ export async function restoreSelfHostedSwitchBackup(
   const excludeSensitiveConfig = manifest.excludeSensitiveConfig !== false
     || (await store.get<boolean>('excludeSensitiveConfig')) !== false
   for (const [key] of await store.entries()) {
-    if (!shouldExcludeFromSync(key, { excludeSensitiveConfig }) && !(key in personal.settings)) await store.delete(key)
+    if (!shouldExcludeFromSync(key, { excludeSensitiveConfig }) && !(key in personal.settings)) await deleteSyncedSetting(store, key)
   }
   for (const [key, value] of Object.entries(personal.settings)) {
-    if (!shouldExcludeFromSync(key, { excludeSensitiveConfig })) await store.set(key, value)
+    if (!shouldExcludeFromSync(key, { excludeSensitiveConfig })) await writeSyncedSetting(store, key, value)
   }
   await store.set('selfHostedConnectionReviewProfileId', manifest.profileId)
   await store.save()

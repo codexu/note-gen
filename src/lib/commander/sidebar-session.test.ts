@@ -6,9 +6,11 @@ import messages from '../../../messages/zh-TW.json'
 import { agentToolRegistry } from '@/lib/agent/tool-registry'
 import { ROLE_INSTRUCTIONS } from '@/lib/agents/instructions'
 import { buildDeskContext, readDeskContext } from '@/lib/workbench/desk-context'
+import type { AgentTool } from '@/lib/agent/types'
 import type { Proposal } from '@/lib/collect/types'
 import { commanderDisplayName, prepareSidebarCommanderRun, type SidebarRunDeps } from './sidebar-session'
 import { SIDEBAR_ASK_RULES, SIDEBAR_COMMANDER_RULES } from './sidebar'
+import { EXPERT_HANDOFF_RULE, EXPERT_HANDOFF_TOOL_NAME } from '@/lib/threads/expert-handoff'
 
 const roles = createTranslator({ locale: 'zh-TW', messages, namespace: 'agents.roles' })
 const roleLabel = (key: string, values?: Record<string, string>) => roles(key as 'commander', values)
@@ -97,6 +99,37 @@ describe('ALMNC-54.11 routed runs', () => {
     expect(rememberWork).toHaveBeenCalledWith(ROSTER[1], expect.objectContaining({
       reference: 'conversation:7#70', request: '提前提醒我', fromScott: true,
     }))
+  })
+
+  // Fork（almanac ALMNC-91）：專家只讀回答時才有 expert_suggest_commander；AI 呼叫它（固定回應）就記下這則回答。
+  it('gives a read-only expert expert_suggest_commander, which flags this answer for a handoff prompt', async () => {
+    const suggestCommander = vi.fn()
+    const { deps } = fakeDeps({ suggestCommander })
+    const run = await prepareSidebarCommanderRun({ chatId: 42, scottMessages: ['今天匯率多少？'], readOnly: true, answerAs: expert }, deps)
+    expect(run.rolePrompt).toContain(EXPERT_HANDOFF_RULE)
+    const result = await tool(run, EXPERT_HANDOFF_TOOL_NAME).execute({ reason: '需要即時匯率' }, context)
+    expect(result.ok).toBe(true)
+    expect(suggestCommander).toHaveBeenCalledWith(42)
+  })
+
+  it('does not offer expert_suggest_commander to the commander or outside read-only expert answers', async () => {
+    const { deps } = fakeDeps({ suggestCommander: vi.fn() })
+    const names = async (input: Parameters<typeof prepareSidebarCommanderRun>[0]) => {
+      const run = await prepareSidebarCommanderRun(input, deps)
+      return { prompt: run.rolePrompt, tools: run.transformTools(agentToolRegistry.listTools()).map(entry => entry.name) }
+    }
+    for (const input of [
+      { chatId: 1, scottMessages: [], readOnly: true },
+      { chatId: 1, scottMessages: [], answerAs: expert },
+      { chatId: 1, scottMessages: [] },
+    ]) {
+      const { prompt, tools } = await names(input)
+      expect(tools).not.toContain(EXPERT_HANDOFF_TOOL_NAME)
+      expect(prompt).not.toContain(EXPERT_HANDOFF_RULE)
+    }
+    const { deps: withoutHook } = fakeDeps()
+    const run = await prepareSidebarCommanderRun({ chatId: 1, scottMessages: [], readOnly: true, answerAs: expert }, withoutHook)
+    expect(run.transformTools(agentToolRegistry.listTools()).map(entry => entry.name)).not.toContain(EXPERT_HANDOFF_TOOL_NAME)
   })
 
   it('answerAs is ignored outside read-only runs（只讀才由專家回答）', async () => {
@@ -254,5 +287,70 @@ describe('ALMNC-54.22 desk consultation', () => {
     expect(await consult.execute({ expertId: 'e-1', question: '看這些筆記' }, context)).toMatchObject({ ok: true, message: 'Alex (工業工程): 第三站需要更多數據' })
     expect(askExpert).toHaveBeenCalledWith(expect.stringContaining('Memory for Alex'), '看這些筆記', undefined)
     expect(askExpert).toHaveBeenCalledWith(expect.stringContaining('現場觀察'), '看這些筆記', undefined)
+  })
+})
+
+// Fork（almanac ALMNC-92）：指揮官在處理對話中用網路工具查到新資料，執行結束後交給衝突比對（背景）。AI 與網路搜尋用固定回應。
+describe('ALMNC-92 fetched-data conflict check', () => {
+  const expert = { id: 'e-1', name: 'Alex', role: 'expert' as const, domain: '工業工程', enabled: true }
+  const secretary = ROSTER[1]
+  const searchResult = {
+    ok: true,
+    message: '找到 1 個來源',
+    data: { query: '節拍', provider: 'native', sources: [{ title: '新版標準', url: 'https://example.com/std', snippet: '節拍時間改為 45 秒' }] },
+  }
+  const webSearch = (result: unknown = searchResult): AgentTool => ({
+    name: 'web_search', title: 'web', description: '', category: 'web', risk: 'read', inputSchema: { type: 'object' }, execute: vi.fn(async () => result as never),
+  })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  it('the commander\'s process turn hands the fetched sources and Scott\'s question to the conflict check once the run ends', async () => {
+    const checkFetched = vi.fn(async () => {})
+    const { deps } = fakeDeps({ checkFetched })
+    const run = await prepareSidebarCommanderRun({ conversationId: 7, chatId: 70, scottMessages: ['現在的節拍時間是多少？', '更早的問題'] }, deps)
+    const search = run.transformTools([webSearch()]).find(entry => entry.name === 'web_search')!
+    expect(await search.execute({ query: '節拍時間 標準' }, context)).toBe(searchResult)
+    expect(checkFetched).not.toHaveBeenCalled()
+    await run.finish()
+    await flush()
+    expect(checkFetched).toHaveBeenCalledWith([{ title: '新版標準', url: 'https://example.com/std', snippet: '節拍時間改為 45 秒' }], '現在的節拍時間是多少？')
+    await run.finish()
+    await flush()
+    expect(checkFetched).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not check turns without fetched data, failed searches, read-only answers or secretary turns', async () => {
+    const checkFetched = vi.fn(async () => {})
+    const { deps } = fakeDeps({ checkFetched })
+    const quiet = await prepareSidebarCommanderRun({ chatId: 1, scottMessages: ['整理一下'] }, deps)
+    await quiet.finish()
+    const failed = await prepareSidebarCommanderRun({ chatId: 2, scottMessages: ['查一下'] }, deps)
+    await failed.transformTools([webSearch({ ok: false, message: 'off', error: 'WEB_SEARCH_FAILED' })])[0].execute({ query: 'x' }, context)
+    await failed.finish()
+    for (const input of [
+      { chatId: 3, scottMessages: ['查一下'], readOnly: true },
+      { chatId: 4, scottMessages: ['查一下'], readOnly: true, answerAs: expert },
+      { chatId: 5, scottMessages: ['明天三點開會'], answerAs: secretary },
+    ]) {
+      const run = await prepareSidebarCommanderRun(input, deps)
+      const search = run.transformTools([webSearch()]).find(entry => entry.name === 'web_search')
+      await search?.execute({ query: 'x' }, context)
+      await run.finish()
+    }
+    await flush()
+    expect(checkFetched).not.toHaveBeenCalled()
+  })
+
+  it('a failing conflict check does not affect the turn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const checkFetched = vi.fn(async () => { throw new Error('model down') })
+    const { deps } = fakeDeps({ checkFetched })
+    const run = await prepareSidebarCommanderRun({ chatId: 70, scottMessages: ['節拍'] }, deps)
+    await run.transformTools([webSearch()])[0].execute({ query: '節拍' }, context)
+    await expect(run.finish()).resolves.toEqual([])
+    await flush()
+    expect(checkFetched).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith('[commander] fetched-data conflict check failed:', expect.any(Error))
+    warn.mockRestore()
   })
 })

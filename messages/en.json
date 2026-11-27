@@ -110,7 +110,11 @@
         "relink": "Updated {links} links to the new file name",
         "clock": "The system clock may be wrong; please check it",
         "held": "{count} notes have no ID; too many to add automatically. Preview and apply with the migration tool"
-      }
+      },
+      "fromDevice": "From {name}",
+      "otherDevice": "another device",
+      "pendingConversation": "Conversation on another device (not synced yet)",
+      "waitSync": "Done on another device; undo after sync finishes"
     }
   },
   "agentDiffNavigation": {
@@ -3193,6 +3197,20 @@
         "nativeLocalSnapshotPending": "The server accepted local changes, but the local copy still needs restoration. It will be retried; retain existing backups.",
         "nativeTagIdentityMissing": "This tag has no local sync identity. Restart Almanac Notes to finish local data initialization, then retry.",
         "nativeStorageBudgetExceeded": "The account or instance storage budget is exhausted. Ask the administrator to adjust it or clear retained data before retrying."
+      },
+      "almanacV3": {
+        "title": "V3 cross-device sync",
+        "desc": "Also syncs new-interface data such as sources, crew, and MOC state (beta). A backup is made before the first run; update every device to the same version first.",
+        "primary": "Primary device: {name}",
+        "primarySelf": "Primary device: {name} (this device)",
+        "primaryUnknown": "Primary device: shown after the first sync",
+        "primaryDesc": "RSS fetching, automatic commander analysis, and weekly review run only on the primary device; other devices can still do them manually.",
+        "primaryStale": "The primary device has not synced for more than 3 days. You can run background work on this device instead.",
+        "makePrimary": "Run background work on this device",
+        "firstSyncPending": "First sync in progress: pull, merge, then push.",
+        "deviceWithVersion": "{name} ({version})",
+        "outdatedDevices": "{devices} runs an older app version and may not understand V3 data. Update that device first.",
+        "selfOutdated": "Another device runs a newer app version. This device may not understand its V3 data; update this device first."
       }
     },
     "imageHosting": {
@@ -4232,7 +4250,9 @@
         "conversation": "Conversation",
         "memory": "Memory",
         "tag": "Tag",
-        "source": "Source"
+        "source": "Source",
+        "rss-feed": "RSS feed",
+        "agent": "Partner"
       },
       "actors": {
         "scott": "Scott",
@@ -4299,7 +4319,12 @@
         "later": "Decide later",
         "confirmedToast": "Moved “{path}” to Recently Deleted",
         "rejectedToast": "Kept local item “{path}”",
-        "actionFailed": "Failed to process remote deletion, please try again"
+        "actionFailed": "Failed to process remote deletion, please try again",
+        "recordGroup": "Settings & partners",
+        "rssFeedBadge": "RSS feed",
+        "keepRecord": "Keep",
+        "keptToast": "Kept \"{title}\"",
+        "agentBadge": "Partner"
       }
     },
     "navigationGroups": {
@@ -7769,6 +7794,7 @@
     "records": "Records",
     "settings": "Settings",
     "conversations": "Conversations",
+    "almanac": "V3 data",
     "notConfigured": "Sync not configured",
     "configurationFailed": "Could not load sync settings",
     "missingRepository": "No repository linked",
@@ -8638,7 +8664,9 @@
       "handoffHint": "The tag becomes Process and this conversation continues",
       "transferAsk": "Secretary: this sounds like a notes or knowledge question. Hand it to the commander?",
       "transfer": "Hand to commander",
-      "keep": "No thanks"
+      "keep": "No thanks",
+      "expertAsk": "Expert: this needs external sources that are not in your notes. Hand it to the commander?",
+      "expertMessage": "The expert says this needs external sources. Commander, please take over:\n\n{question}"
     },
     "pending": "{count, plural, one {# proposal} other {# proposals}} still to decide"
   },
@@ -9714,6 +9742,32 @@
         "conclusions": "Key conclusions",
         "open": "Open questions"
       }
+    },
+    "reviewPack": {
+      "summary": "{name} reviewed “{domain}”: {count, number} scattered fragments — consider consolidating them by hand",
+      "notes": "These notes",
+      "toast": {
+        "done": "Marked “{title}” as organized"
+      }
+    },
+    "syncConflict": {
+      "title": "Sync check: {subject}",
+      "subject": {
+        "preferences": "Scott's preferences",
+        "soul": "{name}'s soul.md",
+        "rules": "{name}'s rules.md"
+      },
+      "unknownAgent": "Partner",
+      "hint": "Both devices changed the same part. This device's version is kept for now and the other version is saved. Pick one:",
+      "local": "This device's version",
+      "remote": "Other device's version",
+      "useLocal": "Use this device's",
+      "useRemote": "Use the other device's",
+      "merge": "Merge myself",
+      "mergedLabel": "Merged content",
+      "saveMerged": "Save this version",
+      "cancel": "Cancel",
+      "failed": "Could not resolve. Both versions are still kept; try again."
     }
   },
   "cleanup": {

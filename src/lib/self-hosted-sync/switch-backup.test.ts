@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashBytes } from './blob'
 
 const NATIVE = 'RECORD_EXPECTED_ROWS_MISMATCH: Record tags changed. Reopen the tag editor and try again.'
-const { executeRecordTransaction, files } = vi.hoisted(() => ({
-  executeRecordTransaction: vi.fn(), files: new Map<string, Uint8Array>(),
+const { executeRecordTransaction, files, settings } = vi.hoisted(() => ({
+  executeRecordTransaction: vi.fn(), files: new Map<string, Uint8Array>(), settings: new Map<string, unknown>(),
 }))
 
 vi.mock('@/db', () => ({ executeRecordTransaction, getDb: async () => ({ select: async () => [] }) }))
@@ -16,7 +16,13 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   BaseDirectory: { AppData: 1 }, exists: async () => false, mkdir: async () => {}, readDir: async () => [], writeFile: async () => {},
   readFile: async (path: string) => files.get(path)!,
 }))
-vi.mock('@tauri-apps/plugin-store', () => ({ Store: { load: async () => ({}) } }))
+vi.mock('@tauri-apps/plugin-store', () => ({ Store: { load: async () => ({
+  get: async (key: string) => settings.get(key),
+  set: async (key: string, value: unknown) => { settings.set(key, value) },
+  delete: async (key: string) => settings.delete(key),
+  entries: async () => [...settings],
+  save: async () => {},
+}) } }))
 
 import { restoreSelfHostedSwitchBackup } from './switch-backup'
 
@@ -53,5 +59,29 @@ describe('restoreSelfHostedSwitchBackup 對 native 交易錯誤的分類', () =>
   it('其他錯誤原樣拋出', async () => {
     executeRecordTransaction.mockRejectedValue('database is locked')
     await expect(restore()).rejects.toBe('database is locked')
+  })
+})
+
+describe('restoreSelfHostedSwitchBackup 還原設定', () => {
+  it('restore_keeps_research_data_that_the_backup_does_not_have', async () => {
+    // ALMNC-96：研究提案只存本機、跟著現在的研究 journal；整份還原設定不能把它刪掉或換回備份裡的清單。
+    const card = { id: 'research:pub:s1:r0', createdAt: 2, proposals: [] }
+    const personal = new TextEncoder().encode(JSON.stringify({ tables: {}, settings: { theme: 'dark' } }))
+    const manifest = new TextEncoder().encode(JSON.stringify({
+      version: 2, profileId: 'p', serverUrl: 'https://example.test', fingerprint: 'f',
+      libraries: [{ workspaceId: null, localRoot: '/library' }], files: [], directories: [], personalHash: await hashBytes(personal),
+    }))
+    for (const path of [backup, safety]) {
+      files.set(`${path}/manifest.json`, manifest)
+      files.set(`${path}/personal-data.json`, personal)
+    }
+    executeRecordTransaction.mockReset()
+    settings.clear()
+    settings.set('collectItems', [{ id: 'capture-1', createdAt: 1, proposals: [] }, card])
+
+    await restore()
+
+    expect(settings.get('collectItems')).toEqual([card])
+    expect(settings.get('theme')).toBe('dark')
   })
 })

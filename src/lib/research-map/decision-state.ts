@@ -158,7 +158,10 @@ export async function undoResearchStep(scope: ResearchScope, ref: ResearchStepRe
 export async function undoResearchOps(records: readonly OpRecord[], deps: DecisionDeps): Promise<UndoResult> {
   const ref = records.length ? researchStepRefOfOp(records[0]) : null
   if (!ref) return { status: 'not-found' }
-  const outcome = await undoResearchStep(await deps.currentScope(), ref, deps)
+  const scope = await deps.currentScope()
+  // V3 同步會把 ops 帶到另一台，研究 journal 不跟著走：這台沒有紀錄就說找不到（不是換了筆記庫），也不能改走一般復原。
+  if (!await deps.repository.getPublication(scope, ref.publicationId)) throw new ResearchUndoRefused('not-found')
+  const outcome = await undoResearchStep(scope, ref, deps)
   if (outcome.status === 'expired' || outcome.status === 'not-found') return { status: outcome.status }
   if (outcome.status !== 'undone') throw new ResearchUndoRefused(outcome.status)
   return { status: 'undone', ops: records.map(record => ({ ...record, undoneAt: record.undoneAt ?? deps.now() })) }

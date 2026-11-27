@@ -18,7 +18,7 @@ const env = vi.hoisted(() => ({
   files: new Map<string, string>(),
   alias: false,
   active: '',
-  reveal: vi.fn(async (_path: string) => {}),
+  reveal: vi.fn<(path: string) => Promise<void>>(async () => {}),
   setActiveFilePath: vi.fn(),
 }))
 

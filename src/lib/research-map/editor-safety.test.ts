@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   scope: 'vault', root: '/vault', open: false, queued: false, active: '', tabs: [] as string[],
-  locked: false, symlink: false, unlock: vi.fn(), mark: vi.fn(), prepare: vi.fn(async () => true),
+  locked: false, symlink: false, unlock: vi.fn(), mark: vi.fn(), prepare: vi.fn(async () => true), readOnly: {} as Record<string, boolean>,
+}))
+vi.mock('@/stores/setting', () => ({ default: { getState: () => ({ workspacePath: '/vault' }) } }))
+vi.mock('@/stores/editor-reading', () => ({
+  readingKey: (workspace: string, path: string) => `${workspace}\n${path}`,
+  useEditorReadingStore: { getState: () => ({ readOnlyFiles: state.readOnly }) },
 }))
 vi.mock('./scope', () => ({ currentResearchScope: async () => ({ vaultIdentity: state.scope }) }))
 vi.mock('@/lib/organize/vault-io', () => ({ currentWorkspaceIdentity: async () => state.scope, inspectNote: async () => { if (state.symlink) throw new Error('CONFLICT'); return null } }))
@@ -21,7 +26,7 @@ import { markResearchEditorMutation, withResearchEditorMutation } from './editor
 beforeEach(() => {
   vi.unstubAllGlobals()
   state.scope = 'vault'; state.root = '/vault'; state.open = false; state.queued = false
-  state.active = ''; state.tabs = []; state.locked = false; state.symlink = false
+  state.active = ''; state.tabs = []; state.locked = false; state.symlink = false; state.readOnly = {}
   state.unlock.mockClear(); state.mark.mockClear(); state.prepare.mockClear()
 })
 
@@ -64,7 +69,22 @@ describe('withResearchEditorMutation', () => {
     expect(state.unlock).toHaveBeenCalledOnce()
   })
 
-  it('editor_window_opening_during_publication_is_blocked_by_lock', async () => {
+  it('readonly_target_is_never_written', async () => {
+    state.readOnly = { '/vault\nnotes/a.md': true }
+    const write = vi.fn(async () => undefined)
+    await expect(withResearchEditorMutation({ vaultIdentity: 'vault' }, ['notes/a.md'], write)).rejects.toThrow('ResearchTargetReadonly')
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('target_marked_readonly_during_prepare_is_not_written_and_unlocks', async () => {
+    state.prepare.mockImplementationOnce(async () => { state.readOnly = { '/vault\nnotes/a.md': true }; return true })
+    const write = vi.fn(async () => undefined)
+    await expect(withResearchEditorMutation({ vaultIdentity: 'vault' }, ['notes/a.md'], write)).rejects.toThrow('ResearchTargetReadonly')
+    expect(write).not.toHaveBeenCalled()
+    expect(state.unlock).toHaveBeenCalledOnce()
+  })
+
+  it('window_seen_after_durable_prepare_prevents_write', async () => {
     state.prepare.mockImplementationOnce(async () => { state.open = true; return true })
     const write = vi.fn(async () => undefined)
     await expect(withResearchEditorMutation({ vaultIdentity: 'vault' }, ['notes/a.md'], write)).rejects.toThrow('EditorBusy')

@@ -5,6 +5,8 @@ import {
 import { hasEditorWindowForPaths } from '@/lib/editor-windows'
 import { currentWorkspaceIdentity, inspectNote } from '@/lib/organize/vault-io'
 import useArticleStore from '@/stores/article'
+import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
+import useSettingStore from '@/stores/setting'
 import { currentResearchScope } from './scope'
 import type { ResearchScope } from './types'
 
@@ -12,6 +14,13 @@ export class ResearchEditorBusy extends Error {
   constructor() {
     super('EditorBusy: 請先保存並關閉目標筆記的分頁或獨立編輯視窗')
     this.name = 'ResearchEditorBusy'
+  }
+}
+
+export class ResearchTargetReadonly extends Error {
+  constructor() {
+    super('ResearchTargetReadonly: 目標筆記設成唯讀')
+    this.name = 'ResearchTargetReadonly'
   }
 }
 
@@ -32,7 +41,13 @@ export async function withResearchEditorMutation<T>(
     const open = [article.activeFilePath, article.aiGeneratingFilePath ?? '', ...article.openTabs.map(tab => tab.path)]
     return paths.some(path => open.some(tab => tab && editorPathsCouldReferToSameFile(path, tab, root)))
   }
+  const assertWritableTargets = () => {
+    const { readOnlyFiles } = useEditorReadingStore.getState()
+    const { workspacePath } = useSettingStore.getState()
+    if (paths.some(path => readOnlyFiles[readingKey(workspacePath, path)])) throw new ResearchTargetReadonly()
+  }
   const assertEditorsClosed = async () => {
+    assertWritableTargets()
     if (openInMainView() || await hasEditorWindowForPaths(paths, root)) throw new ResearchEditorBusy()
   }
   await assertEditorsClosed()

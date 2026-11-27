@@ -30,7 +30,7 @@ function folderOf(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
 }
 
-function createAppFs(): OpsFs {
+export function createAppFs(): OpsFs {
   return {
     read: async path => (await import('@/lib/daily/note-io')).readNote(path),
     resolveId: async id => (await (await import('@/db/id-index')).getIdEntry(id))?.path ?? null,

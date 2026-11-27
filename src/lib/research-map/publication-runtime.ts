@@ -1,22 +1,29 @@
 import type { OpContext } from '@/lib/ops/types'
 import { capturePath, noteFileName } from '@/lib/home/capture'
-import { noteExists } from '@/lib/daily/note-io'
+import { noteExists, removeNote, writeNote } from '@/lib/daily/note-io'
 import { newId } from '@/lib/v3-model/identity'
-import { currentWorkspaceIdentity, readOrganizeNote, replaceOrganizeNote } from '@/lib/organize/vault-io'
+import { currentWorkspaceIdentity, readOrganizeNote } from '@/lib/organize/vault-io'
 import { opsService } from '@/lib/ops/runtime'
 import { opsStore } from '@/db/ops'
+import { createOpsService } from '@/lib/ops/service'
+import { createAppFs, undoneActivityEntry } from '@/lib/ops/runtime'
 import { recordId, idExists } from '@/db/id-index'
 import { linkAcceptedOutputs } from '@/lib/commander/consolidate'
+import { serializeMocChange, runMocRebuild } from '@/lib/moc/runtime'
+import useMocStore from '@/stores/moc'
 import useDailySettingsStore from '@/stores/daily-settings'
-import { materializeResearchDecision } from '@/stores/collect'
+import { materializeResearchCollectStep, materializeResearchDecision } from '@/stores/collect'
 import { withResearchEditorMutation, markResearchEditorMutation } from './editor-safety'
-import { acceptResearchStep, type PublicationDeps } from './publication'
+import { acceptResearchStep, ensureMocMembershipProposal, type PublicationDeps } from './publication'
+import type { PublicationRecoveryDeps } from './recovery-publication'
+import { actOnResearchStep, undoResearchStep, type DecisionDeps } from './decision-state'
 import { researchProposalDeps } from './proposal-runtime'
+import { submitResearchCollectStep, withOutboxLock } from './outbox'
 import { isResearchMapAvailableNow } from './availability'
 import { currentResearchSettingsKey, researchProjectionContext, useResearchMapStore } from '@/stores/research-map'
 import type { ResearchProposalRef } from './types'
 
-export function appPublicationDeps(): PublicationDeps {
+export function appPublicationDeps(duringRecovery = false): PublicationRecoveryDeps {
   const research = researchProposalDeps()
   return {
     repository: research.repository,
@@ -24,10 +31,13 @@ export function appPublicationDeps(): PublicationDeps {
     ready: scope => {
       const state = useResearchMapStore.getState()
       const context = researchProjectionContext(state.scopeSnapshot, state.reconciledEpoch, currentResearchSettingsKey())
-      return isResearchMapAvailableNow() && Boolean(context.reconciliationReady && context.currentResearchScope?.vaultIdentity === scope.vaultIdentity)
+      return isResearchMapAvailableNow() && Boolean((duringRecovery || context.reconciliationReady) && context.currentResearchScope?.vaultIdentity === scope.vaultIdentity)
     },
     read: (path, scope) => readOrganizeNote(path, scope.vaultIdentity),
-    write: (path, scope, before, after) => replaceOrganizeNote(path, scope.vaultIdentity, before, after),
+    write: async (path, scope, before, after) => {
+      if (await readOrganizeNote(path, scope.vaultIdentity) !== before) throw new Error('RESEARCH_WRITE_CONFLICT')
+      await writeNote(path, after, { createNew: before === null })
+    },
     reserveNote: async (title, scope) => {
       if (await currentWorkspaceIdentity() !== scope.vaultIdentity) throw new Error('SCOPE_MISMATCH')
       await useDailySettingsStore.getState().initSettings()
@@ -43,16 +53,78 @@ export function appPublicationDeps(): PublicationDeps {
     withResearchEditorMutation,
     markMutation: path => markResearchEditorMutation(path),
     listBatch: batchId => opsStore.listBatch(batchId),
-    recordOps: async (inputs, context) => (await opsService()).recordOps(inputs, context),
+    recordOps: async (inputs, context) => {
+      const logged = { ...context, logActivity: true }
+      return (await opsService()).recordOps(inputs, logged)
+    },
     recordId,
     linkSources: async (publication, step, path) => { await linkAcceptedOutputs({ id: step.proposalId!, kind: 'note', sourceIds: publication.sourceIds }, { path }) },
     materializeDecision: materializeResearchDecision,
+    withMocChange: serializeMocChange,
+    rebuildMoc: async () => { await runMocRebuild() },
+    mocPath: async mocId => useMocStore.getState().mocs.find(moc => moc.id === mocId && moc.isMoc)?.path ?? null,
+    newStepId: () => crypto.randomUUID(),
+    submitStep: (scope, publicationId, stepId) => withOutboxLock(scope, () =>
+      submitResearchCollectStep(scope, publicationId, stepId, research, async () => {
+        const state = useResearchMapStore.getState()
+        const context = researchProjectionContext(state.scopeSnapshot, state.reconciledEpoch, currentResearchSettingsKey())
+        return Boolean((duringRecovery || context.reconciliationReady) && context.currentResearchScope?.vaultIdentity === scope.vaultIdentity)
+      })),
   }
+}
+
+export function appDecisionDeps(): DecisionDeps {
+  const publication = appPublicationDeps()
+  return {
+    repository: publication.repository,
+    currentScope: publication.currentScope,
+    ready: publication.ready,
+    materializeDecision: materializeResearchDecision,
+    materializeRemoval: materializeResearchCollectStep,
+    submitStep: publication.submitStep,
+    withResearchEditorMutation,
+    read: publication.read,
+    listBatch: publication.listBatch,
+    undoBatch: async batchId => createOpsService({
+      fs: createAppFs(), store: opsStore,
+      writer: {
+        write: async (path, before, after) => {
+          const scope = await publication.currentScope()
+          if (await readOrganizeNote(path, scope.vaultIdentity) !== before) throw new Error('RESEARCH_UNDO_CONFLICT')
+          if (after === null) await removeNote(path)
+          else await writeNote(path, after, { createNew: before === null })
+        },
+        move: async () => { throw new Error('RESEARCH_UNDO_MOVE_UNSUPPORTED') },
+      },
+      onUndone: async records => {
+        const entry = undoneActivityEntry(records)
+        if (entry) await (await import('@/db/agent-memory')).appendActivity('system', entry)
+      },
+    }).undoBatch(batchId),
+    markMutation: publication.markMutation,
+    rebuildMoc: publication.rebuildMoc,
+    now: Date.now,
+  }
+}
+
+export async function rejectResearchCard(ref: ResearchProposalRef): Promise<void> {
+  await actOnResearchStep(ref.scope, { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, 'reject', appDecisionDeps())
+}
+
+export async function restoreResearchCard(ref: ResearchProposalRef): Promise<void> {
+  await actOnResearchStep(ref.scope, { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, 'restore', appDecisionDeps())
+}
+
+export async function removeResearchCard(ref: ResearchProposalRef): Promise<void> {
+  await actOnResearchStep(ref.scope, { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, 'remove', appDecisionDeps())
 }
 
 /** Only acceptDecision's workbench branch calls this; collect's public API stays closed. */
 export async function acceptResearchCard(ref: ResearchProposalRef, ops: OpContext): Promise<{ path?: string; undo?: () => Promise<boolean> }> {
-  const outcome = await acceptResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, appPublicationDeps())
+  const deps = appPublicationDeps()
+  const outcome = await acceptResearchStep(ref.scope, ref.publicationId, ref.stepId, ref.publicationRevision, ops, deps)
   if (outcome.status !== 'applied') throw new Error(`RESEARCH_${outcome.status.toUpperCase()}`)
-  return { path: outcome.path }
+  await ensureMocMembershipProposal(ref.scope, ref.publicationId, ref.stepId, deps)
+  return { path: outcome.path, undo: async () => (await undoResearchStep(ref.scope,
+    { publicationId: ref.publicationId, stepId: ref.stepId, expectedRevision: ref.publicationRevision }, appDecisionDeps())).status === 'undone' }
 }

@@ -2,9 +2,11 @@ import type { OpContext, OpRecord } from '@/lib/ops/types'
 import type { RecordInput } from '@/lib/ops/service'
 import { snapshotInputs } from '@/lib/ops/refs'
 import { contentVersion } from '@/lib/ops/version'
-import { writeV3NoteFields } from '@/lib/v3-model/note'
+import { parseV3Note, writeV3NoteFields } from '@/lib/v3-model/note'
+import { addMocEntry } from '@/lib/moc/edit'
 import { ResearchError } from './errors'
 import { withOutboxLock } from './outbox'
+import { researchItemId, researchProposalId } from './proposal-adapter'
 import type { ResearchRepository } from './repository'
 import type { ResearchPublication, ResearchPublicationStep, ResearchScope } from './types'
 
@@ -22,9 +24,14 @@ export interface PublicationDeps {
   recordId(input: { id: string; kind: 'N'; path: string }): Promise<unknown>
   linkSources(publication: ResearchPublication, step: ResearchPublicationStep, path: string): Promise<void>
   materializeDecision(publication: ResearchPublication, stepId: string): Promise<void>
+  withMocChange<T>(operation: () => Promise<T>): Promise<T>
+  rebuildMoc(): Promise<void>
+  mocPath(mocId: string): Promise<string | null>
+  newStepId(): string
+  submitStep(scope: ResearchScope, publicationId: string, stepId: string): Promise<void>
 }
 
-export type ResearchStepOutcome = { status: 'applied' | 'partial' | 'conflict'; path?: string; opIds: string[] }
+export type ResearchStepOutcome = { status: 'applied' | 'partial' | 'conflict' | 'interrupted'; path?: string; opIds: string[] }
 
 async function saveStep(
   scope: ResearchScope, publication: ResearchPublication, changed: ResearchPublicationStep, deps: PublicationDeps,
@@ -51,6 +58,7 @@ async function assertWritable(scope: ResearchScope, publication: ResearchPublica
 /** Journal is saved before the first file write; a retry uses the same N, path and bytes. */
 export async function acceptResearchStep(
   scope: ResearchScope, publicationId: string, stepId: string, expectedRevision: number, ops: OpContext, deps: PublicationDeps,
+  mode: 'user' | 'recovery' = 'user',
 ): Promise<ResearchStepOutcome> {
   return withOutboxLock(scope, async () => {
     let publication = await deps.repository.getPublication(scope, publicationId)
@@ -60,17 +68,31 @@ export async function acceptResearchStep(
     if (step.review!.itemRevision !== expectedRevision) throw new ResearchError('STALE_REVISION')
     if (step.outboxState !== 'submitted' || !step.submitReceipt) throw new ResearchError('INVALID_VALUE')
     if (!ops.batchId || !ops.proposalId || ops.proposalId !== `collect:${step.collectItemId}:${step.proposalId}`) throw new ResearchError('INVALID_VALUE')
-    if (step.status === 'applied') return { status: 'applied', path: step.preparedPath, opIds: step.opIds }
+    if (step.status === 'applied') {
+      if (!step.preparedPath || contentVersion(await deps.read(step.preparedPath, scope)) !== step.afterHash) {
+        await saveStep(scope, publication, { ...step, status: 'conflict' }, deps)
+        return { status: 'conflict', path: step.preparedPath, opIds: step.opIds }
+      }
+      return { status: 'applied', path: step.preparedPath, opIds: step.opIds }
+    }
     if (!['pending', 'applying', 'partial', 'interrupted'].includes(step.status)) throw new ResearchError('STALE_REVISION')
-    if (step.type !== 'note.create' && step.type !== 'note.edit') throw new ResearchError('INVALID_VALUE')
+    if (step.type !== 'note.create' && step.type !== 'note.edit' && step.type !== 'moc.entry.add') throw new ResearchError('INVALID_VALUE')
 
     if (!step.preparedPath) {
       const reserved = step.type === 'note.create' ? await deps.reserveNote(step.review!.title, scope) : null
-      const path = reserved?.path ?? step.review!.notePath
+      const path = reserved?.path ?? (step.type === 'moc.entry.add' ? step.review!.mocPath : step.review!.notePath)
       if (!path || step.after === null) throw new ResearchError('INVALID_VALUE')
-      const after = reserved ? writeV3NoteFields(step.after, { id: reserved.id, sources: publication.sourceIds }) : step.after
+      const previousSources = step.before ? parseV3Note(step.before).fields.sources : []
+      const after = reserved || publication.sourceIds.length
+        ? writeV3NoteFields(step.after, { ...(reserved ? { id: reserved.id } : {}),
+          sources: [...new Set([...previousSources, ...publication.sourceIds])] })
+        : step.after
       step = { ...step, status: 'applying', preparedPath: path, reviewedAfter: step.after, ...(reserved ? { preparedNoteId: reserved.id } : {}),
         beforeHash: contentVersion(step.before), after, afterHash: contentVersion(after), batchId: ops.batchId }
+      publication = await saveStep(scope, publication, step, deps)
+    }
+    if (!step.batchId) {
+      step = { ...step, status: 'applying', batchId: ops.batchId }
       publication = await saveStep(scope, publication, step, deps)
     }
     const path = step.preparedPath!
@@ -82,21 +104,44 @@ export async function acceptResearchStep(
         await saveStep(scope, publication, { ...step, status: 'conflict' }, deps)
         return { status: 'conflict', path, opIds: step.opIds }
       }
-      try {
-        await deps.withResearchEditorMutation(scope, [path], async () => {
+      if (mode === 'recovery') {
+        await saveStep(scope, publication, { ...step, status: 'interrupted' }, deps)
+        return { status: 'interrupted', path, opIds: step.opIds }
+      }
+      let enteredMutation = false
+      const write = () => deps.withResearchEditorMutation(scope, [path], async () => {
           await assertWritable(scope, publication!, deps)
-          await deps.write(path, scope, before, after)
+          enteredMutation = true
+          try {
+            await deps.write(path, scope, before, after)
+          } catch (error) {
+            // The filesystem write can finish before a UI refresh fails.
+            if (contentVersion(await deps.read(path, scope)) === step.afterHash) deps.markMutation(path)
+            throw error
+          }
           deps.markMutation(path)
-        })
+      })
+      try {
+        if (step.type === 'moc.entry.add') await deps.withMocChange(write)
+        else await write()
       } catch (error) {
-        // A checked writer may have changed the file before reporting an error. Recovery compares hashes.
+        if (!enteredMutation) throw error
+        // A checked writer may have changed the file before reporting an error.
         if (contentVersion(await deps.read(path, scope)) !== step.afterHash) throw error
       }
     }
     try {
       if (!step.opIds.length) {
         const existing = (await deps.listBatch(step.batchId!)).filter(record => record.proposalId === ops.proposalId)
-        const records = existing.length ? existing : await deps.recordOps(snapshotInputs([{ path, before, after }]), { ...ops, batchId: step.batchId })
+        const review = step.review!
+        const inputs: RecordInput[] = step.type === 'moc.entry.add'
+          ? [{ spec: {
+              kind: 'moc.entry.add', noteId: review.noteId, noteTitle: review.title, notePath: review.notePath!,
+              mocId: review.chapter!.mocId, mocName: review.chapter!.mocTitle, mocPath: path,
+              chapterId: review.chapter!.chapterId, relation: review.chapter!.relation,
+            }, after: { [path]: after } }]
+          : snapshotInputs([{ path, before, after }])
+        const records = existing.length ? existing : await deps.recordOps(inputs, { ...ops, batchId: step.batchId })
         if (records.length !== 1) throw new Error('RESEARCH_OP_MISSING')
         step = { ...step, opIds: records.map(record => record.id) }
         publication = await saveStep(scope, publication, step, deps)
@@ -106,17 +151,60 @@ export async function acceptResearchStep(
         step = { ...step, indexed: true }
         publication = await saveStep(scope, publication, step, deps)
       }
-      if (!step.sourcesLinked) {
+      if (!step.sourcesLinked && step.type !== 'moc.entry.add') {
         await deps.linkSources(publication, step, path)
         step = { ...step, sourcesLinked: true }
         publication = await saveStep(scope, publication, step, deps)
       }
-      publication = await saveStep(scope, publication, { ...step, status: 'applied', metadataPending: false }, deps)
+      if (step.type === 'moc.entry.add' && !step.sourcesLinked) {
+        step = { ...step, sourcesLinked: true }
+        publication = await saveStep(scope, publication, step, deps)
+      }
+      publication = await saveStep(scope, publication, { ...step, status: 'applied', metadataPending: false,
+        ...(step.type !== 'moc.entry.add' && step.review?.chapter ? { membershipPending: true } : {}) }, deps)
       await deps.materializeDecision(publication, stepId)
+      if (step.type === 'moc.entry.add') await deps.rebuildMoc()
       return { status: 'applied', path, opIds: step.opIds }
     } catch (error) {
       await saveStep(scope, publication, { ...step, status: 'partial', metadataPending: true }, deps).catch(() => undefined)
       throw error
     }
   })
+}
+
+/** After the note is reconciled, make a separate reviewable MOC step. The note stays applied if this fails. */
+export async function ensureMocMembershipProposal(
+  scope: ResearchScope, publicationId: string, noteStepId: string, deps: PublicationDeps,
+): Promise<string | null> {
+  const stepId = await withOutboxLock(scope, async () => {
+    const publication = await deps.repository.getPublication(scope, publicationId)
+    if (!publication) throw new ResearchError('NOT_FOUND')
+    await assertWritable(scope, publication, deps)
+    const note = findStep(publication, noteStepId)
+    if (note.status !== 'applied' || !note.preparedPath || !note.review?.chapter || !note.preparedNoteId && note.type === 'note.create') return null
+    const existing = publication.steps.find(step => step.type === 'moc.entry.add' && step.dependsOn.includes(noteStepId))
+    if (existing) return existing.status === 'pending' && existing.outboxState === 'pending' ? existing.id : null
+    const chapter = note.review.chapter
+    const path = await deps.mocPath(chapter.mocId)
+    if (!path) throw new ResearchError('NOT_FOUND')
+    const before = await deps.read(path, scope)
+    if (before === null) throw new ResearchError('NOT_FOUND')
+    const edited = addMocEntry(before, { target: note.preparedPath.replace(/\.md$/i, ''), relation: chapter.relation, chapter: { id: chapter.chapterId } }, path)
+    if (!edited.changed) throw new Error(`RESEARCH_MOC_${edited.reason ?? 'UNCHANGED'}`)
+    const id = deps.newStepId()
+    const itemId = researchItemId(publication.id, id, 0)
+    const next: ResearchPublicationStep = {
+      id, type: 'moc.entry.add', targetRef: `c:${chapter.chapterId}`, status: 'pending',
+      before, after: edited.content, beforeHash: contentVersion(before), afterHash: contentVersion(edited.content),
+      opIds: [], dependsOn: [noteStepId], outboxState: 'pending', collectItemId: itemId, proposalId: researchProposalId(itemId),
+      preparedPath: path, review: { ...note.review, itemRevision: 0, title: note.review.title,
+        body: chapter.relation || `收錄「${note.review.title}」`, noteId: note.preparedNoteId ?? note.review.noteId,
+        notePath: note.preparedPath, mocPath: path },
+    }
+    await deps.repository.savePublication(scope, { ...publication, revision: publication.revision + 1,
+      steps: [...publication.steps.map(step => step.id === noteStepId ? { ...step, membershipPending: false } : step), next] }, publication.revision)
+    return id
+  })
+  if (stepId) await deps.submitStep(scope, publicationId, stepId)
+  return stepId
 }

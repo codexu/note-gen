@@ -52,7 +52,7 @@ const source = z.strictObject({
   check: z.enum(['selected_note', 'page_match', 'metadata_only', 'unverified']),
 })
 const reviewShape = {
-  version: z.literal(1), itemRevision: count, title: id, body: id, noteId: id.optional(), notePath: id.optional(),
+  version: z.literal(1), itemRevision: count, title: id, body: id, noteId: id.optional(), notePath: id.optional(), mocPath: id.optional(),
   chapter: z.strictObject({ mocId: id, mocTitle: z.string(), chapterId: id, chapterTitle: z.string(), relation: z.string() }).optional(),
   evidenceIds: z.array(id), sources: z.array(source), question: z.string(), sufficiency: z.enum(['sufficient', 'insufficient']),
   commander: agent, researcher: agent.optional(), answerModel: modelInfo.optional(), searchProvider: z.string().optional(),
@@ -62,7 +62,7 @@ const reviewShape = {
 /** journal 步驟上的審核內容。 */
 export const researchStepReviewSchema = z.strictObject(reviewShape)
 const proposalReviewSchema = z.strictObject({
-  ...reviewShape, action: z.enum(['note.create', 'note.edit']), before: z.string().nullable(), after: id,
+  ...reviewShape, action: z.enum(['note.create', 'note.edit', 'moc.entry.add']), before: z.string().nullable(), after: id,
 })
 const refSchema = z.strictObject({
   version: z.literal(1), scope: z.strictObject({ vaultIdentity: id }), publicationId: id, stepId: id, publicationRevision: count,
@@ -79,8 +79,9 @@ const sameList = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index])
 
 /** 新增沒有原文；補充一定保留整份原文、只在後面接上新段落。 */
-function contentMatchesAction({ action, before, after, noteId, notePath }: ResearchProposalReview): boolean {
+function contentMatchesAction({ action, before, after, noteId, notePath, mocPath }: ResearchProposalReview): boolean {
   if (action === 'note.create') return before === null && noteId === undefined
+  if (action === 'moc.entry.add') return before !== null && noteId !== undefined && notePath !== undefined && mocPath !== undefined && after !== before
   return before !== null && noteId !== undefined && notePath !== undefined && after.startsWith(before.trimEnd()) && after.length > before.length
 }
 
@@ -130,7 +131,7 @@ export function toResearchProposal(publication: ResearchPublication, stepId: str
   const step = publication.steps.find(item => item.id === stepId)
   const review: ResearchStepReview | undefined = step?.review
   if (publication.historical || publication.authorRole !== 'commander' || !publication.authorAgentId || !step || !review
-    || (step.type !== 'note.create' && step.type !== 'note.edit') || step.after === null
+    || (step.type !== 'note.create' && step.type !== 'note.edit' && step.type !== 'moc.entry.add') || step.after === null
     || review.commander.agentId !== publication.authorAgentId) throw new ResearchError('INVALID_VALUE')
   const itemId = researchItemId(publication.id, step.id, review.itemRevision)
   if (step.collectItemId !== itemId || step.proposalId !== researchProposalId(itemId)) throw new ResearchError('INVALID_VALUE')

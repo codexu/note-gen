@@ -1,0 +1,42 @@
+// ALMNC-96.8（P08）測試資料：一份指揮官提案的 journal（兩種步驟），只組出公開型別的值。
+import { contentVersion } from '@/lib/ops/version'
+import { researchItemId, researchProposalId } from './proposal-adapter'
+import type { ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStepReview } from './types'
+
+export const REVIEW_NOTE_ID = 'N-20261127-000000-CCCC'
+export const EDIT_BEFORE = '---\nid: N-20261127-000000-CCCC\n---\n# 步行筆記\n\n原本的內文。\n'
+
+export function reviewFixture(over: Partial<ResearchStepReview> = {}): ResearchStepReview {
+  return {
+    version: 1, itemRevision: 0, title: '步行與心血管風險', body: '每天步行和較低的心血管風險相關。', evidenceIds: ['e-note', 'e-meta'],
+    sources: [
+      { evidenceId: 'e-note', title: '步行筆記', noteId: REVIEW_NOTE_ID, check: 'selected_note' },
+      { evidenceId: 'e-meta', title: '被擋的頁面', url: 'https://blocked.test/b', check: 'metadata_only' },
+    ],
+    question: '步行和心血管風險有什麼關係？', sufficiency: 'sufficient', commander: { agentId: 'mia', name: 'Mia' },
+    researcher: { agentId: 'nora', name: 'Nora' }, answerModel: { provider: '供應者甲', model: 'writer-1' }, requestId: 'req-propose',
+    ...over,
+  }
+}
+
+export function noteStep(publicationId: string, stepId: string, type: 'note.create' | 'note.edit' = 'note.create', over: Partial<ResearchStepReview> = {}): ResearchPublicationStep {
+  const edit = type === 'note.edit'
+  const review = reviewFixture(edit
+    ? { title: '步行筆記', body: '補充：步數越多風險越低。', noteId: REVIEW_NOTE_ID, notePath: '筆記/步行筆記.md', ...over }
+    : over)
+  const before = edit ? EDIT_BEFORE : null
+  const after = edit ? `${EDIT_BEFORE.trimEnd()}\n\n${review.body}\n` : `# ${review.title}\n\n${review.body}\n`
+  const itemId = researchItemId(publicationId, stepId, review.itemRevision)
+  return {
+    id: stepId, type, targetRef: edit ? `n:${REVIEW_NOTE_ID}` : `new:${review.title}`, status: 'pending',
+    beforeHash: contentVersion(before), afterHash: contentVersion(after), before, after, opIds: [], dependsOn: [], review,
+    outboxState: 'pending', collectItemId: itemId, proposalId: researchProposalId(itemId),
+  }
+}
+
+export function commanderPublication(scope: ResearchScope, id: string, runId: string, over: Partial<ResearchPublication> = {}): ResearchPublication {
+  return {
+    id, scope: { ...scope }, runId, revision: 0, authorRole: 'commander', authorAgentId: 'mia', sourceIds: [], createdAt: 1000,
+    steps: [noteStep(id, 's1')], ...over,
+  }
+}

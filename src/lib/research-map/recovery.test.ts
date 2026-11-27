@@ -5,6 +5,8 @@ import { cancelResearchRun, createResearchRecovery, retryResearch, startResearch
 import {
   ANSWER, createResearchHarness, deferred, flush, OTHER_SCOPE, SCOPE, type ResearchHarness,
 } from './lifecycle.test-harness'
+import { toResearchProposal } from './proposal-adapter'
+import { commanderPublication } from './proposal.test-data'
 import { createResearchTaskRunner } from './task-runner'
 import type { ResearchAnswer } from './types'
 
@@ -32,9 +34,10 @@ const collectStorage = () => {
     save: async () => {},
   }
 }
+const PENDING_CARD = toResearchProposal(commanderPublication(SCOPE, 'pub', 'r1'), 's1')
 const PENDING_ITEM = {
   id: 'research:pub:s1:r0', input: { kind: 'text' as const, text: '研究提案' }, createdAt: 1, state: 'ready' as const,
-  proposals: [{ id: 'research:pub:s1:r0:proposal', kind: 'note' as const, title: '待審筆記', body: '內容', due: '', time: '', tags: [], status: 'wait' as const }],
+  proposals: [{ ...PENDING_CARD, status: 'wait' as const }],
 }
 
 describe('重啟', () => {

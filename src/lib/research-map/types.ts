@@ -41,7 +41,46 @@ export type ResearchModelCheck =
   | ({ ok: false; reason: 'input-too-large' } & ResearchInputSize)
   | { ok: false; reason: 'model-unavailable' }
 export interface PublicationRequest { scope: ResearchScope; runId: string; answerRevision: number; requestedTargets: string[]; requestId: string }
-export interface PublicationPlan { steps: unknown[] }
+// ── P08（ALMNC-96.8）：指揮官的提案。 ──
+/** 既有章節收錄的意圖。首次只提交筆記步驟；收錄步驟由 P09 在接受筆記成功後依這個生成。 */
+export interface ResearchChapterIntent { chapterId: string; relation: string }
+/** 指揮官能提的只有新增筆記與在既有筆記後面補充；沒有任何欄位能表達刪除、搬移、合併、新領域或行程。 */
+export type ResearchPlanStep =
+  | { type: 'note.create'; title: string; body: string; evidenceIds: string[]; chapter?: ResearchChapterIntent }
+  | { type: 'note.edit'; noteId: string; append: string; evidenceIds: string[]; chapter?: ResearchChapterIntent }
+export interface PublicationPlan { steps: ResearchPlanStep[] }
+/** 一則引用的來源。check 是引文比對等級，任何一級都不代表主張成立。 */
+export interface ResearchProposalSource { evidenceId: string; title: string; url?: string; noteId?: string; check: ResearchEvidence['check'] }
+export interface ResearchChapterTarget extends ResearchChapterIntent { mocId: string; mocTitle: string; chapterTitle: string }
+/**
+ * 一個步驟的審核內容。journal 步驟存一份不可編輯的快照；收集卡由它組出來（proposal-adapter.toResearchProposal）。
+ * itemRevision 是收集卡 id 裡的版本：再次討論的新版本比舊版本大。
+ */
+export interface ResearchStepReview {
+  version: 1
+  itemRevision: number
+  title: string
+  /** note.create 是整份內文；note.edit 只有要補上的段落。 */
+  body: string
+  noteId?: string
+  notePath?: string
+  chapter?: ResearchChapterTarget
+  evidenceIds: string[]
+  sources: ResearchProposalSource[]
+  question: string
+  sufficiency: ResearchAnswer['sufficiency']
+  commander: { agentId: string; name: string }
+  researcher?: { agentId: string; name: string }
+  answerModel?: ResearchModelInfo
+  searchProvider?: string
+  /** 產生這個版本的那次發起（扣次數用的 requestId）。 */
+  requestId: string
+  conversationId?: number
+  /** 再次討論：這個版本取代哪一張卡。 */
+  supersedes?: { publicationId: string; stepId: string; proposalKey: string }
+}
+/** 收集卡上的審核內容：步驟的快照加上接受前後的完整內容（before＝null 是新增）。 */
+export interface ResearchProposalReview extends ResearchStepReview { action: ResearchPlanStep['type']; before: string | null; after: string }
 export interface ResearchModelPort { answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>; expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>; propose(input: PublicationRequest, signal: AbortSignal): Promise<PublicationPlan> }
 export type QuestionEdit = { type: 'add'; question: ResearchQuestion } | { type: 'rename'; id: string; text: string } | { type: 'move'; id: string; parentRef: ResearchQuestion['parentRef'] } | { type: 'remove'; id: string } | { type: 'set-layout'; id: string; layout: ResearchLayout[string] }
 export interface ResearchNode { instanceId: string; refId: string; kind: 'moc' | 'chapter' | 'note' | 'question'; parentRef?: string; title: string; noteId?: string; note?: ResolvedResearchNote; layout?: ResearchLayout[string] }
@@ -61,6 +100,8 @@ export interface ResearchPublicationStep {
   id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
   beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
   opIds: string[]; dependsOn: string[]
+  /** P08：指揮官提案的審核內容。note 步驟一定有。 */
+  review?: ResearchStepReview
   outboxState: ResearchOutboxState
   /** 穩定的收集項目／提案 id；可寫的 journal 一定有，匯入的歷史一定沒有。 */
   collectItemId?: string; proposalId?: string

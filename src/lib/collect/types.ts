@@ -1,6 +1,7 @@
 import type { SlotTarget } from '@/lib/timeslots/model'
 import type { MocChange } from '@/lib/moc/edit'
 import type { NoteType } from '@/lib/v3-model/note'
+import type { ResearchProposalRef, ResearchProposalReview } from '@/lib/research-map/types'
 
 // Fork（almanac ALMNC-8）：收集頁的資料型別。全是純資料，不碰 I/O，方便單元測試。
 
@@ -92,6 +93,13 @@ export interface Proposal {
   mocReview?: { id: string, name: string, week: string }
   /** Fork（almanac ALMNC-54.13）：每週回顧（時期回顧）提案：時期（例如「11 月第 3 週」）與時期鍵。 */
   review?: { period: string, periodKey: string }
+  /**
+   * Fork（almanac ALMNC-96.8）：研究提案。有這個欄位（或 id 是 research: 開頭）的提案只走研究的決策流程：
+   * 一般的接受、放棄、修改、移除一律拒絕。兩個欄位和命名空間 id 缺一或讀不懂，載入時整則隔離（lib/research-map/proposal-adapter）。
+   */
+  research?: ResearchProposalRef
+  /** 研究提案的審核內容（差異、影響筆記、研究員與來源）。 */
+  researchReview?: ResearchProposalReview
 }
 
 /** Fork（almanac ALMNC-54.12）：修改、取代、待查證、補情境、合併、封存。 */

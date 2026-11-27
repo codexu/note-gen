@@ -9,6 +9,8 @@ import { without } from '@/lib/research-map/without'
 import type { ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStatus, ResearchStepStatus, ResearchWorkspace } from '@/lib/research-map/types'
 import { createTestResearchDb, NATIVE_MISMATCH } from './research-map.test-db'
 import { researchEvidence, researchPublication, researchRun, researchStep } from './research-map.test-data'
+import { toResearchProposal } from '@/lib/research-map/proposal-adapter'
+import { commanderPublication, noteStep } from '@/lib/research-map/proposal.test-data'
 
 const scopeA: ResearchScope = { vaultIdentity: '/vault-a' }
 const scopeB: ResearchScope = { vaultIdentity: '/vault-b' }
@@ -258,16 +260,19 @@ describe('publication journal', () => {
 
   it('terminal_journal_survives_collect_retention_cleanup', async () => {
     const receipt = (step: string) => ({ collectItemId: `research:p1:${step}:r0`, proposalId: `research:p1:${step}:r0:proposal`, submittedAt: 1000 })
-    const steps = (['applied', 'rejected', 'removed'] as const).map(status => researchStep('p1', status, {
-      status, outboxState: 'submitted', submitReceipt: receipt(status), ...(status === 'removed' ? { tombstone: { removedAt: 2000 } } : {}),
+    const steps: ResearchPublicationStep[] = (['applied', 'rejected', 'removed'] as const).map(status => ({
+      ...noteStep('p1', status), status, outboxState: 'submitted', submitReceipt: receipt(status),
+      ...(status === 'removed' ? { tombstone: { removedAt: 2000 } } : {}),
     }))
     const { db, repo, publication } = await withPublication(steps)
     const values = new Map<string, unknown>()
     const storage: CollectStorage = { get: async key => values.get(key), set: async (key, value) => { values.set(key, value) }, save: async () => {} }
     const now = Date.UTC(2026, 10, 27)
+    // ALMNC-96.8：research: 命名空間的項目一定要是完整的研究卡，否則讀回時會被隔離。
+    const cards = commanderPublication(scopeA, 'p1', 'r1', { steps })
     await saveItems(steps.map(step => ({
       id: step.collectItemId!, createdAt: now, state: 'ready' as const, input: { kind: 'text' as const, text: '研究提案' },
-      proposals: [{ id: step.proposalId!, kind: 'note' as const, title: step.id, body: '', due: '', time: '', tags: [], status: step.status === 'applied' ? 'ok' as const : 'no' as const }],
+      proposals: [{ ...toResearchProposal(cards, step.id), status: step.status === 'applied' ? 'ok' as const : 'no' as const }],
     })), storage)
     expect(await loadItems(now + DECIDED_KEEP_MS, storage)).toHaveLength(3)
 

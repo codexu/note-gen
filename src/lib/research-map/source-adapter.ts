@@ -3,10 +3,12 @@
 // 這裡刻意不用會登錄正式來源、送判斷或自己再搜尋一次的既有流程：只呼叫 searchWeb 與 capturePublicWebPage。
 import { normalizeWebSearchProviderOrder } from '@/lib/web-search/settings'
 import type { WebSearchResponse, WebSearchSource } from '@/lib/web-search/types'
-import type { WebCaptureResult } from '@/lib/web-capture/types'
+import { assertPublicWebUrl } from '@/lib/web-capture/service'
+import type { WebCaptureResult, WebCaptureStatus } from '@/lib/web-capture/types'
 import type { WebSearchApiProvider } from '@/app/core/setting/config'
 import {
-  buildNoteEvidence, buildWebEvidence, canonicalEvidenceUrl, EVIDENCE_LIMITS, firstCharacters, type CapturedContent,
+  buildNoteEvidence, buildWebEvidence, canonicalEvidenceUrl, EVIDENCE_LIMITS, firstCharacters, readablePageText,
+  type CapturedContent,
 } from './evidence'
 import type { FrozenResearchInput, ResearchEvidence, ResearchPolicy } from './types'
 
@@ -58,7 +60,7 @@ export const defaultSourceDeps: SourceDeps = {
 }
 
 export type CollectionReason =
-  | 'cancelled'
+  | 'cancelled' | 'timeout'
   | 'empty-question' | 'question-too-long' | 'unsupported-material' | 'invalid-material' | 'collection-error'
   | 'no-search-capability' | 'search-failed' | 'no-results' | 'no-usable-sources'
 
@@ -66,8 +68,11 @@ export interface CollectionStop { status: 'unavailable' | 'failed' | 'cancelled'
 
 export interface SourceFailure {
   url: string
+  /** url：沒通過網址檢查、沒有擷取；capture：擷取了但沒拿到正文（有摘要時仍會留一則 metadata_only 證據）。 */
   stage: 'url' | 'capture'
+  /** WebCaptureErrorCode；擷取沒有回結果時是 network。 */
   code: string
+  status?: WebCaptureStatus
 }
 
 export type EvidenceCollection = { searchCalls: 0 | 1; failures: SourceFailure[] } & (
@@ -101,49 +106,133 @@ export async function preflightResearch(input: FrozenResearchInput, deps: Source
   }
 }
 
-interface Target { url: string; title: string; snippet?: string }
+type Target = Pick<CapturedContent, 'url' | 'title' | 'snippet'>
 
-/** 本次結果依序做網址檢查與正規化去重，取前 limit 個。這份清單就是本次唯一允許成為網頁證據的網址。 */
-function selectTargets(sources: readonly WebSearchSource[], limit: number): Target[] {
+/**
+ * 本次結果依序做公開網址檢查與正規化去重，取前 limit 個；不比對以前的研究。
+ * 回傳的清單就是本次唯一允許成為網頁證據的網址。
+ */
+function selectTargets(sources: readonly WebSearchSource[], limit: number): { targets: Target[]; rejected: SourceFailure[] } {
   const targets = new Map<string, Target>()
+  const rejected: SourceFailure[] = []
   for (const source of sources) {
     const url = canonicalEvidenceUrl(source.url)
-    if (url === null || targets.has(url)) continue
-    targets.set(url, { url, title: source.title.trim() || new URL(url).hostname, snippet: source.snippet?.trim() || undefined })
+    if (url === null || !isPublic(url)) rejected.push({ url: source.url, stage: 'url', code: 'invalid-url' })
+    else if (!targets.has(url)) {
+      targets.set(url, { url, title: source.title.trim() || new URL(url).hostname, snippet: source.snippet?.trim() || undefined })
+    }
   }
-  return [...targets.values()].slice(0, limit)
+  return { targets: [...targets.values()].slice(0, limit), rejected }
 }
 
+function isPublic(url: string): boolean {
+  try {
+    assertPublicWebUrl(url)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 一個網址只擷取一次；失敗就記下來，不重試、不換下一個網址。 */
+async function captureTarget(target: Target, deps: SourceDeps, signal: AbortSignal): Promise<{ content: CapturedContent; failure?: SourceFailure }> {
+  const failed = { url: target.url, stage: 'capture' as const }
+  try {
+    const result = await deps.capture(target.url, signal)
+    const content: CapturedContent = { ...target, page: { status: result.status, title: result.title.trim(), text: result.plainText } }
+    return readablePageText(content) !== null
+      ? { content }
+      : { content, failure: { ...failed, code: result.errorCode ?? 'empty-content', status: result.status } }
+  } catch {
+    return { content: target, failure: { ...failed, code: 'network' } }
+  }
+}
+
+interface Progress { searchCalls: 0 | 1; failures: SourceFailure[] }
+
+type Gathered = { status: 'collected'; evidence: ResearchEvidence[] } | CollectionStop
+
+/** 實際的收集步驟。每次要發出新的呼叫前都先看 signal，取消或逾時之後不會再開始任何事。 */
+async function gather(
+  input: FrozenResearchInput, policy: ResearchPolicy, deps: SourceDeps, signal: AbortSignal, progress: Progress,
+): Promise<Gathered> {
+  const preflight = await preflightResearch(input, deps, signal)
+  if (!preflight.ok) return preflight
+  const notes = input.materials.map(material => buildNoteEvidence(input.runId, material, deps.now())!)
+  // 只有「公開研究」會碰網路。
+  if (input.mode !== 'public-web') return { status: 'collected', evidence: notes }
+  if (signal.aborted) return CANCELLED
+
+  progress.searchCalls = 1
+  let response: WebSearchResponse
+  try {
+    // 只送問題本身：frozenText 裡有使用者的材料，不能送給搜尋服務。
+    response = await deps.search(input.question, signal)
+  } catch {
+    return { status: 'unavailable', reason: 'search-failed' }
+  }
+  if (signal.aborted) return CANCELLED
+
+  // 只讀 sources。response.answer 是模型寫的文字，不能當證據。
+  const { targets, rejected } = selectTargets(response.sources, policy.maxNewSources)
+  progress.failures.push(...rejected)
+  if (!targets.length) return { status: 'unavailable', reason: 'no-results' }
+
+  const captures = await Promise.all(targets.map(target => captureTarget(target, deps, signal)))
+  progress.failures.push(...captures.flatMap(capture => capture.failure ?? []))
+  const allowed = new Map(captures.map(({ content }) => [content.url, content]))
+  const web = captures.flatMap(({ content }) => {
+    const text = readablePageText(content)
+    const quote = text !== null
+      ? firstCharacters(text, EVIDENCE_LIMITS.pageExcerptCharacters)
+      : firstCharacters(content.snippet ?? '', EVIDENCE_LIMITS.snippetCharacters)
+    return buildWebEvidence(input.runId, { url: content.url, quote }, allowed, deps.now()) ?? []
+  })
+  // 一則網路證據都沒有，就不能讓公開研究退成只用選取材料。
+  if (!web.length) return { status: 'unavailable', reason: 'no-usable-sources' }
+  return { status: 'collected', evidence: [...notes, ...web] }
+}
+
+const CANCELLED: CollectionStop = { status: 'cancelled', reason: 'cancelled' }
+const TIMED_OUT: CollectionStop = { status: 'failed', reason: 'timeout' }
+
+/**
+ * 收集一個 run 的證據。最多一次邏輯 searchWeb、不重試；新頁面最多 policy.maxNewSources 個、各擷取一次。
+ * 取消或超過 policy.timeoutMs 時立刻回傳，就算依賴不理會 abort 也一樣（晚到的結果直接丟掉）。
+ * 只回傳資料：呼叫端寫入前要自己再確認 run 還沒取消（saveEvidence 不看取消狀態）。
+ */
 export async function collectResearchEvidence(
   input: FrozenResearchInput, policy: ResearchPolicy, deps: SourceDeps, signal: AbortSignal,
 ): Promise<EvidenceCollection> {
-  let searchCalls: 0 | 1 = 0
-  const failures: SourceFailure[] = []
-  const stopped = ({ status, reason }: CollectionStop): EvidenceCollection => ({ status, reason, evidence: [], failures, searchCalls })
+  const progress: Progress = { searchCalls: 0, failures: [] }
+  const stopped = ({ status, reason }: CollectionStop): EvidenceCollection =>
+    ({ status, reason, evidence: [], failures: [...progress.failures], searchCalls: progress.searchCalls })
+  if (signal.aborted) return stopped(CANCELLED)
 
-  const preflight = await preflightResearch(input, deps, signal)
-  if (!preflight.ok) return stopped(preflight)
-  const notes = input.materials.map(material => buildNoteEvidence(input.runId, material, deps.now())!)
-  // 只有「公開研究」會碰網路。
-  if (input.mode !== 'public-web') return { status: 'collected', evidence: notes, failures, searchCalls }
-
-  searchCalls = 1
-  let response: WebSearchResponse
-  try {
-    response = await deps.search(input.question, signal)
-  } catch {
-    return stopped({ status: 'unavailable', reason: 'search-failed' })
+  const controller = new AbortController()
+  let halt: CollectionStop | undefined
+  let release!: () => void
+  const halted = new Promise<undefined>(resolve => { release = () => resolve(undefined) })
+  const stop = (why: CollectionStop) => {
+    halt ??= why
+    release()
+    controller.abort()
   }
-  // 只讀 sources。response.answer 是模型寫的文字，不能當證據。
-  const targets = selectTargets(response.sources, policy.maxNewSources)
-  if (!targets.length) return stopped({ status: 'unavailable', reason: 'no-results' })
-
-  const allowed = new Map<string, CapturedContent>(targets.map(target => [target.url, target]))
-  const web = targets.flatMap(target => {
-    const quote = firstCharacters(target.snippet ?? '', EVIDENCE_LIMITS.snippetCharacters)
-    return buildWebEvidence(input.runId, { url: target.url, quote }, allowed, deps.now()) ?? []
-  })
-  // 一則網路證據都沒有，就不能讓公開研究退成只用選取材料。
-  if (!web.length) return stopped({ status: 'unavailable', reason: 'no-usable-sources' })
-  return { status: 'collected', evidence: [...notes, ...web], failures, searchCalls }
+  const onAbort = () => stop(CANCELLED)
+  signal.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => stop(TIMED_OUT), policy.timeoutMs)
+  try {
+    const work = gather(input, policy, deps, controller.signal, progress)
+      .catch((): Gathered => ({ status: 'failed', reason: 'collection-error' }))
+    const outcome = await Promise.race([work, halted])
+    // 依賴可能吞掉取消照樣回結果，所以結果出來後仍以 signal 為準。
+    if (signal.aborted) return stopped(CANCELLED)
+    if (halt || !outcome) return stopped(halt ?? CANCELLED)
+    return outcome.status === 'collected'
+      ? { ...outcome, failures: [...progress.failures], searchCalls: progress.searchCalls }
+      : stopped(outcome)
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+  }
 }

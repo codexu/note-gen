@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTestResearchDb } from '@/db/research-map.test-db'
 import { RESEARCH_POLICY, reserveResearchBudget, taipeiDay, type BudgetDeps } from './budget'
 import { createResearchRepository } from './repository'
-import type { ResearchBudgetRequest, ResearchScope } from './types'
+import { collectResearchEvidence, type SourceDeps } from './source-adapter'
+import type { FrozenResearchInput, ResearchBudgetRequest, ResearchScope } from './types'
 
 const scope: ResearchScope = { vaultIdentity: 'default:article' }
 const OPERATIONS: ResearchBudgetRequest['operation'][] = ['research', 'expand', 'propose', 'revise']
@@ -75,17 +76,36 @@ describe('reserveResearchBudget', () => {
 
   it('failed_or_cancelled_attempt_still_consumes_one_reservation', async () => {
     const { rows, reserve } = ledger()
-    const attempt = async (requestId: string, work: () => Promise<never>) => {
-      await reserve(requestId)
-      await work()
+    const input = (runId: string): FrozenResearchInput => ({
+      runId, requestId: runId, workspaceId: 'w1', scope, nodeId: 'q:1', inputRevision: 0, inputHash: 'hash',
+      mode: 'public-web', intent: 'research', question: '問題', materials: [], frozenText: '凍結內容',
+    })
+    const sources: SourceDeps = {
+      checkAvailability: async () => ({ available: true, layers: [{ kind: 'basic' }] }),
+      search: async () => { throw new Error('search failed') },
+      capture: async () => { throw new Error('unused') },
+      now: () => 1,
     }
-    await expect(attempt('failed', async () => { throw new Error('model failed') })).rejects.toThrow('model failed')
-    await expect(attempt('cancelled', async () => { throw new DOMException('cancelled', 'AbortError') })).rejects.toThrow('cancelled')
-    expect(rows().map(row => row.requestId)).toEqual(['failed', 'cancelled'])
-    // 沒有任何退次數的路徑：重跑要新的 requestId，另外再扣一次。
-    await reserve('rerun')
-    expect(rows()).toHaveLength(3)
-    for (let index = 0; index < 7; index++) await reserve(`fill${index}`)
+    // 搜尋失敗。
+    await reserve('failed')
+    await expect(collectResearchEvidence(input('failed'), RESEARCH_POLICY, sources, new AbortController().signal))
+      .resolves.toMatchObject({ status: 'unavailable' })
+    // 搜尋途中取消。
+    await reserve('cancelled')
+    const controller = new AbortController()
+    await expect(collectResearchEvidence(input('cancelled'), RESEARCH_POLICY,
+      { ...sources, search: () => { controller.abort(); return new Promise<never>(() => {}) } }, controller.signal))
+      .resolves.toMatchObject({ status: 'cancelled' })
+    // 預留之後、任何呼叫之前就取消，也照扣。
+    await reserve('cancelled-early')
+    await expect(collectResearchEvidence(input('cancelled-early'), RESEARCH_POLICY, sources, controller.signal))
+      .resolves.toMatchObject({ status: 'cancelled', searchCalls: 0 })
+    // 之後要呼叫模型的 selected 模式一樣先扣，模型失敗不退。
+    await expect((async () => { await reserve('model-failed'); throw new Error('model failed') })()).rejects.toThrow('model failed')
+    expect(rows().map(row => row.requestId)).toEqual(['failed', 'cancelled', 'cancelled-early', 'model-failed'])
+    // 沒有任何退次數的路徑：重跑要新的 requestId，另外再扣一次，用滿就擋。
+    for (let index = 0; index < 6; index++) await reserve(`rerun${index}`)
+    expect(rows()).toHaveLength(10)
     await expect(reserve('after-failures')).rejects.toMatchObject({ code: 'BUDGET_EXHAUSTED' })
   })
 })

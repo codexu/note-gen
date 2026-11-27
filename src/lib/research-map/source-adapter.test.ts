@@ -1,10 +1,11 @@
 // ALMNC-96.5（P05）：研究的來源接點。外部邊界只有 AI 設定與 plugin-http，兩者都是假的：不打任何真實搜尋或付費 API。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiConfig } from '@/app/core/setting/config'
+import { hashText } from '@/lib/ops/version'
 import type { WebSearchResponse, WebSearchSource } from '@/lib/web-search/types'
 import { RESEARCH_POLICY } from './budget'
 import {
-  checkSearchAvailability, collectResearchEvidence, defaultSourceDeps, preflightResearch, type SourceDeps,
+  checkSearchAvailability, collectResearchEvidence, defaultSourceDeps, preflightResearch, type EvidenceCollection, type SourceDeps,
 } from './source-adapter'
 import type { FrozenResearchInput, SelectedMaterial } from './types'
 
@@ -35,14 +36,14 @@ const captured = (url: string, over: Record<string, unknown> = {}) => ({
   method: 'http' as const, status: 'success' as const, qualityScore: 80, capturedAt: 1, ...over,
 })
 
-function fakeDeps(over: Partial<SourceDeps> = {}) {
-  return {
+function fakeDeps<Over extends Partial<SourceDeps>>(over?: Over) {
+  const base = {
     checkAvailability: vi.fn<SourceDeps['checkAvailability']>(async () => ({ available: true, layers: [{ kind: 'basic' }] })),
     search: vi.fn<SourceDeps['search']>(async () => response([result(1), result(2)])),
     capture: vi.fn<SourceDeps['capture']>(async url => captured(url)),
     now: () => 4242,
-    ...over,
   }
+  return { ...base, ...over } as typeof base & Over
 }
 
 const settings = (over: Partial<AiConfig> = {}): AiConfig => ({
@@ -217,5 +218,200 @@ describe('collectResearchEvidence：模式與能力', () => {
     const sent = boundary.httpFetch.mock.calls.map(call => `${decodeURIComponent(String(call[0]))} ${String(call[1]?.body ?? '')}`).join('\n')
     expect(sent).toContain(QUESTION)
     expect(sent).not.toContain(FROZEN_SECRET)
+    // 五筆結果只讀前三頁，各一次；沒有任何一步又回頭搜尋。
+    expect(requestedUrls().filter(url => !url.includes('api.')).sort()).toEqual(
+      [1, 2, 3].map(index => `https://site${index}.test/page`))
+    if (collected.status !== 'collected') throw new Error('expected collected')
+    expect(collected.evidence.map(item => item.check)).toEqual(['selected_note', 'page_match', 'page_match', 'page_match'])
+  })
+})
+
+describe('collectResearchEvidence：擷取', () => {
+  const run = (deps: SourceDeps, value = input({ materials: [] })) => collectResearchEvidence(value, RESEARCH_POLICY, deps, new AbortController().signal)
+  const evidenceOf = (collected: EvidenceCollection) => {
+    if (collected.status !== 'collected') throw new Error(`expected collected, got ${collected.status}/${collected.reason}`)
+    return collected.evidence
+  }
+
+  it('新頁面是本次結果經網址檢查與正規化去重後的前三個，各擷取一次', async () => {
+    const deps = fakeDeps({
+      search: vi.fn(async () => response([
+        result(1, { url: 'https://site1.test/page#intro' }),
+        result(9, { url: 'HTTPS://SITE1.test:443/page#other' }),
+        result(8, { url: 'ftp://site8.test/file' }),
+        result(7, { url: 'http://127.0.0.1/admin' }),
+        result(2, { url: 'https://site2.test/page?ref=1' }),
+        result(3), result(4),
+      ])),
+    })
+    const collected = await run(deps)
+    const expected = ['https://site1.test/page', 'https://site2.test/page?ref=1', 'https://site3.test/page']
+    expect(deps.capture.mock.calls.map(call => call[0])).toEqual(expected)
+    expect(evidenceOf(collected).map(item => item.url)).toEqual(expected)
+    expect(collected.failures).toEqual([
+      { url: 'ftp://site8.test/file', stage: 'url', code: 'invalid-url' },
+      { url: 'http://127.0.0.1/admin', stage: 'url', code: 'invalid-url' },
+    ])
+  })
+
+  it('上限跟著 policy，不看以前研究過哪些網址', async () => {
+    const deps = fakeDeps({ search: vi.fn(async () => response([1, 2, 3, 4, 5].map(index => result(index)))) })
+    for (const runId of ['run-a', 'run-b']) await run(deps, input({ runId, materials: [] }))
+    expect(RESEARCH_POLICY.maxNewSources).toBe(3)
+    expect(deps.capture.mock.calls.map(call => call[0])).toEqual(
+      [1, 2, 3, 1, 2, 3].map(index => `https://site${index}.test/page`))
+  })
+
+  it('擷取失敗不重試、不遞補：有摘要的降為 metadata_only，沒摘要的只留失敗紀錄', async () => {
+    const deps = fakeDeps({
+      search: vi.fn(async () => response([result(1, { snippet: undefined }), result(2), result(3), result(4)])),
+      capture: vi.fn(async url => {
+        if (url.includes('site1')) throw new Error('socket closed')
+        if (url.includes('site2')) return captured(url, { status: 'blocked', errorCode: 'captcha', plainText: '', contentMarkdown: '', title: '安全驗證' })
+        return captured(url, { status: 'failed', errorCode: 'http-error', plainText: '', contentMarkdown: '' })
+      }),
+    })
+    const collected = await run(deps)
+    expect(deps.capture).toHaveBeenCalledTimes(3)
+    expect(deps.search).toHaveBeenCalledTimes(1)
+    expect(evidenceOf(collected).map(({ url, check, quote, title }) => ({ url, check, quote, title }))).toEqual([
+      { url: 'https://site2.test/page', check: 'metadata_only', quote: '摘要 2', title: '結果 2' },
+      { url: 'https://site3.test/page', check: 'metadata_only', quote: '摘要 3', title: '結果 3' },
+    ])
+    expect(collected.failures).toEqual([
+      { url: 'https://site1.test/page', stage: 'capture', code: 'network' },
+      { url: 'https://site2.test/page', stage: 'capture', code: 'captcha', status: 'blocked' },
+      { url: 'https://site3.test/page', stage: 'capture', code: 'http-error', status: 'failed' },
+    ])
+  })
+
+  it('節錄取正文開頭 4,000 字、摘要最多 1,200 字；partial 照樣比對，metadata-only 不升級', async () => {
+    const body = `開頭${'😀'.repeat(5_000)}結尾`
+    const longSnippet = '摘'.repeat(1_500)
+    const deps = fakeDeps({
+      search: vi.fn(async () => response([result(1), result(2, { snippet: longSnippet })])),
+      capture: vi.fn(async url => url.includes('site1')
+        ? captured(url, { status: 'partial', plainText: body, canonicalUrl: 'https://elsewhere.test/canonical', finalUrl: 'https://moved.test/' })
+        : captured(url, { status: 'metadata-only', errorCode: 'dynamic-content', plainText: longSnippet })),
+    })
+    const [first, second] = evidenceOf(await run(deps))
+    // 頁面自報的 canonical 不能變成身分。
+    expect(first).toMatchObject({ url: 'https://site1.test/page', check: 'page_match', versionHash: hashText(body), checkedAt: 4242 })
+    expect(Array.from(first.quote)).toHaveLength(4_000)
+    expect(body.startsWith(first.quote)).toBe(true)
+    expect(second).toMatchObject({ check: 'metadata_only', quote: '摘'.repeat(1_200), versionHash: hashText(longSnippet) })
+  })
+
+  it('一則網路證據都沒有：unavailable，不退成只用選取材料', async () => {
+    const deps = fakeDeps({
+      search: vi.fn(async () => response([result(1, { snippet: undefined }), result(2, { snippet: '  ' })])),
+      capture: vi.fn(async url => captured(url, { status: 'failed', errorCode: 'timeout', plainText: '' })),
+    })
+    const collected = await run(deps, input())
+    expect(collected).toMatchObject({ status: 'unavailable', reason: 'no-usable-sources', evidence: [], searchCalls: 1 })
+    expect(collected.failures).toHaveLength(2)
+  })
+})
+
+describe('collectResearchEvidence：取消與總時限', () => {
+  const never = () => new Promise<never>(() => {})
+  const start = (deps: SourceDeps, signal: AbortSignal, value = input()) => collectResearchEvidence(value, RESEARCH_POLICY, deps, signal)
+  const cancelled = (searchCalls: 0 | 1) => ({ status: 'cancelled', reason: 'cancelled', evidence: [], failures: [], searchCalls })
+
+  it('已經取消的 run 什麼都不呼叫', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const deps = fakeDeps()
+    const now = vi.fn(() => 1)
+    await expect(start({ ...deps, now }, controller.signal)).resolves.toEqual(cancelled(0))
+    await expect(preflightResearch(input(), deps, controller.signal)).resolves.toEqual({ ok: false, status: 'cancelled', reason: 'cancelled' })
+    for (const call of [deps.checkAvailability, deps.search, deps.capture, now]) expect(call).not.toHaveBeenCalled()
+  })
+
+  it('能力檢查途中取消：不搜尋', async () => {
+    const controller = new AbortController()
+    const deps = fakeDeps({ checkAvailability: vi.fn(async () => { controller.abort(); return { available: false, layers: [] } }) })
+    await expect(start(deps, controller.signal)).resolves.toEqual(cancelled(0))
+    expect(deps.search).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['搜尋吞掉取消照樣回結果', async () => response([result(1)])],
+    ['搜尋因取消丟錯', async (): Promise<WebSearchResponse> => { throw new Error('All enabled web search layers are unavailable') }],
+  ])('%s：是 cancelled，不是 unavailable，也不再擷取', async (_label, outcome) => {
+    const controller = new AbortController()
+    const deps = fakeDeps({ search: vi.fn(async () => { controller.abort(); return outcome() }) })
+    await expect(start(deps, controller.signal)).resolves.toEqual(cancelled(1))
+    expect(deps.capture).not.toHaveBeenCalled()
+  })
+
+  it('真的 searchWeb 在換供應者途中被取消：cancelled，不擷取任何頁面', async () => {
+    boundary.getAISettings.mockResolvedValue(settings({
+      enableThirdPartyWebSearch: true, webSearchApiKeys: { tavily: 'a', brave: 'b' }, webSearchProviderOrder: ['tavily', 'brave'],
+    }))
+    const controller = new AbortController()
+    const signals: boolean[] = []
+    boundary.httpFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+      controller.abort()
+      signals.push(Boolean(init.signal?.aborted))
+      throw new Error('Request canceled')
+    })
+    const deps = { ...defaultSourceDeps, capture: vi.fn(defaultSourceDeps.capture) }
+    await expect(start(deps, controller.signal)).resolves.toEqual(cancelled(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // searchWeb 吞掉取消、會繼續換下一家，但拿到的是已取消的 signal（plugin-http 看到就不送出）。
+    expect(signals.every(Boolean)).toBe(true)
+    expect(deps.capture).not.toHaveBeenCalled()
+  })
+
+  it.each(['checkAvailability', 'search', 'capture'] as const)('%s 不理會取消：取消後馬上結束，取消訊號有傳下去', async stage => {
+    const controller = new AbortController()
+    let passed: AbortSignal | undefined
+    const hang = vi.fn((_argument?: string, signal?: AbortSignal) => { passed = signal; return never() })
+    const deps = fakeDeps({ [stage]: hang })
+    const running = start(deps, controller.signal)
+    await vi.waitFor(() => expect(hang).toHaveBeenCalled())
+    controller.abort()
+    await expect(running).resolves.toMatchObject({ status: 'cancelled', evidence: [] })
+    if (stage !== 'checkAvailability') expect(passed?.aborted).toBe(true)
+  })
+
+  it.each(['checkAvailability', 'search', 'capture'] as const)('%s 卡住：120 秒到就以 timeout 結束，依賴不理會 abort 也一樣', async stage => {
+    vi.useFakeTimers()
+    const hang = vi.fn(never)
+    const deps = fakeDeps({ [stage]: hang })
+    let settled: EvidenceCollection | undefined
+    void start(deps, new AbortController().signal).then(value => { settled = value })
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(settled).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toMatchObject({ status: 'failed', reason: 'timeout', evidence: [], searchCalls: stage === 'checkAvailability' ? 0 : 1 })
+  })
+
+  it('逾時之後才回來的搜尋結果不會再觸發擷取', async () => {
+    vi.useFakeTimers()
+    let deliver!: (value: WebSearchResponse) => void
+    const deps = fakeDeps({ search: vi.fn(() => new Promise<WebSearchResponse>(resolve => { deliver = resolve })) })
+    const running = start(deps, new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(120_000)
+    await expect(running).resolves.toMatchObject({ status: 'failed', reason: 'timeout' })
+    deliver(response([result(1)]))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deps.capture).not.toHaveBeenCalled()
+  })
+
+  it('正常結束後不留計時器，也不再聽呼叫端的 signal', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const added = vi.spyOn(controller.signal, 'addEventListener')
+    const removed = vi.spyOn(controller.signal, 'removeEventListener')
+    await expect(start(fakeDeps(), controller.signal)).resolves.toMatchObject({ status: 'collected' })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(removed.mock.calls.map(call => call[1])).toEqual(added.mock.calls.map(call => call[1]))
+  })
+
+  it('依賴丟出非預期錯誤：failed，不是 unavailable', async () => {
+    const deps = fakeDeps({ search: vi.fn(async () => ({ query: QUESTION, provider: 'bing' }) as unknown as WebSearchResponse) })
+    await expect(start(deps, new AbortController().signal)).resolves.toMatchObject({ status: 'failed', reason: 'collection-error', evidence: [] })
   })
 })

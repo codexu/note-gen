@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { noteSyncWrite } from '@/lib/moc/app-writes'
 import { BaseDirectory, exists, mkdir, readFile, readTextFile, writeFile } from '@tauri-apps/plugin-fs'
 import { join } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
@@ -1585,6 +1586,13 @@ async function applyRemoteEventRaw(binding: Binding, event: SyncEvent, beforeStr
        kind = excluded.kind, revision = excluded.revision, payload = excluded.payload, updated_at = excluded.updated_at`,
     [binding.workspaceId, event.objectId, kind, String(event.metadata.revision ?? '0'), JSON.stringify(payload), Date.now()]
   )
+  // Fork（almanac ALMNC-85.5）：V3 同步的物件（payload.domain = 'almanac'）不在這裡套用，只留在上面的快取；
+  // 收到別台寫的就排一輪 V3 同步（拉 → 合併 → 推），由 almanac-sync 讀快取合併。
+  if (payload.domain === 'almanac') {
+    void import('@/lib/almanac-sync/runtime')
+      .then(({ scheduleSelfHostedAlmanacSync }) => scheduleSelfHostedAlmanacSync('self-hosted-remote'))
+      .catch(error => console.warn('[self-hosted-sync] Unable to schedule almanac sync', error))
+  }
 }
 
 async function shouldApplyPersonalEvent(binding: Binding, event: SyncEvent) {
@@ -2203,6 +2211,9 @@ async function applyRemoteFile(binding: Binding, event: SyncEvent, payload: Reco
     // Keep the remote hash as the merge base until this local merge is
     // accepted by the server. Updating it early would hide a later conflict.
     await enqueueFileSnapshot(portable.normalized, 'upsert', binding.workspaceId)
+  } else if (!appliedSnapshot.conflict) {
+    // Fork（almanac ALMNC-85.4）：遠端原樣寫進來的 MOC 記成 App 寫入，不當成 Obsidian 手動編輯（設計 2.11 第一層）。
+    noteSyncWrite(portable.normalized, content)
   }
 }
 

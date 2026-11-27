@@ -1,5 +1,5 @@
 import { normalizeSpeechMode } from '@/lib/speech/preferences'
-import { filterSyncData, type SyncExclusionOptions } from '@/config/sync-exclusions'
+import { filterSyncData, isEmptySharedValue, type SyncExclusionOptions } from '@/config/sync-exclusions'
 import { DEFAULT_EDITOR_CONTENT_WIDTH, normalizeEditorContentWidth, normalizeEditorLineHeight, normalizeEditorViewMode, normalizeEditorViewPresentation, engineOfPresentation, presentationForEngine } from '@/lib/editor-layout-styles'
 import { normalizeOutlinePosition } from '@/lib/outline-preferences'
 import { normalizeRecordSortMode, normalizeRecordViewMode } from '@/lib/record-display-preferences'
@@ -49,5 +49,8 @@ export function normalizeSettingsSnapshot(value: Record<string, unknown>, defaul
   }
   // Keep the final snapshot inside the same boundary even when a migration
   // adds fields. Preview, persistence, verification and recovery share it.
-  return filtered(result)
+  const snapshot = filtered(result)
+  // Fork（almanac ALMNC-96）：本機只有研究資料時，寫回後過濾出來是空的清單／對照表；和「沒有這個 key」比對成一樣。
+  for (const [key, item] of Object.entries(snapshot)) if (isEmptySharedValue(key, item)) delete snapshot[key]
+  return snapshot
 }

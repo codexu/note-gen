@@ -56,6 +56,119 @@ export function getExcludePatterns(): string[] {
   return DEFAULT_SYNC_EXCLUDE_PATTERNS.map(p => p.pattern)
 }
 
+// ==================== 只存本机的研究资料 ====================
+
+// Fork（almanac ALMNC-96）：研究 journal 只在這台裝置的 SQLite（research_* 表），第一版明訂不納入同步。
+// 研究提案和它在 store.json 的紀錄（提案紀錄、先放著）也只能留在本機：任何同步路徑傳出時排除、收到時忽略，
+// 也不因為遠端沒有就刪掉本機的。隔離區（researchQuarantineV1）整個 key 排除，見下面的 ALWAYS_SYNC_EXCLUDED_FIELDS。
+// V3 同步（lib/almanac-sync/tables/proposals）、收集 store 的同步入口、舊的設定同步共用這份判斷。
+//
+// 刻意放在這個檔、不另開模組也不 import lib/research-map：stores/setting 引用這個檔，幾乎每條動態載入鏈都經過它；
+// 在這裡多帶幾個模組，Turbopack 的 chunk 組合數會放大到讓 `next build` 內部 panic。
+// 判斷必須和 lib/research-map/proposal-adapter 的 isResearchProposal 一致（有測試對照）。
+const RESEARCH_PREFIX = 'research:'
+const isResearchId = (id: unknown): boolean => typeof id === 'string' && id.startsWith(RESEARCH_PREFIX)
+const hasResearchMark = (proposal: Fields): boolean =>
+  proposal.research !== undefined || proposal.researchReview !== undefined || isResearchId(proposal.id)
+
+type Fields = Record<string, unknown>
+const isFields = (value: unknown): value is Fields => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+/** 工作台項目 key（collect:research:…）：提案紀錄、先放著用它當鍵。 */
+export const isResearchCardKey = (key: unknown): boolean => typeof key === 'string' && key.startsWith(`collect:${RESEARCH_PREFIX}`)
+
+/** 研究收集項目：命名空間 id，或任何一則提案帶研究記號。 */
+export function isResearchCollectItem(item: unknown): boolean {
+  if (!isFields(item)) return false
+  return isResearchId(item.id)
+    || (Array.isArray(item.proposals) && item.proposals.some(proposal => isFields(proposal) && hasResearchMark(proposal)))
+}
+
+/** 研究卡自己的提案紀錄，或指向研究卡的取代紀錄（另一台沒有那張卡，收到只會讓舊提案消失）。 */
+export function isResearchTrailEntry(key: string, entry: unknown): boolean {
+  return isResearchCardKey(key) || (isFields(entry) && isResearchCardKey(entry.supersededBy))
+}
+
+// ---------- 舊的設定同步：整個 key 一起傳、但裡面混著研究資料的 store.json 值 ----------
+
+interface MixedKey {
+  /** 值的形狀是不是認得（清單或對照表）。 */
+  readable(value: unknown): boolean
+  /** 切成「只留本機的研究部分」和「可以同步的其他部分」。 */
+  split(value: unknown): { research: unknown, shared: unknown, hasResearch: boolean }
+  join(research: unknown, shared: unknown): unknown
+  empty(): unknown
+}
+
+const createdAtOf = (item: unknown) => isFields(item) && typeof item.createdAt === 'number' ? item.createdAt : 0
+
+const list: MixedKey = {
+  readable: Array.isArray,
+  split(value) {
+    const items = value as unknown[]
+    const research = items.filter(isResearchCollectItem)
+    return { research, shared: items.filter(item => !isResearchCollectItem(item)), hasResearch: research.length > 0 }
+  },
+  // 和收集 store 一樣：新的在前。
+  join: (research, shared) => [...research as unknown[], ...shared as unknown[]].sort((left, right) => createdAtOf(right) - createdAtOf(left)),
+  empty: () => [],
+}
+
+function map(isResearch: (key: string, entry: unknown) => boolean): MixedKey {
+  return {
+    readable: isFields,
+    split(value) {
+      const entries = Object.entries(value as Fields)
+      const research = entries.filter(([key, entry]) => isResearch(key, entry))
+      return {
+        research: Object.fromEntries(research),
+        shared: Object.fromEntries(entries.filter(([key, entry]) => !isResearch(key, entry))),
+        hasResearch: research.length > 0,
+      }
+    },
+    join: (research, shared) => ({ ...shared as Fields, ...research as Fields }),
+    empty: () => ({}),
+  }
+}
+
+const MIXED_KEYS: Record<string, MixedKey | undefined> = {
+  collectItems: list,
+  proposalTrail: map(isResearchTrailEntry),
+  workbenchAside: map(isResearchCardKey),
+}
+
+export const holdsDeviceLocalResearch = (key: string): boolean => Object.hasOwn(MIXED_KEYS, key)
+
+/** 可以離開這台裝置的部分。 */
+export function withoutDeviceLocalResearch(key: string, value: unknown): unknown {
+  const mixed = holdsDeviceLocalResearch(key) ? MIXED_KEYS[key] : undefined
+  return mixed?.readable(value) ? mixed.split(value).shared : value
+}
+
+/** 過濾後什麼都不剩（比對快照時，空的和沒有這個 key 視為一樣）。 */
+export function isEmptySharedValue(key: string, value: unknown): boolean {
+  const mixed = holdsDeviceLocalResearch(key) ? MIXED_KEYS[key] : undefined
+  return Boolean(mixed?.readable(value)) && Object.keys(value as object).length === 0
+}
+
+/** 把同步來的值套到本機：研究部分一律用本機的，同步來的研究資料丟掉。 */
+export function keepDeviceLocalResearch(key: string, incoming: unknown, local: unknown): unknown {
+  const mixed = holdsDeviceLocalResearch(key) ? MIXED_KEYS[key] : undefined
+  if (!mixed) return incoming
+  const mine = mixed.readable(local) ? mixed.split(local) : null
+  // 同步來的值讀不懂：本機有研究資料就整個不動。
+  if (!mixed.readable(incoming)) return mine?.hasResearch ? local : incoming
+  const { shared } = mixed.split(incoming)
+  return mine?.hasResearch ? mixed.join(mine.research, shared) : shared
+}
+
+/** 同步要刪掉這個 key 時還得留下的值；本機沒有研究資料就回 undefined（照刪）。 */
+export function deviceLocalRemainder(key: string, local: unknown): unknown {
+  const mixed = holdsDeviceLocalResearch(key) ? MIXED_KEYS[key] : undefined
+  if (!mixed?.readable(local) || !mixed.split(local).hasResearch) return undefined
+  return keepDeviceLocalResearch(key, mixed.empty(), local)
+}
+
 // ==================== 设置同步排除规则 ====================
 
 export interface SyncExclusionOptions {
@@ -152,6 +265,8 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'developerPerformanceInfo',
   // Fork（almanac ALMNC-96.3）：研究工作稿只在這台裝置，實驗開關也不跟著同步。
   'almanacResearchMapV1',
+  // Fork（almanac ALMNC-96.8）：讀不懂的研究資料（含原文）留在本機。collectItems 等裡面的研究部分另外在過濾與合併時處理。
+  'researchQuarantineV1',
   // Local execution/collection permissions and installed capabilities.
   'agentPermissionMode',
   'lastAgentEditPermission',
@@ -171,6 +286,22 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'einkReadLater',
   // Fork（almanac ALMNC-47）：今日簡報的回顧卡出現紀錄與知識報告送出紀錄
   'einkBriefingLog',
+  // Fork（almanac ALMNC-85.2）：V3 同步開關、首次同步狀態、主力裝置的本機請求與快取都是裝置層級（設計 M9、M10、1.8）。
+  'almanacV3Sync',
+  'almanacV3SyncFirstCompletedAt',
+  'almanacV3SyncLaneKeys',
+  'almanacPrimaryDeviceRequest',
+  'almanacDevicesCache',
+  // Fork（almanac ALMNC-85.4，設計 2.16、第 8 節 4A）：裝置層級的 V3 設定各台分開。新／舊介面開關（一台切換不能把其他台也切過去）、
+  // 側欄收合、開工卡（本機的任務）、每週整理的上次執行時間與研究員本週用量（背景工作只在主力裝置跑，1A）。
+  'almanacUiMode',
+  'almanacSidebarVaultCollapsed',
+  'almanacSidebarAgentsCollapsed',
+  'almanacJobCardsV1',
+  'almanacReviewLastRun',
+  'almanacExplorationResearchUsage',
+  // 另一台的「等你回話」、這台還沒有那段對話時的暫存（V3 同步的本機簿記）。
+  'almanacAwaitingRemote',
   'syncedFileShas',
   'lastSyncTimes',
   'lastRestoreTimes',
@@ -277,12 +408,25 @@ function matchesSyncField(fieldName: string, field: string): boolean {
   return fieldName === field || fieldName.startsWith(`${field}:`)
 }
 
+// Fork（almanac ALMNC-85.2，設計 M9）：V3 同步接手的 store key（almanacRssFeeds、collectItems…）。
+// 只有在 V3 同步開著、而且首次上傳成功後才由 almanac-sync runtime 設定；關掉 V3 同步就清空，這些 key 回到設定同步。
+let almanacLaneExcludedFields: string[] = []
+
+export function setAlmanacLaneExcludedFields(fields: string[]): void {
+  almanacLaneExcludedFields = [...new Set(fields)]
+}
+
+export function getAlmanacLaneExcludedFields(): string[] {
+  return [...almanacLaneExcludedFields]
+}
+
 // 检查字段是否应该被排除在同步之外
 export function shouldExcludeFromSync(fieldName: string, options: SyncExclusionOptions = {}): boolean {
   const normalizedFieldName = fieldName.toLowerCase()
   const excludeSensitiveConfig = options.excludeSensitiveConfig !== false
 
   if (ALWAYS_SYNC_EXCLUDED_FIELDS.some(field => matchesSyncField(fieldName, field))
+    || almanacLaneExcludedFields.some(field => matchesSyncField(fieldName, field))
     || ALWAYS_SYNC_EXCLUDED_FIELD_PATTERNS.some(pattern => pattern.test(fieldName))) {
     return true
   }
@@ -306,7 +450,7 @@ export function filterSyncData<T extends Record<string, unknown>>(
   
   for (const key in data) {
     if (!shouldExcludeFromSync(key, options)) {
-      filtered[key] = data[key]
+      filtered[key] = withoutDeviceLocalResearch(key, data[key]) as T[Extract<keyof T, string>]
     }
   }
   
@@ -328,4 +472,24 @@ export function mergeSyncData<T extends Record<string, unknown>>(
   }
   
   return merged
+}
+
+// Fork（almanac ALMNC-96）：把同步（下載、平台切換、還原）的結果寫進 store.json 一律走這兩個。
+// 寫的當下再讀一次本機值：研究部分以現在的為準，不能用下載前讀到的舊清單蓋掉剛送出的研究卡。
+interface SyncedSettingStore {
+  get(key: string): Promise<unknown>
+  set(key: string, value: unknown): Promise<unknown>
+  delete(key: string): Promise<unknown>
+}
+
+type SyncedSettingWriter = Pick<SyncedSettingStore, 'get' | 'set'>
+
+export async function writeSyncedSetting(store: SyncedSettingWriter, key: string, value: unknown): Promise<void> {
+  await store.set(key, holdsDeviceLocalResearch(key) ? keepDeviceLocalResearch(key, value, await store.get(key)) : value)
+}
+
+export async function deleteSyncedSetting(store: SyncedSettingStore, key: string): Promise<void> {
+  const remainder = holdsDeviceLocalResearch(key) ? deviceLocalRemainder(key, await store.get(key)) : undefined
+  if (remainder === undefined) await store.delete(key)
+  else await store.set(key, remainder)
 }

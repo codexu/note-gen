@@ -23,6 +23,8 @@ export interface ResearchRuntimeDeps {
   sources: SourceDeps
   /** 回答用的模型（P07 接線）。沒接上就不能發起，也不扣次。 */
   answer?: ResearchModelPort['answer']
+  /** 子題建議的模型（P07）。沒接上就不能展開，也不扣次。 */
+  expand?: ResearchModelPort['expand']
   /** 零網路：編輯器模型有沒有設定、要送的內容放不放得進它的上限。evidence 沒給就是收集之前用上限估。 */
   checkModel(input: FrozenResearchInput, evidence?: readonly ResearchEvidence[]): Promise<ResearchModelCheck>
   now(): number

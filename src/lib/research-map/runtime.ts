@@ -14,6 +14,7 @@ import {
   cancelResearchRun, createResearchRecovery, researchTaskCancelled, retryResearch as retryWith, startResearch as startWith,
   type RecoverySummary, type ResearchRuntimeDeps,
 } from './coordinator'
+import { cancelExpansions, expandQuestion } from './expansion'
 import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
 import { checkResearchModel, createResearchModelAdapter } from './model-adapter'
@@ -72,6 +73,8 @@ export function reconcileResearchRuns(scope: ResearchScope): Promise<RecoverySum
  */
 export function watchResearchLifecycle(tasks: () => readonly AgentTask[], deps: ResearchRuntimeDeps): () => void {
   const cancelActive = (reason: 'scope-changed' | 'feature-disabled') => {
+    // 展開不是任務中心的任務，另外中止。
+    cancelExpansions(reason)
     for (const task of tasks()) {
       if (task.kind !== 'research' || !task.research || (task.status !== 'queued' && task.status !== 'running')) continue
       const { vaultIdentity, runId } = task.research
@@ -109,6 +112,7 @@ export function researchRuntimeDeps(): ResearchRuntimeDeps {
     sources: defaultSourceDeps,
     // 一律用編輯器模型（P07）；研究員角色只提供工作指示與啟停。
     answer: createResearchModelAdapter().answer,
+    expand: createResearchModelAdapter().expand,
     checkModel: (input, evidence) => checkResearchModel(input, evidence),
     now: () => Date.now(),
     policy: RESEARCH_POLICY,
@@ -129,6 +133,10 @@ export function researchRuntimeDeps(): ResearchRuntimeDeps {
 
 export const startResearch = (input: FrozenResearchInput) => startWith(input, researchRuntimeDeps())
 export const retryResearch = (scope: ResearchScope, runId: string) => retryWith(scope, runId, researchRuntimeDeps())
+
+/** 只回傳建議；寫進工作稿要使用者確認。 */
+export const expandResearchQuestion = (input: FrozenResearchInput, signal: AbortSignal) =>
+  expandQuestion(input, researchRuntimeDeps(), signal)
 
 export function cancelResearch(scope: ResearchScope, runId: string): Promise<void> {
   return cancelResearchRun(scope, runId, researchRuntimeDeps())

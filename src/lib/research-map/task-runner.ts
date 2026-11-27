@@ -27,7 +27,7 @@ class ModelFailure extends Error {
 }
 
 /** 就算供應者不理會 abort，取消或逾時時也立刻往下走；晚到的回覆沒有人接。 */
-function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       reject(new ResearchStop('aborted'))

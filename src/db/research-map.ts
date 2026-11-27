@@ -1,4 +1,4 @@
-// 研究工作稿的五張表（ALMNC-96.2）與 SQL。邏輯在 src/lib/research-map/repository.ts。
+// 研究工作稿的五張表（ALMNC-96.2）、P07 的本機診斷表與 SQL。邏輯在 src/lib/research-map/repository.ts。
 // 延遲初始化（同 ops.ts）：第一次用到才建表，不掛進 initializeAllDatabases；
 // 全部是新表、create … if not exists，可重跑、不碰既有資料。
 // 每張表的鍵都以 vault（ResearchScope.vaultIdentity）開頭：同 UUID 在不同筆記庫是不同列。
@@ -41,6 +41,11 @@ const SCHEMA = [
     operation text not null check (operation in ('research', 'expand', 'propose', 'revise')),
     reserved_at integer not null, schema_version integer not null,
     primary key (vault, request_id)
+  )`,
+  // 不合格的模型回覆原文（P07）：只供本機診斷，匯出入完全不讀這張表。展開沒有 run，所以沒有外鍵。
+  `create table if not exists research_diagnostics (
+    vault text not null, id text not null, schema_version integer not null, payload text not null, created_at integer not null,
+    primary key (vault, id)
   )`,
   'create index if not exists idx_research_runs_workspace on research_runs (vault, workspace_id, created_at)',
   'create index if not exists idx_research_runs_status on research_runs (vault, status)',
@@ -107,6 +112,13 @@ export const freezeWorkspaceStatement = (value: ResearchWorkspace, expectedRevis
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
+
+export const upsertDiagnostic = (db: ResearchSqlDb, vault: string, id: string, payload: string, createdAt: number) => db.execute(
+  `insert or replace into research_diagnostics (vault, id, schema_version, payload, created_at) values ($1, $2, $3, $4, $5)`,
+  [vault, id, RESEARCH_SCHEMA_VERSION, payload, createdAt])
+
+export const selectDiagnostic = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_diagnostics where vault = $1 and id = $2`, [vault, id])
 
 export const selectRun = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
   `select ${PAYLOAD} from research_runs where vault = $1 and id = $2`, [vault, id])

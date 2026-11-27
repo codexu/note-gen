@@ -14,13 +14,15 @@ import {
   cancelResearchRun, createResearchRecovery, researchTaskCancelled, retryResearch as retryWith, startResearch as startWith,
   type RecoverySummary, type ResearchRuntimeDeps,
 } from './coordinator'
+import { cancelExpansions, expandQuestion } from './expansion'
 import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
+import { checkResearchModel, createResearchModelAdapter, currentAnswerModel, researchModelInfo } from './model-adapter'
 import { createResearchRepository, type ResearchRepository } from './repository'
 import { currentResearchScope } from './scope'
-import { defaultSourceDeps } from './source-adapter'
+import { defaultSourceDeps, type SearchAvailability } from './source-adapter'
 import { createResearchTaskRunner } from './task-runner'
-import type { FrozenResearchInput, ResearchScope, SelectedMaterial } from './types'
+import type { FrozenResearchInput, ResearchModelCheck, ResearchModelInfo, ResearchScope, SelectedMaterial } from './types'
 
 /**
  * 公開網路搜尋的總開關。擷取服務的轉址安全修正（ALMNC-96.5）要先在原生 App 驗過（含中文 Location）
@@ -71,6 +73,8 @@ export function reconcileResearchRuns(scope: ResearchScope): Promise<RecoverySum
  */
 export function watchResearchLifecycle(tasks: () => readonly AgentTask[], deps: ResearchRuntimeDeps): () => void {
   const cancelActive = (reason: 'scope-changed' | 'feature-disabled') => {
+    // 展開不是任務中心的任務，另外中止。
+    cancelExpansions(reason)
     for (const task of tasks()) {
       if (task.kind !== 'research' || !task.research || (task.status !== 'queued' && task.status !== 'running')) continue
       const { vaultIdentity, runId } = task.research
@@ -91,10 +95,16 @@ export function watchResearchLifecycle(tasks: () => readonly AgentTask[], deps: 
   }
 }
 
-let defaults: ResearchRuntimeDeps | undefined
+/** App 用的依賴比執行層多一個只給畫面看的「搜尋主模型」。 */
+export interface ResearchAppDeps extends ResearchRuntimeDeps {
+  /** 公開研究的網搜能力看主模型（getAISettings），和回答用的編輯器模型分開。 */
+  searchModel(): Promise<ResearchModelInfo | null>
+}
+
+let defaults: ResearchAppDeps | undefined
 
 /** App 用的依賴；第一次取用時掛上生命週期監看（有研究任務之前一定取用過）。 */
-export function researchRuntimeDeps(): ResearchRuntimeDeps {
+export function researchRuntimeDeps(): ResearchAppDeps {
   if (defaults) return defaults
   defaults = {
     repository: researchRepository(),
@@ -106,8 +116,14 @@ export function researchRuntimeDeps(): ResearchRuntimeDeps {
     },
     publicWebEnabled: () => PUBLIC_WEB_RESEARCH_ENABLED,
     sources: defaultSourceDeps,
-    // P07 在這裡接上回答模型（createResearchModelAdapter().answer）。沒接上時發起會被拒絕、不扣次。
-    answer: undefined,
+    // 一律用編輯器模型（P07）；研究員角色只提供工作指示與啟停。
+    answer: createResearchModelAdapter().answer,
+    expand: createResearchModelAdapter().expand,
+    checkModel: (input, evidence) => checkResearchModel(input, evidence),
+    searchModel: async () => {
+      const config = await (await import('@/lib/ai/utils')).getAISettings()
+      return config?.model ? researchModelInfo(config) : null
+    },
     now: () => Date.now(),
     policy: RESEARCH_POLICY,
     materialsCurrent: materialsMatch,
@@ -127,6 +143,34 @@ export function researchRuntimeDeps(): ResearchRuntimeDeps {
 
 export const startResearch = (input: FrozenResearchInput) => startWith(input, researchRuntimeDeps())
 export const retryResearch = (scope: ResearchScope, runId: string) => retryWith(scope, runId, researchRuntimeDeps())
+
+/** 開始之前要給使用者看的設定。全部只讀設定，零網路。 */
+export interface ResearchSetup {
+  /** 「只用已選資料」的回答模型與長度檢查（子題建議也看這個）。 */
+  selected: ResearchModelCheck
+  /** 公開研究開放時才有：回答模型的長度檢查多算網頁節錄，另外列出搜尋用的主模型與可能的搜尋方式。 */
+  publicWeb?: { answer: ResearchModelCheck; searchModel: ResearchModelInfo | null; search: SearchAvailability }
+}
+
+export async function describeResearchSetup(input: FrozenResearchInput): Promise<ResearchSetup> {
+  const deps = researchRuntimeDeps()
+  const selected = await deps.checkModel({ ...input, mode: 'selected', intent: 'research' })
+  if (!deps.publicWebEnabled()) return { selected }
+  const [answer, searchModel, search] = await Promise.all([
+    deps.checkModel({ ...input, mode: 'public-web', intent: 'research' }), deps.searchModel(), deps.sources.checkAvailability(),
+  ])
+  return { selected, publicWeb: { answer, searchModel, search } }
+}
+
+/** 「重新執行」按下去之前要看得到的模型身分。只讀設定。 */
+export async function describeResearchModels(): Promise<{ answer: ResearchModelInfo | null; search: ResearchModelInfo | null }> {
+  const [answer, search] = await Promise.all([currentAnswerModel(), researchRuntimeDeps().searchModel()])
+  return { answer, search }
+}
+
+/** 只回傳建議；寫進工作稿要使用者確認。 */
+export const expandResearchQuestion = (input: FrozenResearchInput, signal: AbortSignal) =>
+  expandQuestion(input, researchRuntimeDeps(), signal)
 
 export function cancelResearch(scope: ResearchScope, runId: string): Promise<void> {
   return cancelResearchRun(scope, runId, researchRuntimeDeps())

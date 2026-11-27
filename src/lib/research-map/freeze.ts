@@ -7,7 +7,8 @@ import type { FrozenResearchInput, ResearchWorkspace, SelectedMaterial } from '.
 
 /**
  * 一次研究輸入（問題＋全部材料，含標頭）的字數上限。
- * 暫定值：設計稿只要求「超過時縮小或接受列明的節錄」，沒有給數字；接模型（P05）前需依實際模型上下文確認。
+ * 暫定值：設計稿只要求「超過時縮小或接受列明的節錄」，沒有給數字。這只是凍結時的固定上限；
+ * 放不放得進實際的編輯器模型，扣次數之前另由 model-adapter 的 checkResearchModel 判斷（P07）。
  */
 export const RESEARCH_INPUT_CHAR_LIMIT = 24_000
 

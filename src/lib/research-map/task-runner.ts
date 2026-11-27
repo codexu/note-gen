@@ -6,8 +6,10 @@ import {
   cancelResearchRun, researchBlock, researchTaskId, settleResearchRun, type ResearchInterception, type ResearchRuntimeDeps,
 } from './coordinator'
 import { ResearchError } from './errors'
+import { ResearchModelError } from './model-adapter'
+import { ResearchOutputError } from './result-schema'
 import { collectResearchEvidence, type SourceDeps } from './source-adapter'
-import type { ResearchEvidence, ResearchModelPort, ResearchRun, ResearchScope } from './types'
+import type { ResearchEvidence, ResearchModelCheck, ResearchModelInfo, ResearchModelPort, ResearchRun, ResearchScope } from './types'
 
 export type ResearchRunnerDeps = ResearchRuntimeDeps
 
@@ -25,7 +27,7 @@ class ModelFailure extends Error {
 }
 
 /** 就算供應者不理會 abort，取消或逾時時也立刻往下走；晚到的回覆沒有人接。 */
-function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       reject(new ResearchStop('aborted'))
@@ -52,6 +54,21 @@ async function conclude({ scope, runId }: Target, kind: ResearchStop['kind'], de
   // 取消、換庫、停用研究員、關閉功能：run 與任務都收成已取消。
   await cancelResearchRun(scope, runId, deps, kind === 'aborted' ? 'cancelled' : kind)
   return { result: 'cancelled' }
+}
+
+/** 沒有呼叫模型就停下來時的結果：沒有模型是「不可用」，內容放不進模型是「失敗」。 */
+const MODEL_STOPS = {
+  'model-unavailable': 'unavailable', 'input-too-large': 'failed',
+} as const satisfies Record<Extract<ResearchModelCheck, { ok: false }>['reason'], ResearchRun['status']>
+const MODEL_ERRORS: Partial<Record<ResearchModelError['code'], keyof typeof MODEL_STOPS>> = {
+  MODEL_UNAVAILABLE: 'model-unavailable', INPUT_TOO_LARGE: 'input-too-large',
+}
+
+/** 不合格的回覆原文留在本機診斷。寫不進去不能蓋掉研究本身的結果。 */
+async function keepRawOutput({ scope, runId }: Target, error: ResearchOutputError, model: ResearchModelInfo | undefined, deps: ResearchRunnerDeps) {
+  await deps.repository.saveDiagnostic(scope, {
+    id: runId, kind: 'answer', code: error.code, raw: error.raw, ...(model ? { model } : {}), createdAt: deps.now(),
+  }).catch(caught => console.error('[research-map] could not keep the raw model output:', caught))
 }
 
 async function fail({ scope, runId }: Target, reason: string, deps: ResearchRunnerDeps): Promise<never> {
@@ -130,32 +147,67 @@ async function execute(
     current = next
   }
 
+  /** 模型沒呼叫成（沒有模型、放不下）：收集到的證據留著，寫下原因。 */
+  const stopForModel = async (reason: keyof typeof MODEL_STOPS): Promise<never> => {
+    await commit({ status: MODEL_STOPS[reason], stopReason: reason }, [])
+    throw new Error(`RESEARCH_${MODEL_STOPS[reason].toUpperCase()}: ${reason}`)
+  }
+  let model: ResearchModelInfo | undefined
+
   try {
     await gate()
     const policy = { ...deps.policy, timeoutMs: Math.max(0, deadline - deps.now()) as typeof deps.policy.timeoutMs }
     const collection = await collectResearchEvidence(input, policy, sources, controller.signal)
     await gate()
+    // 部分來源失敗和實際用到的搜尋供應者跟著第一次寫入記下。
+    const observed: Partial<ResearchRun> = {
+      ...(collection.failures.length
+        ? { sourceFailures: collection.failures.map(({ url, stage, code }) => ({ url, stage, code })) }
+        : {}),
+      ...(collection.searchProvider ? { provenance: { searchProvider: collection.searchProvider } } : {}),
+    }
     if (collection.status !== 'collected') {
       if (collection.reason === 'timeout') throw new ResearchStop('timeout')
       if (collection.status === 'cancelled') throw new ResearchStop('aborted')
-      await commit({ status: collection.status, stopReason: collection.reason }, [])
+      await commit({ ...observed, status: collection.status, stopReason: collection.reason }, [])
       throw new Error(`RESEARCH_${collection.status.toUpperCase()}: ${collection.reason}`)
     }
     // 證據先提交：回答失敗時仍看得到收集到了什麼。
-    await commit({ evidenceIds: collection.evidence.map(item => item.id) }, collection.evidence)
+    await commit({ ...observed, evidenceIds: collection.evidence.map(item => item.id) }, collection.evidence)
     await gate()
+    const check = await deps.checkModel(structuredClone(input), structuredClone(collection.evidence))
+    await gate()
+    if (!check.ok) return await stopForModel(check.reason)
+    model = check.model
     const result = await untilAborted(() => answer(structuredClone(input), structuredClone(collection.evidence), controller.signal), controller.signal)
       .catch(error => { throw error instanceof ResearchStop ? error : new ModelFailure(error) })
     await gate()
     const status = result.sufficiency === 'sufficient' ? 'ready' : 'insufficient'
-    await commit({ status, answer: result }, [])
+    await commit({ status, answer: result, provenance: { ...current.provenance, answerModel: model } }, [])
     return { result: status }
   } catch (error) {
     // 使用者取消優先，其次是期限；供應者因 abort 丟的錯不能蓋掉真正的原因。
     if (signal.aborted) return await conclude(target, 'aborted', deps)
     if (stopped) return await conclude(target, stopped.kind, deps)
     if (error instanceof ResearchStop) return await conclude(target, error.kind, deps)
-    if (error instanceof ModelFailure) return await fail(target, 'model-error', deps)
+    if (error instanceof ModelFailure) {
+      // 模型出錯的當下也可能已經換庫、停用或改版：那些原因優先，和晚到的結果一樣處理。
+      const block = await researchBlock(input, deps).catch(() => null)
+      if (signal.aborted) return await conclude(target, 'aborted', deps)
+      if (block) return await conclude(target, block, deps)
+      const cause = error.cause
+      const stop = cause instanceof ResearchModelError ? MODEL_ERRORS[cause.code] : undefined
+      if (stop) {
+        await settleResearchRun(target.scope, target.runId, MODEL_STOPS[stop], stop, deps)
+        throw new Error(`RESEARCH_${MODEL_STOPS[stop].toUpperCase()}: ${stop}`)
+      }
+      if (!(cause instanceof ResearchOutputError)) {
+        console.error('[research-map] the answer model failed:', cause)
+        return await fail(target, 'model-error', deps)
+      }
+      await keepRawOutput(target, cause, model, deps)
+      return await fail(target, 'invalid-output', deps)
+    }
     // 收集沒成功的 run 已經寫好結果。
     if (current.status !== 'running') throw error
     console.error('[research-map] research run failed:', error)

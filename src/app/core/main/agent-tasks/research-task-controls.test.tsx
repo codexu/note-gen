@@ -151,13 +151,16 @@ describe('研究頁的研究紀錄', () => {
     useVaultIndexStore.setState({ status: 'ready', workspace: '/vault', notes: vaultNotes() })
     useMocStore.setState({ mocs: MOCS, overLimit: [], loaded: true })
     useAgentTaskStore.setState({ tasks: [], sheetOpen: false })
-    // P07 之前正式接線沒有回答模型；這裡接假的。
-    researchRuntimeDeps().answer = answer
+    // 正式接線用編輯器模型；這裡把回答與模型檢查換成假的。
+    Object.assign(researchRuntimeDeps(), {
+      answer, checkModel: async () => ({ ok: true, model: { provider: '供應者甲', model: 'writer-1' }, estimatedTokens: 1, budgetTokens: 2 }),
+    })
     await repo().createWorkspace(WORKSPACE)
     await import('@/lib/agent-tasks').then(module => module.startAgentTaskCenter())
   })
+  const wired = { answer: researchRuntimeDeps().answer, checkModel: researchRuntimeDeps().checkModel }
   afterEach(() => {
-    researchRuntimeDeps().answer = undefined
+    Object.assign(researchRuntimeDeps(), wired)
     act(() => useResearchMapStore.getState().hide())
   })
 
@@ -198,12 +201,12 @@ describe('研究頁的研究紀錄', () => {
     expect(within(await records()).getAllByRole('listitem')).toHaveLength(2)
   })
 
-  it('研究模型還沒接上時說明原因，不建 run、不扣次', async () => {
+  it('沒有回答模型時說明原因，不建 run、不扣次', async () => {
     const old = await seedRun('failed')
     researchRuntimeDeps().answer = undefined
     const { user } = await openPage()
     await user.click(await screen.findByRole('button', { name: '重新執行：管線怎麼重跑' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('研究模型還沒接上')
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未設定編輯器模型')
     expect(await repo().listRuns(SCOPE)).toHaveLength(1)
     expect(budget()).toEqual([old.input.requestId])
   })

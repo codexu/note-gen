@@ -175,7 +175,7 @@ describe('collectResearchEvidence：模式與能力', () => {
   it('搜尋沒有任何可用結果是 unavailable；原生搜尋的 answer 是模型文字，永遠不是證據', async () => {
     const answerOnly = fakeDeps({ search: vi.fn(async () => response([], { provider: 'native', answer: '模型自己寫的答案 https://made-up.test/a' })) })
     await expect(run(input(), answerOnly)).resolves.toEqual(
-      { status: 'unavailable', reason: 'no-results', evidence: [], failures: [], searchCalls: 1 })
+      { status: 'unavailable', reason: 'no-results', evidence: [], failures: [], searchCalls: 1, searchProvider: 'native' })
     expect(answerOnly.capture).not.toHaveBeenCalled()
 
     const withSources = fakeDeps({

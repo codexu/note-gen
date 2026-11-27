@@ -7,8 +7,8 @@ import { ResearchError } from './errors'
 import { isResearchSubjectCurrent } from './freeze'
 import { validateImportedBundle } from './portable'
 import type {
-  BudgetReservation, ResearchBaseline, ResearchBudgetRequest, ResearchBundle, ResearchEvidence, ResearchPublication, ResearchRun,
-  ResearchScope, ResearchWorkspace, ResearchWorkspaceConflict,
+  BudgetReservation, ResearchBaseline, ResearchBudgetRequest, ResearchBundle, ResearchDiagnostic, ResearchEvidence, ResearchPublication,
+  ResearchRun, ResearchScope, ResearchWorkspace, ResearchWorkspaceConflict,
 } from './types'
 import { without } from './without'
 
@@ -67,6 +67,9 @@ export interface ResearchRepository {
   /** 整批一個交易。證據不可改：同 id 同內容可重送，不同內容回 EVIDENCE_CONFLICT。 */
   saveEvidence(scope: ResearchScope, evidence: readonly ResearchEvidence[]): Promise<void>
   listEvidence(scope: ResearchScope, runId: string): Promise<ResearchEvidence[]>
+  /** P07：不合格的模型回覆原文，只供本機診斷；超過上限只留開頭並註明。同 id 覆蓋。 */
+  saveDiagnostic(scope: ResearchScope, diagnostic: ResearchDiagnostic): Promise<void>
+  getDiagnostic(scope: ResearchScope, id: string): Promise<ResearchDiagnostic | null>
   getPublication(scope: ResearchScope, id: string): Promise<ResearchPublication | null>
   listPublications(scope: ResearchScope, runId?: string): Promise<ResearchPublication[]>
   /** expectedRevision＝null 是新增。決策轉移是否合法由呼叫端（P09）判斷。 */
@@ -121,6 +124,8 @@ function decode<T>(row: sql.PayloadRow): T {
     throw new ResearchError('DB_ERROR', error)
   }
 }
+
+const DIAGNOSTIC_RAW_LIMIT = 100_000
 
 /** 寫入途中工作稿一直在變時最多重試幾次；每次都是使用者的一個編輯落在讀和寫之間，實際上遠低於這個數。 */
 const SUBJECT_ATTEMPTS = 20
@@ -267,6 +272,19 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     listRuns,
     listEvidence,
     listPublications,
+
+    saveDiagnostic: async (scope, diagnostic) => {
+      const vault = assertScope(scope)
+      const { raw } = diagnostic
+      const kept = raw.length <= DIAGNOSTIC_RAW_LIMIT ? raw
+        : `${raw.slice(0, DIAGNOSTIC_RAW_LIMIT)}\n〔本機診斷只保存前 ${DIAGNOSTIC_RAW_LIMIT} 字，原文共 ${raw.length} 字〕`
+      await read(db => sql.upsertDiagnostic(db, vault, diagnostic.id, JSON.stringify({ ...diagnostic, raw: kept }), diagnostic.createdAt))
+    },
+
+    getDiagnostic: async (scope, id) => {
+      const vault = assertScope(scope)
+      return one(db => sql.selectDiagnostic(db, vault, id))
+    },
 
     exportBundle: async (scope, workspaceId, baseline) => {
       const workspace = await getWorkspace(scope, workspaceId)

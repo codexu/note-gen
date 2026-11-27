@@ -81,11 +81,12 @@ describe('生命週期監看', () => {
 })
 
 describe('預設接線', () => {
-  it('公開網路搜尋在原生驗證前關著；回答模型還沒接上（P07）', () => {
+  it('公開網路搜尋在原生驗證前關著；回答模型與模型檢查已接上', () => {
     expect(PUBLIC_WEB_RESEARCH_ENABLED).toBe(false)
     const deps = researchRuntimeDeps()
     expect(deps.publicWebEnabled()).toBe(false)
-    expect(deps.answer).toBeUndefined()
+    expect(deps.answer).toBeTypeOf('function')
+    expect(deps.checkModel).toBeTypeOf('function')
     expect(researchRuntimeDeps()).toBe(deps)
     expect(deps.policy).toMatchObject({ timeoutMs: 120_000, manualDailyLimit: 10, automaticRetries: 0 })
   })

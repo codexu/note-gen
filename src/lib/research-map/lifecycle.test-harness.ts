@@ -54,6 +54,7 @@ export async function createResearchHarness() {
     now: () => state.clock,
   }
   const answer = vi.fn<ResearchModelPort['answer']>(async () => ANSWER)
+  const expand = vi.fn<ResearchModelPort['expand']>(async () => [])
   const chat = vi.fn(async (): Promise<AgentRuntimeResult> => ({ runId: 'r', content: '', stopped: false, steps: [], toolCalls: [], changes: [], trace: [] }))
   const stored: AgentTask[] = []
   const rows = new Map<string, AgentTask>()
@@ -74,7 +75,8 @@ export async function createResearchHarness() {
     enabled: () => state.enabled,
     researcherEnabled: async () => state.role,
     publicWebEnabled: () => state.publicWeb,
-    sources, answer, policy: RESEARCH_POLICY,
+    sources, answer, expand, policy: RESEARCH_POLICY,
+    checkModel: async () => ({ ok: true, model: { provider: '供應者甲', model: 'writer-1' }, estimatedTokens: 100, budgetTokens: 1_000 }),
     now: () => state.clock,
     ready: async () => {},
     materialsCurrent: async () => true,
@@ -100,7 +102,7 @@ export async function createResearchHarness() {
   }), id)
 
   return {
-    db, repo, state, deps, sources, answer, chat, rows, stored, freeze, editWorkspace, reword,
+    db, repo, state, deps, sources, answer, expand, chat, rows, stored, freeze, editWorkspace, reword,
     get center() { return center },
     /** 模擬重開 App：任務中心換一個新的，從存下來的任務列載入。 */
     restart() {

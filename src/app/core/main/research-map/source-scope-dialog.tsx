@@ -1,7 +1,8 @@
 'use client'
 
 // Fork（almanac ALMNC-96.4／P04 AC2）：研究來源選取。預覽列出會傳送的完整內容，只有材料標頭改用筆記名稱顯示；
-// 超過上限只能縮小範圍或由使用者確認節錄，這裡不會自動截短。確認後只凍結輸入，不呼叫模型或搜尋。
+// 超過上限只能縮小範圍或由使用者確認節錄，這裡不會自動截短。確認後只凍結輸入，不呼叫模型或搜尋；
+// 要不要送出由「準備研究」面板決定（research-start-panel）。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'

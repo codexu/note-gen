@@ -11,6 +11,17 @@ export interface SelectedMaterial { ref: string; kind: 'note' | 'source'; versio
 export interface FrozenResearchInput { runId: string; requestId: string; workspaceId: string; scope: ResearchScope; nodeId: string; inputRevision: number; inputHash: string; selectionHash?: string; mode: 'selected' | 'public-web'; intent: 'research' | 'expand' | 'propose'; question: string; materials: SelectedMaterial[]; frozenText: string }
 export type ResearchStatus = 'queued' | 'running' | 'ready' | 'insufficient' | 'unavailable' | 'failed' | 'cancelled' | 'interrupted' | 'stale'
 export interface ResearchRun { id: string; revision: number; input: FrozenResearchInput; taskId?: string; status: ResearchStatus; stopReason?: string; answer?: ResearchAnswer; evidenceIds: string[]; createdAt: number; updatedAt: number }
+/** 一個沒拿到內容的來源（P07）。有搜尋摘要時它仍可能有一則 metadata_only 證據。 */
+export interface ResearchSourceFailure { url: string; stage: 'url' | 'capture'; code: string }
+/** 實際用到的供應者（P07）：回答模型在有結果時記下，搜尋供應者在收集完成時記下。不代表費用或請求次數。 */
+export interface ResearchRunProvenance { answerModel?: ResearchModelInfo; searchProvider?: string }
+/** 在上面的 ResearchRun 之外多兩個可選欄位，原欄位形狀不變。 */
+export interface ResearchRun { sourceFailures?: ResearchSourceFailure[]; provenance?: ResearchRunProvenance }
+/**
+ * 不合格的模型回覆原文（P07），只供本機診斷：另一張表，不是研究結果，不進備份。
+ * id：研究是 runId，子題建議是那次扣次數的 requestId。
+ */
+export interface ResearchDiagnostic { id: string; kind: 'answer' | 'expand'; code: string; raw: string; model?: ResearchModelInfo; createdAt: number }
 export interface ResearchEvidence { id: string; runId: string; sourceId?: string; noteId?: string; versionHash: string; url?: string; title: string; quote: string; checkedAt: number; check: 'selected_note' | 'page_match' | 'metadata_only' | 'unverified' }
 export interface ResearchAnswer { summary: string; claims: Array<{ text: string; stance: 'supports' | 'contradicts' | 'uncertain'; evidenceIds: string[] }>; gaps: string[]; sufficiency: 'sufficient' | 'insufficient' }
 export interface ResearchPolicy { maxSearchRequests: 1; maxNewSources: 3; maxQuestionSuggestions: 5; timeoutMs: 120000; automaticRetries: 0; manualDailyLimit: 10 }
@@ -21,6 +32,14 @@ export type ResearchStepStatus = 'pending' | 'applying' | 'applied' | 'partial' 
 export type ResearchDecisionAction = 'reject' | 'restore' | 'remove'
 export interface ResearchProposalRef { version: 1; scope: ResearchScope; publicationId: string; stepId: string; publicationRevision: number; evidenceIds: string[]; dependsOnStepId?: string }
 export interface QuestionSuggestion { text: string; parentRef: ResearchQuestion['parentRef'] }
+/** 畫面上顯示、以及結果上記下的模型身分（P07）。不含端點或金鑰。 */
+export interface ResearchModelInfo { provider: string; model: string }
+/** 扣次數之前與呼叫模型之前的模型檢查（P07）；token 數是估計值。 */
+export interface ResearchInputSize { model: ResearchModelInfo; estimatedTokens: number; budgetTokens: number }
+export type ResearchModelCheck =
+  | ({ ok: true } & ResearchInputSize)
+  | ({ ok: false; reason: 'input-too-large' } & ResearchInputSize)
+  | { ok: false; reason: 'model-unavailable' }
 export interface PublicationRequest { scope: ResearchScope; runId: string; answerRevision: number; requestedTargets: string[]; requestId: string }
 export interface PublicationPlan { steps: unknown[] }
 export interface ResearchModelPort { answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>; expand(input: FrozenResearchInput, signal: AbortSignal): Promise<QuestionSuggestion[]>; propose(input: PublicationRequest, signal: AbortSignal): Promise<PublicationPlan> }

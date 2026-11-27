@@ -10,7 +10,7 @@ import {
   buildNoteEvidence, buildWebEvidence, canonicalEvidenceUrl, EVIDENCE_LIMITS, firstCharacters, readablePageText,
   type CapturedContent,
 } from './evidence'
-import type { FrozenResearchInput, ResearchEvidence, ResearchPolicy } from './types'
+import type { FrozenResearchInput, ResearchEvidence, ResearchPolicy, ResearchSourceFailure } from './types'
 
 /** searchWeb 的查詢上限；超過它會直接丟錯，所以要在扣次數之前擋下。算法相同（連續空白算一個、頭尾不算）。 */
 const SEARCH_QUERY_LIMIT = 500
@@ -66,16 +66,19 @@ export type CollectionReason =
 
 export interface CollectionStop { status: 'unavailable' | 'failed' | 'cancelled'; reason: CollectionReason }
 
-export interface SourceFailure {
-  url: string
-  /** url：沒通過網址檢查、沒有擷取；capture：擷取了但沒拿到正文（有摘要時仍會留一則 metadata_only 證據）。 */
-  stage: 'url' | 'capture'
-  /** WebCaptureErrorCode；擷取沒有回結果時是 network。 */
-  code: string
+/**
+ * stage url：沒通過網址檢查、沒有擷取；capture：擷取了但沒拿到正文（有摘要時仍會留一則 metadata_only 證據）。
+ * code：WebCaptureErrorCode；擷取沒有回結果時是 network。
+ */
+export interface SourceFailure extends ResearchSourceFailure {
   status?: WebCaptureStatus
 }
 
-export type EvidenceCollection = { searchCalls: 0 | 1; failures: SourceFailure[] } & (
+export type EvidenceCollection = {
+  searchCalls: 0 | 1; failures: SourceFailure[]
+  /** 這次搜尋實際回應的供應者（P07 記在結果上）；沒搜尋或搜尋失敗就沒有。 */
+  searchProvider?: string
+} & (
   | { status: 'collected'; evidence: ResearchEvidence[] }
   // 沒收集成功就不交出任何證據：呼叫端沒有「拿剩下的材料繼續」這條路。
   | (CollectionStop & { evidence: [] })
@@ -148,7 +151,7 @@ async function captureTarget(target: Target, deps: SourceDeps, signal: AbortSign
   }
 }
 
-interface Progress { searchCalls: 0 | 1; failures: SourceFailure[] }
+interface Progress { searchCalls: 0 | 1; failures: SourceFailure[]; searchProvider?: string }
 
 type Gathered = { status: 'collected'; evidence: ResearchEvidence[] } | CollectionStop
 
@@ -172,6 +175,7 @@ async function gather(
     return { status: 'unavailable', reason: 'search-failed' }
   }
   if (signal.aborted) return CANCELLED
+  progress.searchProvider = response.provider
 
   // 只讀 sources。response.answer 是模型寫的文字，不能當證據。
   const { targets, rejected } = selectTargets(response.sources, policy.maxNewSources)
@@ -205,8 +209,11 @@ export async function collectResearchEvidence(
   input: FrozenResearchInput, policy: ResearchPolicy, deps: SourceDeps, signal: AbortSignal,
 ): Promise<EvidenceCollection> {
   const progress: Progress = { searchCalls: 0, failures: [] }
-  const stopped = ({ status, reason }: CollectionStop): EvidenceCollection =>
-    ({ status, reason, evidence: [], failures: [...progress.failures], searchCalls: progress.searchCalls })
+  const observed = () => ({
+    failures: [...progress.failures], searchCalls: progress.searchCalls,
+    ...(progress.searchProvider ? { searchProvider: progress.searchProvider } : {}),
+  })
+  const stopped = ({ status, reason }: CollectionStop): EvidenceCollection => ({ status, reason, evidence: [], ...observed() })
   if (signal.aborted) return stopped(CANCELLED)
 
   const controller = new AbortController()
@@ -228,9 +235,7 @@ export async function collectResearchEvidence(
     // 依賴可能吞掉取消照樣回結果，所以結果出來後仍以 signal 為準。
     if (signal.aborted) return stopped(CANCELLED)
     if (halt || !outcome) return stopped(halt ?? CANCELLED)
-    return outcome.status === 'collected'
-      ? { ...outcome, failures: [...progress.failures], searchCalls: progress.searchCalls }
-      : stopped(outcome)
+    return outcome.status === 'collected' ? { ...outcome, ...observed() } : stopped(outcome)
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', onAbort)

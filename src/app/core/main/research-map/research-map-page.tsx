@@ -1,22 +1,21 @@
 'use client'
 
-// Fork（almanac ALMNC-96.3）：研究圖頁面的最小外框——標題、返回、狀態區、文字大綱、問題清單。只讀。
-// 圖形、節點卡與最終排版是下一步（S5），掛在 ReadyContent 裡、和大綱共用同一份 graph 與 store 的 selectedId。
+// Fork（almanac ALMNC-96.3／96.4）：研究圖頁面的最小外框——標題、返回、狀態區、編輯工具列、文字大綱、問題清單。
+// 圖形、節點卡與最終排版是下一步（S5），掛在 ReadyContent 裡、和大綱共用同一份 graph、store 的 selectedId 與編輯動作；
+// 節點位置用 lib/research-map/layout 的 layoutResearchGraph。
 import { useRef } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { V3_BUTTON_SHAPE } from '@/components/v3/button-shape'
 import { EmptyState } from '@/components/v3/empty-state'
 import { SectionLabel } from '@/components/v3/section-label'
 import type { ResearchMapData } from '@/lib/research-map/load'
-import { cn } from '@/lib/utils'
 import { useResearchMapStore, type ResearchMapView } from '@/stores/research-map'
 import { PageHeader, PageSurface } from '../page-ui'
+import { useResearchBackup, type ResearchBackup } from './research-backup'
 import { ResearchOutline } from './research-outline'
 import { ResearchProblems } from './research-problems'
-
-const BUTTON = cn(V3_BUTTON_SHAPE, 'inline-flex h-7 cursor-pointer items-center gap-1 border border-line px-2 text-ui-compact text-ink outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink')
-const NOTICE = 'text-ui-compact leading-5 text-muted-ink'
+import { ResearchToolbar } from './research-toolbar'
+import { BUTTON, NOTICE } from './research-ui'
 
 /** 沒有章節、收錄、問題，只剩領域本身。投影有任何 problem 都不算空。 */
 const isEmpty = ({ graph }: ResearchMapData) => graph.nodes.length <= 1 && graph.problems.length === 0
@@ -42,11 +41,13 @@ function Status({ view }: { view: ResearchMapView }) {
   )
 }
 
-function ReadyContent({ data }: { data: ResearchMapData }) {
+function ReadyContent({ data, backup }: { data: ResearchMapData, backup: ResearchBackup }) {
   const t = useTranslations('researchMap')
-  if (isEmpty(data)) return <EmptyState text={t('empty')} />
   return (
     <>
+      <ResearchToolbar data={data} backup={backup} />
+      {isEmpty(data) && <EmptyState text={t('empty')} />}
+      {/* 空領域仍列出領域本身：第一個問題要掛在它底下。 */}
       <section className="flex flex-col gap-2">
         <SectionLabel as="h2" underline>{t('outline.title')}</SectionLabel>
         <ResearchOutline graph={data.graph} scope={data.scope} />
@@ -56,12 +57,25 @@ function ReadyContent({ data }: { data: ResearchMapData }) {
   )
 }
 
+/** 讀不到資料庫時，記憶體裡還沒存好的草稿仍要拿得出來。 */
+function DraftRescue({ backup }: { backup: ResearchBackup }) {
+  const t = useTranslations('researchMap.backup')
+  const draft = useResearchMapStore(state => Object.values(state.drafts).find(item => item.workspace.mocId === state.mocId))
+  if (!draft) return null
+  return (
+    <button type="button" className={BUTTON} disabled={backup.busy} onClick={() => void backup.exportDraft(draft.workspace, true)}>
+      {t('rescue')}
+    </button>
+  )
+}
+
 export function ResearchMapPage() {
   const t = useTranslations('researchMap')
   const view = useResearchMapStore(state => state.view)
   const load = useResearchMapStore(state => state.load)
   const returnToDomain = useResearchMapStore(state => state.returnToDomain)
   const back = useRef<HTMLButtonElement>(null)
+  const backup = useResearchBackup()
 
   const retry = () => {
     // 重試按鈕會隨著讀取中消失；焦點先移到返回鈕，鍵盤使用者和 Escape 才不會掉出這一頁。
@@ -88,9 +102,11 @@ export function ResearchMapPage() {
             <div role="alert" className="flex flex-col items-start gap-2">
               <p className="text-ui-compact leading-5 text-ink">{t(`errors.${view.reason}`)}</p>
               <button type="button" className={BUTTON} onClick={retry}>{t('retry')}</button>
+              <DraftRescue backup={backup} />
             </div>
           )}
-          {view.status === 'ready' && <ReadyContent data={view.data} />}
+          {view.status === 'ready' && <ReadyContent data={view.data} backup={backup} />}
+          {backup.content}
         </div>
       </div>
     </PageSurface>

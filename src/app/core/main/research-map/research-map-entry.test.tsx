@@ -173,8 +173,8 @@ describe('研究圖入口', () => {
     await user.click(screen.getByRole('button', { name: '研究圖' }))
 
     const page = await screen.findByRole('region', { name: '研究圖' })
-    expect(await within(page).findByRole('button', { name: /工業工程的章節/ })).toBeInTheDocument()
-    expect(within(page).queryByRole('button', { name: /資料工程的章節/ })).not.toBeInTheDocument()
+    expect(await within(page).findByRole('button', { name: '章節 工業工程的章節' })).toBeInTheDocument()
+    expect(within(page).queryByRole('button', { name: '章節 資料工程的章節' })).not.toBeInTheDocument()
     // 覆蓋層一次只開一個：整理頁收起。
     expect(screen.queryByRole('article')).not.toBeInTheDocument()
     expect(useResearchMapStore.getState()).toMatchObject({ mocId: M2, originDomainId: M2 })

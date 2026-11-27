@@ -18,6 +18,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/hooks/use-toast'
+import { readAppBuild, type AppBuild } from '@/lib/research-map/poc-isolation'
 import type { WebClipperStatus } from '@/lib/web-clipper/types'
 
 export function WebClipperSettings() {
@@ -27,11 +28,18 @@ export function WebClipperSettings() {
   const [enabled, setEnabledState] = useState(false)
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState(false)
+  // Fork（almanac ALMNC-96.4）：研究 PoC 沒有啟動剪藏服務，切換只會失敗，所以停用並說明。
+  const [appBuild, setAppBuild] = useState<AppBuild | null>(null)
+  const unavailable = appBuild === 'research-poc'
 
   useEffect(() => {
     let disposed = false
-    void invoke<WebClipperStatus>('get_web_clipper_status')
-      .then(status => {
+    void readAppBuild()
+      .then(async build => {
+        if (disposed) return
+        setAppBuild(build)
+        if (build === 'research-poc') return
+        const status = await invoke<WebClipperStatus>('get_web_clipper_status')
         if (!disposed) setEnabledState(status.enabled)
       })
       .catch(error => {
@@ -86,13 +94,13 @@ export function WebClipperSettings() {
         <ItemMedia variant="icon"><Scissors /></ItemMedia>
         <ItemContent>
           <ItemTitle>{t('enableTitle')}</ItemTitle>
-          <ItemDescription>{t('enableDesc')}</ItemDescription>
+          <ItemDescription>{unavailable ? t('pocUnavailable') : t('enableDesc')}</ItemDescription>
         </ItemContent>
         <ItemActions>
           <Switch
             aria-label={t('enableTitle')}
             checked={enabled}
-            disabled={loading || updating}
+            disabled={appBuild === null || unavailable || loading || updating}
             onCheckedChange={setEnabled}
           />
         </ItemActions>

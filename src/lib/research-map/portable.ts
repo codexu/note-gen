@@ -115,8 +115,8 @@ function unique(values: readonly string[]) {
 
 const noteIdOf = (ref: string) => ref.replace(/^n:/, '')
 
-/** 工作稿、凍結輸入與證據引用到的筆記：基準版本一定要涵蓋。 */
-function requiredNoteIds({ workspace, runs, evidence }: Pick<ResearchBundle, 'workspace' | 'runs' | 'evidence'>): string[] {
+/** 工作稿、凍結輸入與證據引用到的筆記：基準版本一定要涵蓋。匯出端用它決定要讀哪些筆記版本。 */
+export function requiredNoteIds({ workspace, runs, evidence }: Pick<ResearchBundle, 'workspace' | 'runs' | 'evidence'>): string[] {
   const materials = [workspace, ...runs.map(run => ({ selectedMaterials: run.input.materials }))]
     .flatMap(owner => owner.selectedMaterials)
     .filter(item => item.kind === 'note')

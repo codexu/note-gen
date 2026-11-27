@@ -82,11 +82,12 @@ describe('research journal decisions', () => {
     const reviewed = h.publication().steps[0].after!
     // 準備好（加了 N 編號）但沒寫成，之後拒絕再重開：不能帶著舊的 prepared 內容。
     h.setStep({ status: 'interrupted', reviewedAfter: reviewed, after: `---\nid: N-1\n---\n${reviewed}`, afterHash: contentVersion('x'),
+      reviewedBefore: null, before: 'rebased', beforeHash: contentVersion('rebased'),
       preparedPath: 'notes/a.md', preparedNoteId: 'N-1', batchId: 'batch', membershipPending: true })
     await actOnResearchStep(scope, ref, 'reject', h.deps)
     await actOnResearchStep(scope, ref, 'restore', h.deps)
-    expect(h.publication().steps[0]).toMatchObject({ status: 'pending', after: reviewed, afterHash: contentVersion(reviewed) })
-    for (const key of ['reviewedAfter', 'preparedPath', 'preparedNoteId', 'batchId', 'membershipPending'] as const) {
+    expect(h.publication().steps[0]).toMatchObject({ status: 'pending', before: null, beforeHash: contentVersion(null), after: reviewed, afterHash: contentVersion(reviewed) })
+    for (const key of ['reviewedBefore', 'reviewedAfter', 'preparedPath', 'preparedNoteId', 'batchId', 'membershipPending'] as const) {
       expect(h.publication().steps[0][key]).toBeUndefined()
     }
   })

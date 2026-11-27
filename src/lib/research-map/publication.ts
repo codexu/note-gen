@@ -56,6 +56,21 @@ async function assertWritable(scope: ResearchScope, publication: ResearchPublica
   if (!run || !workspace || workspace.conflict || (workspace.importOrigin && !workspace.importOrigin.verifiedAt)) throw new ResearchError('WORKSPACE_FROZEN')
 }
 
+/**
+ * 收錄審核的是「插這一行」。寫入前 MOC 的其他地方變了（另一張收錄卡先接受、Scott 改了別章），
+ * 就在目前的內容上重新插同一行，重新準備；章節不在了、已經收錄了回 null，照一般規則記衝突。
+ */
+function rebaseMembership(step: ResearchPublicationStep, current: string | null): ResearchPublicationStep | null {
+  const hash = contentVersion(current)
+  const { chapter, notePath } = step.review!
+  if (current === null || hash === step.beforeHash || hash === step.afterHash || !chapter || !notePath) return null
+  const edited = addMocEntry(current, { target: notePath.replace(/\.md$/i, ''), relation: chapter.relation, chapter: { id: chapter.chapterId } }, step.preparedPath)
+  if (!edited.changed) return null
+  return { ...step, reviewedBefore: step.reviewedBefore !== undefined ? step.reviewedBefore : step.before,
+    reviewedAfter: step.reviewedAfter ?? step.after!, before: current, after: edited.content,
+    beforeHash: hash, afterHash: contentVersion(edited.content) }
+}
+
 /** Journal is saved before the first file write; a retry uses the same N, path and bytes. */
 export async function acceptResearchStep(
   scope: ResearchScope, publicationId: string, stepId: string, expectedRevision: number, ops: OpContext, deps: PublicationDeps,
@@ -96,6 +111,13 @@ export async function acceptResearchStep(
       step = { ...step, status: 'applying', preparedPath: path, reviewedAfter: step.after, ...(reserved ? { preparedNoteId: reserved.id } : {}),
         beforeHash: contentVersion(step.before), after, afterHash: contentVersion(after), batchId: ops.batchId }
       publication = await saveStep(scope, publication, step, deps)
+    }
+    if (mode === 'user' && step.type === 'moc.entry.add' && !step.opIds.length) {
+      const rebased = rebaseMembership(step, await deps.read(step.preparedPath!, scope))
+      if (rebased) {
+        step = rebased
+        publication = await saveStep(scope, publication, step, deps)
+      }
     }
     if (!step.batchId) {
       step = { ...step, status: 'applying', batchId: ops.batchId }

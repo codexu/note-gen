@@ -164,6 +164,43 @@ describe('research publication note step', () => {
     expect(h.files.get('Domain.md')).toBe(DOMAIN)
   })
 
+  it('membership_is_added_to_the_current_moc_not_the_snapshot_from_proposal_time', async () => {
+    const h = harness()
+    h.setChapter()
+    h.files.set('Domain.md', DOMAIN)
+    h.deps.mocPath = async () => 'Domain.md'
+    await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+    await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+    const step = h.publication().steps[1]
+    const card = toResearchProposal(h.publication(), step.id)
+    // 另一張收錄卡先接受了（或 Scott 在 MOC 加了別的內容）。
+    const moved = `${DOMAIN}- [[另一則筆記]] ── 先收進來\n`
+    h.files.set('Domain.md', moved)
+    expect((await acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)).status).toBe('applied')
+    const written = h.files.get('Domain.md')!
+    expect(written).toContain('- [[另一則筆記]] ── 先收進來')
+    expect(written).toContain('- [[Inbox/research]] ── supports')
+    // journal 的前後內容是實際寫入的那一版（復原比對用）；卡片內容維持審核時的快照，對帳不會當成卡片衝突。
+    expect(h.publication().steps[1]).toMatchObject({ before: moved, after: written, beforeHash: contentVersion(moved), afterHash: contentVersion(written) })
+    expect(toResearchProposal(h.publication(), step.id)).toEqual(card)
+  })
+
+  it('membership_conflicts_without_writing_when_the_chapter_is_gone_or_already_listed', async () => {
+    for (const changed of ['---\nkind: domain\n---\n# Domain\n', `${DOMAIN}- [[Inbox/research]] ── 我自己加的\n`]) {
+      const h = harness()
+      h.setChapter()
+      h.files.set('Domain.md', DOMAIN)
+      h.deps.mocPath = async () => 'Domain.md'
+      await acceptResearchStep(scope, 'pub', 's1', 0, h.ops, h.deps)
+      await ensureMocMembershipProposal(scope, 'pub', 's1', h.deps)
+      h.files.set('Domain.md', changed)
+      const step = h.publication().steps[1]
+      expect((await acceptResearchStep(scope, 'pub', step.id, 0, mocOps(step), h.deps)).status).toBe('conflict')
+      expect(h.files.get('Domain.md')).toBe(changed)
+      expect(h.write).toHaveBeenCalledOnce()
+    }
+  })
+
   it('membership_write_never_adds_source_frontmatter_to_the_moc', async () => {
     const h = harness()
     h.setChapter()

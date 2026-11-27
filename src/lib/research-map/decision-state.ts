@@ -91,11 +91,12 @@ export async function actOnResearchStep(
       const revision = step.review!.itemRevision + 1
       const itemId = researchItemId(current.id, step.id, revision)
       // 回到審核時的內容：停住的步驟放棄前可能已經準備過（加了 N、來源）。
+      const before = step.reviewedBefore !== undefined ? step.reviewedBefore : step.before
       const after = step.reviewedAfter ?? step.after
       await save(scope, current, { ...step, status: 'pending', outboxState: 'pending', submitReceipt: undefined,
         collectItemId: itemId, proposalId: researchProposalId(itemId), review: { ...step.review!, itemRevision: revision },
-        after, beforeHash: contentVersion(step.before), afterHash: contentVersion(after),
-        preparedNoteId: undefined, preparedPath: undefined, reviewedAfter: undefined, batchId: undefined,
+        before, after, beforeHash: contentVersion(before), afterHash: contentVersion(after),
+        preparedNoteId: undefined, preparedPath: undefined, reviewedBefore: undefined, reviewedAfter: undefined, batchId: undefined,
         opIds: [], indexed: undefined, sourcesLinked: undefined, metadataPending: undefined, membershipPending: undefined }, deps)
       return { status: 'pending' as const, stepId: step.id }
     }

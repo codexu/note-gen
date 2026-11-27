@@ -134,7 +134,8 @@ export interface ResearchPublicationStep {
   opIds: string[]; dependsOn: string[]
   /** P09: fixed before the first file write; survives a restart. */
   preparedNoteId?: string; preparedPath?: string; batchId?: string
-  reviewedAfter?: string
+  /** 卡片審核時的快照；實際準備寫入的 before／after 和它不同時才有（收錄會依目前的 MOC 重算）。 */
+  reviewedBefore?: string | null; reviewedAfter?: string
   metadataPending?: boolean; indexed?: boolean; sourcesLinked?: boolean
   membershipPending?: boolean
   /** P08：指揮官提案的審核內容。note 步驟一定有。 */

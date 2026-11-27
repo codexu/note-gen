@@ -91,7 +91,7 @@ const stepSchema = z.object({
   beforeHash: z.string().nullable(), afterHash: z.string().nullable(), before: z.string().nullable(), after: z.string().nullable(),
   opIds: z.array(z.string()), dependsOn: z.array(id), outboxState: z.enum(['pending', 'submitted', 'withdrawn']),
   preparedNoteId: id.optional(), preparedPath: id.optional(), batchId: id.optional(),
-  reviewedAfter: z.string().optional(),
+  reviewedBefore: z.string().nullable().optional(), reviewedAfter: z.string().optional(),
   metadataPending: z.boolean().optional(), indexed: z.boolean().optional(), sourcesLinked: z.boolean().optional(),
   membershipPending: z.boolean().optional(),
   review: researchStepReviewSchema.optional(),
@@ -230,7 +230,7 @@ function newIds(rows: ReadonlyArray<{ id: string }>, newId: () => string) {
 function toHistory(step: ResearchPublicationStep, evidenceRefs: (refs: string[]) => string[]): ResearchPublicationStep {
   return {
     ...without(step, 'collectItemId', 'proposalId', 'submitReceipt', 'repairState', 'repairReason', 'review',
-      'preparedNoteId', 'preparedPath', 'batchId', 'metadataPending', 'indexed', 'sourcesLinked', 'membershipPending', 'reviewedAfter'),
+      'preparedNoteId', 'preparedPath', 'batchId', 'metadataPending', 'indexed', 'sourcesLinked', 'membershipPending', 'reviewedBefore', 'reviewedAfter'),
     status: UNDECIDED.has(step.status) ? 'superseded' : step.status,
     importedStatus: step.importedStatus ?? step.status, outboxState: 'withdrawn', opIds: [],
     ...(step.review ? { review: historicalReview(step.review, evidenceRefs) } : {}),

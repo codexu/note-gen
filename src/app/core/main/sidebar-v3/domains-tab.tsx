@@ -28,6 +28,7 @@ import {
 } from '@/lib/domain-page/moc-view'
 import { requestExplore } from '@/lib/domain-page/explore'
 import { ExplorationActions } from '@/app/core/main/moc/exploration-actions'
+import { DomainActions } from '@/app/core/main/research-map/domain-actions'
 import { resolveWikilinkTarget } from '@/lib/markdown/wikilink'
 import { useDomainPage } from '@/lib/sidebar-v3/domain-page'
 import type { Domain } from '@/lib/v3-model/domain'
@@ -293,6 +294,7 @@ function DomainDetail({ node, tree, view, notePaths, onOpen, onBack, mocRef }: {
         <p className="text-ui-compact leading-5 text-muted-ink">
           {[t('count', { count: view.noteCount }), t('updated', { date: updated }), view.owner && t('owner', { owner: view.owner }), view.confirmed && t('confirmed', { date: view.confirmed })].filter(Boolean).join(' · ')}
         </p>
+        <DomainActions domainId={node.domain.id} mocId={mocRef?.id} />
         {view.mergeTo && mocRef && <button type="button" disabled={branching} className="w-fit text-ui-compact text-muted-ink underline underline-offset-2" onClick={() => void branch({ kind: 'merge', mocId: mocRef.id })}>
           {t('mergeMoc')}
         </button>}

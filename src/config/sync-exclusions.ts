@@ -150,6 +150,8 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   // 开发者能力只控制当前设备，不能由其他设备远程开启。
   'developerMode',
   'developerPerformanceInfo',
+  // Fork（almanac ALMNC-96.3）：研究工作稿只在這台裝置，實驗開關也不跟著同步。
+  'almanacResearchMapV1',
   // Local execution/collection permissions and installed capabilities.
   'agentPermissionMode',
   'lastAgentEditPermission',

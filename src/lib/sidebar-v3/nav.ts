@@ -45,6 +45,8 @@ export interface NavVisibility {
   week: boolean
   knowledge: boolean
   promptLibrary: boolean
+  /** Fork（almanac ALMNC-96.3）：從領域頁開的研究圖，算在「整理」。 */
+  researchMap?: boolean
 }
 
 /** 目前開著的全頁覆蓋層屬於哪個導覽項；都沒開（在工作區看筆記）就是 null。 */
@@ -52,7 +54,7 @@ export function activeNavKey(visibility: NavVisibility): NavKey | null {
   if (visibility.home) return 'today'
   if (visibility.decide || visibility.collect || visibility.inbox) return 'decide'
   if (visibility.threads) return 'threads'
-  if (visibility.knowledge || visibility.promptLibrary) return 'knowledge'
+  if (visibility.knowledge || visibility.promptLibrary || visibility.researchMap) return 'knowledge'
   if (visibility.week) return 'plan'
   return null
 }

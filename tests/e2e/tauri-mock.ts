@@ -685,6 +685,11 @@ export async function setupTauriMock(page: Page): Promise<TauriMockController> {
       return { url: 'http://127.0.0.1:43210/mcp', token: 'e2e-mcp-token', port: 43210 }
     }
 
+    // 研究圖的筆記庫根目錄檢查（src-tauri/src/research_scope.rs）。
+    if (cmd === 'inspect_research_root') {
+      return { canonicalPath: String(payload.path || ''), isSymlinkAlias: false }
+    }
+
     // Boot & platform stubs
     if (
       cmd === 'drain_pending_open_files' ||

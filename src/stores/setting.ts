@@ -167,6 +167,10 @@ interface SettingState {
   developerMode: boolean
   setDeveloperMode: (enabled: boolean) => Promise<void>
 
+  /** Fork（almanac ALMNC-96.3）：研究圖實驗開關，只在這台裝置生效。 */
+  almanacResearchMapV1: boolean
+  setAlmanacResearchMapV1: (enabled: boolean) => Promise<void>
+
   developerPerformanceInfo: boolean
   setDeveloperPerformanceInfo: (enabled: boolean) => void
 
@@ -1097,6 +1101,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     await store.set('developerMode', developerMode)
     await store.save()
     await emit(DEVELOPER_MODE_CHANGED_EVENT, developerMode).catch(() => undefined)
+  },
+
+  almanacResearchMapV1: false,
+  setAlmanacResearchMapV1: async (almanacResearchMapV1) => {
+    set({ almanacResearchMapV1 })
+    const store = await Store.load('store.json')
+    await store.set('almanacResearchMapV1', almanacResearchMapV1)
+    await store.save()
   },
 
   developerPerformanceInfo: false,

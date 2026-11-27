@@ -9933,5 +9933,65 @@
     "repaired": "「{moc}」有 {count} 條斷掉的連結已依編號修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 個 MOC、共 {changes} 處（移除 {removals} 條），先不生效，請到工作台的「整批檢查」卡確認",
     "applied": "已套用在 Obsidian 對 MOC 的 {count} 處修改，30 天內可在活動紀錄復原"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究圖（實驗）",
+      "description": "在領域頁顯示「研究圖」入口。僅限桌面版新介面，此設定只在目前裝置生效。"
+    },
+    "actions": {
+      "label": "領域操作",
+      "open": "研究圖"
+    },
+    "page": {
+      "title": "研究圖",
+      "back": "回到領域"
+    },
+    "loading": "正在讀取研究圖…",
+    "retry": "重試",
+    "empty": "這個領域還沒有章節、收錄或問題。",
+    "status": {
+      "summary": "唯讀 · 章節 {chapters} · 筆記 {notes} · 問題 {questions} · 待處理 {problems}",
+      "conflict": "這份研究工作稿和目前的筆記版本對不上，只能唯讀檢視。",
+      "noWorkspace": "還沒有研究工作稿，目前依 MOC 顯示。"
+    },
+    "kind": {
+      "moc": "領域",
+      "chapter": "章節",
+      "note": "筆記",
+      "question": "問題"
+    },
+    "outline": {
+      "title": "文字大綱",
+      "label": "研究大綱",
+      "children": "「{name}」的下層",
+      "unplaced": "上層對不上的項目"
+    },
+    "problems": {
+      "title": "問題清單",
+      "missing-note": "找不到筆記「{name}」",
+      "invalid-parent": "「{name}」找不到上層",
+      "cycle": "「{name}」的上層繞成一圈",
+      "invalid-moc": "章節「{name}」沒有章節編號，改名後位置可能對不上"
+    },
+    "open": {
+      "not-found": "無法定位這則筆記，可能已刪除或索引還沒更新。",
+      "failed": "打不開這則筆記。"
+    },
+    "errors": {
+      "settings-not-ready": "設定還沒載入完成。",
+      "index-not-ready": "筆記索引還沒準備好。",
+      "mocs-not-ready": "領域資料還沒讀完。",
+      "root-alias": "筆記庫路徑是替身或符號連結，研究圖不支援。請改用實際的資料夾路徑。",
+      "root-unsupported": "這個平台無法檢查筆記庫路徑，研究圖暫時不能使用。",
+      "root-unavailable": "讀不到筆記庫資料夾。",
+      "index-mismatch": "筆記索引和目前的筆記庫對不上，請等索引更新。",
+      "moc-unavailable": "讀不到這個領域的 MOC，可能解析失敗、已移動或刪除。",
+      "notes-unresolved": "這個領域收錄的筆記一則都定位不到。",
+      "db-error": "讀不到研究工作稿（本機資料庫錯誤）。",
+      "schema-unsupported": "研究工作稿是較新版本建立的，請更新 App。",
+      "scope-changed": "讀取途中筆記庫換了。",
+      "unknown": "研究圖讀取失敗。"
+    }
   }
 }

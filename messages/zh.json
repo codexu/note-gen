@@ -9867,5 +9867,65 @@
     "repaired": "“{moc}”有 {count} 条断掉的链接已按编号修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 个 MOC、共 {changes} 处（移除 {removals} 条），先不生效，请到工作台的“整批检查”卡确认",
     "applied": "已应用在 Obsidian 对 MOC 的 {count} 处修改，30 天内可在活动记录撤销"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究图（实验）",
+      "description": "在领域页显示“研究图”入口。仅限桌面版新界面，此设置仅在当前设备生效。"
+    },
+    "actions": {
+      "label": "领域操作",
+      "open": "研究图"
+    },
+    "page": {
+      "title": "研究图",
+      "back": "返回领域"
+    },
+    "loading": "正在读取研究图…",
+    "retry": "重试",
+    "empty": "这个领域还没有章节、收录或问题。",
+    "status": {
+      "summary": "只读 · 章节 {chapters} · 笔记 {notes} · 问题 {questions} · 待处理 {problems}",
+      "conflict": "这份研究工作稿和当前的笔记版本对不上，只能只读查看。",
+      "noWorkspace": "还没有研究工作稿，目前按 MOC 显示。"
+    },
+    "kind": {
+      "moc": "领域",
+      "chapter": "章节",
+      "note": "笔记",
+      "question": "问题"
+    },
+    "outline": {
+      "title": "文字大纲",
+      "label": "研究大纲",
+      "children": "“{name}”的下层",
+      "unplaced": "上层对不上的项目"
+    },
+    "problems": {
+      "title": "问题清单",
+      "missing-note": "找不到笔记“{name}”",
+      "invalid-parent": "“{name}”找不到上层",
+      "cycle": "“{name}”的上层绕成一圈",
+      "invalid-moc": "章节“{name}”没有章节编号，改名后位置可能对不上"
+    },
+    "open": {
+      "not-found": "无法定位这则笔记，可能已删除或索引还没更新。",
+      "failed": "打不开这则笔记。"
+    },
+    "errors": {
+      "settings-not-ready": "设置还没加载完成。",
+      "index-not-ready": "笔记索引还没准备好。",
+      "mocs-not-ready": "领域数据还没读完。",
+      "root-alias": "笔记库路径是替身或符号链接，研究图不支持。请改用实际的文件夹路径。",
+      "root-unsupported": "这个平台无法检查笔记库路径，研究图暂时不能使用。",
+      "root-unavailable": "读不到笔记库文件夹。",
+      "index-mismatch": "笔记索引和当前的笔记库对不上，请等索引更新。",
+      "moc-unavailable": "读不到这个领域的 MOC，可能解析失败、已移动或删除。",
+      "notes-unresolved": "这个领域收录的笔记一则都定位不到。",
+      "db-error": "读不到研究工作稿（本机数据库错误）。",
+      "schema-unsupported": "研究工作稿是较新版本创建的，请更新 App。",
+      "scope-changed": "读取途中笔记库换了。",
+      "unknown": "研究图读取失败。"
+    }
   }
 }

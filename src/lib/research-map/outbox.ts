@@ -30,6 +30,7 @@ export interface ResearchCardPort {
   publish(item: ResearchCollectItem, stillAllowed: () => Promise<boolean>): Promise<void>
   /** 只收 journal 已經記成撤回、取代或移除的步驟。存不進去就丟錯，卡片扣住不顯示。 */
   materializeRemoval(publication: ResearchPublication, stepId: string): Promise<void>
+  materializeDecision?(publication: ResearchPublication, stepId: string): Promise<void>
   hold(itemId: string): void
   find(itemId: string): Proposal | null
   quarantine(): Promise<ResearchQuarantineEntry[]>
@@ -225,7 +226,12 @@ export function reconcileResearchOutbox(scope: ResearchScope, deps: ResearchOutb
           }
           continue
         }
-        if (step.status !== 'pending') continue
+        if (step.status !== 'pending') {
+          if (['applied', 'rejected', 'undone'].includes(step.status) && card && deps.cards.materializeDecision) {
+            await deps.cards.materializeDecision(publication, stepId)
+          }
+          continue
+        }
         const matches = card && step.review && researchContentHash(card) === researchContentHash(toResearchProposal(publication, stepId))
         if (card && !matches) {
           deps.cards.hold(step.collectItemId)

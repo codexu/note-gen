@@ -131,6 +131,10 @@ export interface ResearchPublicationStep {
   id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
   beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
   opIds: string[]; dependsOn: string[]
+  /** P09: fixed before the first file write; survives a restart. */
+  preparedNoteId?: string; preparedPath?: string; batchId?: string
+  reviewedAfter?: string
+  metadataPending?: boolean; indexed?: boolean; sourcesLinked?: boolean
   /** P08：指揮官提案的審核內容。note 步驟一定有。 */
   review?: ResearchStepReview
   outboxState: ResearchOutboxState

@@ -144,7 +144,7 @@ export function toResearchProposal(publication: ResearchPublication, stepId: str
       publicationRevision: review.itemRevision, evidenceIds: [...review.evidenceIds],
       ...(step.dependsOn[0] ? { dependsOnStepId: step.dependsOn[0] } : {}),
     },
-    researchReview: structuredClone({ ...review, action: step.type, before: step.before, after: step.after }),
+    researchReview: structuredClone({ ...review, action: step.type, before: step.before, after: step.reviewedAfter ?? step.after }),
   }
   if (researchProposalProblem(proposal) !== null) throw new ResearchError('INVALID_VALUE')
   return proposal

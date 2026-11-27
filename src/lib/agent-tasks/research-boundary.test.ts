@@ -17,7 +17,7 @@ function setup(over: Partial<TaskCenterDeps> = {}, stored: AgentTask[] = []) {
   const notified: string[] = []
   const chatRuntime = { run: vi.fn(async () => done), stop: vi.fn() } satisfies RuntimeLike
   const autoAccept = vi.fn(async (task: AgentTask) => task.drafts)
-  const onResearchCancel = vi.fn(async (_task: AgentTask) => {})
+  const onResearchCancel = vi.fn<(task: AgentTask) => Promise<void>>(async () => {})
   let clock = 100
   const center = new AgentTaskCenter({
     createRuntime: () => chatRuntime,

@@ -2,7 +2,6 @@
 // 規則：認領到 queued 的 run 才能呼叫任何東西；每次對外呼叫之前和寫入之前都過一次關卡；
 // 寫入一律走 commitRun（取消或改版先落地就寫不進去）。永遠不用 draftSink：研究結果只進研究庫。
 import type { TaskRunner } from '@/lib/agent-tasks/task-center'
-import type { AgentTask } from '@/lib/agent-tasks/types'
 import {
   cancelResearchRun, researchBlock, researchTaskId, settleResearchRun, type ResearchInterception, type ResearchRuntimeDeps,
 } from './coordinator'
@@ -38,10 +37,10 @@ function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T
   })
 }
 
-interface Target { task: AgentTask; scope: ResearchScope; runId: string }
+interface Target { scope: ResearchScope; runId: string }
 
 /** 把停下來的原因寫回 run，並決定任務怎麼收：回傳＝任務已取消；丟錯＝任務失敗。 */
-async function conclude({ task, scope, runId }: Target, kind: ResearchStop['kind'], deps: ResearchRunnerDeps): Promise<{ result: string }> {
+async function conclude({ scope, runId }: Target, kind: ResearchStop['kind'], deps: ResearchRunnerDeps): Promise<{ result: string }> {
   if (kind === 'stale-input') {
     await settleResearchRun(scope, runId, 'stale', 'stale-input', deps)
     throw new Error('RESEARCH_STALE')
@@ -172,7 +171,7 @@ export function createResearchTaskRunner(deps: ResearchRunnerDeps): TaskRunner {
     const ref = task.research
     const scope = { vaultIdentity: ref?.vaultIdentity ?? '' }
     if (!ref || task.id !== researchTaskId(scope, ref.runId)) throw new Error('RESEARCH_TASK_INVALID')
-    const target: Target = { task, scope, runId: ref.runId }
+    const target: Target = { scope, runId: ref.runId }
     await deps.ready()
     const queued = await deps.repository.getRun(scope, ref.runId)
     if (!queued) throw new Error('RESEARCH_RUN_NOT_FOUND')

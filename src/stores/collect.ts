@@ -3,7 +3,8 @@
 // 收下的東西寫進筆記檔與今日日誌，不另開資料表。
 import { create } from 'zustand'
 import { askCollectModel } from '@/lib/collect/ai'
-import { loadItems, mergeItems, saveItems } from '@/lib/collect/persist'
+import { CollectQuarantineError, loadItems, mergeItems, saveItems } from '@/lib/collect/persist'
+import { isResearchId, isResearchProposal, ResearchDecisionUnavailable } from '@/lib/research-map/proposal-adapter'
 import { splitInput } from '@/lib/collect/split'
 import { acceptProposal, undoAccepted, type AcceptResult } from '@/lib/collect/write'
 import { collectLinkCandidate } from '@/lib/workbench/auto-accept-sources'
@@ -46,11 +47,18 @@ export interface CaptureItem {
   proposals: CaptureProposal[]
   /** 從 Inbox 拆進來的既有記錄；提案處理完時把它標成已整理。 */
   recordId?: number
+  /** Fork（almanac ALMNC-96.8）：研究卡還沒確定存好、或撤回沒完成：只在記憶體，畫面與投影都不顯示。 */
+  held?: boolean
 }
 
 interface CollectState {
   visible: boolean
   items: CaptureItem[]
+  /**
+   * Fork（almanac ALMNC-96.8／R5）：'quarantine'＝讀不懂的研究資料沒有存進隔離區。這時收集保持未就緒：
+   * 不發布、不覆寫原本的 collectItems，畫面顯示錯誤與「重試」（再叫一次 hydrate）。
+   */
+  loadError: 'quarantine' | null
   /** 從 store.json 讀回保存的項目（只做一次；讀回前不寫檔，免得把還沒讀到的內容蓋掉）。 */
   hydrate: () => Promise<void>
   persist: () => Promise<void>
@@ -87,7 +95,18 @@ function patchProposal(items: CaptureItem[], itemId: string, proposalId: string,
   })
 }
 
+export const COLLECT_NOT_READY = 'COLLECT_NOT_READY'
+/** 研究提案只能經研究的送出流程（publishResearchItem）進收集。 */
+export const RESEARCH_CHANNEL_REQUIRED = 'RESEARCH_CHANNEL_REQUIRED'
+
+/** Fork（almanac ALMNC-96.8）：研究項目（命名空間 id 或任何一則帶研究記號）。 */
+export function isResearchItem(item: { id: string, proposals: Proposal[] } | undefined, itemId = item?.id): boolean {
+  return isResearchId(itemId) || Boolean(item?.proposals.some(proposal => isResearchProposal(proposal)))
+}
+
 function decisionBlocked(items: CaptureItem[], itemId: string, proposalId: string): boolean {
+  // 研究卡的任何決定都不走 collect 的一般方法。
+  if (isResearchItem(items.find(item => item.id === itemId), itemId)) return true
   const key = `collect:${itemId}:${proposalId}`
   const entry = useProposalTrailStore.getState().trail[key]
   return Boolean(entry?.discussion || entry?.supersededBy || replacedProposalKeys(items).has(key))
@@ -96,6 +115,7 @@ function decisionBlocked(items: CaptureItem[], itemId: string, proposalId: strin
 const useCollectStore = create<CollectState>((set, get) => ({
   visible: false,
   items: [],
+  loadError: null,
   show: () => {
     useHomeStore.getState().hide()
     useInboxStore.getState().hide()
@@ -106,12 +126,17 @@ const useCollectStore = create<CollectState>((set, get) => ({
 
   hydrate: () => hydration ??= loadItems(Date.now())
     .then(restored => {
-      set(state => ({ items: mergeItems(state.items, restored as CaptureItem[]) }))
+      set(state => ({ items: mergeItems(state.items, restored as CaptureItem[]), loadError: null }))
       persistReady = true
     })
     .catch(error => {
       // 沒有 Tauri（瀏覽器預覽）或讀檔失敗：本次只放記憶體，也不寫檔
       hydration = undefined
+      if (error instanceof CollectQuarantineError) {
+        console.error('[collect] research quarantine could not be saved:', error)
+        set({ loadError: 'quarantine' })
+        return
+      }
       console.debug('[collect] restore skipped:', error)
     }),
 
@@ -124,6 +149,7 @@ const useCollectStore = create<CollectState>((set, get) => ({
   },
 
   submit: async (input, options) => {
+    if (get().loadError) throw new Error(COLLECT_NOT_READY)
     itemCounter += 1
     const id = `capture-${Date.now().toString(36)}-${itemCounter}`
     set(state => ({ items: [{ id, input, createdAt: Date.now(), state: 'reading', proposals: [], recordId: options?.recordId }, ...state.items] }))
@@ -136,6 +162,10 @@ const useCollectStore = create<CollectState>((set, get) => ({
   },
 
   addProposals: (id, origin, proposals, options) => {
+    if (isResearchId(id) || proposals.some(proposal => isResearchProposal(proposal))) {
+      return Promise.reject(new Error(RESEARCH_CHANNEL_REQUIRED))
+    }
+    if (get().loadError) return Promise.reject(new Error(COLLECT_NOT_READY))
     const pending = submissions.get(id)
     if (pending) return pending
     if (!proposals.length || get().items.some(item => item.id === id)) return Promise.resolve()
@@ -186,6 +216,7 @@ const useCollectStore = create<CollectState>((set, get) => ({
   accept: async (itemId, proposalId, options) => {
     const item = get().items.find(entry => entry.id === itemId)
     const proposal = item?.proposals.find(entry => entry.id === proposalId)
+    if (isResearchItem(item, itemId)) throw new ResearchDecisionUnavailable()
     if (!item || !proposal || proposal.status !== 'wait' || decisionBlocked(get().items, itemId, proposalId)) throw new Error('proposal not found')
     await useDailySettingsStore.getState().initSettings()
     if (decisionBlocked(get().items, itemId, proposalId)) throw new Error('proposal is being revised or replaced')
@@ -225,21 +256,23 @@ const useCollectStore = create<CollectState>((set, get) => ({
     ? state : { items: patchProposal(state.items, itemId, proposalId, { status: 'no' }) }),
 
   restore: (itemId, proposalId) => set(state => ({
-    items: state.items.map(item => item.id !== itemId ? item : {
+    items: state.items.map(item => item.id !== itemId || isResearchItem(item) ? item : {
       ...item,
       proposals: item.proposals.map(proposal => proposal.id === proposalId && proposal.status === 'no' ? { ...proposal, status: 'wait' as const } : proposal),
     }),
   })),
 
-  edit: (itemId, proposalId, patch) => set(state => ({ items: patchProposal(state.items, itemId, proposalId, patch) })),
+  edit: (itemId, proposalId, patch) => set(state => isResearchItem(state.items.find(item => item.id === itemId), itemId)
+    ? state : { items: patchProposal(state.items, itemId, proposalId, patch) }),
   retarget: (itemId, proposalId, edit, inboxFolder) => set(state => {
     const proposal = state.items.find(item => item.id === itemId)?.proposals.find(entry => entry.id === proposalId)
-    if (!proposal || proposal.status !== 'wait') return state
+    if (!proposal || proposal.status !== 'wait' || isResearchProposal(proposal, itemId)) return state
     const next = retargetNewNote(proposal, edit, inboxFolder)
     return next === proposal ? state : { items: patchProposal(state.items, itemId, proposalId, next) }
   }),
 
   undo: async (itemId, proposalId) => {
+    if (isResearchItem(get().items.find(entry => entry.id === itemId), itemId)) return false
     const proposal = get().items.find(entry => entry.id === itemId)?.proposals.find(entry => entry.id === proposalId)
     if (!proposal?.result) return false
     const undone = await undoAccepted(proposal.result)
@@ -247,12 +280,25 @@ const useCollectStore = create<CollectState>((set, get) => ({
     return undone
   },
 
-  reopen: (itemId, proposalId) => set(state => ({ items: patchProposal(state.items, itemId, proposalId, { status: 'wait', result: undefined }) })),
+  reopen: (itemId, proposalId) => set(state => isResearchItem(state.items.find(item => item.id === itemId), itemId)
+    ? state : { items: patchProposal(state.items, itemId, proposalId, { status: 'wait', result: undefined }) }),
 
-  remove: itemId => set(state => ({ items: state.items.filter(item => item.id !== itemId) })),
+  // Fork（almanac ALMNC-96.8）：研究卡不能用公開的移除拿掉；撤回與清理走研究的送出流程。
+  remove: itemId => set(state => ({ items: state.items.filter(item => item.id !== itemId || isResearchItem(item)) })),
 }))
 
 // 項目有變動就存檔（延遲 300 ms 合併連續變動）。
+/** 收集讀回來了、而且寫得進去；否則研究不能送出任何東西。 */
+async function readyCollect(): Promise<void> {
+  await useCollectStore.getState().hydrate()
+  if (!persistReady || useCollectStore.getState().loadError) throw new Error(COLLECT_NOT_READY)
+}
+
+export async function publishResearchItem(_item: CaptureItem): Promise<void> {
+  await readyCollect()
+  throw new Error('NOT_IMPLEMENTED')
+}
+
 useCollectStore.subscribe((state, previous) => {
   if (!persistReady || state.items === previous.items) return
   clearTimeout(persistTimer)

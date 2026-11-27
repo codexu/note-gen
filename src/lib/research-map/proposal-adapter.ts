@@ -4,7 +4,7 @@
 import { z } from 'zod'
 import type { Proposal } from '@/lib/collect/types'
 import { ResearchError } from './errors'
-import type { ResearchProposalRef, ResearchProposalReview, ResearchPublication, ResearchStepReview } from './types'
+import type { ResearchProposalRef, ResearchProposalReview, ResearchPublication, ResearchScope, ResearchStepReview } from './types'
 import { without } from './without'
 
 export const RESEARCH_ID_PREFIX = 'research:'
@@ -30,6 +30,14 @@ export function isResearchProposal(
   proposal: { id?: unknown; research?: unknown; researchReview?: unknown }, itemId?: string,
 ): boolean {
   return proposal.research !== undefined || proposal.researchReview !== undefined || isResearchId(proposal.id) || isResearchId(itemId)
+}
+
+/** 一般的接受、放棄、修改、寫入入口遇到研究提案一律丟這個：研究決策只走研究自己的流程（接受在 P09 開放）。 */
+export class ResearchDecisionUnavailable extends Error {
+  constructor() {
+    super('RESEARCH_DECISION_UNAVAILABLE')
+    this.name = 'ResearchDecisionUnavailable'
+  }
 }
 
 const id = z.string().min(1)
@@ -97,6 +105,21 @@ export function researchProposalProblem(proposal: Proposal | Record<string, unkn
 /** 讀出研究參照。任何一項對不上就是 null——呼叫端不能把它當一般提案處理（先用 isResearchProposal 分流）。 */
 export function readResearchProposal(proposal: Proposal): ResearchProposalRef | null {
   return researchProposalProblem(proposal) === null ? structuredClone(proposal.research!) : null
+}
+
+/**
+ * 同步投影用的研究狀態。currentResearchScope 沒給（或 null）、或這次啟動的送出對帳還沒完成，研究卡一律不顯示——
+ * 不是「全部顯示」。同步投影不讀研究資料庫；journal 版本在動作當下才比對。
+ */
+export interface ResearchProjectionContext {
+  currentResearchScope?: ResearchScope | null
+  reconciliationReady?: boolean
+}
+
+export function isResearchCardVisible(proposal: Proposal, itemId: string, context: ResearchProjectionContext): boolean {
+  const ref = readResearchProposal(proposal)
+  return Boolean(ref && context.reconciliationReady && context.currentResearchScope
+    && ref.scope.vaultIdentity === context.currentResearchScope.vaultIdentity && proposal.id === researchProposalId(itemId))
 }
 
 /** 由 journal 組出收集卡。只認指揮官寫、還能寫入的 journal 裡帶審核內容的筆記步驟。 */

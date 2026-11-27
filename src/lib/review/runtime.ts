@@ -143,6 +143,7 @@ export async function createDefaultReviewDeps(): Promise<ReviewRunDeps> {
         import('@/lib/decide/project'), import('@/lib/proposals/trail'), import('@/stores/collect'), import('@/lib/agent-tasks'), import('@/lib/jobs'), import('@/stores/proposals'),
       ])
       await useCollectStore.getState().hydrate()
+      // Fork（almanac ALMNC-96.8）：這裡刻意不給研究範圍，研究卡不列進每週回顧。
       const pending = projectProposals({
         items: useCollectStore.getState().items, tasks: useAgentTaskStore.getState().tasks, journal: null, jobs: useJobs.getState().jobs, trail: useTrail.getState().trail,
       })

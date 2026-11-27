@@ -1,6 +1,6 @@
 // ALMNC-96.8（P08）測試資料：一份指揮官提案的 journal（兩種步驟），只組出公開型別的值。
 import { contentVersion } from '@/lib/ops/version'
-import { researchItemId, researchProposalId } from './proposal-adapter'
+import { researchItemId, researchProposalId, toResearchProposal } from './proposal-adapter'
 import type { ResearchPublication, ResearchPublicationStep, ResearchScope, ResearchStepReview } from './types'
 
 export const REVIEW_NOTE_ID = 'N-20261127-000000-CCCC'
@@ -38,5 +38,15 @@ export function commanderPublication(scope: ResearchScope, id: string, runId: st
   return {
     id, scope: { ...scope }, runId, revision: 0, authorRole: 'commander', authorAgentId: 'mia', sourceIds: [], createdAt: 1000,
     steps: [noteStep(id, 's1')], ...over,
+  }
+}
+
+/** 工作台上的一張研究卡：journal 步驟轉成的收集項目。 */
+export function researchCollectItem(publication: ResearchPublication, stepId: string, createdAt = 1000) {
+  const step = publication.steps.find(item => item.id === stepId)!
+  return {
+    id: step.collectItemId!, createdAt, state: 'ready' as const, source: 'ai' as const,
+    input: { kind: 'text' as const, text: '', name: '指揮官研究提案' },
+    proposals: [{ ...toResearchProposal(publication, stepId), status: 'wait' as 'wait' | 'ok' | 'no' }],
   }
 }

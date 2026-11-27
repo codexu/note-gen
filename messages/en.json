@@ -10036,7 +10036,9 @@
         "noteMissing": "Note {id}: not found in this vault",
         "noteChanged": "Note {id}: differs from the backup",
         "mocMissing": "Domain MOC: not found in this vault",
-        "mocChanged": "Domain MOC: differs from the backup"
+        "mocChanged": "Domain MOC: differs from the backup",
+        "noteUnreadable": "Note {id}: cannot be read right now",
+        "mocUnreadable": "Domain MOC: cannot be read right now"
       },
       "willBeReadonly": "References do not match the backup, so the imported draft is read-only.",
       "unbound": "Unbound questions",
@@ -10047,7 +10049,8 @@
       "failed": "Import failed. Nothing was imported.",
       "imported": "Imported as a new draft.",
       "importedElsewhere": "Imported into the domain “{name}”. Open its research map to see it.",
-      "importedUnknown": "Imported, but its domain is not in this vault."
+      "importedUnknown": "Imported, but its domain is not in this vault.",
+      "willRecheck": "These references cannot be read right now. The import stays editable and is checked again at the next start; it becomes read-only if they do not match."
     },
     "side": "Node and outline",
     "graph": {

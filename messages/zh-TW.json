@@ -10102,7 +10102,9 @@
         "noteMissing": "筆記 {id}：這個筆記庫找不到",
         "noteChanged": "筆記 {id}：版本和備份不同",
         "mocMissing": "領域 MOC：這個筆記庫找不到",
-        "mocChanged": "領域 MOC：版本和備份不同"
+        "mocChanged": "領域 MOC：版本和備份不同",
+        "noteUnreadable": "筆記 {id}：現在讀不到",
+        "mocUnreadable": "領域 MOC：現在讀不到"
       },
       "willBeReadonly": "引用和備份對不上，匯入後只能唯讀檢視。",
       "unbound": "未綁定的問題",
@@ -10113,7 +10115,8 @@
       "failed": "匯入失敗，沒有匯入任何資料。",
       "imported": "已匯入為新的工作稿。",
       "importedElsewhere": "已匯入到領域「{name}」，請到那個領域的研究圖查看。",
-      "importedUnknown": "已匯入，但這個筆記庫找不到它所屬的領域。"
+      "importedUnknown": "已匯入，但這個筆記庫找不到它所屬的領域。",
+      "willRecheck": "這些引用現在讀不到。匯入後仍可編輯，下次啟動時再比對；比對不符就會變成唯讀。"
     },
     "side": "節點與大綱",
     "graph": {

@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestResearchDb, type TestResearchDb } from '@/db/research-map.test-db'
 import { researchRun } from '@/db/research-map.test-data'
 import { contentVersion } from '@/lib/ops/version'
+import { parseMoc } from '@/lib/moc/parse'
 import { indexNote } from '@/lib/vault-index/index-note'
+import useMocStore from '@/stores/moc'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useVaultIndexStore from '@/stores/vault-index'
+import { applyResearchImport, defaultResearchBackupDeps, exportResearchDraft, readResearchImport, type ResearchBackupDeps } from './backup'
 import { researchSelectionHash } from './freeze'
 import { exportResearchWorkspace, importResearchWorkspace, researchBaseline } from './portable'
 import { createResearchRepository, type ResearchRepository } from './repository'
@@ -28,7 +31,12 @@ const env = vi.hoisted(() => ({
 }))
 
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
-  ...await importOriginal<typeof import('@tauri-apps/api/core')>(), isTauri: () => true,
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
+  isTauri: () => true,
+  invoke: async (command: string) => {
+    if (command === 'inspect_research_root') return { canonicalPath: env.vaultPath, isSymlinkAlias: false }
+    throw new Error(`不該呼叫 ${command}`)
+  },
 }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: env.window }) }))
 vi.mock('@/lib/agent-tasks', () => ({ agentTaskCenter: { list: () => [], cancel: async () => {} }, startAgentTaskCenter: async () => {} }))
@@ -91,6 +99,7 @@ beforeEach(() => {
   env.reads = []
   useSettingsHydrationStore.setState({ status: 'ready' })
   useSettingStore.setState({ workspacePath: '/vault' })
+  useMocStore.setState({ mocs: [parseMoc(MOC, MOC_PATH)], loaded: true })
   vaultHas(ORIGINAL)
 })
 
@@ -100,18 +109,32 @@ const sourceDraft: ResearchWorkspace = {
   selectedMaterials: [{ ref: `n:${N1}`, kind: 'note', versionHash: contentVersion(NOTE)! }],
 }
 
-/** 照真的匯入流程匯進目標庫；匯入當下版本一致，所以是可編輯的稿。 */
+/** 一份別的筆記庫匯出的備份；基準是匯出當時的 MOC 與引用筆記。 */
+const backupText = () => exportResearchWorkspace({
+  format: 'almanac-research', version: 1, workspace: sourceDraft, runs: [], evidence: [], publications: [],
+  baseline: researchBaseline({ id: M1, content: MOC }, [{ id: N1, content: NOTE }]),
+})
+
+/** 匯入當下讀不到目標庫版本的稿：沒凍結、也沒記成驗過，要靠啟動重驗。 */
 async function importDraft(scope = SCOPE) {
-  const baseline = researchBaseline({ id: M1, content: MOC }, [{ id: N1, content: NOTE }])
-  const raw = exportResearchWorkspace({
-    format: 'almanac-research', version: 1, workspace: sourceDraft, runs: [], evidence: [], publications: [], baseline,
-  })
-  const bundle = importResearchWorkspace(raw, scope, {
-    rebind: true, now: 1, targetVersions: { [M1]: contentVersion(MOC), [N1]: contentVersion(NOTE) },
+  const bundle = importResearchWorkspace(backupText(), scope, {
+    rebind: true, now: 1, targetVersions: {}, undetermined: new Set([M1, N1]),
   })
   expect(bundle.workspace.conflict).toBeUndefined()
   await repo.importBundle(scope, bundle)
   return bundle.workspace.id
+}
+
+/** 照 App 的匯入流程（預覽 → 確認）匯進目前筆記庫；只有挑檔案和讀備份檔是假的。 */
+async function importThroughApp(over: Partial<ResearchBackupDeps> = {}) {
+  const raw = backupText()
+  const deps: ResearchBackupDeps = {
+    ...defaultResearchBackupDeps, pickOpenPath: async () => '/Users/me/backup.json', readFile: async () => raw, ...over,
+  }
+  const review = await readResearchImport(deps)
+  if (review.status !== 'preview') throw new Error(review.status)
+  const apply = () => applyResearchImport(review, { rebind: true }, deps)
+  return { review, apply }
 }
 const draft = async (id: string, scope = SCOPE) => (await repo.getWorkspace(scope, id))!
 const startup = () => createAppRecovery().run()
@@ -437,5 +460,108 @@ describe('啟動重驗匯入稿', () => {
     expect(edited).toBe(true)
     expect(await draft(id)).toMatchObject({ revision: 1, layout: { 'q:1': { collapsed: true } } })
     await expectVerified(id)
+  })
+})
+
+describe('匯入當下的比對', () => {
+  it('matching_import_records_verified_at_immediately', async () => {
+    const startedAt = Date.now()
+    const { review, apply } = await importThroughApp()
+    expect(review.references).toEqual([])
+    const { id } = await apply()
+    const imported = await draft(id)
+    expect(imported.conflict).toBeUndefined()
+    expect(imported.importOrigin!.verifiedAt).toBeGreaterThanOrEqual(startedAt)
+
+    // 匯入後立刻正常編輯引用筆記和 MOC，然後重開 App：不比、不讀、不凍結。
+    vaultHas({ [MOC_PATH]: `${MOC}\n## 匯入後加的章節\n`, [NOTE_PATH]: CHANGED[NOTE_PATH] })
+    env.reads = []
+    await startup()
+    expect(env.reads).toEqual([])
+    expect(await draft(id)).toEqual(imported)
+    await repo.saveWorkspace(SCOPE, { ...imported, revision: imported.revision + 1 }, imported.revision)
+    expect(env.write).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['引用筆記版本不同', () => vaultHas(CHANGED), 'changed'],
+    ['引用筆記確定不在這個庫', () => vaultHas({ [MOC_PATH]: MOC }), 'missing'],
+  ])('%s：匯入就凍結，不記成驗過', async (_name, arrange, problem) => {
+    arrange()
+    const { review, apply } = await importThroughApp()
+    expect(review.references).toEqual([{ kind: 'note', id: N1, problem }])
+    const { id } = await apply()
+    const imported = await draft(id)
+    expect(imported.conflict).toMatchObject({ reason: 'version-mismatch', mismatches: [{ id: N1 }] })
+    expect(imported.importOrigin).not.toHaveProperty('verifiedAt')
+  })
+
+  it.each<[string, 'moc' | 'note', () => void]>([
+    ['讀取丟錯', 'note', () => env.unreadable.add(NOTE_PATH)],
+    ['索引裡有、讀的時候檔案不在', 'note', () => env.files.delete(NOTE_PATH)],
+    ['身分登記表還沒有這則筆記', 'note', () => { env.registry = [] }],
+    ['MOC 快取還沒有這個領域', 'moc', () => useMocStore.setState({ mocs: [] })],
+  ])('匯入當下無法判定（%s）：不凍結、不記，留給啟動重驗', async (_name, kind, arrange) => {
+    arrange()
+    const { review, apply } = await importThroughApp()
+    expect(review.references).toEqual([{ kind, id: kind === 'moc' ? M1 : N1, problem: 'unreadable' }])
+    const { id } = await apply()
+    await expectDeferred(id)
+    // 之後的啟動讀得到了才算數；內容確實變了就照樣凍結。
+    env.unreadable.clear()
+    env.registry = [{ id: N1, kind: 'N', path: NOTE_PATH }]
+    vaultHas(kind === 'moc' ? { ...ORIGINAL, [MOC_PATH]: `${MOC}\n## 改過\n` } : CHANGED)
+    await startup()
+    expect((await draft(id)).conflict).toBeDefined()
+  })
+
+  it.each([
+    ['索引還在掃描', () => useVaultIndexStore.setState({ status: 'scanning' })],
+    ['索引裡一個檔案都沒有', () => vaultHas({})],
+  ])('匯入當下筆記庫沒就緒（%s）：不凍結、不記', async (_name, arrange) => {
+    arrange()
+    const { review, apply } = await importThroughApp()
+    expect(review.references.length).toBeGreaterThan(0)
+    expect(review.references.every(item => item.problem === 'unreadable')).toBe(true)
+    const { id } = await apply()
+    await expectDeferred(id)
+    vaultHas(ORIGINAL)
+    await startup()
+    await expectVerified(id)
+  })
+
+  it('確定失配和讀不到同時存在：匯入就凍結，兩項都記下', async () => {
+    vaultHas({ ...ORIGINAL, [MOC_PATH]: `${MOC}\n## 改過\n` })
+    env.unreadable.add(NOTE_PATH)
+    const { review, apply } = await importThroughApp()
+    expect(review.references).toEqual([{ kind: 'moc', id: M1, problem: 'changed' }, { kind: 'note', id: N1, problem: 'unreadable' }])
+    const { id } = await apply()
+    expect((await draft(id)).conflict).toMatchObject({ mismatches: [{ id: M1 }, { id: N1, actual: null }] })
+    expect((await draft(id)).importOrigin).not.toHaveProperty('verifiedAt')
+  })
+
+  it('確認匯入時讀到一半換了筆記庫：什麼都不匯入', async () => {
+    const { apply } = await importThroughApp()
+    env.onRead = () => {
+      env.onRead = undefined
+      env.vaultPath = '/other'
+      vaultHas(CHANGED)
+    }
+    await expect(apply()).rejects.toMatchObject({ code: 'SCOPE_MISMATCH' })
+    env.vaultPath = '/vault'
+    expect(await repo.listWorkspaces(SCOPE)).toEqual([])
+    expect(await repo.listWorkspaces(OTHER)).toEqual([])
+  })
+
+  it('匯出備份讀不到引用筆記時照舊失敗，不會默默寫出空的基準', async () => {
+    const { apply } = await importThroughApp()
+    const imported = await apply()
+    env.unreadable.add(NOTE_PATH)
+    const written: string[] = []
+    await expect(exportResearchDraft(imported, false, {
+      ...defaultResearchBackupDeps, pickSavePath: async () => '/Users/me/out.json',
+      writeFile: async (_path, text) => { written.push(text) },
+    })).rejects.toThrow('EIO')
+    expect(written).toEqual([])
   })
 })

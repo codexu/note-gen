@@ -33,6 +33,8 @@ function List({ label, items }: { label: string, items: string[] }) {
   )
 }
 
+const REFERENCE_SUFFIX = { missing: 'Missing', changed: 'Changed', unreadable: 'Unreadable' } as const
+
 function ImportPreview({ review, rebind, onRebind }: { review: ResearchImportReview, rebind: boolean, onRebind: (value: boolean) => void }) {
   const t = useTranslations('researchMap.backup')
   const mocId = useResearchMapStore(state => state.mocId)
@@ -45,9 +47,12 @@ function ImportPreview({ review, rebind, onRebind }: { review: ResearchImportRev
       </p>
       <List
         label={t('references')}
-        items={references.map(item => t(`reference.${item.kind}${item.problem === 'missing' ? 'Missing' : 'Changed'}`, { id: item.id }))}
+        items={references.map(item => t(`reference.${item.kind}${REFERENCE_SUFFIX[item.problem]}`, { id: item.id }))}
       />
-      {references.length > 0 && <p className={TEXT}>{t('willBeReadonly')}</p>}
+      {/* 有確定對不上的才會匯成唯讀；只是現在讀不到的，下次啟動再比（P06）。 */}
+      {references.length > 0 && (
+        <p className={TEXT}>{t(references.some(item => item.problem !== 'unreadable') ? 'willBeReadonly' : 'willRecheck')}</p>
+      )}
       <List label={t('unbound')} items={unbound.map(item => item.text)} />
       <p className={NOTICE}>{t('inert')}</p>
       {preview.foreign && (

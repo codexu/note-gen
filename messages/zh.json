@@ -10036,7 +10036,9 @@
         "noteMissing": "笔记 {id}：这个笔记库找不到",
         "noteChanged": "笔记 {id}：版本与备份不同",
         "mocMissing": "领域 MOC：这个笔记库找不到",
-        "mocChanged": "领域 MOC：版本与备份不同"
+        "mocChanged": "领域 MOC：版本与备份不同",
+        "noteUnreadable": "笔记 {id}：现在读不到",
+        "mocUnreadable": "领域 MOC：现在读不到"
       },
       "willBeReadonly": "引用与备份不一致，导入后只能只读查看。",
       "unbound": "未绑定的问题",
@@ -10047,7 +10049,8 @@
       "failed": "导入失败，没有导入任何数据。",
       "imported": "已导入为新的工作稿。",
       "importedElsewhere": "已导入到领域“{name}”，请到该领域的研究图查看。",
-      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。"
+      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。",
+      "willRecheck": "这些引用现在读不到。导入后仍可编辑，下次启动时再比对；比对不符就会变成只读。"
     },
     "side": "节点与大纲",
     "graph": {

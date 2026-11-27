@@ -122,7 +122,8 @@ describe('匯出與匯入往返', () => {
 
     const runs = await repo.listRuns(scopeA, id)
     expect(runs.map(item => item.status)).toEqual(['ready', 'interrupted'])
-    expect(copy.importOrigin).toEqual({ sourceWorkspaceId: 'w1', sourceVaultIdentity: scopeA.vaultIdentity, importedAt: 9000, runIds: runs.map(item => item.id), baseline })
+    // 匯入當下版本一致：當場就算驗過（P06）。
+    expect(copy.importOrigin).toEqual({ sourceWorkspaceId: 'w1', sourceVaultIdentity: scopeA.vaultIdentity, importedAt: 9000, runIds: runs.map(item => item.id), baseline, verifiedAt: 9000 })
     const [ready] = runs
     expect(ready.input).toMatchObject({ runId: ready.id, workspaceId: id, question: run.input.question, frozenText: run.input.frozenText, materials: run.input.materials })
     expect(ready.input.requestId).not.toBe(run.input.requestId)

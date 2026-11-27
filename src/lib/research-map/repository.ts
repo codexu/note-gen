@@ -284,8 +284,15 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
     importBundle: async (scope, bundle) => {
       const vault = assertOwned(scope, bundle.workspace?.scope)
       const checked = validateImportedBundle(bundle)
+      // 「驗過」是匯入這一步在本庫算出來的結果，不在備份格式裡（守門時會被丟掉），在這裡接回去。凍結的稿不能同時算驗過。
+      const verifiedAt = bundle.workspace.importOrigin?.verifiedAt
+      if (verifiedAt !== undefined && (!Number.isSafeInteger(verifiedAt) || checked.workspace.conflict)) {
+        throw new ResearchError('INVALID_IMPORT')
+      }
+      const workspace: ResearchWorkspace = verifiedAt === undefined ? checked.workspace
+        : { ...checked.workspace, importOrigin: { ...checked.workspace.importOrigin!, verifiedAt } }
       await transact([
-        sql.insertWorkspaceStatement(checked.workspace),
+        sql.insertWorkspaceStatement(workspace),
         ...checked.runs.map(run => sql.insertRunStatement(vault, run, true)),
         ...checked.evidence.map(item => sql.insertImportedEvidenceStatement(vault, item)),
         ...checked.publications.map(publication => sql.insertPublicationStatement(publication)),

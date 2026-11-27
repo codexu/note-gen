@@ -18,6 +18,8 @@ export interface ImportOptions {
   /** 來源是別的筆記庫時必須明確同意改綁，否則回 SCOPE_MISMATCH。 */
   rebind?: boolean
   targetVersions: ResearchTargetVersions
+  /** targetVersions 裡是 null、但只是「現在讀不到」而不是確定缺檔的編號（P06）。 */
+  undetermined?: ReadonlySet<string>
   now: number
   newId?: () => string
 }
@@ -260,13 +262,16 @@ export function importResearchWorkspace(raw: string, target: ResearchScope, opti
   })
 
   const mismatches = researchBaselineMismatches(source.baseline, options.targetVersions)
+  // 全部一致＝匯入當下就驗過了。失配全都只是現在讀不到＝不凍結也不記，留給啟動重驗。只要有一項確定失配就照樣凍結。
+  const confirmed = mismatches.some(item => !(item.actual === null && options.undetermined?.has(item.id)))
   const workspace: ResearchWorkspace = {
     ...without(source.workspace, 'conflict', 'importOrigin'), id: workspaceId, scope: { ...target }, updatedAt: options.now,
     importOrigin: {
       sourceWorkspaceId: source.workspace.id, sourceVaultIdentity, importedAt: options.now,
       runIds: runs.map(run => run.id), baseline: source.baseline,
+      ...(mismatches.length ? {} : { verifiedAt: options.now }),
     },
-    ...(mismatches.length ? { conflict: { reason: 'version-mismatch', mismatches, detectedAt: options.now } } : {}),
+    ...(confirmed ? { conflict: { reason: 'version-mismatch', mismatches, detectedAt: options.now } } : {}),
   }
 
   return {

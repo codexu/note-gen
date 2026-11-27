@@ -5,6 +5,7 @@ import { contentVersion } from '@/lib/ops/version'
 import useMocStore from '@/stores/moc'
 import useVaultIndexStore from '@/stores/vault-index'
 import { ResearchError } from './errors'
+import { undeterminedTargets } from './import-verification'
 import { defaultMaterialSourceDeps, type MaterialSourceDeps } from './material-sources'
 import {
   exportResearchWorkspace, importResearchWorkspace, previewResearchImport, requiredNoteIds, researchBaseline,
@@ -20,6 +21,8 @@ export interface ResearchBackupDeps extends MaterialSourceDeps {
   scope: () => Promise<ResearchScope>
   /** 目前筆記庫裡讀得到的領域 MOC。 */
   mocs: () => readonly ParsedMoc[]
+  /** 讀不到版本的編號裡，哪些只是「現在判定不了」而不是確定缺檔（P06）。 */
+  undetermined: (scope: ResearchScope, ids: readonly string[]) => Promise<ReadonlySet<string>>
   pickSavePath: (defaultName: string) => Promise<string | null>
   pickOpenPath: () => Promise<string | null>
   readFile: (path: string) => Promise<string>
@@ -36,6 +39,7 @@ export const defaultResearchBackupDeps: ResearchBackupDeps = {
     return createResearchRepository(researchDbDeps)
   },
   scope: currentResearchScope,
+  undetermined: undeterminedTargets,
   // MOC 快取沒有標記筆記庫：只認路徑在目前索引裡的（和載入研究圖同一條規則）。
   mocs: () => useMocStore.getState().mocs.filter(moc => moc.isMoc && moc.path && useVaultIndexStore.getState().notes.has(moc.path)),
   pickSavePath: async defaultName => (await import('@tauri-apps/plugin-dialog')).save({ defaultPath: defaultName, filters: JSON_FILTER }),
@@ -48,16 +52,30 @@ export const defaultResearchBackupDeps: ResearchBackupDeps = {
   now: () => Date.now(),
 }
 
-/** 讀目前筆記庫裡 MOC 與指定筆記的內容；讀不到是 null。scope 不是目前的筆記庫時一律當讀不到。 */
-async function readCurrentContents(scope: ResearchScope, mocId: string, noteIds: readonly string[], deps: ResearchBackupDeps) {
+/**
+ * 讀目前筆記庫裡 MOC 與指定筆記的內容；讀不到是 null。scope 不是目前的筆記庫時一律當讀不到。
+ * tolerateFailures（匯入用）：讀取丟錯也當讀不到；匯出時照樣丟錯，不能默默寫出空的基準。
+ */
+async function readCurrentContents(
+  scope: ResearchScope, mocId: string, noteIds: readonly string[], deps: ResearchBackupDeps, tolerateFailures = false,
+) {
+  const attempt = async <T>(work: Promise<T>, fallback: T): Promise<T> => {
+    if (!tolerateFailures) return work
+    return work.catch(error => {
+      console.warn('[research-map] could not read the import target:', error)
+      return fallback
+    })
+  }
+  const read = (path: string) => attempt(deps.read(path), null)
   const here = (await deps.scope()).vaultIdentity === scope.vaultIdentity
   const targetMoc = here ? deps.mocs().find(moc => moc.id === mocId) ?? null : null
-  const snapshot = await deps.resolveNotes(scope, noteIds)
+  const snapshot: ReadonlyMap<string, { path: string }> = await attempt<ReadonlyMap<string, { path: string }>>(
+    deps.resolveNotes(scope, noteIds), new Map())
   const notes = await Promise.all(noteIds.map(async id => {
     const path = snapshot.get(id)?.path
-    return { id, content: path ? await deps.read(path) : null }
+    return { id, content: path ? await read(path) : null }
   }))
-  return { targetMoc, moc: { id: mocId, content: targetMoc?.path ? await deps.read(targetMoc.path) : null }, notes }
+  return { targetMoc, moc: { id: mocId, content: targetMoc?.path ? await read(targetMoc.path) : null }, notes }
 }
 
 export type ResearchExportResult =
@@ -105,7 +123,7 @@ export async function exportResearchDraft(
   return { status: 'saved', path, draftOnly }
 }
 
-export interface ResearchImportReference { kind: 'moc' | 'note', id: string, problem: 'missing' | 'changed' }
+export interface ResearchImportReference { kind: 'moc' | 'note', id: string, problem: 'missing' | 'changed' | 'unreadable' }
 
 export interface ResearchImportReview {
   status: 'preview'
@@ -127,9 +145,11 @@ export type ResearchImportRead =
 
 async function targetState(raw: string, scope: ResearchScope, deps: ResearchBackupDeps) {
   const preview = previewResearchImport(raw, scope)
-  const current = await readCurrentContents(scope, preview.mocId, preview.requiredNoteIds, deps)
+  const current = await readCurrentContents(scope, preview.mocId, preview.requiredNoteIds, deps, true)
   const targetVersions = Object.fromEntries([current.moc, ...current.notes].map(item => [item.id, contentVersion(item.content)]))
-  return { preview, targetMoc: current.targetMoc, targetVersions }
+  const unread = Object.keys(targetVersions).filter(id => targetVersions[id] === null)
+  const undetermined: ReadonlySet<string> = unread.length ? await deps.undetermined(scope, unread) : new Set()
+  return { preview, targetMoc: current.targetMoc, targetVersions, undetermined }
 }
 
 /** 讀檔並整理預覽。只讀：不改原檔、不碰資料庫。 */
@@ -146,7 +166,7 @@ export async function readResearchImport(deps: ResearchBackupDeps = defaultResea
   }
   try {
     const scope = await deps.scope()
-    const { targetMoc, targetVersions } = await targetState(raw, scope, deps)
+    const { targetMoc, targetVersions, undetermined } = await targetState(raw, scope, deps)
     const preview = previewResearchImport(raw, scope, targetVersions)
     // 純轉換、不寫入：用匯入後的樣子在目前的領域上投影，找出接不上的問題。
     const { workspace } = importResearchWorkspace(raw, scope, { rebind: true, targetVersions, now: deps.now() })
@@ -157,7 +177,8 @@ export async function readResearchImport(deps: ResearchBackupDeps = defaultResea
     return {
       status: 'preview', fileName, raw, preview, mocName: targetMoc?.name ?? null,
       references: (preview.mismatches ?? []).map(({ id, actual }) => ({
-        kind: id === preview.mocId ? 'moc' : 'note', id, problem: actual === null ? 'missing' : 'changed',
+        kind: id === preview.mocId ? 'moc' : 'note', id,
+        problem: actual !== null ? 'changed' : undetermined.has(id) ? 'unreadable' : 'missing',
       })),
       unbound: workspace.questions.filter(question => detached?.has(question.id) ?? true).map(({ id, text }) => ({ id, text })),
     }
@@ -173,8 +194,10 @@ export async function applyResearchImport(
 ): Promise<ResearchWorkspace> {
   const scope = await deps.scope()
   if (scope.vaultIdentity !== review.preview.targetScope.vaultIdentity) throw new ResearchError('SCOPE_MISMATCH')
-  const { targetVersions } = await targetState(review.raw, scope, deps)
-  const bundle = importResearchWorkspace(review.raw, scope, { rebind: options.rebind, targetVersions, now: deps.now() })
+  const { targetVersions, undetermined } = await targetState(review.raw, scope, deps)
+  // 讀的期間換了庫：剛讀到的可能是別庫的內容，不能拿來決定凍結或「驗過」。什麼都不匯入。
+  if ((await deps.scope()).vaultIdentity !== scope.vaultIdentity) throw new ResearchError('SCOPE_MISMATCH')
+  const bundle = importResearchWorkspace(review.raw, scope, { rebind: options.rebind, targetVersions, undetermined, now: deps.now() })
   await (await deps.repository()).importBundle(scope, bundle)
   return bundle.workspace
 }

@@ -1,4 +1,5 @@
-// Fork（almanac ALMNC-96.6／P06 接線 P02-AC5）：啟動時重驗匯入稿。匯入基準只比一次：匯入後第一次讀得到目標庫的啟動。
+// Fork（almanac ALMNC-96.6／P06 接線 P02-AC5）：啟動時重驗匯入稿。匯入基準只比一次：匯入當下就比得出來的在匯入時定案
+// （portable／backup），當下無法判定的才在之後第一次讀得到目標庫的啟動比。
 // 通過就記下 verifiedAt，之後使用者正常改筆記也不會再比；失配就凍結成 conflict。
 // 凍結沒有解除操作，所以只有確定的結果才寫：無法判定（沒就緒、讀不到、換庫）不凍結也不記，下次啟動再試。
 // 這裡只讀筆記；寫的只有研究庫。
@@ -143,6 +144,22 @@ async function readyVault(): Promise<{ scope: ResearchScope; root: string } | 'w
   } catch {
     return 'waiting'
   }
+}
+
+/**
+ * 匯入當下讀不到版本的項目裡，哪些是「無法判定」。只有一種是確定的缺檔：目前這一庫的索引掃描完、非空，
+ * 而且沒有任何檔案帶這個編號（和啟動重驗同一條規則）。不等索引：匯入是使用者當下的操作，判定不了就留給啟動重驗。
+ */
+export async function undeterminedTargets(scope: ResearchScope, ids: readonly string[]): Promise<ReadonlySet<string>> {
+  const ready = await readyVault()
+  if (typeof ready !== 'object' || ready.scope.vaultIdentity !== scope.vaultIdentity) return new Set(ids)
+  const vault = openedVault(ready.scope, ready.root)
+  const undetermined = new Set<string>()
+  for (const id of ids) {
+    const paths = await vault.locate(id).catch(() => null)
+    if (paths === null || paths.length) undetermined.add(id)
+  }
+  return await vault.stillCurrent() ? undetermined : new Set(ids)
 }
 
 /** 設定、筆記庫路徑或索引有任何變動就叫醒。先訂閱再檢查，中間的變動才不會漏掉。 */

@@ -8,16 +8,21 @@ import { reserveResearchBudget } from './budget'
 import { researchContinuationBlock, type ResearchContinuationBlock } from './coordinator'
 import { ResearchError, type ResearchErrorCode } from './errors'
 import { ResearchModelError } from './model-adapter'
-import { abandonResearchStep, submitResearchCollectStep, withOutboxLock, type ResearchOutboxDeps } from './outbox'
-import { readResearchProposal, researchContentHash, researchItemId, researchProposalId, toResearchProposal } from './proposal-adapter'
+import {
+  abandonResearchStep, submitResearchCollectStep, supersedeResearchStep, withOutboxLock, type ResearchOutboxDeps,
+} from './outbox'
+import {
+  readResearchProposal, researchContentHash, researchItemId, researchProposalId, researchProposalKey, toResearchProposal,
+} from './proposal-adapter'
 import type { ResearchRepository } from './repository'
 import { ResearchOutputError, validatePublicationPlan, type PublicationTargets } from './result-schema'
 import { untilAborted } from './task-runner'
 import type {
   PublicationPlan, PublicationRequest, ResearchBudgetRequest, ResearchChapterTarget, ResearchEvidence, ResearchModelCheck,
   ResearchModelInfo, ResearchModelPort, ResearchPlanStep, ResearchPolicy, ResearchProposalContext, ResearchProposalRef,
-  ResearchPublication, ResearchPublicationStep, ResearchRun, ResearchScope, SelectedMaterial,
+  ResearchPublication, ResearchPublicationStep, ResearchRevisionRequest, ResearchRun, ResearchScope, SelectedMaterial,
 } from './types'
+import { without } from './without'
 
 export interface ProposalNote { noteId: string; title: string; path: string; content: string; versionHash: string }
 
@@ -337,4 +342,93 @@ export async function checkResearchStepForAction(
   if (step.outboxState !== 'submitted'
     || researchContentHash(toResearchProposal(publication, step.id)) !== researchContentHash(proposal)) refuse('stale-card')
   return { ref, publication, step }
+}
+
+const sameSet = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && [...left].sort().every((value, index) => value === [...right].sort()[index])
+
+/** 待審步驟改回「指揮官的步驟」的樣子：再次討論只能改它的文字。 */
+function planStepOf(step: ResearchPublicationStep): ResearchPlanStep {
+  const review = step.review!
+  const chapter = review.chapter ? { chapter: { chapterId: review.chapter.chapterId, relation: review.chapter.relation } } : {}
+  return step.type === 'note.create'
+    ? { type: 'note.create', title: review.title, body: review.body, evidenceIds: [...review.evidenceIds], ...chapter }
+    : { type: 'note.edit', noteId: review.noteId!, append: review.body, evidenceIds: [...review.evidenceIds], ...chapter }
+}
+
+/** 種類、目標、章節與證據一個都不能變，而且文字要真的不一樣。 */
+function revisedStep(plan: PublicationPlan, previous: ResearchPlanStep): ResearchPlanStep {
+  const [next] = plan.steps
+  const kept = plan.steps.length === 1 && next.type === previous.type
+    && (next.type !== 'note.edit' || next.noteId === (previous as typeof next).noteId)
+    && sameSet(next.evidenceIds, previous.evidenceIds)
+    && next.chapter?.chapterId === previous.chapter?.chapterId && next.chapter?.relation === previous.chapter?.relation
+  if (!kept || JSON.stringify(next) === JSON.stringify(previous)) refuse('invalid-output')
+  return next
+}
+
+/**
+ * 再次討論一張研究卡。新版本是一份新的出版（同一個步驟 id、版本加一、自己的收集項目），持久送出之後才把舊步驟標成
+ * 被取代並拿掉舊卡。任何一步失敗，舊版本照舊等決定，失敗的新版撤回。只能修訂還在等決定的步驟。
+ */
+export async function reviseResearchProposal(
+  input: ResearchRevisionRequest, deps: ProposalDeps, signal: AbortSignal,
+): Promise<Proposal> {
+  const { original, scope } = input
+  const key = JSON.stringify([scope.vaultIdentity, original.id])
+  if (drafting.has(key)) refuse('already-proposed')
+  drafting.add(key)
+  try {
+    return await withSession(signal, deps.policy.timeoutMs, async session => {
+      await deps.ready()
+      const { publication, step } = await checkResearchStepForAction(scope, original, deps.repository)
+      const review = step.review!
+      const { runId } = publication
+      const prepared = await prepare(scope, runId, review.noteId ? [review.noteId] : [], deps, session)
+      const chapters = prepared.chapters.filter(chapter => chapter.chapterId === review.chapter?.chapterId)
+      if (review.chapter && !chapters.length) refuse('moc-unavailable')
+      const previous = planStepOf(step)
+      const context = contextOf(prepared, chapters, input.requestId, { note: input.note, history: input.history, previous })
+      const request: PublicationRequest = {
+        scope, runId, answerRevision: prepared.run.revision, requestId: input.requestId,
+        requestedTargets: [...(review.noteId ? [`n:${review.noteId}`] : []), ...chapters.map(chapter => `c:${chapter.chapterId}`)],
+      }
+      const planned = revisedStep(await askCommander(request, 'revise', context, deps, session), previous)
+
+      const publicationId = deps.newId()
+      const revision = review.itemRevision + 1
+      const drafted = await journalStep(publicationId, step.id, planned, prepared, deps, {
+        itemRevision: revision, requestId: input.requestId,
+        ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+        supersedes: { publicationId: publication.id, stepId: step.id, proposalKey: researchProposalKey(step.collectItemId!) },
+      })
+      // 只有文字換新：研究問題、研究員、模型、來源、指揮官與章節沿用被取代的那一版。
+      const { title, body, itemRevision, requestId, conversationId, supersedes } = drafted.review!
+      const next: ResearchPublicationStep = {
+        ...drafted, dependsOn: [...step.dependsOn],
+        review: {
+          ...without(review, 'conversationId', 'supersedes'), title, body, itemRevision, requestId,
+          ...(conversationId !== undefined ? { conversationId } : {}), supersedes: supersedes!,
+        },
+      }
+      return withOutboxLock(scope, async () => {
+        // 問指揮官的期間，舊步驟可能已經被別處決定。
+        await checkResearchStepForAction(scope, original, deps.repository)
+        const created = await commitAndSubmit({
+          id: publicationId, scope: { ...scope }, runId, revision, authorRole: 'commander',
+          authorAgentId: publication.authorAgentId, steps: [next], sourceIds: [...publication.sourceIds], createdAt: deps.now(),
+        }, deps, session)
+        try {
+          await supersedeResearchStep(scope, publication.id, step.id, publicationId, deps)
+        } catch (error) {
+          await abandonResearchStep(scope, publicationId, step.id, deps)
+          const decided = error instanceof ResearchError && error.code === 'STALE_REVISION'
+          throw new ResearchProposalRefusedError(decided ? 'decided' : 'submit-failed', error)
+        }
+        return toResearchProposal(created, step.id)
+      })
+    })
+  } finally {
+    drafting.delete(key)
+  }
 }

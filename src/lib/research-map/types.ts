@@ -1,3 +1,4 @@
+import type { Proposal } from '@/lib/collect/types'
 import type { ParsedMoc } from '@/lib/moc/parse'
 export interface ResearchScope { vaultIdentity: string }
 export interface ResolvedResearchNote { id: string; path: string; title: string; contentHash: string }
@@ -96,6 +97,15 @@ export interface ResearchProposalContext {
   chapters: Array<{ chapterId: string; title: string }>
   /** 有值＝再次討論：只改 previous 這一步的內容。 */
   revision?: { note: string; history: ReadonlyArray<{ role: string; content: string }>; previous: ResearchPlanStep }
+}
+/** P08：再次討論。只能改待審步驟的文字；種類、目標、章節與證據沿用。conversationId 是這次討論回到的對話。 */
+export interface ResearchRevisionRequest {
+  original: Proposal
+  note: string
+  history: ReadonlyArray<{ role: string; content: string }>
+  requestId: string
+  scope: ResearchScope
+  conversationId?: number
 }
 export interface ResearchModelPort {
   answer(input: FrozenResearchInput, evidence: readonly ResearchEvidence[], signal: AbortSignal): Promise<ResearchAnswer>

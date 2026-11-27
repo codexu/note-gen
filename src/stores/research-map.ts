@@ -53,6 +53,10 @@ export type ResearchSelectionSave =
   | { status: 'unsaved' }
 
 interface ResearchMapState {
+  /** P08：這次啟動的送出對帳完成了哪一個研究範圍快照（epoch）；null＝研究卡先不顯示。 */
+  reconciledEpoch: number | null
+  /** P08：有撤回沒做完：研究卡整批收起來，下次對帳完成才恢復。 */
+  holdResearchCards: () => void
   visible: boolean
   mocId: string | null
   /** 從哪個領域頁開的；返回時回到那裡。 */
@@ -229,6 +233,8 @@ export const useResearchMapStore = create<ResearchMapState>((set, get) => {
   }
 
   return {
+    reconciledEpoch: null,
+    holdResearchCards: () => set({ reconciledEpoch: null }),
     visible: false,
     mocId: null,
     originDomainId: null,

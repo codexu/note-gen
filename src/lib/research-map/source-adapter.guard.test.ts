@@ -51,6 +51,8 @@ const EXISTING_URL = 'https://site1.test/page'
 let db: TestResearchDb
 let repo: ResearchRepository
 let pageVersion = 1
+/** 放好既有資料之後、任何收集之前的樣子。兩支測試都和它比，執行順序不會藏掉前一支的污染。 */
+let seeded: Record<string, string>
 
 const input = (runId: string, over: Partial<FrozenResearchInput> = {}): FrozenResearchInput => ({
   ...researchRun(scope, runId, 'w1').input, mode: 'public-web',
@@ -91,6 +93,7 @@ beforeAll(async () => {
   for (const runId of ['run-dedup', 'run-guard']) await repo.saveRun(scope, researchRun(scope, runId, 'w1'), null)
   // 研究表先建好，之後的比對才看得出「只有列有變」。
   await repo.listEvidence(scope, 'run-dedup')
+  seeded = snapshot()
 })
 
 beforeEach(() => {
@@ -112,8 +115,7 @@ afterEach(() => {
 
 describe('研究證據與既有資料源', () => {
   it('canonical_url_evidence_dedup_preserves_existing_sources', async () => {
-    const before = snapshot()
-    expect(before.sources).toContain(EXISTING_URL)
+    expect(seeded.sources).toContain(EXISTING_URL)
     const first = await collect(input('run-dedup'))
     if (first.status !== 'collected') throw new Error(`${first.status}/${first.reason}`)
     // 三種寫法是同一頁：只擷取一次、只有一則證據；和既有 S 同網址也照樣是獨立的研究證據，不冒用 S。
@@ -140,12 +142,11 @@ describe('研究證據與既有資料源', () => {
     expect(new Set(versions.map(item => item.id)).size).toBe(2)
     expect(all).toHaveLength(5)
 
-    expect(changedTables(before)).toEqual(['research_evidence'])
+    expect(changedTables(seeded)).toEqual(['research_evidence'])
     expect(harness.state.calls).toEqual([])
   })
 
   it('research_never_registers_awaiting_sources_or_requests_judgement', async () => {
-    const before = snapshot()
     const awaiting = () => db.rows("select id from sources where status = 'awaiting_decision'").length
     const waiting = awaiting()
 
@@ -171,7 +172,7 @@ describe('研究證據與既有資料源', () => {
 
     expect(harness.state.calls).toEqual([])
     expect(awaiting()).toBe(waiting)
-    expect(changedTables(before)).toEqual(['research_evidence'])
+    expect(changedTables(seeded)).toEqual(['research_evidence'])
   })
 
   it('守門本身有效：被禁的入口一呼叫就丟錯並記下', () => {

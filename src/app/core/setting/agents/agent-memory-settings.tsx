@@ -176,10 +176,10 @@ export function AgentMemorySettings({ agents, onAgentsChanged }: { agents: Saved
       await reloadActivity()
     } catch (err) {
       console.error('[agents] undo failed', err)
-      setNotice({ section: 'activity', key: 'undoFailed' })
       // Fork（almanac ALMNC-96.9）：研究發表的復原被拒絕時說明原因（後續編輯、收錄還在、分頁開著…）。
       const research = researchPublicationNotice(err)
       if (research) toast.error(tResearch(research))
+      else setNotice({ section: 'activity', key: 'undoFailed' })
     } finally {
       setUndoing(null)
     }

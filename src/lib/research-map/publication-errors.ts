@@ -34,6 +34,13 @@ export class ResearchUndoRefused extends Error {
   }
 }
 
+export class ResearchUndoUnavailable extends Error {
+  constructor() {
+    super('RESEARCH_UNDO_UNAVAILABLE')
+    this.name = 'ResearchUndoUnavailable'
+  }
+}
+
 const UNDO_NOTICE = {
   conflict: 'publish.undoConflict', expired: 'publish.undoExpired', dependent: 'publish.undoDependent', 'not-found': 'publish.undoMissing',
 } as const satisfies Record<UndoRefusal, string>
@@ -43,6 +50,7 @@ export function researchPublicationNotice(error: unknown) {
   if (error instanceof ResearchTargetReadonly) return 'publish.readonly' as const
   if (error instanceof ResearchPublishRefused) return `publish.${error.status}` as const
   if (error instanceof ResearchUndoRefused) return UNDO_NOTICE[error.status]
+  if (error instanceof ResearchUndoUnavailable) return 'publish.undoUnavailable' as const
   if (error instanceof Error && error.message === 'RESEARCH_WRITE_CONFLICT') return 'publish.conflict' as const
   if (error instanceof ResearchError) {
     if (error.code === 'STALE_REVISION') return 'publish.stale' as const

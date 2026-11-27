@@ -9,6 +9,7 @@ import { describeOp, targetPathOf } from './inverse'
 import { createOpsService, newBatchId, undoState, type OpsService, type RecordInput } from './service'
 import type { OpContext, OpRecord, OpSpec, UndoResult, UndoState } from './types'
 import { isResearchOp } from '@/lib/research-map/op-ref'
+import { ResearchUndoUnavailable } from '@/lib/research-map/publication-errors'
 
 export { newBatchId, idOfContent, titleOfPath }
 
@@ -232,28 +233,28 @@ export async function applyOps(specs: readonly OpSpec[], context: LoggedContext,
 
 /**
  * Fork（almanac ALMNC-96.9）：研究發表寫下的 op 只能經研究 journal 復原（驗筆記庫、編輯器與後續編輯），
- * 不吃 force。研究功能不能用時退回一般復原，一樣不強制。回 null＝不是研究 op。
+ * 不吃 force。研究功能不能用時拒絕復原，避免繞過 journal。回 null＝不是研究 op。
  */
-async function undoResearchAware(
-  records: readonly OpRecord[], generic: () => Promise<UndoResult>,
-): Promise<UndoResult | null> {
+async function undoResearchAware(records: readonly OpRecord[]): Promise<UndoResult | null> {
   if (!records.some(isResearchOp)) return null
   const { undoResearchRecords } = await import('@/lib/research-map/publication-runtime')
-  return await undoResearchRecords(records) ?? generic()
+  const result = await undoResearchRecords(records)
+  if (result === null) throw new ResearchUndoUnavailable()
+  return result
 }
 
 export async function undoOp(id: string, options: { force?: boolean } = {}): Promise<UndoResult> {
   const service = await opsService()
   const { opsStore } = await import('@/db/ops')
   const record = await opsStore.get(id)
-  return await undoResearchAware(record ? [record] : [], () => service.undoOp(id))
+  return await undoResearchAware(record ? [record] : [])
     ?? service.undoOp(id, options)
 }
 
 export async function undoBatch(batchId: string, options: { force?: boolean } = {}): Promise<UndoResult> {
   const service = await opsService()
   const { opsStore } = await import('@/db/ops')
-  return await undoResearchAware(await opsStore.listBatch(batchId), () => service.undoBatch(batchId))
+  return await undoResearchAware(await opsStore.listBatch(batchId))
     ?? service.undoBatch(batchId, options)
 }
 

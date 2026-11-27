@@ -10309,7 +10309,8 @@
         "undoConflict": "之后又改过，没有撤销。",
         "undoExpired": "超过可以撤销的期限，没有撤销。",
         "undoDependent": "请先撤销这则笔记的收录，再撤销笔记。",
-        "undoMissing": "找不到可以撤销的写入记录。"
+        "undoMissing": "找不到可以撤销的写入记录。",
+        "undoUnavailable": "这项变更来自研究发表。请开启研究功能并等待加载完成后再撤销。"
       }
     }
   }

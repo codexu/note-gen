@@ -115,7 +115,7 @@ export function appDecisionDeps(): DecisionDeps {
   }
 }
 
-/** 活動紀錄復原研究 op 的入口。研究功能關著或還沒對完帳時回 null（呼叫端改用不強制的一般復原，下次啟動對帳補記）。 */
+/** 活動紀錄復原研究 op 的入口。研究功能關著或還沒對完帳時回 null，呼叫端必須拒絕復原。 */
 export async function undoResearchRecords(records: readonly OpRecord[]): Promise<UndoResult | null> {
   const deps = appDecisionDeps()
   return deps.ready(await deps.currentScope()) ? undoResearchOps(records, deps) : null

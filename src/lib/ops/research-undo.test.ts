@@ -2,6 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpRecord } from './types'
 import { contentVersion } from './version'
+import { researchPublicationNotice } from '@/lib/research-map/publication-errors'
+import en from '../../../messages/en.json'
+import zh from '../../../messages/zh.json'
+import zhTW from '../../../messages/zh-TW.json'
 
 const fake = vi.hoisted(() => ({ rows: [] as OpRecord[], research: vi.fn(), write: vi.fn() }))
 vi.mock('@/db/ops', () => ({
@@ -39,15 +43,34 @@ describe('activity-log undo of research publications', () => {
     expect(fake.write).not.toHaveBeenCalled()
   })
 
-  it('research_ops_never_force_over_later_edits_when_the_journal_is_unavailable', async () => {
+  it('research_op_undo_refused_when_research_unavailable_never_uses_generic', async () => {
     fake.rows.push(row(RESEARCH))
     fake.research.mockResolvedValue(null)
-    expect(await undoOp('op-1', { force: true })).toMatchObject({ status: 'conflict' })
-    expect(await undoBatch('batch', { force: true })).toMatchObject({ status: 'conflict' })
+    await expect(undoOp('op-1', { force: true })).rejects.toThrow('RESEARCH_UNDO_UNAVAILABLE')
+    await expect(undoBatch('batch', { force: true })).rejects.toThrow('RESEARCH_UNDO_UNAVAILABLE')
     expect(fake.write).not.toHaveBeenCalled()
   })
 
-  it('ordinary_ops_do_not_touch_the_research_journal', async () => {
+  it('unavailable_research_undo_has_a_message_in_every_locale', async () => {
+    fake.rows.push(row(RESEARCH))
+    fake.research.mockResolvedValue(null)
+    const error = await undoOp('op-1').catch(error => error)
+    const key = researchPublicationNotice(error)
+    expect(key).toBe('publish.undoUnavailable')
+    for (const messages of [en, zh, zhTW]) {
+      expect(messages.researchMap.proposal.publish.undoUnavailable).toBeTruthy()
+    }
+  })
+
+  it('mixed_batch_with_research_op_is_refused_whole', async () => {
+    fake.rows.push(row(RESEARCH), { ...row('collect:capture-1:p1'), id: 'op-2', seq: 2 })
+    fake.research.mockResolvedValue(null)
+    await expect(undoBatch('batch')).rejects.toThrow('RESEARCH_UNDO_UNAVAILABLE')
+    expect(fake.research).toHaveBeenCalledOnce()
+    expect(fake.write).not.toHaveBeenCalled()
+  })
+
+  it('non_research_undo_unchanged', async () => {
     fake.rows.push(row('collect:capture-1:p1'))
     expect(await undoOp('op-1')).toMatchObject({ status: 'conflict' })
     expect(await undoBatch('batch')).toMatchObject({ status: 'conflict' })

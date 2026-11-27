@@ -24,6 +24,7 @@ describe('research draft contract', () => {
     const b = applyQuestionEdit(a, { type: 'add', question: { id: 'q:b', parentRef: 'q:a', text: 'b', origin: 'manual' } }, 1)
     expect(() => applyQuestionEdit(b, { type: 'move', id: 'q:a', parentRef: 'q:b' }, 2)).toThrow('CYCLE')
     expect(() => applyQuestionEdit(b, { type: 'move', id: 'q:a', parentRef: `n:${N}` as never }, 2)).toThrow('INVALID_PARENT')
+    expect(() => applyQuestionEdit(b, { type: 'move', id: 'q:a', parentRef: 'c:C-20261127-100000-WXYZ' }, 2, moc)).toThrow('INVALID_PARENT')
   })
   it('workspace_move_requires_explicit_rebind', () => {
     const draft = createResearchWorkspace(scope, moc, 1)

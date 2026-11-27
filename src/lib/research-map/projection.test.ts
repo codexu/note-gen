@@ -32,7 +32,7 @@ describe('MOC read-only projection', () => {
     const writeFormal = vi.fn()
     let draft = createResearchWorkspace(scope, moc, 1)
     draft = applyQuestionEdit(draft, { type: 'add', question: { id: 'q:one', parentRef: `m:${M}`, text: '為何？', origin: 'manual' } }, 0)
-    draft = applyQuestionEdit(draft, { type: 'move', id: 'q:one', parentRef: `c:${C}` }, 1)
+    draft = applyQuestionEdit(draft, { type: 'move', id: 'q:one', parentRef: `c:${C}` }, 1, moc)
     const graph = projectResearchGraph(draft, moc, () => note)
     expect(graph.nodes.find(n => n.refId === 'q:one')?.parentRef).toBe(`c:${C}`)
     expect(moc.chapters[0].entries[0].target).toBe(N)

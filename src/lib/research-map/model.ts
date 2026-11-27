@@ -11,11 +11,11 @@ export function rebindResearchWorkspace(workspace: ResearchWorkspace, previous: 
   return { ...workspace, scope: { ...next }, revision: workspace.revision + 1 }
 }
 
-export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEdit, expectedRevision: number): ResearchWorkspace {
+export function applyQuestionEdit(workspace: ResearchWorkspace, edit: QuestionEdit, expectedRevision: number, moc?: ParsedMoc): ResearchWorkspace {
   if (workspace.revision !== expectedRevision) throw new Error('STALE_REVISION')
   const root = `m:${workspace.mocId}`
   const ids = new Set(workspace.questions.map(q => q.id))
-  const exists = (id: string) => id === root || id.startsWith('c:') || ids.has(id)
+  const exists = (id: string) => id === root || (moc?.id === workspace.mocId && [...moc.chapters, ...(moc.unsorted ? [moc.unsorted] : [])].some(chapter => id === `c:${chapter.id ?? `${moc.id}:unsorted`}`)) || ids.has(id)
   let questions = workspace.questions.map(q => ({ ...q }))
   let layout = { ...workspace.layout }
   if (edit.type === 'add' || edit.type === 'move') {

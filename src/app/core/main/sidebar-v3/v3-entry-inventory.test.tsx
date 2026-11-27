@@ -4,6 +4,9 @@ import { renderV3 } from '@/test/render-v3'
 import { useKnowledgeOverlay } from '@/lib/sidebar-v3/knowledge'
 import { useAnywhereStore } from '@/lib/anywhere/store'
 import useArticleStore from '@/stores/article'
+import useMocStore from '@/stores/moc'
+import useSettingStore from '@/stores/setting'
+import { parseMoc } from '@/lib/moc/parse'
 import { V3_ENTRY_INVENTORY } from './v3-entry-inventory'
 
 vi.mock('../file', () => ({
@@ -76,6 +79,9 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
+vi.mock('@/lib/check', () => ({ checkIsTauri: () => true, isMobileDevice: () => false }))
+
+const { DomainActions } = await import('../research-map/domain-actions')
 const { SidebarV3 } = await import('./sidebar-v3')
 const { KnowledgeScreen } = await import('./knowledge-screen')
 const { AnywhereCommandPalette } = await import('../anywhere/command-palette')
@@ -194,6 +200,20 @@ describe('V3 entry inventory', () => {
 
     expect(seen.size).toBe(V3_ENTRY_INVENTORY.commandPalette.length)
     expect(seen).toEqual(new Set(V3_ENTRY_INVENTORY.commandPalette))
+  })
+
+  it('領域頁的操作按鈕與清單完全一致（ALMNC-96.3）', () => {
+    useSettingStore.setState({ almanacResearchMapV1: true })
+    useMocStore.setState({ mocs: [parseMoc('---\nid: M-20261127-100000-AAAA\nkind: domain\n---\n', '20 領域/測試.md')], loaded: true })
+    renderV3(<DomainActions domainId="M-20261127-100000-AAAA" mocId="M-20261127-100000-AAAA" />)
+
+    const group = screen.getByRole('group', { name: '領域操作' })
+    for (const label of V3_ENTRY_INVENTORY.domainActions) {
+      expect(within(group).getByRole('button', { name: label })).toBeInTheDocument()
+    }
+    expect(getAccessibleLabels('button', group)).toEqual([...V3_ENTRY_INVENTORY.domainActions])
+    useSettingStore.setState({ almanacResearchMapV1: false })
+    useMocStore.setState({ mocs: [], loaded: false })
   })
 
   it('新增畫布同時出現在＋選單與命令面板（ALMNC-93）', async () => {

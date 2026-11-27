@@ -9872,6 +9872,14 @@
     "settings": {
       "title": "Research map (experimental)",
       "description": "Shows the “Research map” entry on domain pages. Desktop only, in the new interface; this setting applies to this device only."
+    },
+    "actions": {
+      "label": "Domain actions",
+      "open": "Research map"
+    },
+    "page": {
+      "title": "Research map",
+      "back": "Back to domain"
     }
   }
 }

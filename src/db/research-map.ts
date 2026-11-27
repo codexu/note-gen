@@ -4,7 +4,7 @@
 // 每張表的鍵都以 vault（ResearchScope.vaultIdentity）開頭：同 UUID 在不同筆記庫是不同列。
 import { executeRecordTransaction, getDb, type RecordStatement } from './index'
 import type { ResearchDbDeps, ResearchSqlDb } from '@/lib/research-map/repository'
-import type { ResearchWorkspace } from '@/lib/research-map/types'
+import type { ResearchEvidence, ResearchPublication, ResearchRun, ResearchWorkspace } from '@/lib/research-map/types'
 
 export const researchDbDeps: ResearchDbDeps = { getDb, executeRecordTransaction }
 
@@ -75,5 +75,74 @@ export const updateWorkspaceStatement = (value: ResearchWorkspace, expectedRevis
     where vault = $4 and id = $5 and revision = $6 and moc_id = $7 and schema_version = $8`,
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision,
     value.mocId, RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})
+
+export const selectRun = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_runs where vault = $1 and id = $2`, [vault, id])
+
+export const selectRuns = (db: ResearchSqlDb, vault: string, workspaceId?: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_runs where vault = $1${workspaceId === undefined ? '' : ' and workspace_id = $2'} order by created_at, id`,
+  workspaceId === undefined ? [vault] : [vault, workspaceId])
+
+export const insertRunStatement = (vault: string, run: ResearchRun): RecordStatement => ({
+  sql: `insert into research_runs (vault, id, workspace_id, schema_version, revision, status, payload, created_at, updated_at)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (vault, id) do nothing`,
+  values: [vault, run.id, run.input.workspaceId, RESEARCH_SCHEMA_VERSION, run.revision, run.status, JSON.stringify(run), run.createdAt, run.updatedAt],
+  expectedRows: 1,
+})
+
+export const updateRunStatement = (vault: string, run: ResearchRun, expectedRevision: number): RecordStatement => ({
+  sql: `update research_runs set revision = $1, status = $2, payload = $3, updated_at = $4
+    where vault = $5 and id = $6 and revision = $7 and workspace_id = $8 and schema_version = $9`,
+  values: [run.revision, run.status, JSON.stringify(run), run.updatedAt, vault, run.id, expectedRevision, run.input.workspaceId,
+    RESEARCH_SCHEMA_VERSION],
+  expectedRows: 1,
+})
+
+/** 單一陳述式：欄位與 payload 一起改，不會留下一半；版本加一，舊程序晚到的寫入會 STALE_REVISION。 */
+export const interruptUnfinishedRuns = (db: ResearchSqlDb, vault: string, now: number) => db.select<Array<{ id: string }>>(
+  `update research_runs set status = 'interrupted', revision = revision + 1, updated_at = $1,
+      payload = json_set(payload, '$.status', 'interrupted', '$.revision', revision + 1, '$.updatedAt', $1)
+    where vault = $2 and status in ('queued', 'running') and schema_version = $3 returning id`,
+  [now, vault, RESEARCH_SCHEMA_VERSION])
+
+export const selectEvidence = (db: ResearchSqlDb, vault: string, runId: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_evidence where vault = $1 and run_id = $2 order by rowid`, [vault, runId])
+
+/**
+ * 證據不可改：同 id 同內容可重送；同 id 不同內容時第二句改到 0 列，整批還原。
+ */
+export function insertEvidenceStatements(vault: string, evidence: ResearchEvidence): RecordStatement[] {
+  const payload = JSON.stringify(evidence)
+  return [{
+    sql: `insert into research_evidence (vault, id, run_id, schema_version, payload)
+      values ($1, $2, $3, $4, $5) on conflict (vault, id) do nothing`,
+    values: [vault, evidence.id, evidence.runId, RESEARCH_SCHEMA_VERSION, payload],
+  }, {
+    sql: 'update research_evidence set payload = payload where vault = $1 and id = $2 and payload = $3',
+    values: [vault, evidence.id, payload],
+    expectedRows: 1,
+  }]
+}
+
+export const selectPublication = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_publications where vault = $1 and id = $2`, [vault, id])
+
+export const selectPublications = (db: ResearchSqlDb, vault: string, runId?: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_publications where vault = $1${runId === undefined ? '' : ' and run_id = $2'} order by created_at, id`,
+  runId === undefined ? [vault] : [vault, runId])
+
+export const insertPublicationStatement = (value: ResearchPublication): RecordStatement => ({
+  sql: `insert into research_publications (vault, id, run_id, schema_version, revision, payload, created_at)
+    values ($1, $2, $3, $4, $5, $6, $7) on conflict (vault, id) do nothing`,
+  values: [value.scope.vaultIdentity, value.id, value.runId, RESEARCH_SCHEMA_VERSION, value.revision, JSON.stringify(value), value.createdAt],
+  expectedRows: 1,
+})
+
+export const updatePublicationStatement = (value: ResearchPublication, expectedRevision: number): RecordStatement => ({
+  sql: `update research_publications set revision = $1, payload = $2
+    where vault = $3 and id = $4 and revision = $5 and run_id = $6 and schema_version = $7`,
+  values: [value.revision, JSON.stringify(value), value.scope.vaultIdentity, value.id, expectedRevision, value.runId, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })

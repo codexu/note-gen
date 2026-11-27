@@ -30,3 +30,32 @@ export interface ResearchProblem { reason: 'missing-note' | 'invalid-parent' | '
 export interface ResearchGraph { nodes: ResearchNode[]; edges: ResearchEdge[]; problems: ResearchProblem[]; moc: ParsedMoc }
 
 export interface ResearchRootInfo { canonicalPath: string; isSymlinkAlias: boolean }
+
+// ── P02（ALMNC-96.2）：出版 journal。P08／P09 沿用，不另造副本。 ──
+export type ResearchStepType = 'note.create' | 'note.edit' | 'moc.entry.add'
+export type ResearchOutboxState = 'pending' | 'submitted' | 'withdrawn'
+export interface ResearchSubmitReceipt { collectItemId: string; proposalId: string; submittedAt: number }
+/** remove 之後留下的墓碑：outbox 不得再補卡。 */
+export interface ResearchTombstone { removedAt: number }
+export interface ResearchPublicationStep {
+  id: string; type: ResearchStepType; targetRef: string; status: ResearchStepStatus
+  beforeHash: string | null; afterHash: string | null; before: string | null; after: string | null
+  opIds: string[]; dependsOn: string[]
+  outboxState: ResearchOutboxState
+  /** 穩定的收集項目／提案 id；可寫的 journal 一定有，匯入的歷史一定沒有。 */
+  collectItemId?: string; proposalId?: string
+  submitReceipt?: ResearchSubmitReceipt
+  tombstone?: ResearchTombstone
+  /** R2：維修標記，和決策 status 分開；隔離壞資料只改這兩欄。 */
+  repairState?: 'needs_repair'; repairReason?: string
+  /** 只在匯入的歷史上：來源當時的狀態。 */
+  importedStatus?: ResearchStepStatus
+}
+/** 有這個欄位的 publication 是匯入的唯讀歷史。 */
+export interface ResearchImportedHistory { sourcePublicationId: string; sourceVaultIdentity: string; importedAt: number }
+export interface ResearchPublication {
+  id: string; scope: ResearchScope; runId: string; revision: number
+  authorRole: 'commander'; authorAgentId: string
+  steps: ResearchPublicationStep[]; sourceIds: string[]; supersededBy?: string; createdAt: number
+  historical?: ResearchImportedHistory
+}

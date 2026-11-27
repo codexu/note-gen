@@ -4,6 +4,7 @@ export type ResearchErrorCode =
   | 'DB_ERROR'
   | 'SCOPE_MISMATCH'
   | 'INVALID_VALUE'
+  | 'EVIDENCE_CONFLICT'
   | 'UNSUPPORTED_SCHEMA'
 
 export class ResearchError extends Error {

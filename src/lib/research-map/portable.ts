@@ -67,8 +67,11 @@ const answer = z.object({
   gaps: z.array(z.string()), sufficiency: z.enum(['sufficient', 'insufficient']),
 })
 // taskId 刻意不在格式裡：它指向來源機器上的執行中任務。
+const modelInfo = z.object({ provider: z.string(), model: z.string() })
 const runSchema = z.object({
   id, revision: count,
+  sourceFailures: z.array(z.object({ url: z.string(), stage: z.enum(['url', 'capture']), code: z.string() })).optional(),
+  provenance: z.object({ answerModel: modelInfo.optional(), searchProvider: z.string().optional() }).optional(),
   input: z.object({
     runId: id, requestId: id, workspaceId: id, scope, nodeId: z.string(), inputRevision: count, inputHash: z.string(), selectionHash: z.string().optional(),
     mode: z.enum(['selected', 'public-web']), intent: z.enum(['research', 'expand', 'propose']), question: z.string(),

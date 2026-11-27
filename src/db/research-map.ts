@@ -42,6 +42,11 @@ const SCHEMA = [
     reserved_at integer not null, schema_version integer not null,
     primary key (vault, request_id)
   )`,
+  // 不合格的模型回覆原文（P07）：只供本機診斷，匯出入完全不讀這張表。展開沒有 run，所以沒有外鍵。
+  `create table if not exists research_diagnostics (
+    vault text not null, id text not null, schema_version integer not null, payload text not null, created_at integer not null,
+    primary key (vault, id)
+  )`,
   'create index if not exists idx_research_runs_workspace on research_runs (vault, workspace_id, created_at)',
   'create index if not exists idx_research_runs_status on research_runs (vault, status)',
   'create index if not exists idx_research_evidence_run on research_evidence (vault, run_id)',
@@ -107,6 +112,13 @@ export const freezeWorkspaceStatement = (value: ResearchWorkspace, expectedRevis
   values: [value.revision, JSON.stringify(value), value.updatedAt, value.scope.vaultIdentity, value.id, expectedRevision, RESEARCH_SCHEMA_VERSION],
   expectedRows: 1,
 })
+
+export const upsertDiagnostic = (db: ResearchSqlDb, vault: string, id: string, payload: string, createdAt: number) => db.execute(
+  `insert or replace into research_diagnostics (vault, id, schema_version, payload, created_at) values ($1, $2, $3, $4, $5)`,
+  [vault, id, RESEARCH_SCHEMA_VERSION, payload, createdAt])
+
+export const selectDiagnostic = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
+  `select ${PAYLOAD} from research_diagnostics where vault = $1 and id = $2`, [vault, id])
 
 export const selectRun = (db: ResearchSqlDb, vault: string, id: string) => db.select<PayloadRow[]>(
   `select ${PAYLOAD} from research_runs where vault = $1 and id = $2`, [vault, id])

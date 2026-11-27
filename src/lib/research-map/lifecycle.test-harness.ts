@@ -75,6 +75,7 @@ export async function createResearchHarness() {
     researcherEnabled: async () => state.role,
     publicWebEnabled: () => state.publicWeb,
     sources, answer, policy: RESEARCH_POLICY,
+    checkModel: async () => ({ ok: true, model: { provider: '供應者甲', model: 'writer-1' }, estimatedTokens: 100, budgetTokens: 1_000 }),
     now: () => state.clock,
     ready: async () => {},
     materialsCurrent: async () => true,

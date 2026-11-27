@@ -7,7 +7,9 @@ import { ResearchError, type ResearchErrorCode } from './errors'
 import { freezeResearchInput, isResearchInputCurrent } from './freeze'
 import type { ResearchRepository } from './repository'
 import { preflightResearch, type CollectionReason, type SourceDeps } from './source-adapter'
-import type { FrozenResearchInput, ResearchModelPort, ResearchPolicy, ResearchRun, ResearchScope, ResearchStatus } from './types'
+import type {
+  FrozenResearchInput, ResearchEvidence, ResearchModelCheck, ResearchModelPort, ResearchPolicy, ResearchRun, ResearchScope, ResearchStatus,
+} from './types'
 
 export interface ResearchRuntimeDeps {
   repository: ResearchRepository
@@ -21,6 +23,8 @@ export interface ResearchRuntimeDeps {
   sources: SourceDeps
   /** 回答用的模型（P07 接線）。沒接上就不能發起，也不扣次。 */
   answer?: ResearchModelPort['answer']
+  /** 零網路：編輯器模型有沒有設定、要送的內容放不放得進它的上限。evidence 沒給就是收集之前用上限估。 */
+  checkModel(input: FrozenResearchInput, evidence?: readonly ResearchEvidence[]): Promise<ResearchModelCheck>
   now(): number
   policy: ResearchPolicy
   /** 凍結的材料和目前筆記的版本是否仍一致（「重新執行」不能送出使用者沒看過的舊內容）。 */
@@ -40,7 +44,7 @@ export type ResearchInterception = 'feature-disabled' | 'scope-changed' | 'role-
 /** 不能發起的原因。除了 budget-exhausted 與 start-failed，都在建立 run 與扣次數之前判斷。 */
 export type ResearchRefusal =
   | ResearchInterception | CollectionReason
-  | 'unsupported-intent' | 'public-web-disabled' | 'model-unavailable'
+  | 'unsupported-intent' | 'public-web-disabled' | 'model-unavailable' | 'input-too-large'
   | 'active-run' | 'duplicate-request' | 'run-conflict' | 'frozen' | 'not-found'
   | 'budget-exhausted' | 'start-failed'
   | 'input-changed' | 'materials-changed' | 'run-active'
@@ -82,11 +86,11 @@ async function isCurrentScope(scope: ResearchScope, deps: ResearchRuntimeDeps): 
 }
 
 /**
- * 把還在排隊或執行中的 run 收尾（取消、過期、失敗）。用版本 CAS；和結果寫入同時發生時，先落地的算數：
+ * 把還在排隊或執行中的 run 收尾（取消、過期、失敗、模型不可用）。用版本 CAS；和結果寫入同時發生時，先落地的算數：
  * 結果先寫入就保留（這裡看到已結束，什麼都不做），這裡先寫入，晚到的結果就寫不進去。回傳目前的 run。
  */
 export async function settleResearchRun(
-  scope: ResearchScope, runId: string, status: Extract<ResearchStatus, 'cancelled' | 'stale' | 'failed'>, stopReason: string,
+  scope: ResearchScope, runId: string, status: Extract<ResearchStatus, 'cancelled' | 'stale' | 'failed' | 'unavailable'>, stopReason: string,
   deps: ResearchRuntimeDeps,
 ): Promise<ResearchRun | null> {
   for (let attempt = 0; ; attempt++) {
@@ -207,6 +211,8 @@ async function assertStartable(input: FrozenResearchInput, deps: ResearchRuntime
   if (!deps.answer) throw new ResearchRefusedError('model-unavailable')
   const preflight = await preflightResearch(input, deps.sources)
   if (!preflight.ok) throw new ResearchRefusedError(preflight.reason)
+  const model = await deps.checkModel(input)
+  if (!model.ok) throw new ResearchRefusedError(model.reason)
 }
 
 export type ResearchContinuationBlock = 'not-found' | 'not-finished' | Exclude<ResearchInterception, 'role-disabled'>

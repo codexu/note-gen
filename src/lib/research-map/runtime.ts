@@ -16,6 +16,7 @@ import {
 } from './coordinator'
 import { openReadyVault, verifyImportedWorkspaces } from './import-verification'
 import { loadMaterialCandidates } from './material-sources'
+import { checkResearchModel, createResearchModelAdapter } from './model-adapter'
 import { createResearchRepository, type ResearchRepository } from './repository'
 import { currentResearchScope } from './scope'
 import { defaultSourceDeps } from './source-adapter'
@@ -106,8 +107,9 @@ export function researchRuntimeDeps(): ResearchRuntimeDeps {
     },
     publicWebEnabled: () => PUBLIC_WEB_RESEARCH_ENABLED,
     sources: defaultSourceDeps,
-    // P07 在這裡接上回答模型（createResearchModelAdapter().answer）。沒接上時發起會被拒絕、不扣次。
-    answer: undefined,
+    // 一律用編輯器模型（P07）；研究員角色只提供工作指示與啟停。
+    answer: createResearchModelAdapter().answer,
+    checkModel: (input, evidence) => checkResearchModel(input, evidence),
     now: () => Date.now(),
     policy: RESEARCH_POLICY,
     materialsCurrent: materialsMatch,

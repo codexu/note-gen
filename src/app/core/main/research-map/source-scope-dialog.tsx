@@ -1,6 +1,6 @@
 'use client'
 
-// Fork（almanac ALMNC-96.4／P04 AC2）：研究來源選取。預覽就是會傳送的完整內容；
+// Fork（almanac ALMNC-96.4／P04 AC2）：研究來源選取。預覽列出會傳送的完整內容，只有材料標頭改用筆記名稱顯示；
 // 超過上限只能縮小範圍或由使用者確認節錄，這裡不會自動截短。確認後只凍結輸入，不呼叫模型或搜尋。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
@@ -86,8 +86,9 @@ export function SourceScopeDialog({ data, nodeId, onClose }: { data: ResearchMap
   const materials: SelectedMaterial[] = chosen.map(candidate => ({
     ref: candidate.ref, kind: 'note', versionHash: candidate.versionHash, excerpt: selection[candidate.ref] ?? candidate.content,
   }))
-  const preview = composeFrozenText(question, materials)
-  const total = countCharacters(preview)
+  const preview = composeFrozenText(question, materials, (_, index) => chosen[index].title)
+  // 字數與上限算的是實際傳送的那份（標頭是 ref），和 freezeResearchInput 的檢查一致。
+  const total = countCharacters(composeFrozenText(question, materials))
   const over = total - RESEARCH_INPUT_CHAR_LIMIT
   const deciding = chosen.some(candidate => Object.hasOwn(proposals, candidate.ref))
 

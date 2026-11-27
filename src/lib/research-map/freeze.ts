@@ -20,10 +20,17 @@ export function excerptOf(content: string, characters: number): string {
   return `${all.slice(0, characters).join('')}\n〔節錄：以上是前 ${characters} 字，原文共 ${all.length} 字〕`
 }
 
-export function composeFrozenText(question: string, materials: readonly SelectedMaterial[]): string {
+/**
+ * 凍結內容（frozenText，也就是要傳送的那份）不傳 headingOf：材料標頭用穩定的 ref，回答才追得回是哪一則。
+ * 只有畫面預覽傳 headingOf 把標頭換成筆記名稱，使用者不會看到內部編號。
+ */
+export function composeFrozenText(
+  question: string, materials: readonly SelectedMaterial[],
+  headingOf: (material: SelectedMaterial, index: number) => string = material => material.ref,
+): string {
   return [
     `## 研究問題\n${question}`,
-    ...materials.map(material => `## 材料 ${material.ref}\n${material.excerpt ?? ''}`),
+    ...materials.map((material, index) => `## 材料 ${headingOf(material, index)}\n${material.excerpt ?? ''}`),
   ].join('\n\n')
 }
 

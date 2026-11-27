@@ -9951,7 +9951,8 @@
       "moveLabel": "New parent",
       "moveSubmit": "Confirm move",
       "cancel": "Cancel",
-      "parentOption": "{kind} {name}"
+      "parentOption": "{kind} {name}",
+      "blank": "The question can’t be blank."
     },
     "remove": {
       "title": "Delete this question branch?",

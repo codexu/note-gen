@@ -231,6 +231,53 @@ describe('研究圖編輯（AC1）', () => {
     expect(screen.getByRole('button', { name: '新增' })).toBeDisabled()
   })
 
+  it('改名成空白時在欄位下說明原因，按 Return 也不儲存', async () => {
+    await seed()
+    const { user } = await openPage()
+    await user.click(item('問題 管線怎麼重跑'))
+    await user.click(tool('改名'))
+    const field = screen.getByRole('textbox', { name: '問題內容' })
+    expect(field).not.toHaveAccessibleDescription()
+
+    for (const blank of ['', ' \u3000 ']) {
+      await user.clear(field)
+      if (blank) await user.type(field, blank)
+
+      expect(field).toHaveAccessibleDescription('問題內容不能空白')
+      expect(screen.getByText('問題內容不能空白')).toBeVisible()
+      expect(screen.getByRole('button', { name: '儲存名稱' })).toBeDisabled()
+
+      await user.type(field, '{Enter}')
+
+      expect(screen.getByRole('textbox', { name: '問題內容' })).toBe(field)
+      expect(await only()).toMatchObject({ revision: 0, questions: QUESTIONS })
+    }
+
+    await user.type(field, '新的問法')
+    expect(field).not.toHaveAccessibleDescription()
+    expect(screen.queryByText('問題內容不能空白')).not.toBeInTheDocument()
+  })
+
+  it('新增子問題內容空白時同樣說明原因，按 Return 也不新增', async () => {
+    await seed()
+    const { user } = await openPage()
+    await user.click(item('問題 管線怎麼重跑'))
+    await user.click(tool('新增子問題'))
+    const field = screen.getByRole('textbox', { name: '子問題內容' })
+    expect(field).toHaveAccessibleDescription('問題內容不能空白')
+
+    await user.type(field, '   {Enter}')
+
+    expect(screen.getByRole('textbox', { name: '子問題內容' })).toBe(field)
+    expect(field).toHaveAccessibleDescription('問題內容不能空白')
+    expect(screen.getByRole('button', { name: '新增' })).toBeDisabled()
+    expect(await only()).toMatchObject({ revision: 0, questions: QUESTIONS })
+
+    await user.type(field, '新的子問題')
+    expect(field).not.toHaveAccessibleDescription()
+    expect(screen.queryByText('問題內容不能空白')).not.toBeInTheDocument()
+  })
+
   it('新增到收合中的上層會展開，焦點留在研究圖裡', async () => {
     await seed({ layout: { 'q:1': { x: 0, y: 0, collapsed: true } } })
     const { user } = await openPage()
@@ -553,6 +600,25 @@ describe('來源選取（AC2）', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect(env.onWriteNote).not.toHaveBeenCalled()
     fetch.mockRestore()
+  })
+
+  it('預覽用筆記名稱標示材料，不露出內部編號；凍結內容仍保留可追溯的引用', async () => {
+    await seed()
+    const { user } = await openPage()
+    const dialog = await openSources(user)
+
+    await user.click(await within(dialog).findByRole('checkbox', { name: '舊名稱' }))
+
+    expect(preview(dialog)).toHaveTextContent('## 材料 舊名稱')
+    expect(preview(dialog)).not.toHaveTextContent(N1)
+    await user.click(confirmScope(dialog))
+    await within(dialog).findByText(/已確認傳送範圍/)
+    expect(preview(dialog)).not.toHaveTextContent(N1)
+    const frozen = useResearchMapStore.getState().frozenInput!
+    expect(frozen.frozenText).toContain(`## 材料 n:${N1}\n`)
+    expect(frozen.materials.map(material => material.ref)).toEqual([`n:${N1}`])
+    // 畫面上的字數是實際傳送內容的字數，不是預覽的。
+    expect(dialog).toHaveTextContent(`共 ${Array.from(frozen.frozenText).length}／`)
   })
 
   it('oversize_scope_requires_explicit_excerpt_confirmation', async () => {

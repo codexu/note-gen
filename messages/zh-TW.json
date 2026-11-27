@@ -10017,7 +10017,8 @@
       "moveLabel": "新的上層",
       "moveSubmit": "確認移動",
       "cancel": "取消",
-      "parentOption": "{kind} {name}"
+      "parentOption": "{kind} {name}",
+      "blank": "問題內容不能空白"
     },
     "remove": {
       "title": "刪除研究問題分支？",

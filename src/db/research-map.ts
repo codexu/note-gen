@@ -111,6 +111,42 @@ export const assertRunWorkspaceOpenStatement = (vault: string, run: ResearchRun)
   expectedRows: 1,
 })
 
+/**
+ * 放在 insert 之後（P06）：工作稿還是凍結輸入時的版本且沒凍結、這份工作稿沒有別的活躍 run、
+ * requestId 沒被任何 run 用過也沒扣過次數。任何一項不成立就整筆還原。
+ * 額度帳本對同一個 requestId 重送會回原本的預留、看不出是重送，所以重放要在這裡擋。
+ */
+export const assertRunClaimableStatement = (vault: string, run: ResearchRun): RecordStatement => ({
+  sql: `update research_runs set revision = revision where vault = $1 and id = $2
+    and exists (select 1 from research_workspaces w where w.vault = $1 and w.id = $3 and w.revision = $4
+      and json_extract(w.payload, '$.conflict') is null)
+    and not exists (select 1 from research_runs o where o.vault = $1 and o.id <> $2 and o.workspace_id = $3
+      and o.imported = 0 and o.status in ('queued', 'running'))
+    and not exists (select 1 from research_runs o where o.vault = $1 and o.id <> $2 and json_extract(o.payload, '$.input.requestId') = $5)
+    and not exists (select 1 from research_budget b where b.vault = $1 and b.request_id = $5)`,
+  values: [vault, run.id, run.input.workspaceId, run.input.inputRevision, run.input.requestId],
+  expectedRows: 1,
+})
+
+export const hasActiveRun = async (db: ResearchSqlDb, vault: string, workspaceId: string) => (await db.select<Array<{ id: string }>>(
+  `select id from research_runs where vault = $1 and workspace_id = $2 and imported = 0 and status in ('queued', 'running') limit 1`,
+  [vault, workspaceId])).length > 0
+
+/**
+ * 寫結果（P06）：CAS 之外，run 必須還在 running、凍結輸入沒被換掉、工作稿還是同一個版本且沒凍結。
+ * 檢查和寫入是同一句，取消或工作稿修改只要先落地，這句就改到 0 列。
+ */
+export const commitRunStatement = (vault: string, run: ResearchRun, expectedRevision: number): RecordStatement => ({
+  sql: `update research_runs set revision = $1, status = $2, payload = $3, updated_at = $4
+    where vault = $5 and id = $6 and revision = $7 and workspace_id = $8 and schema_version = $9 and imported = 0
+      and status = 'running' and json_extract(payload, '$.input.inputHash') = $10
+      and exists (select 1 from research_workspaces w where w.vault = $5 and w.id = $8 and w.revision = $11
+        and json_extract(w.payload, '$.conflict') is null)`,
+  values: [run.revision, run.status, JSON.stringify(run), run.updatedAt, vault, run.id, expectedRevision, run.input.workspaceId,
+    RESEARCH_SCHEMA_VERSION, run.input.inputHash, run.input.inputRevision],
+  expectedRows: 1,
+})
+
 export const selectRunState = (db: ResearchSqlDb, vault: string, id: string) => db.select<Array<{ imported: number; workspaceId: string }>>(
   'select imported, workspace_id as workspaceId from research_runs where vault = $1 and id = $2', [vault, id])
 

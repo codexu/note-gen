@@ -41,6 +41,16 @@ export interface ResearchRepository {
   listRuns(scope: ResearchScope, workspaceId?: string): Promise<ResearchRun[]>
   /** expectedRevision＝null 是新增。 */
   saveRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number | null): Promise<void>
+  /**
+   * P06：新增一個全新的 queued run，同時佔住工作稿唯一的活躍名額。同一個交易裡擋：工作稿版本已變（STALE_INPUT）、
+   * 已有活躍 run（ACTIVE_RUN）、requestId 用過（DUPLICATE_REQUEST）、同 id（ID_CONFLICT）、凍結（WORKSPACE_FROZEN）。
+   */
+  claimRun(scope: ResearchScope, run: ResearchRun): Promise<void>
+  /**
+   * P06：寫入執行中 run 的進度或結果，和證據同一個交易。除了 CAS，run 還要是 running、凍結輸入沒變、
+   * 工作稿版本沒變；取消先落地回 STALE_REVISION，工作稿改過回 STALE_INPUT。saveEvidence 不看這些，研究執行一律走這裡。
+   */
+  commitRun(scope: ResearchScope, run: ResearchRun, expectedRevision: number, evidence: readonly ResearchEvidence[]): Promise<void>
   /** 只把 queued／running 改成 interrupted，回傳改到的 run id；不重新送出任何東西。接線在啟動流程（P06）。 */
   markInterrupted(scope: ResearchScope, now: number): Promise<string[]>
   /** 整批一個交易。證據不可改：同 id 同內容可重送，不同內容回 EVIDENCE_CONFLICT。 */
@@ -279,6 +289,41 @@ export function createResearchRepository(deps: ResearchDbDeps): ResearchReposito
         const stored = await getRun(scope, run.id)
         if (expectedRevision === null) return stored ? new ResearchError('STALE_REVISION') : closedFor(scope, null, run.input.workspaceId)
         return (await runState(vault, run.id))?.imported ? new ResearchError('READONLY_HISTORY') : casFailure(stored?.revision, expectedRevision)
+      })
+    },
+
+    claimRun: async (scope, run) => {
+      const vault = assertOwned(scope, run.input?.scope)
+      if (run.input.runId !== run.id || !run.input.requestId || run.status !== 'queued' || run.revision !== 0
+        || run.evidenceIds.length || run.answer) throw new ResearchError('INVALID_VALUE')
+      if (!await getWorkspace(scope, run.input.workspaceId)) throw new ResearchError('NOT_FOUND')
+      await transact([sql.insertRunStatement(vault, run), sql.assertRunClaimableStatement(vault, run)], async () => {
+        if (await getRun(scope, run.id)) return new ResearchError('ID_CONFLICT')
+        const workspace = await getWorkspace(scope, run.input.workspaceId)
+        if (!workspace) return new ResearchError('NOT_FOUND')
+        if (workspace.conflict) return new ResearchError('WORKSPACE_FROZEN')
+        if (workspace.revision !== run.input.inputRevision) return new ResearchError('STALE_INPUT')
+        return new ResearchError(await read(db => sql.hasActiveRun(db, vault, workspace.id)) ? 'ACTIVE_RUN' : 'DUPLICATE_REQUEST')
+      })
+    },
+
+    commitRun: async (scope, run, expectedRevision, evidence) => {
+      const vault = assertOwned(scope, run.input?.scope)
+      assertRevision(run.revision, expectedRevision)
+      if (run.input.runId !== run.id || evidence.some(item => item.runId !== run.id)) throw new ResearchError('INVALID_VALUE')
+      const statements = [
+        sql.commitRunStatement(vault, run, expectedRevision),
+        ...evidence.flatMap(item => sql.insertEvidenceStatements(vault, item)),
+      ]
+      await transact(statements, async () => {
+        if ((await runState(vault, run.id))?.imported) return new ResearchError('READONLY_HISTORY')
+        const stored = await getRun(scope, run.id)
+        if (!stored || stored.revision !== expectedRevision || stored.status !== 'running') return new ResearchError('STALE_REVISION')
+        const workspace = await getWorkspace(scope, run.input.workspaceId)
+        if (stored.input.inputHash !== run.input.inputHash || !workspace || workspace.revision !== run.input.inputRevision) {
+          return new ResearchError('STALE_INPUT')
+        }
+        return new ResearchError(workspace.conflict ? 'WORKSPACE_FROZEN' : 'EVIDENCE_CONFLICT')
       })
     },
 

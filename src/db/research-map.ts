@@ -1,4 +1,4 @@
-// 研究工作稿的五張表（ALMNC-96.2）與 SQL。邏輯在 src/lib/research-map/repository.ts。
+// 研究工作稿的五張表（ALMNC-96.2）、P07 的本機診斷表與 SQL。邏輯在 src/lib/research-map/repository.ts。
 // 延遲初始化（同 ops.ts）：第一次用到才建表，不掛進 initializeAllDatabases；
 // 全部是新表、create … if not exists，可重跑、不碰既有資料。
 // 每張表的鍵都以 vault（ResearchScope.vaultIdentity）開頭：同 UUID 在不同筆記庫是不同列。

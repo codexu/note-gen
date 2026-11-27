@@ -28,13 +28,15 @@ function setup() {
 }
 
 describe('研究表的初始化', () => {
-  it('第一次使用才建五張表，可重入且不改既有資料', async () => {
+  it('第一次使用才建研究表（P02 的五張，加上 P07 只供本機診斷的一張），可重入且不改既有資料', async () => {
     const { db, repo } = setup()
     db.sqlite.exec("create table notes (id integer primary key, title text); insert into notes values (1, '原有資料')")
     const tables = () => db.rows<{ name: string }>("select name from sqlite_master where type = 'table' and name like 'research_%' order by name").map(row => row.name)
     expect(tables()).toEqual([])
     await repo.createWorkspace(workspace(scopeA, 'w1'))
-    expect(tables()).toEqual(['research_budget', 'research_evidence', 'research_publications', 'research_runs', 'research_workspaces'])
+    expect(tables()).toEqual([
+      'research_budget', 'research_diagnostics', 'research_evidence', 'research_publications', 'research_runs', 'research_workspaces',
+    ])
     // 重開（新的 repository）再初始化一次。
     const reopened = createResearchRepository(db.deps)
     expect(await reopened.getWorkspace(scopeA, 'w1')).toMatchObject({ id: 'w1', revision: 0 })

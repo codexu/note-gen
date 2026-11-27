@@ -129,6 +129,23 @@ describe('舊的設定同步（V3 同步關著）', () => {
   })
 })
 
+describe('研究資料的判斷', () => {
+  it('device_local_detection_matches_the_research_proposal_adapter', async () => {
+    // config/sync-exclusions 為了打包大小沒有 import proposal-adapter，自己寫了一份判斷；兩邊要永遠一致。
+    const { isResearchCardKey, isResearchCollectItem } = await import('@/config/sync-exclusions')
+    const { isResearchProposal, researchProposalKey } = await import('@/lib/research-map/proposal-adapter')
+    const [real] = CARD.proposals
+    const base = plain('capture-1').proposals[0]
+    for (const proposal of [real, base, { ...base, id: real.id }, { ...base, research: real.research }, { ...base, researchReview: real.researchReview }]) {
+      for (const itemId of ['capture-1', CARD.id]) {
+        expect(isResearchCollectItem({ id: itemId, proposals: [proposal] })).toBe(isResearchProposal(proposal, itemId))
+      }
+    }
+    expect(isResearchCardKey(researchProposalKey(CARD.id))).toBe(true)
+    expect(isResearchCardKey('collect:capture-1:capture-1-p')).toBe(false)
+  })
+})
+
 describe('平台切換的設定快照', () => {
   it('settings_snapshot_ignores_a_list_that_only_holds_research_cards', async () => {
     // 平台切換寫回後會重讀比對：遠端沒有 collectItems、本機只剩研究卡，兩邊的快照要一樣，不能誤判成「切換期間被改過」。
@@ -152,6 +169,8 @@ describe('收集 store 的 V3 同步入口', () => {
     const items = useCollectStore.getState().items
     expect(items.map(item => item.id).sort()).toEqual(['capture-2', CARD.id].sort())
     expect(items.find(item => item.id === CARD.id)).toEqual(CARD)
+    // 立刻存掉：不留 300 ms 的延遲存檔給下一個測試（晚到的寫入會蓋掉它放好的壞資料）。
+    await useCollectStore.getState().persist()
   })
 
   it('unready_collect_store_stops_sync_instead_of_reporting_an_empty_list', async () => {

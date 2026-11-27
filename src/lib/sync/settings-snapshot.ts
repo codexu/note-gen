@@ -1,6 +1,5 @@
 import { normalizeSpeechMode } from '@/lib/speech/preferences'
-import { filterSyncData, type SyncExclusionOptions } from '@/config/sync-exclusions'
-import { isEmptySharedValue } from '@/lib/research-map/device-local'
+import { filterSyncData, isEmptySharedValue, type SyncExclusionOptions } from '@/config/sync-exclusions'
 import { DEFAULT_EDITOR_CONTENT_WIDTH, normalizeEditorContentWidth, normalizeEditorLineHeight, normalizeEditorViewMode, normalizeEditorViewPresentation, engineOfPresentation, presentationForEngine } from '@/lib/editor-layout-styles'
 import { normalizeOutlinePosition } from '@/lib/outline-preferences'
 import { normalizeRecordSortMode, normalizeRecordViewMode } from '@/lib/record-display-preferences'

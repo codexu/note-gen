@@ -8,7 +8,7 @@ import {
   isResearchId, isResearchProposal, readResearchProposal, RESEARCH_CARD_CONFLICT, researchContentHash, researchProposalId,
   ResearchDecisionUnavailable,
 } from '@/lib/research-map/proposal-adapter'
-import { isResearchCollectItem } from '@/lib/research-map/device-local'
+import { isResearchCollectItem } from '@/config/sync-exclusions'
 import type { ResearchCollectItem } from '@/lib/research-map/outbox'
 import type { ResearchPublication } from '@/lib/research-map/types'
 import { without } from '@/lib/research-map/without'

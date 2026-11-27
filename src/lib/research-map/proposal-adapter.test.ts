@@ -32,7 +32,7 @@ describe('toResearchProposal', () => {
     expect(edit.researchReview?.after.startsWith(EDIT_BEFORE.trimEnd())).toBe(true)
   })
 
-  it('research_revision_id_is_namespaced_and_survives_reload', () => {
+  it('每個版本的 id 在研究命名空間裡，複製後讀得回同一個參照', () => {
     const revised = commanderPublication(scope, 'pub2', 'run-1', { revision: 1, steps: [noteStep('pub2', 's1', 'note.create', { itemRevision: 1 })] })
     const proposal = toResearchProposal(revised, 's1')
     expect(researchItemId('pub2', 's1', 1)).toBe('research:pub2:s1:r1')

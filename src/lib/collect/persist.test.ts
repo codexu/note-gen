@@ -186,6 +186,21 @@ describe('研究提案的保存（ALMNC-96.8）', () => {
     expect(await loadItems(NOW, storage)).toEqual(restored)
   })
 
+  it('research_revision_id_is_namespaced_and_survives_reload', async () => {
+    const harness = jsonStorage()
+    await saveItems([researchItem('s2')], harness.storage)
+    // 落到 store.json 的字串本身就帶命名空間 id 與版本。
+    expect(harness.values.get(COLLECT_ITEMS_KEY)).toContain('"research:pub:s2:r2:proposal"')
+    const [restored] = await loadItems(NOW, harness.storage)
+    expect(restored.id).toBe('research:pub:s2:r2')
+    expect(restored.proposals[0].id).toBe('research:pub:s2:r2:proposal')
+    expect(restored.proposals[0].research).toMatchObject({ publicationId: 'pub', stepId: 's2', publicationRevision: 2 })
+    // 版本號和 id 對不上的舊快照讀不回來。
+    const raw = JSON.parse(harness.values.get(COLLECT_ITEMS_KEY)!)
+    raw[0].proposals[0].research.publicationRevision = 1
+    expect(parseItems(raw, NOW)).toEqual([])
+  })
+
   const broken = (change: (proposal: Record<string, unknown>) => void, itemId?: string) => {
     const raw = JSON.parse(JSON.stringify(serializeItems([researchItem('s1')])[0]))
     change(raw.proposals[0])

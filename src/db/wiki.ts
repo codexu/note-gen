@@ -130,9 +130,11 @@ export async function listWikiOriginalSearchSources(contextId: string) {
   return sources
 }
 
-export async function upsertWikiSourceState(state: WikiSourceState) {
+export async function upsertWikiSourceState(state: WikiSourceState, revision?: WikiSourceRevision) {
   await initWikiDb()
-  await executeRecordTransaction([sourceStatement(state), dirtyStatement(state.contextId)])
+  const statements = [sourceStatement(state), dirtyStatement(state.contextId)]
+  if (revision) statements.push(revisionStatement(revision))
+  await executeRecordTransaction(statements)
   emitWikiUpdated()
 }
 
@@ -179,7 +181,7 @@ export async function getActiveWikiRevisions(contextId: string) {
 
 /** Persist Markdown first; SQLite stores the disposable projection and job guard. */
 export async function commitWikiSourceRevision(
-  revision: WikiSourceRevision, pages: WikiPage[], expectedVersion?: number,
+  revision: WikiSourceRevision, pages: WikiPage[], expectedVersion?: number, isCurrent?: () => boolean,
 ): Promise<boolean> {
   await initWikiDb()
   const current = await getWikiSourceState(revision.contextId, revision.source.stableId)
@@ -188,7 +190,7 @@ export async function commitWikiSourceRevision(
     || (expectedVersion !== undefined && current.version !== expectedVersion)) return false
   const { writeWikiPageFile } = await import('@/lib/wiki/files')
   const persistedPages: WikiPage[] = []
-  for (const page of pages) persistedPages.push(await writeWikiPageFile(page, revision))
+  for (const page of pages) persistedPages.push(await writeWikiPageFile(page, revision, isCurrent))
   const next: WikiSourceState = { ...current, source: revision.source, status: 'ready',
     revisionId: revision.id, version: current.version + 1, updatedAt: Date.now(), error: null }
   try {
@@ -235,10 +237,10 @@ export function listWikiFilePageEntries(contextId: string) {
     from wiki_pages where context_id=$1 and json_valid(payload)`, [contextId])
 }
 
-export async function upsertWikiPage(page: WikiPage) {
+export async function upsertWikiPage(page: WikiPage, isCurrent?: () => boolean) {
   await initWikiDb()
   const { writeWikiPageFile } = await import('@/lib/wiki/files')
-  page = await writeWikiPageFile(page)
+  page = await writeWikiPageFile(page, undefined, isCurrent)
   await executeRecordTransaction([pageStatement(page), dirtyStatement(page.contextId)])
   emitWikiUpdated()
 }
@@ -394,10 +396,24 @@ export async function cacheWikiMarkdownDocument(
     // A newer local source save takes precedence over an older synchronized Wiki.
     const hasNewerSource = current && current.contentHash !== revision.source.contentHash
       && ['pending', 'processing', 'failed'].includes(current.status)
-    const localJob = current && ['pending', 'failed'].includes(current.status)
+    let localJob = current && ['pending', 'processing', 'failed'].includes(current.status)
       ? (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2',
         [page.contextId, `source:${revision.source.stableId}`]))[0] : null
-    const guarded = current?.status === 'processing' || current?.status === 'deleted'
+    // An older client may have queued this same original using device defaults
+    // before the shared index (language and generation) arrived.
+    if (localJob && localJob.status !== 'running' && localJob.inputHash !== revision.inputHash && current
+      && !hasNewerSource && originalAvailable && page.status === 'ready'
+      && !await getWikiMeta(page.contextId, `markdown-overwrite:${page.id}`)) {
+      const { getWikiSettings } = await import('@/lib/wiki/settings')
+      const { getWikiSourceGeneration, buildWikiSourceInputHash } = await import('@/lib/wiki/compiler')
+      const settings = await getWikiSettings(page.contextId)
+      const generation = await getWikiSourceGeneration(page.contextId, revision.source.stableId, settings, revision.generation)
+      if (buildWikiSourceInputHash(revision, settings, generation) === revision.inputHash) {
+        await removeWikiJob(page.contextId, localJob.id, localJob)
+        localJob = await getWikiJob(page.contextId, localJob.id)
+      }
+    }
+    const guarded = (current?.status === 'processing' && (!localJob || localJob.status === 'running')) || current?.status === 'deleted'
       || ((current?.status === 'pending' || current?.status === 'failed') && page.status !== 'ready')
       || (localJob && localJob.inputHash !== revision.inputHash)
     if (!hasNewerSource && !guarded) {
@@ -405,7 +421,7 @@ export async function cacheWikiMarkdownDocument(
         contextId: page.contextId, stableId: revision.source.stableId,
         sourceKey: revision.source.sourceKey, sourceType: revision.source.sourceType,
         source: revision.source, contentHash: revision.source.contentHash,
-        status: page.status === 'archived' ? 'excluded' : originalAvailable ? 'ready' : 'unavailable',
+        status: page.status === 'archived' ? 'excluded' : page.status === 'ready' && originalAvailable ? 'ready' : 'unavailable',
         revisionId: revision.id, version: current?.version ?? 0,
         updatedAt: page.updatedAt, error: null,
       }
@@ -422,6 +438,14 @@ export async function cacheWikiMarkdownDocument(
   }
   if (statements.length) await executeRecordTransaction(statements)
   if (revision) sourceState = await getWikiSourceState(page.contextId, revision.source.stableId)
+  const completedJob = page.kind === 'topic' ? page.id
+    : sourceState?.status === 'ready' && sourceState.revisionId === revision?.id ? `source:${sourceState.stableId}` : null
+  if (page.status === 'ready' && completedJob) {
+    const job = await getWikiJob(page.contextId, completedJob)
+    if (job && job.status !== 'running' && job.inputHash === page.inputHash && !await getWikiMeta(page.contextId, `markdown-overwrite:${page.id}`)) {
+      await removeWikiJob(page.contextId, completedJob, job)
+    }
+  }
   if (pageChanged) emitWikiUpdated()
   return { sourceState, pageChanged }
 }

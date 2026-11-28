@@ -119,7 +119,8 @@ async function writeSettings(patch: Partial<WikiSettings>, contextId: string, sy
     const active = useWikiActivityStore.getState().active
     if (active?.contextId === contextId) endWikiActivity(active.token)
   }
-  if (sync) {
+  if (sync && (patch.scopes !== undefined || patch.started !== undefined || patch.language !== undefined
+    || patch.generation !== undefined)) {
     await setWikiMeta(contextId, 'dirty', true)
     void import('./sync').then(({ notifyWikiChanged }) => notifyWikiChanged())
       .catch(error => console.error('Failed to schedule Wiki settings sync:', error))

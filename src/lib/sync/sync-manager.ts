@@ -269,7 +269,7 @@ export class SyncManager {
     // Direct pulls capture at function entry. Callers that perform version
     // checks first pass the revision captured before those awaits.
     initialEditorMutationRevision = getEditorPathMutationRevision(path),
-    localGuard?: { expectedHash?: string; expectedMissing?: boolean },
+    localGuard?: { expectedHash?: string; expectedMissing?: boolean; proofKey?: string | null; expectedRemoteHash?: string },
   ): Promise<SyncResult> {
     if (isBM25CacheFile(path)) return { success: true, action: 'none', message: '文件被排除在同步之外' }
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
@@ -293,20 +293,35 @@ export class SyncManager {
       await retryWorkspacePathMoves()
       const pullMetadataKey = await getSyncMetadataKey(path, platform)
       const proofKey = /\.md$/i.test(path) ? await getFileSyncProofKey(path, platform).catch(() => null) : null
+      if (localGuard?.proofKey && localGuard.proofKey !== proofKey) throw new Error('SYNC_SWITCH_STALE')
       const targetIsCurrent = async () => {
         const currentWorkspace = await getWorkspacePath()
         return proofWorkspaceIsCurrent() && currentWorkspace.path === workspace.path && currentWorkspace.isCustom === workspace.isCustom
           && !await store.get('platformSwitchRecovery')
           && await this.getCurrentPlatform() === platform && await getSyncMetadataKey(path, platform) === pullMetadataKey
+          && (!localGuard?.proofKey || await getFileSyncProofKey(path, platform) === localGuard.proofKey)
       }
       const config = platform === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
-      const remoteFile = platform === 'cloudFolder' && config?.provider !== 'oneDrive'
-        ? config ? await androidCloudFolderWorkspaceDownloadBytes(config, path) : null
-        : await readVersionedWorkspaceFile(path, platform)
+      let receivedFile: { content: Uint8Array; version?: string } | null
+      if (platform === 'cloudFolder' && config?.provider !== 'oneDrive') {
+        const file = config && await androidCloudFolderWorkspaceDownloadBytes(config, path)
+        receivedFile = file && { content: file.content, version: file.etag }
+      } else if (localGuard && platform === 'webdav') {
+        // Receivers can import exact bytes even on servers without a strong ETag.
+        // Uploads still require their own conditional-write proof.
+        const { downloadRemoteBytesWithVersion } = await import('./remote-library')
+        receivedFile = await downloadRemoteBytesWithVersion(path, 'workspace', platform)
+      } else {
+        receivedFile = await readVersionedWorkspaceFile(path, platform)
+      }
+      const remoteFile = receivedFile
       if (remoteFile) {
         if (isFileDeletionPending(path)) return { success: true, action: 'none', message: '文件正在删除' }
+        if (localGuard?.expectedRemoteHash && await calculateFileSha(remoteFile.content) !== localGuard.expectedRemoteHash) {
+          throw new Error('SYNC_SWITCH_STALE')
+        }
         const decodedContent = decodeSyncText(path, remoteFile.content)
-        const acceptedVersion = 'version' in remoteFile ? remoteFile.version : remoteFile.etag
+        const acceptedVersion = remoteFile.version
 
         if (!await prepareActiveEditorDeactivationDurably(path)) {
           return { success: false, action: 'none', error: '编辑器正在处理未完成的内容' }

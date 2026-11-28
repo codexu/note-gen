@@ -1,37 +1,41 @@
 import { emitWikiUpdated, getWikiMeta, getWikiSourceState, markWikiSynced, setWikiMeta } from '@/db/wiki'
 import { Store } from '@tauri-apps/plugin-store'
-import { exists, readFile } from '@tauri-apps/plugin-fs'
 import emitter from '@/lib/emitter'
-import { getEditorPathMutationRevision } from '@/lib/editor-deactivation'
-import { getWorkspacePath, getDefaultArticleAbsolutePath, getFilePathOptions } from '@/lib/workspace'
-import { isFileDeletionPending } from '@/stores/file-deletion'
-import type { SyncPlatform } from '@/types/sync'
-import type { WikiContext, WikiSourceReference } from '@/types/wiki'
-import { WIKI_ROOT_FOLDER } from '@/types/wiki'
-import { captureWikiWorkspaceGuard, getLegacyWikiContextId, getWikiContext } from './context'
-import { ensureWikiWorkspaceRelativePath } from './path'
-import { noteWikiFileStructureChanged, noteWikiMarkdownFileChanged } from './files'
-import { getWikiSettings } from './settings'
-import { compareWikiKeys, resolveWikiSourceReference, wikiHash } from './sources'
-import { fileSyncContentHash, getFileSyncProof, getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
-import { gitBlobVersion } from '@/lib/sync/remote-content-cache'
+import { giteaConnectionStoreKeys } from '@/lib/sync/gitea-connection'
+import { getWorkspacePath, getDefaultArticleAbsolutePath } from '@/lib/workspace'
+import type { CloudFolderConfig } from '@/types/sync'
+import type { WikiContext, WikiSourceReference, WikiSyncPhase, WikiSyncStatus } from '@/types/wiki'
+import { captureWikiWorkspaceGuard, getWikiContext } from './context'
+import { getWikiFileCacheRevision, noteWikiFileStructureChanged, noteWikiMarkdownFileChanged } from './files'
+import { resolveWikiSourceReference, wikiHash } from './sources'
 
-// Wiki Markdown is synchronized by the ordinary article sync pipeline. This
-// coordinator only refreshes its disposable local cache and migrates old data.
 const REFRESH_DELAY = 500
-let running: Promise<void> | null = null
+interface WikiRecovery {
+  contextId: string
+  provider: string
+  writable: boolean
+  isCurrent: () => boolean
+}
+let running: Promise<WikiRecovery> | null = null
+let recent: { recovery: WikiRecovery; at: number; revision: number } | undefined
 let timer: ReturnType<typeof setTimeout> | null = null
 let rerunRequested = false
 let attached = false
-const refreshedAt = new Map<string, number>()
-const remotePulls = new Map<string, Promise<void>>()
-const remotePulledAt = new Map<string, number>()
-interface RemoteFileProof { target: string; hash: string; version: string }
+let targetRevision = 0
+const targetSettings = new Set([
+  'workspacePath', 'workspaceSyncRepos', 'primaryBackupMethod', 'platformSwitchRecovery',
+  's3SyncConfig', 'webdavSyncConfig', 'cloudFolderSyncConfig', ...giteaConnectionStoreKeys,
+  'accessToken', 'giteeAccessToken', 'gitlabAccessToken', 'autoSync', 'autoPullOnOpen',
+  'githubUsername', 'giteeUsername', 'gitlabUsername', 'gitlabInstanceType', 'gitlabCustomUrl',
+  'githubCustomSyncRepo', 'giteeCustomSyncRepo', 'gitlabCustomSyncRepo', 'giteaCustomSyncRepo',
+  'githubBranch', 'giteeBranch', 'gitlabBranch',
+])
 
 function foreground() { return typeof document === 'undefined' || document.visibilityState === 'visible' }
 
 async function assertContext(context: WikiContext) {
-  if ((await getWikiContext()).id !== context.id) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
+  const current = await getWikiContext()
+  if (current.id !== context.id || current.provider !== context.provider) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
 }
 
 /** Missing originals are unknown; a real ready Wiki file remains derived evidence. */
@@ -58,186 +62,235 @@ export async function isWikiSourceCurrent(source: WikiSourceReference): Promise<
     && page.sourceRefs[0].stableId === source.stableId && page.sourceRefs[0].contentHash === source.contentHash
 }
 
-async function automaticPullAllowed(): Promise<boolean> {
-  if (!foreground() || (typeof navigator !== 'undefined' && !navigator.onLine)) return false
-  const store = await Store.load('store.json')
-  if (await store.get('platformSwitchRecovery') || await store.get<string>('autoSync') === 'disabled'
-    || await store.get<boolean>('autoPullOnOpen') === false) return false
+interface WikiReceipt {
+  phase: WikiSyncPhase
+  writable: boolean
+  isCurrent: () => boolean
+  pending: string[]
+  checkpoint?: string
+  error?: string
+}
+
+async function receiveWikiFiles(
+  context: WikiContext, store: Store, manual: boolean, forCompilation: boolean, guard: () => boolean,
+  onProgress: (checked?: number, total?: number) => Promise<void>,
+): Promise<WikiReceipt> {
+  const receipt: WikiReceipt = { phase: 'idle', writable: true, isCurrent: guard, pending: [] }
+  if (await store.get('platformSwitchRecovery')) return { ...receipt, phase: 'waiting', writable: false }
+  if (context.provider === 'local') return receipt
+  if (context.provider === 'selfHosted') {
+    const { getSelfHostedWikiTransport } = await import('./transport')
+    if (manual) await onProgress()
+    const transport = await getSelfHostedWikiTransport(manual)
+    if (!manual && transport.phase === 'syncing') await onProgress()
+    return { ...receipt, phase: transport.phase, error: transport.error, writable: transport.writable,
+      isCurrent: () => guard() && transport.isCurrent() }
+  }
+
+  const { getPathMoveConfiguration } = await import('@/lib/sync/path-move-configuration')
+  if (context.provider === 'cloudFolder') {
+    const folder = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+    if (folder && !(await import('@/lib/sync/cloud-folder')).supportsCloudFolderWorkspace(folder)) {
+      // The OS delivers files in place. Check that the active workspace is the configured folder.
+      await getPathMoveConfiguration()
+      return receipt
+    }
+  }
+  const { isSyncConfigured } = await import('@/lib/sync/sync-manager')
+  if (!await isSyncConfigured({ throwOnError: true })) return { ...receipt, phase: 'waiting', writable: false }
+  const target = await getPathMoveConfiguration()
+  if (!target || target.provider !== context.provider) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
+  const remoteKey = wikiHash(JSON.stringify([target.provider, target.identity]))
+  const confirmed = await getWikiMeta<string>(context.id, 'received-target') === remoteKey
   const config = await (await Store.load('sync_config.json')).get<{ autoSync?: boolean; autoPullOnOpen?: boolean }>('config')
-  return config?.autoSync !== false && config?.autoPullOnOpen !== false
+  const auto = await store.get<string>('autoSync') !== 'disabled' && await store.get<boolean>('autoPullOnOpen') !== false
+    && config?.autoSync !== false && config?.autoPullOnOpen !== false
+  const canTransfer = (typeof navigator === 'undefined' || navigator.onLine) && foreground()
+  if (canTransfer && !forCompilation) {
+    const { flushPendingWikiUploads } = await import('./pending-uploads')
+    if (manual) {
+      const { recoverLegacyWikiUploads } = await import('./legacy-uploads')
+      await recoverLegacyWikiUploads(context, guard)
+    }
+    const upload = await flushPendingWikiUploads(context, manual, onProgress)
+    receipt.pending = upload.pending
+    receipt.error = upload.error
+  }
+  if (!manual && !auto) return { ...receipt, phase: 'manual', writable: confirmed }
+  if (!canTransfer) return { ...receipt, phase: 'waiting', writable: confirmed }
+
+  const { pullRemoteWikiFiles } = await import('./remote-files')
+  let checkpointValid = confirmed
+  const batch = await pullRemoteWikiFiles(context, manual, async (checked, total, transferring) => {
+    if (!guard()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
+    if (checkpointValid) {
+      // Routine inventory checks should leave a complete, unchanged Wiki visible.
+      if (!transferring) return
+      checkpointValid = false
+      await setWikiMeta(context.id, 'received-target', null)
+    }
+    await onProgress(checked, total)
+  })
+  receipt.pending.push(...batch.conflicts, ...batch.pending)
+  receipt.checkpoint = remoteKey
+  if (batch.conflicts.length) return { ...receipt, phase: 'failed', error: 'WIKI_SYNC_FILE_CONFLICT', writable: false }
+  receipt.error ??= batch.error
+  receipt.phase = auto ? 'idle' : 'manual'
+  return receipt
 }
 
-/** Pull only ordinary Wiki Markdown, using the existing guarded article reader. */
-async function pullRemoteWikiFiles(context: WikiContext): Promise<void> {
+async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompilation: boolean): Promise<WikiRecovery> {
   const workspaceIsCurrent = captureWikiWorkspaceGuard()
-  if (context.provider === 'local' || context.provider === 'selfHosted'
-    || !(await getWikiSettings(context.id)).enabled || !await automaticPullAllowed()) return
-  const target = await getLegacyWikiContextId()
-  const key = `${context.id}:${target}`
-  const existing = remotePulls.get(key)
-  if (existing) return existing
-  if (Date.now() - (remotePulledAt.get(key) ?? 0) < 15_000) return
-  remotePulledAt.set(key, Date.now())
-  const operation = (async () => {
-    const [{ listRemoteLibraryFiles, getRemoteFileMetadata }, { getSyncManager, isSyncConfigured }] = await Promise.all([
-      import('@/lib/sync/remote-library'), import('@/lib/sync/sync-manager'),
-    ])
-    if (!await isSyncConfigured()) return
+  const revision = targetRevision
+  const guard = () => workspaceIsCurrent() && revision === targetRevision
+  const assertCurrent = async () => {
     await assertContext(context)
-    const targetIsCurrent = async () => {
-      const current = await getWikiContext()
-      return workspaceIsCurrent() && current.id === context.id && current.provider === context.provider
-        && await getLegacyWikiContextId() === target && await automaticPullAllowed()
-    }
-    if (!await targetIsCurrent()) return
-    const catalog = await getWikiMeta<Array<{ path: string }>>(context.id, 'markdown-catalog') ?? []
-    const indexPath = await getWikiMeta<string>(context.id, 'markdown-index-path')
-    const knownPaths = new Set([...catalog.map(entry => entry.path), ...(indexPath ? [indexPath] : [])])
-    const remoteFiles = new Map<string, { path: string; sha: string; size?: number }>()
-    // A new library may not have a Wiki directory yet. Missing/offline remote
-    // files are optional; locally available knowledge must remain usable.
-    try {
-      for (const file of await listRemoteLibraryFiles({ scope: 'workspace', folderPath: WIKI_ROOT_FOLDER,
-        platform: context.provider as SyncPlatform })) remoteFiles.set(file.path, file)
-    } catch (error) { console.warn('Wiki Markdown listing unavailable:', error) }
-    for (const path of knownPaths) {
-      if (path.startsWith(`${WIKI_ROOT_FOLDER}/`) || !/\.md$/i.test(path)) continue
-      try {
-        const metadata = await getRemoteFileMetadata(path, 'workspace', context.provider as SyncPlatform)
-        if (metadata) remoteFiles.set(path, { path, sha: metadata.version ?? '', size: metadata.size })
-      } catch { /* A moved remote note can be offline without invalidating local prose. */ }
-    }
-    const priority = (path: string) => path === indexPath || /\/索引(?:-\d+)?\.md$/i.test(path) ? 0
-      : path.includes('/来源摘要/') ? 1 : 2
-    const files = [...remoteFiles.values()].filter(file => /\.md$/i.test(file.path)
-      && (file.size === undefined || file.size <= 16 * 1024 * 1024))
-      .sort((left, right) => priority(left.path) - priority(right.path) || compareWikiKeys(left.path, right.path))
-    const manager = getSyncManager()
-    const pullFile = async (file: typeof files[number]) => {
-      if (!await targetIsCurrent()) return
-      const path = ensureWikiWorkspaceRelativePath(file.path)
-      const deletedPaths = await getWikiMeta<string[]>(context.id, 'markdown-deleted-paths') ?? []
-      if (isFileDeletionPending(path) || deletedPaths.some(deleted => path === deleted || path.startsWith(`${deleted}/`))) return
-      const initialRevision = getEditorPathMutationRevision(path)
-      const options = await getFilePathOptions(path)
-      const localExists = await exists(options.path, { baseDir: options.baseDir })
-      let expectedLocalHash: string | undefined
-      if (!localExists && knownPaths.has(path)) return
-      if (localExists) {
-        // Ordinary pulls and pushes establish the same unchanged-content
-        // proof as Wiki prefetch. A path/version alone cannot prove this.
-        const proof = await getWikiMeta<RemoteFileProof>(context.id, `markdown-remote-file:${path}`)
-        const proofKey = await getFileSyncProofKey(path, context.provider as SyncPlatform).catch(() => null)
-        const receipt = proofKey ? await getFileSyncProof(proofKey) : null
-        // No incoming revision to apply. Locally edited notes remain owned by the ordinary sync pipeline.
-        const lastVersion = receipt ? receipt.version : proof?.target === target ? proof.version : undefined
-        if (file.sha && lastVersion === file.sha) return
-        const bytes = await readFile(options.path, { baseDir: options.baseDir })
-        const hash = await fileSyncContentHash(bytes)
-        expectedLocalHash = hash
-        const accepted = receipt?.hash === hash ? receipt
-          : proof?.target === target && proof.hash === hash ? proof : null
-        if (!accepted) {
-          // A native Git blob ID binds these exact bytes to the CURRENT
-          // remote target, so legacy pulls can safely establish a receipt.
-          if (['github', 'gitee', 'gitlab', 'gitea'].includes(context.provider)
-            && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(file.sha)
-            && await gitBlobVersion(bytes, file.sha.length) === file.sha.toLowerCase()) {
-            if (await targetIsCurrent()) await recordFileSyncProof(proofKey, bytes, file.sha, workspaceIsCurrent)
-          }
-          return
-        }
-        if (file.sha && accepted.version === file.sha) return
-      }
-      if (!await targetIsCurrent() || isFileDeletionPending(path)) return
-      const result = await manager.pullFile(path, initialRevision,
-        localExists ? { expectedHash: expectedLocalHash } : { expectedMissing: true })
-      if (!result.success || result.action !== 'pull' || result.content === undefined || !await targetIsCurrent()) return
-      await setWikiMeta(context.id, `markdown-remote-file:${path}`,
-        { target, hash: await fileSyncContentHash(result.content), version: file.sha } satisfies RemoteFileProof)
-      emitter.emit('sync-content-updated', { path, content: result.content })
-    }
-    // Import the shared index before source/topic documents on a new device.
-    for (const group of [files.filter(file => priority(file.path) === 0), files.filter(file => priority(file.path) !== 0)]) {
-      let next = 0
-      const worker = async () => {
-        while (next < group.length) {
-          const file = group[next++]
-          try { await pullFile(file) } catch (error) { console.warn('Wiki Markdown pull deferred:', file.path, error) }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(3, group.length) }, () => worker()))
-    }
-  })().catch(error => { console.warn('Wiki Markdown prefetch deferred:', error) })
-    .finally(() => { remotePulls.delete(key); remotePulledAt.set(key, Date.now()) })
-  remotePulls.set(key, operation)
-  return operation
-}
-
-async function refreshWikiFiles(context: WikiContext, readOnly: boolean) {
-  await assertContext(context)
-  const dirtyVersion = await getWikiMeta<number>(context.id, 'dirty-version') ?? 0
-  try {
-    const { reconcileWikiFiles, flushWikiFiles } = await import('./files')
-    await pullRemoteWikiFiles(context)
-    // Read user/remote changes before considering any old SQLite data for
-    // migration. A deleted or edited Markdown file must never be overwritten.
-    await reconcileWikiFiles(context)
-    if (!readOnly) await flushWikiFiles(context)
-    await assertContext(context)
-    refreshedAt.set(context.id, Date.now())
-    if (!readOnly) await markWikiSynced(context.id, dirtyVersion)
-    await setWikiMeta(context.id, 'sync-status', { phase: 'idle', error: null, completedAt: Date.now() })
+    if (!guard()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
+  }
+  await assertCurrent()
+  const { reconcileWikiFiles, getMissingWikiIndexPagePaths, flushWikiFiles } = await import('./files')
+  const status = async (state: WikiSyncStatus) => {
+    await assertCurrent()
+    await setWikiMeta(context.id, 'sync-status', { ...state, paths: state.paths?.slice(0, 5), completedAt: Date.now() })
     emitWikiUpdated()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (message !== 'WIKI_SYNC_CONTEXT_CHANGED') {
-      await setWikiMeta(context.id, 'sync-status', { phase: 'failed', error: message })
-      emitWikiUpdated()
+  }
+  const store = await Store.load('store.json')
+  const dirtyVersion = await getWikiMeta<number>(context.id, 'dirty-version') ?? 0
+  const previous = await getWikiMeta<WikiSyncStatus>(context.id, 'sync-status')
+  const onProgress = (checked?: number, total?: number) => status({ phase: 'syncing', error: null, checked, total })
+  let receipt: WikiReceipt
+  try {
+    receipt = await receiveWikiFiles(context, store, manual, forCompilation, guard, onProgress)
+  } catch (cause) {
+    // Still import readable local pages when the server is unavailable.
+    await assertCurrent()
+    receipt = { phase: 'failed', error: cause instanceof Error ? cause.message : String(cause),
+      writable: false, pending: [], isCurrent: guard }
+  }
+  const { checkpoint, isCurrent } = receipt
+  let { pending, phase, writable } = receipt
+  try {
+    await assertCurrent()
+    await reconcileWikiFiles(context, { passive: true })
+    const missing = await getMissingWikiIndexPagePaths(context)
+    pending = [...new Set([...pending, ...missing])]
+    if (pending.length) {
+      if (receipt.error) phase = 'failed'
+      else if (phase !== 'syncing' && phase !== 'failed') phase = 'waiting'
+      writable = false
     }
-    throw error
+    if (checkpoint) {
+      await assertCurrent()
+      const received = writable && isCurrent() ? checkpoint : null
+      if (await getWikiMeta<string>(context.id, 'received-target') !== received) {
+        await setWikiMeta(context.id, 'received-target', received)
+      }
+    }
+    if (writable && isCurrent() && !forCompilation) {
+      await reconcileWikiFiles(context, { isCurrent })
+      if (isCurrent()) {
+        await flushWikiFiles(context, isCurrent)
+        if (isCurrent()) await markWikiSynced(context.id, dirtyVersion)
+      }
+      if (manual && checkpoint && isCurrent()) {
+        const { flushPendingWikiUploads } = await import('./pending-uploads')
+        const upload = await flushPendingWikiUploads(context, true, onProgress)
+        pending = upload.pending
+        if (pending.length) {
+          writable = false
+          receipt.error = upload.error
+          phase = upload.error ? 'failed' : 'waiting'
+        }
+      }
+    }
+    if (phase === 'idle' && !isCurrent()) phase = 'waiting'
+    const complete = phase === 'idle' || (phase === 'manual' && writable)
+    await status({ phase, error: receipt.error ?? null, paths: pending, complete })
+    const wasIncomplete = previous?.phase === 'waiting' || previous?.phase === 'failed' || previous?.phase === 'syncing'
+      || (previous?.phase === 'manual' && !previous.complete)
+    if (writable && isCurrent() && (phase === 'idle' || phase === 'manual') && wasIncomplete) {
+      window.dispatchEvent(new Event('wiki-synced'))
+    }
+    return { contextId: context.id, provider: context.provider, writable, isCurrent }
+  } catch (cause) {
+    if (guard() && (await getWikiContext()).provider === context.provider) {
+      await status({ phase: 'failed', error: cause instanceof Error ? cause.message : String(cause) })
+    }
+    throw cause
   }
 }
 
-function finishRefresh() {
-  running = null
-  if (rerunRequested) { rerunRequested = false; notifyWikiChanged() }
+function startRefresh(context: WikiContext, manual = false, forCompilation = false) {
+  const operation = refreshWikiFiles(context, manual, forCompilation).then(recovery => {
+    recent = { recovery, at: Date.now(), revision: getWikiFileCacheRevision(context.id) }
+    return recovery
+  })
+  running = operation.finally(() => {
+    running = null
+    if (rerunRequested) { rerunRequested = false; notifyWikiChanged() }
+  })
+  return running
 }
 
-/** Compatibility name: saves files locally; normal article sync uploads them. */
+/** Explicit user action also works when automatic downloads are disabled. */
 export async function syncWikiNow(): Promise<void> {
-  if (running) { rerunRequested = true; return running }
-  running = (async () => refreshWikiFiles(await getWikiContext(), false))().finally(finishRefresh)
-  return running
+  const context = await getWikiContext()
+  while (running) await running.catch(() => {})
+  await startRefresh(context, true)
 }
 
-/** Reuse a received Markdown file before spending tokens rebuilding it. */
-export async function pullWikiBeforeCompilation(context?: WikiContext): Promise<void> {
-  if (running) await running
+export async function pullWikiBeforeCompilation(context?: WikiContext, manual = false): Promise<() => boolean> {
   const current = context ?? await getWikiContext()
-  if (Date.now() - (refreshedAt.get(current.id) || 0) < 1000) return
-  running = refreshWikiFiles(current, true).finally(finishRefresh)
-  return running
+  const matches = (result: WikiRecovery) => result.contextId === current.id && result.provider === current.provider
+  let recovery: WikiRecovery | undefined
+  while (running) {
+    const result = await running
+    if (!manual && matches(result)) { recovery = result; break }
+  }
+  if (!manual && !recovery && recent && matches(recent.recovery) && recent.recovery.isCurrent()
+    && Date.now() - recent.at < 1000 && recent.revision === getWikiFileCacheRevision(current.id)) {
+    recovery = recent.recovery
+  }
+  recovery ??= await startRefresh(current, manual, true)
+  if (!recovery.writable || !recovery.isCurrent()) throw new Error('WIKI_SYNC_INCOMPLETE')
+  return recovery.isCurrent
 }
 
 export function notifyWikiChanged(): void {
+  recent = undefined
   if (timer) clearTimeout(timer)
   timer = setTimeout(() => {
     timer = null
-    void syncWikiNow().catch(error => { console.warn('Wiki file refresh deferred:', error) })
+    if (running) { rerunRequested = true; return }
+    void getWikiContext().then(context => {
+      if (running) { rerunRequested = true; return }
+      return startRefresh(context)
+    }).catch(error => console.warn('Wiki file refresh deferred:', error))
   }, REFRESH_DELAY)
 }
 
 export function initWikiSyncRuntime(): () => void {
   if (attached || typeof window === 'undefined') return () => {}
   attached = true
+  const watchTarget = Store.load('store.json').then(store => store.onChange(key => {
+    if (targetSettings.has(key)) {
+      targetRevision++
+      notifyWikiChanged()
+    }
+  })).catch(error => { console.warn('Wiki sync settings listener unavailable:', error) })
   const onForeground = () => { if (foreground()) notifyWikiChanged() }
+  const onLibraryActivity = ({ localRoot }: { localRoot: string }) => {
+    void import('@/lib/self-hosted-sync/initial-library-choice').then(async ({ getInitialLibraryLocation, sameLibraryRoot }) => {
+      const current = await getInitialLibraryLocation()
+      if (attached && sameLibraryRoot(current.localRoot, localRoot)) notifyWikiChanged()
+    }).catch(error => console.warn('Wiki library activity unavailable:', error))
+  }
   const onArticle = ({ path }: { path: string }) => {
     noteWikiMarkdownFileChanged(path)
     notifyWikiChanged()
   }
-  const onRemote = ({ path, workspaceRoot, kind = 'changed', previousPath }: {
-    path: string; workspaceRoot?: string; kind?: string; previousPath?: string
+  const onRemote = ({ path, workspaceRoot, kind = 'changed', previousPath, localMove = false }: {
+    path: string; workspaceRoot?: string; kind?: string; previousPath?: string; localMove?: boolean
   }) => {
     const isCurrent = captureWikiWorkspaceGuard()
     void (async () => {
@@ -249,16 +302,22 @@ export function initWikiSyncRuntime(): () => void {
       }
       if (attached && isCurrent()) {
         if (kind === 'changed') noteWikiMarkdownFileChanged(path)
-        else noteWikiFileStructureChanged(path, previousPath)
+        else noteWikiFileStructureChanged(path, previousPath, kind)
+        if (localMove) {
+          const { relocatePendingWikiUploads } = await import('./pending-uploads')
+          const context = await getWikiContext()
+          if (!isCurrent()) return
+          await relocatePendingWikiUploads(context, previousPath || path, previousPath ? path : undefined)
+        }
         notifyWikiChanged()
       }
     })().catch(error => console.warn('Wiki file refresh deferred:', error))
   }
   const onMoved = ({ oldPath, newPath }: { oldPath: string; newPath: string }) => {
-    onRemote({ path: newPath, previousPath: oldPath, kind: 'moved' })
+    onRemote({ path: newPath, previousPath: oldPath, kind: 'moved', localMove: true })
   }
   const onDeleted = ({ path, workspaceRoot }: { path: string; workspaceRoot?: string }) => {
-    onRemote({ path, workspaceRoot, kind: 'deleted' })
+    onRemote({ path, workspaceRoot, kind: 'deleted', localMove: true })
   }
   emitter.on('article-saved', onArticle)
   emitter.on('sync-content-updated', onRemote)
@@ -266,14 +325,18 @@ export function initWikiSyncRuntime(): () => void {
   emitter.on('workspace-file-changed', onRemote)
   emitter.on('sync-success', notifyWikiChanged)
   emitter.on('sync-engine-completed', notifyWikiChanged)
+  emitter.on('self-hosted-library-activity', onLibraryActivity)
   emitter.on('editor-file-path-changed', onMoved)
   emitter.on('editor-navigation-path-moved', onMoved)
   emitter.on('editor-navigation-path-deleted', onDeleted)
+  window.addEventListener('online', onForeground)
   document.addEventListener('visibilitychange', onForeground)
   const interval = setInterval(onForeground, 60_000)
   notifyWikiChanged()
   return () => {
     attached = false
+    targetRevision++
+    void watchTarget.then(unlisten => unlisten?.())
     if (timer) { clearTimeout(timer); timer = null }
     clearInterval(interval)
     emitter.off('article-saved', onArticle)
@@ -282,9 +345,11 @@ export function initWikiSyncRuntime(): () => void {
     emitter.off('workspace-file-changed', onRemote)
     emitter.off('sync-success', notifyWikiChanged)
     emitter.off('sync-engine-completed', notifyWikiChanged)
+    emitter.off('self-hosted-library-activity', onLibraryActivity)
     emitter.off('editor-file-path-changed', onMoved)
     emitter.off('editor-navigation-path-moved', onMoved)
     emitter.off('editor-navigation-path-deleted', onDeleted)
+    window.removeEventListener('online', onForeground)
     document.removeEventListener('visibilitychange', onForeground)
   }
 }

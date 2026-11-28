@@ -4,6 +4,18 @@ export const WIKI_SCHEMA_VERSION = 1
 export const WIKI_PIPELINE_VERSION = 'wiki-1'
 export const WIKI_ROOT_FOLDER = 'Wiki'
 
+export type WikiSyncPhase = 'syncing' | 'idle' | 'failed' | 'waiting' | 'manual'
+
+export interface WikiSyncStatus {
+  phase: WikiSyncPhase
+  complete?: boolean
+  error: string | null
+  paths?: string[]
+  checked?: number
+  total?: number
+  completedAt?: number
+}
+
 export type WikiSyncDomain = 'library' | 'account-data'
 
 export interface WikiContext {

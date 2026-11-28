@@ -19,6 +19,17 @@ import { sanitizeOfficialSettingsPayload } from './official-settings'
 import { isOfficialSyncOrigin } from './service-source'
 import { isolatedNoteConflictPredicate, queuedObjectId } from './queue-conflicts'
 import { readReceivedPathMoves } from './received-path-moves'
+import { isWikiSyncFile } from '@/lib/sync/commit-message'
+import { isWikiFolderPath } from '@/lib/wiki/path'
+
+// Outside Wiki/, only the plaintext available at materialization identifies a
+// managed page. Remember recent command IDs locally without altering the wire payload.
+const movedWikiCommands = new Set<string>()
+
+export function isWikiOutboxNote(commandId: string, sourcePath: string | null, mappingPath: string | null) {
+  return movedWikiCommands.has(commandId) || [sourcePath, mappingPath].some(path =>
+    path && /\.md$/i.test(path) && isWikiFolderPath(path))
+}
 
 interface PendingChange {
   id: number
@@ -480,6 +491,7 @@ async function materializeOutboxRaw(
       const aad = objectAssociatedData(workspaceId, mapping.objectId, kind)
       let command: Record<string, unknown>
       let collaborativeSnapshot = false
+      let movedWikiPage = false
       let stagingId: string | undefined
       const personalStagingIds: string[] = []
       if (change.operation === 'delete') {
@@ -534,6 +546,9 @@ async function materializeOutboxRaw(
         if (!payload) {
           await markChanges(sourceIds.map(item => item.id), 'superseded')
           continue
+        }
+        if (change.domain === 'file' && !isWikiFolderPath(change.localKey) && 'content' in payload && typeof payload.content === 'string') {
+          movedWikiPage = isWikiSyncFile(change.localKey, payload.content)
         }
         if (change.domain === 'file' && mapping.revision && 'content' in payload && typeof payload.content === 'string') {
           collaborativeSnapshot = await persistedMarkdownMatches(workspaceId, mapping.objectId, payload.content)
@@ -637,6 +652,13 @@ async function materializeOutboxRaw(
         values: [now, JSON.stringify(sourceIds.map(item => item.id))],
       })
       await executeRecordTransaction(statements)
+      if (movedWikiPage) {
+        movedWikiCommands.add(commandId)
+        if (movedWikiCommands.size > 1000) {
+          const oldest = movedWikiCommands.values().next()
+          if (!oldest.done) movedWikiCommands.delete(oldest.value)
+        }
+      }
       if (stagingId) {
         await removeAssetUploadStaging(stagingId).catch(error => {
           console.warn('[self-hosted-sync] Unable to clean queued asset staging', error)

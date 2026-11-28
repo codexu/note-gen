@@ -20,6 +20,7 @@ interface MoveGithubPathResult {
 interface MoveGithubPathOptions {
   source: string
   target: string
+  message: string
   expected?: GitPathEntry
   /** Persist the immutable source identity before any remote mutation. */
   rememberSource: (entry: GitPathEntry) => Promise<void>
@@ -51,7 +52,7 @@ function validPath(path: string): boolean {
 /** Move immutable remote bytes. Serialize local repository writers and retry a
  * competing external commit only while the original source identity is intact. */
 export async function moveGithubPath({
-  source, target, expected, rememberSource, assertCurrent,
+  source, target, message, expected, rememberSource, assertCurrent,
 }: MoveGithubPathOptions): Promise<MoveGithubPathResult> {
   const failure = (stage: string, detail: string) => new Error(
     `GitHub 路径迁移失败（${source} → ${target}，${stage}）：${detail}`,
@@ -314,7 +315,7 @@ export async function moveGithubPath({
       const newTreeSha = readSha(newTree.sha, '创建迁移目录')
       await current()
       const newCommit = await request('/git/commits', '创建迁移提交', 'POST', {
-        message: `Move ${source} to ${target}`,
+        message,
         tree: newTreeSha,
         parents: [parent],
       })

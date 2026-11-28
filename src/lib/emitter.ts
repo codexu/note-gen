@@ -53,6 +53,7 @@ interface Events {
   'article-saved': {
     path: string
     content: string
+    wikiUploadTracked?: boolean
     pluginChangeType?: 'created' | 'changed'
     pluginNoteChangeAlreadyEmitted?: boolean
   };
@@ -98,6 +99,7 @@ interface Events {
   'sync-pulled': { path: string };
   'sync-directory-completed': { path: string; workspacePath: string; provider: string; success: boolean; error?: string };
   'sync-engine-completed': { provider: 'selfHosted'; errors: string[] };
+  'self-hosted-library-activity': { localRoot: string };
   'sync-sha-mismatch': {
     path: string
     workspacePath: string

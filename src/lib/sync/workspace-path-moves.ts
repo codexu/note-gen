@@ -4,6 +4,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import { assertSyncableWorkspaceFile } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
 import { getCurrentEditorWorkspaceRoot, markEditorPathTreeMutation } from '@/lib/editor-deactivation'
+import { getGitMoveCommitMessage } from './commit-message'
 import { getFilePathOptions } from '@/lib/workspace'
 import type { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import { getPathMoveConfiguration, type PathMoveProvider } from './path-move-configuration'
@@ -314,11 +315,13 @@ export function retryWorkspacePathMoves(): Promise<void> {
           }
           await moveGithubPath({
             source: entry.source, target: entry.target, expected: entry.expected as GitPathEntry | undefined,
+            message: await getGitMoveCommitMessage(entry.source, entry.target, finalTarget),
             rememberSource, assertCurrent,
           })
         } else if (context.provider === 'gitee' || context.provider === 'gitlab' || context.provider === 'gitea') {
           if (entry.expected !== undefined && !isGitPlatformPathSnapshot(entry.expected)) throw new Error('Git 重命名版本记录无效')
           await moveGitPlatformPath(context.provider, entry.source, entry.target, {
+            message: await getGitMoveCommitMessage(entry.source, entry.target, finalTarget),
             expected: entry.expected, rememberSource, assertCurrent,
           })
         } else if (context.provider === 'webdav') {

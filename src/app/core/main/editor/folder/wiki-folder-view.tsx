@@ -81,7 +81,9 @@ function WikiOverview({ data, refresh }: { data: WikiData; refresh: () => Promis
       <Button variant="outline" size="sm" onClick={() => void openPage(undefined, context.id)}><FileText data-icon="inline-start" />{t('folder.openIndex')}</Button>
     </header>
 
-    <WikiOverviewStats contextId={context.id} pages={pages} sources={sources} />
+    <WikiSyncNotice key={context.id} status={data.syncStatus} allowManual={context.provider !== 'local'} refresh={refresh} />
+    <WikiOverviewStats contextId={context.id} pages={pages} sources={sources}
+      receiving={context.provider !== 'local' && !(data.syncStatus?.complete ?? data.syncStatus?.phase === 'idle')} />
 
     <KnowledgeSettingCard title={t('folder.maintenanceTitle')} description={t('folder.maintenanceDescription')}
       icon={BookOpen} label={t(`folder.${state}`)} enabled={settings.enabled}
@@ -115,7 +117,6 @@ function WikiOverview({ data, refresh }: { data: WikiData; refresh: () => Promis
           </Button>
         </div>
       </div> : null}
-      <WikiSyncNotice status={data.syncStatus} />
     </KnowledgeSettingCard>
 
     {issues.length ? <section aria-label={t('folder.issues')} className="flex flex-col gap-3">

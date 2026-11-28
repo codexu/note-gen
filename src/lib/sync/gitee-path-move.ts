@@ -13,6 +13,7 @@ import type { GitPlatformPathSnapshot } from './git-platform-path-move'
 interface Options {
   source: string
   target: string
+  message: string
   username: string
   repo: string
   token: string
@@ -264,7 +265,7 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
   const timestamp = Math.floor(Date.now() / 1000)
   const newCommit = await createGitObject('commit', new TextEncoder().encode([
     `tree ${root}`, `parent ${head}`, `author ${author} ${timestamp} +0000`, `committer ${author} ${timestamp} +0000`,
-    '', `Move ${source} to ${target}`, '',
+    '', options.message, '',
   ].join('\n')))
   objects.set(newCommit.oid, newCommit)
   const pack = await encodeGitPack([...objects.values()])

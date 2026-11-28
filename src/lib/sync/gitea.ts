@@ -1,3 +1,4 @@
+import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse } from './write-condition'
 import { fetchRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
@@ -177,7 +178,7 @@ export async function uploadFile({
 
     const requestBody: any = {
       content: base64Content,
-      message: message || `Upload ${filename || id}`,
+      message: getGitUploadCommitMessage(targetPath, file, message || `Upload ${filename || id}`),
       // 设置提交时间为当前时间
       dates: {
         author: new Date().toISOString(),
@@ -421,7 +422,8 @@ export async function deleteFile({ path, sha, repo, guarded = false, beforeWrite
       }
       const expectedVersion = fileSha
       const url = `${repoUrl}/contents/${encodedPath}`;
-      const body = JSON.stringify({ message: `Delete ${path}`, sha: expectedVersion, branch })
+      const message = await getWikiPathCommitMessage(logicalPath, { platform: 'gitea', repo, sha: expectedVersion }) ?? `Delete ${path}`
+      const body = JSON.stringify({ message, sha: expectedVersion, branch })
       const response = await recoverRemoteMutation({
         beforeWrite: async () => {
           await beforeWrite?.()

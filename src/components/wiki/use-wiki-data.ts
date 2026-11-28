@@ -6,7 +6,7 @@ import { initAllDatabases } from '@/db'
 import { getWikiSettings } from '@/lib/wiki/settings'
 import { getWikiMeta, getWikiSettingsProgress, listWikiJobs, listWikiPageEntries, listWikiSourceStates, type WikiPageListEntry } from '@/db/wiki'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
-import { canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceState } from '@/types/wiki'
+import { canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceState, type WikiSyncStatus } from '@/types/wiki'
 
 interface WikiData {
   context: WikiContext
@@ -15,7 +15,7 @@ interface WikiData {
   jobs: WikiJob[]
   sources: WikiSourceState[]
   failedCount: number
-  syncStatus: { phase: 'syncing' | 'idle' | 'failed'; error: string | null; completedAt?: number } | null
+  syncStatus: WikiSyncStatus | null
 }
 
 interface WikiDataScope {

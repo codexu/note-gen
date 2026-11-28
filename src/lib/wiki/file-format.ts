@@ -110,7 +110,9 @@ const pageEnvelopeSchema = z.strictObject({
   if (!revision) return
   if (value.page.kind !== 'source' || revision.inputHash !== value.page.inputHash
     || revision.id !== `${revision.inputHash}:${revision.outputHash}`
-    || !value.page.sourceRefs.some(source => source.stableId === revision.source.stableId)) {
+    || value.page.id !== 'source:' + hash(revision.source.stableId)
+    || !value.page.sourceRefs.some(source => source.stableId === revision.source.stableId
+      && source.contentHash === revision.source.contentHash)) {
     ctx.addIssue({ code: 'custom', message: 'A source revision must belong to its source page.' })
   }
   const markers = revision.contributions.map(item => item.marker)
@@ -295,6 +297,50 @@ function indexHeading(kind: IndexKind, zh: boolean) {
 }
 
 const indexLinkLine = /^- \[(?:\\.|[^\]\\\r\n])*\]\(.+\)$/
+
+/** Read the links emitted by the Wiki index, including pages moved outside Wiki/. */
+export function readWikiIndexPagePaths(text: string, indexPath: string): string[] {
+  const parsed = readEnvelope(text)
+  if (!parsed || parsed.envelope.kind !== 'index' || !safeRelativePath(indexPath)) return []
+  const lines = parsed.body.split('\n')
+  const managed: string[] = []
+  for (const kind of indexKinds) {
+    const start = new RegExp('^<!-- notegen-wiki:([a-f0-9]{64}):index-' + kind + ':start -->$')
+    for (let row = lines.length - 1; row >= 0; row--) {
+      const token = start.exec(lines[row])?.[1]
+      if (!token) continue
+      const end = lines.indexOf(marker(token, 'index-' + kind, 'end'), row + 1)
+      if (end < 0) continue
+      const section = lines.slice(row + 1, end)
+      const heading = section.find(line => line === indexHeading(kind, true) || line === indexHeading(kind, false))
+      if (hash(normalizeBody(section.join('\n'))) === token || (heading && recoverIndexSection(section, heading, token))) {
+        for (const line of section) managed.push(line)
+      }
+      break
+    }
+  }
+  // Early v2 indexes used plain headings. Their body checksum identifies the generated links.
+  if (!managed.length && hash(normalizeBody(parsed.body)) === parsed.envelope.generatedBodyHash) {
+    for (const line of lines) managed.push(line)
+  }
+  const paths = new Set<string>()
+  for (const line of managed) {
+    const href = /^- \[(?:\\.|[^\]\\\r\n])*\]\(<([^<>]+)>\)$/.exec(line)?.[1]
+    if (!href || href.startsWith('/')) continue
+    const parts = indexPath.split('/').slice(0, -1)
+    try {
+      for (const raw of href.split('/')) {
+        if (raw === '..' && parts.length) { parts.pop(); continue }
+        const name = decodeURIComponent(raw)
+        if (!safeRelativePath(name) || name.includes('/') || name.startsWith('.')) throw new Error()
+        parts.push(name)
+      }
+    } catch { continue }
+    const path = parts.join('/')
+    if (safeRelativePath(path) && /\.md$/i.test(path)) paths.add(path)
+  }
+  return [...paths]
+}
 
 /** Recover only lines proven by the checksum. All other lines belong to the reader. */
 function recoverIndexSection(lines: string[], heading: string, expectedHash: string): string[] | null {

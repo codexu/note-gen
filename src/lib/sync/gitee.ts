@@ -1,3 +1,4 @@
+import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse } from './write-condition'
 import { toast } from '@/hooks/use-toast';
@@ -287,6 +288,7 @@ export async function uploadFile(
       ? buildRemoteLogicalPath({ path: targetPath, filename })
       : buildRemoteLogicalPath({ filename: filename || id })).split('/').filter(Boolean).join('/')
     const finalPath = buildRepoContentPath({ path: logicalPath })
+    const commitMessage = getGitUploadCommitMessage(logicalPath, file, message || `Upload ${filename || id}`)
     debugSyncPath('gitee.uploadFile', {
       inputPath: path,
       filename,
@@ -300,7 +302,7 @@ export async function uploadFile(
       const { uploadEmptyGiteeFile } = await import('./gitee-empty-upload')
       return await uploadEmptyGiteeFile({
         username: giteeUsername, token: accessToken, repo, path: logicalPath,
-        message: message || `Upload ${filename || id}`, expectedVersion: sha || null, proxy, beforeWrite,
+        message: commitMessage, expectedVersion: sha || null, proxy, beforeWrite,
       })
     }
 
@@ -324,7 +326,7 @@ export async function uploadFile(
         ? repository.default_branch.trim() : 'master'
       const desiredVersion = await gitBlobVersion(decodeBase64ToBytes(base64Content))
       const body = JSON.stringify({ access_token: accessToken, content: base64Content,
-        message: message || `Upload ${filename || id}`, branch, sha })
+        message: commitMessage, branch, sha })
       const response = await recoverRemoteMutation({ beforeWrite,
         send: () => fetch(url, { method: sha ? 'PUT' : 'POST', headers: new Headers(headers), body, proxy }),
         reconcile: () => reconcileGiteeUpload(baseUrl, logicalPath, branch, accessToken, proxy, sha || null, desiredVersion),
@@ -343,7 +345,7 @@ export async function uploadFile(
       // 404 表示文件不存在，尝试用 POST 创建新文件
       if (response.status === 404) {
         const postBody = JSON.stringify({ access_token: accessToken, content: base64Content,
-          message: message || `Upload ${filename || id}`, branch })
+          message: commitMessage, branch })
         const postResponse = await recoverRemoteMutation({ beforeWrite,
           send: () => fetch(url, { method: 'POST', headers: new Headers(headers), body: postBody, proxy }),
           reconcile: () => reconcileGiteeUpload(baseUrl, logicalPath, branch, accessToken, proxy, null, desiredVersion),
@@ -505,7 +507,8 @@ export async function deleteFile({ path, sha, repo, guarded = false, beforeWrite
       const repository = remoteRecord(await readSyncResponseJson(repositoryResponse, `gitee / ${repo}`))
       const branch = typeof repository.default_branch === 'string' ? repository.default_branch.trim() : ''
       if (!branch) throw new Error('Remote repository has no default branch')
-      const body = JSON.stringify({ access_token: accessToken, sha, branch, message: `Delete ${path}` })
+      const message = await getWikiPathCommitMessage(logicalPath, { platform: 'gitee', repo, sha }) ?? `Delete ${path}`
+      const body = JSON.stringify({ access_token: accessToken, sha, branch, message })
 
       for (let attempt = 0; attempt < 3; attempt++) {
         await beforeWrite?.()

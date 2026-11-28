@@ -138,9 +138,9 @@ class SyncPushQueue {
     })
 
     // 监听文章保存事件
-    articleSavedListener = ((event: { path: string; content: string }) => {
-      this.addTask(event.path)
-    }) as any
+    articleSavedListener = (event: Events['article-saved']) => {
+      if (!event.wikiUploadTracked) this.addTask(event.path)
+    }
     emitter.on('article-saved', articleSavedListener)
 
     // 监听用户输入事件，重置计时器

@@ -240,11 +240,12 @@ function combineContributions(segments: WikiSegmentCache[]): WikiContribution[] 
     || compareWikiKeys(left.item.topicKey, right.item.topicKey)).slice(0, 3).map(item => item.item)
 }
 
-export async function scheduleWikiTopics(contextId: string, keys: string[]) {
+export async function scheduleWikiTopics(contextId: string, keys: string[], isCurrent?: () => boolean) {
   for (const key of new Set(keys)) {
+    if (isCurrent?.() === false) throw new Error('WIKI_SYNC_INCOMPLETE')
     const page = await getWikiPage(contextId, `topic:${key}`)
     if (page && page.status !== 'archived' && page.sourceRefs.every(source => source.sourceType === 'article')) {
-      await upsertWikiPage({ ...page, status: 'stale' })
+      await upsertWikiPage({ ...page, status: 'stale' }, isCurrent)
     }
     await upsertWikiJob({
       id: `topic:${key}`, contextId, sourceKey: key, kind: 'topic', inputHash: '', status: 'pending',
@@ -255,7 +256,7 @@ export async function scheduleWikiTopics(contextId: string, keys: string[]) {
 
 export async function compileWikiSource(
   document: WikiSourceDocument, context: WikiContext, settings: WikiSettings,
-  state: WikiSourceState, signal?: AbortSignal,
+  state: WikiSourceState, signal?: AbortSignal, isCurrent?: () => boolean,
 ): Promise<void> {
   if (document.source.sourceType !== 'article') throw new WikiSourceChangedError()
   const previous = state.revisionId ? await getWikiRevision(context.id, state.revisionId) : null
@@ -275,6 +276,7 @@ export async function compileWikiSource(
     const chunks = splitWikiSourceText(document.content, budget)
     if (!chunks.length) throw new Error('WIKI_EMPTY_SOURCE')
     for (const chunk of chunks) {
+      if (isCurrent?.() === false) throw new Error('WIKI_SYNC_INCOMPLETE')
       await assertCurrentSource(document, context, signal)
       segments.push(...await extractSegment(chunk, document, session, context, settings, segmentNamespace, topics, signal, usage))
     }
@@ -292,19 +294,20 @@ export async function compileWikiSource(
     revision = { ...revision, id: `${inputHash}:${outputHash}`, outputHash, contributions, source: document.source }
   }
   await assertCurrentSource(document, context, signal)
-  if (!await commitWikiSourceRevision(revision, [sourcePage(revision)], state.version)) throw new WikiSourceChangedError()
+  if (isCurrent?.() === false) throw new Error('WIKI_SYNC_INCOMPLETE')
+  if (!await commitWikiSourceRevision(revision, [sourcePage(revision)], state.version, isCurrent)) throw new WikiSourceChangedError()
   await scheduleWikiTopics(context.id, [
     ...(previous?.contributions.map(item => item.topicKey) || []), ...revision.contributions.map(item => item.topicKey),
-  ])
+  ], isCurrent)
   const { notifyWikiChanged } = await import('./sync')
   notifyWikiChanged()
 }
 
-export async function invalidateWikiSourcePages(contextId: string, state: WikiSourceState) {
+export async function invalidateWikiSourcePages(contextId: string, state: WikiSourceState, isCurrent?: () => boolean) {
   const revision = state.revisionId ? await getWikiRevision(contextId, state.revisionId) : null
   const page = await getWikiPage(contextId, `source:${wikiHash(state.stableId)}`)
-  if (page) await upsertWikiPage({ ...page, status: ['deleted', 'excluded'].includes(state.status) ? 'archived' : 'stale' })
-  await scheduleWikiTopics(contextId, revision?.contributions.map(item => item.topicKey) || [])
+  if (page) await upsertWikiPage({ ...page, status: ['deleted', 'excluded'].includes(state.status) ? 'archived' : 'stale' }, isCurrent)
+  await scheduleWikiTopics(contextId, revision?.contributions.map(item => item.topicKey) || [], isCurrent)
   const { notifyWikiChanged } = await import('./sync')
   notifyWikiChanged()
 }
@@ -312,7 +315,7 @@ export async function invalidateWikiSourcePages(contextId: string, state: WikiSo
 export async function compileWikiTopic(
   topicKey: string, context: WikiContext, settings: WikiSettings, signal?: AbortSignal,
   onSources?: (sources: readonly WikiSourceReference[]) => void,
-  beforeCommit?: () => Promise<void>,
+  beforeCommit?: () => Promise<void>, isCurrent?: () => boolean,
 ) {
   const contributesToTopic = (revision: WikiSourceRevision) => revision.contributions.some(item => item.topicKey === topicKey)
   const revisions = await eligibleRevisions(context, settings, contributesToTopic)
@@ -333,7 +336,7 @@ export async function compileWikiTopic(
     // Keep historical topics when no eligible note remains to update them.
     if (existing && existing.sourceRefs.every(source => source.sourceType === 'article')) {
       await checkDependencies()
-      await upsertWikiPage({ ...existing, status: 'archived', sourceRefs: [], body: '', updatedAt: Date.now() })
+      await upsertWikiPage({ ...existing, status: 'archived', sourceRefs: [], body: '', updatedAt: Date.now() }, isCurrent)
       const { notifyWikiChanged } = await import('./sync')
       notifyWikiChanged()
     }
@@ -345,7 +348,7 @@ export async function compileWikiTopic(
     if (existing.status !== 'ready') {
       await checkDependencies()
       await upsertWikiPage({ ...existing, sourceRefs: revisions.map(revision => wikiSourceWithEvidence(revision.source,
-        revision.contributions.filter(item => item.topicKey === topicKey))), status: 'ready' })
+        revision.contributions.filter(item => item.topicKey === topicKey))), status: 'ready' }, isCurrent)
       const { notifyWikiChanged } = await import('./sync')
       notifyWikiChanged()
     }
@@ -412,7 +415,7 @@ Do not add a source list or invent references. Return {"body":"Markdown with cit
     body, sourceRefs: revisions.map(revision => wikiSourceWithEvidence(revision.source,
       revision.contributions.filter(item => item.topicKey === topicKey))), inputHash, outputHash: wikiHash(body), generation,
     updatedAt: Date.now(), status: 'ready', relatedPageIds: revisions.map(revision => `source:${wikiHash(revision.source.stableId)}`),
-  })
+  }, isCurrent)
   const { notifyWikiChanged } = await import('./sync')
   notifyWikiChanged()
 }

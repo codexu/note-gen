@@ -1,7 +1,7 @@
 import { invalidateKnowledgeLexicalCache } from '@/lib/knowledge-lexical-cache'
 import { exists, mkdir, readTextFile, remove, stat, writeTextFile } from '@tauri-apps/plugin-fs'
 import {
-  cacheWikiMarkdownConflict, cacheWikiMarkdownDocument, findWikiRevision, getWikiMeta, getWikiPage, getWikiRevision, listWikiPages,
+  cacheWikiMarkdownConflict, cacheWikiMarkdownDocument, findWikiRevision, getWikiMeta, getWikiPage, getWikiRevision, getWikiSyncDirty, listWikiPages,
   getActiveWikiRevisions, listWikiFilePageEntries, listWikiJobs, listWikiPageEntries, listWikiSourceStates, removeWikiJob, removeWikiMarkdownCache,
   recoverWikiMarkdownJob, setWikiMeta, upsertWikiJob, WIKI_METADATA_CONFLICT,
 } from '@/db/wiki'
@@ -20,7 +20,7 @@ import { captureWikiWorkspaceGuard, getWikiContext, subscribeWikiWorkspaceChange
 import { ensureWikiWorkspaceRelativePath } from './path'
 import { getWikiSettings, mergeWikiSyncedSettings } from './settings'
 import { compareWikiKeys, resolveWikiSourceReference, wikiHash } from './sources'
-import { parseWikiMarkdown, preserveWikiFrontmatter, preserveWikiMarkdownBody, refreshWikiNavigation, serializeWikiIndexFile, serializeWikiPageFile, type WikiPageLinkTarget } from './file-format'
+import { parseWikiMarkdown, preserveWikiFrontmatter, preserveWikiMarkdownBody, readWikiIndexPagePaths, refreshWikiNavigation, serializeWikiIndexFile, serializeWikiPageFile, type WikiPageLinkTarget } from './file-format'
 
 export { WIKI_ROOT_FOLDER } from '@/types/wiki'
 const DEFAULT_INDEX_PATH = `${WIKI_ROOT_FOLDER}/索引.md`
@@ -41,6 +41,7 @@ interface FileSnapshot {
   signature: string | null
   page?: PageIdentity
   indexSettings?: WikiSharedSettings
+  indexPages?: string[]
   invalidOrigin?: string
   projectedHash?: string
   sourceVersion?: number
@@ -52,6 +53,8 @@ interface WorkspaceFileCache {
   inventory?: FileInventory
   missingIndexPath?: string
   navigationDirty?: boolean
+  removedPaths: Set<string>
+  unreadable: Set<string>
   contextId?: string
   projectionRevision: number
 }
@@ -77,7 +80,9 @@ function currentFileCache(contextId?: string): WorkspaceFileCache {
     subscribeWikiWorkspaceChanges(resetFileCache)
   }
   if (contextId && workspaceFiles?.contextId && workspaceFiles.contextId !== contextId) resetFileCache()
-  const cache: WorkspaceFileCache = workspaceFiles ??= { snapshots: new Map(), changedPaths: new Map(), projectionRevision: 0 }
+  const cache: WorkspaceFileCache = workspaceFiles ??= {
+    snapshots: new Map(), changedPaths: new Map(), removedPaths: new Set(), unreadable: new Set(), projectionRevision: 0,
+  }
   if (contextId) cache.contextId = contextId
   return cache
 }
@@ -88,7 +93,11 @@ export function getWikiFileCacheRevision(contextId: string): number {
 }
 
 /** Structural events invalidate discovery, including Wiki files moved outside Wiki/. */
-export function noteWikiFileStructureChanged(path = '', previousPath?: string) {
+export function noteWikiFileStructureChanged(path = '', previousPath?: string, kind?: string) {
+  const removed = previousPath || (kind === 'deleted' ? path : undefined)
+  if (removed) {
+    try { currentFileCache().removedPaths.add(ensureWikiWorkspaceRelativePath(removed)) } catch { /* Ignore non-workspace events. */ }
+  }
   if (!/\.md$/i.test(path) || (previousPath && !/\.md$/i.test(previousPath))) {
     currentFileCache().inventory = undefined
     invalidateKnowledgeLexicalCache()
@@ -146,10 +155,18 @@ function refreshFileTree() {
 }
 
 /** Use the same journal, dirty flag and saved event as ordinary notes. */
-async function writeFile(contextId: string, path: string, text: string, expectedText?: string | null) {
-  const isCurrent = captureWikiWorkspaceGuard()
-  const assertCurrent = () => { if (!isCurrent()) throw new Error('WIKI_CONTEXT_CHANGED') }
-  await assertContext(contextId)
+async function writeFile(contextId: string, path: string, text: string, expectedText?: string | null, targetIsCurrent?: () => boolean) {
+  const workspaceIsCurrent = captureWikiWorkspaceGuard()
+  const context = await getWikiContext()
+  if (context.id !== contextId) throw new Error('WIKI_CONTEXT_CHANGED')
+  // Watcher-driven moves and deletions can write a derived page without passing through the worker.
+  const binding = context.provider === 'selfHosted' ? await (await import('./transport')).getSelfHostedWikiTransport() : null
+  const transportIsCurrent = () => (targetIsCurrent?.() ?? true) && (!binding || (binding.writable && binding.isCurrent()))
+  const isCurrent = () => workspaceIsCurrent() && transportIsCurrent()
+  const assertCurrent = () => {
+    if (!workspaceIsCurrent()) throw new Error('WIKI_CONTEXT_CHANGED')
+    if (!transportIsCurrent()) throw new Error('WIKI_SYNC_INCOMPLETE')
+  }
   assertCurrent()
   const safePath = ensureWikiWorkspaceRelativePath(path)
   const { default: articleStore } = await import('@/stores/article')
@@ -182,6 +199,7 @@ async function writeFile(contextId: string, path: string, text: string, expected
   markEditorPathMutation(safePath, workspaceRoot)
   const isActive = () => editorPathsReferToSameFile(articleStore.getState().activeFilePath, safePath, workspaceRoot)
   let writtenRevision = 0
+  let wikiUploadTracked = false
   const accepted = await runEditorPathWriteTransaction(safePath, async ({ hasQueuedSave }) => {
     await assertContext(contextId)
     assertCurrent()
@@ -189,7 +207,15 @@ async function writeFile(contextId: string, path: string, text: string, expected
     assertCurrent()
     if (isActive() && !prepareActiveEditorDeactivation()) return false
     const revisionBeforeWrite = getEditorPathMutationRevision(safePath, workspaceRoot)
-    await persist(text)
+    const { preparePendingWikiUpload, cancelPendingWikiUpload } = await import('./pending-uploads')
+    const pendingRevision = await preparePendingWikiUpload(contextId, safePath, before, text)
+    wikiUploadTracked = pendingRevision !== null
+    try {
+      await persist(text)
+    } catch (error) {
+      if (isCurrent() && await readFile(safePath).catch(() => undefined) === before) await cancelPendingWikiUpload(pendingRevision)
+      throw error
+    }
     assertCurrent()
     if (getEditorPathMutationRevision(safePath, workspaceRoot) !== revisionBeforeWrite
       || (isActive() && !prepareActiveEditorDeactivation()) || hasQueuedSave()) {
@@ -199,6 +225,7 @@ async function writeFile(contextId: string, path: string, text: string, expected
         assertCurrent()
         if (!journaled) await remove(options.path, { baseDir: options.baseDir })
       }
+      await cancelPendingWikiUpload(pendingRevision)
       return false
     }
     markEditorPathMutation(safePath, workspaceRoot)
@@ -222,7 +249,7 @@ async function writeFile(contextId: string, path: string, text: string, expected
       emitter.emit('sync-content-updated', { path: safePath, content: text, workspaceRoot })
     }
   }
-  emitter.emit('article-saved', { path: safePath, content: text })
+  emitter.emit('article-saved', { path: safePath, content: text, wikiUploadTracked })
   refreshFileTree()
 }
 
@@ -259,16 +286,16 @@ async function rememberFile(contextId: string, entry: WikiFileEntry) {
   await setWikiMeta(contextId, CATALOG_KEY, next)
 }
 
-async function backupEditedFile(contextId: string, path: string, content: string) {
+async function backupEditedFile(contextId: string, path: string, content: string, isCurrent?: () => boolean) {
   const filename = path.split('/').pop()?.replace(/\.md$/i, '') || 'Wiki'
   const backupPath = `${WIKI_ROOT_FOLDER}/备份/${filename}-${Date.now()}-${crypto.randomUUID().slice(0, 6)}.md`
   // It remains an ordinary, readable note but must not be imported as a second live Wiki page.
   const backup = content.replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/,
     header => header.replace(/^notegen-wiki-data:/gm, 'notegen-wiki-backup:'))
-  await writeFile(contextId, backupPath, backup, null)
+  await writeFile(contextId, backupPath, backup, null, isCurrent)
 }
 
-async function writePage(page: WikiPage, revision?: WikiSourceRevision): Promise<WikiPage> {
+async function writePage(page: WikiPage, revision?: WikiSourceRevision, isCurrent?: () => boolean): Promise<WikiPage> {
   await assertContext(page.contextId)
   const catalog = await getCatalog(page.contextId)
   const catalogued = catalog.find(item => item.id === page.id)
@@ -294,7 +321,7 @@ async function writePage(page: WikiPage, revision?: WikiSourceRevision): Promise
     if (!force) throw new Error(damaged ? WIKI_METADATA_CONFLICT : 'WIKI_FILE_EDITED')
     if (!damaged && (previous || !catalogued || catalogued.conflicted)) throw new Error('WIKI_FILE_EDITED')
     if (page.status !== 'ready') return { ...page, filePath: path }
-    await backupEditedFile(page.contextId, path, previousText)
+    await backupEditedFile(page.contextId, path, previousText, isCurrent)
   }
   // Never replace an unrelated user file, including a colliding index or imported file.
   if (previousText !== null && !knownPath && (previous?.kind !== 'page' || previous.page.id !== page.id)) {
@@ -312,7 +339,7 @@ async function writePage(page: WikiPage, revision?: WikiSourceRevision): Promise
   } else if (current?.edited && !force) {
     throw new Error('WIKI_FILE_EDITED')
   }
-  if (current?.edited && force && next.status === 'ready' && previousText) await backupEditedFile(page.contextId, path, previousText)
+  if (current?.edited && force && next.status === 'ready' && previousText) await backupEditedFile(page.contextId, path, previousText, isCurrent)
   if (next.kind === 'source' && !revision) {
     const state = (await listWikiSourceStates(page.contextId)).find(item => next.sourceRefs.some(ref => ref.stableId === item.stableId))
     if (state?.revisionId) revision = await getWikiRevision(page.contextId, state.revisionId) ?? undefined
@@ -335,7 +362,7 @@ async function writePage(page: WikiPage, revision?: WikiSourceRevision): Promise
   // Preserve edited prose during status-only updates, including any extra handwritten sections.
   if (current && next.status !== 'ready' && previousText) text = preserveWikiMarkdownBody(text, previousText)
   else if (current && previousText) text = preserveWikiFrontmatter(text, previousText)
-  if (text !== previousText) await writeFile(page.contextId, path, text, previousText)
+  if (text !== previousText) await writeFile(page.contextId, path, text, previousText, isCurrent)
   await rememberFile(page.contextId, { id: next.id, path, inputHash: next.inputHash, hash: wikiHash(text) })
   if (force && next.status === 'ready') await setWikiMeta(page.contextId, forceKey, false)
   const deleted = await getWikiMeta<Record<string, string>>(page.contextId, 'markdown-deleted') ?? {}
@@ -353,13 +380,65 @@ async function writePage(page: WikiPage, revision?: WikiSourceRevision): Promise
   return next
 }
 
-export function writeWikiPageFile(page: WikiPage, revision?: WikiSourceRevision): Promise<WikiPage> {
-  return serialize(() => writePage(page, revision))
+export function writeWikiPageFile(page: WikiPage, revision?: WikiSourceRevision, isCurrent?: () => boolean): Promise<WikiPage> {
+  return serialize(() => writePage(page, revision, isCurrent))
+}
+
+interface WikiReconcileOptions {
+  passive?: boolean
+  isCurrent?: () => boolean
+}
+
+/** Inspect the imported view before treating its contents as the complete shared Wiki. */
+export async function getMissingWikiIndexPagePaths(context: WikiContext): Promise<string[]> {
+  await assertContext(context.id)
+  const cache = currentFileCache(context.id)
+  const indexPath = await getWikiMeta<string>(context.id, 'markdown-index-path')
+  const index = cache.snapshots.get(indexPath || DEFAULT_INDEX_PATH)
+  const catalog = await getCatalog(context.id)
+  const known = new Set([indexPath || DEFAULT_INDEX_PATH, ...(index?.indexPages ?? []), ...catalog.map(entry => entry.path)])
+  const unreadable = [...cache.unreadable].filter(path => path.startsWith(WIKI_ROOT_FOLDER + '/') || known.has(path))
+  if (!index?.indexPages) {
+    if (indexPath && index && index.signature !== 'missing') unreadable.push(indexPath)
+    if (!indexPath && [...cache.snapshots.values()].some(file => file.page)) unreadable.push(DEFAULT_INDEX_PATH)
+    return [...new Set(unreadable)]
+  }
+  const deleted = await getWikiMeta<string[]>(context.id, 'markdown-deleted-paths') ?? []
+  const removedPaths = [...cache.removedPaths, ...deleted]
+  const conflicts = new Set(catalog.filter(entry => entry.conflicted).map(entry => entry.path))
+  const missing = index.indexPages.filter(path => {
+    const page = cache.snapshots.get(path)?.page
+    if (page && (!page.id.startsWith('source:') || page.revisionSourceId)) return false
+    // Locally catalogued damage stays with the existing explicit conflict/rebuild flow.
+    if (conflicts.has(path)) return false
+    return !removedPaths.some(removed => path === removed || path.startsWith(removed + '/'))
+  })
+  return [...new Set([...unreadable, ...missing])]
+}
+
+async function readWikiFileSnapshot(path: string, contextId: string, previous: FileSnapshot | undefined, changed: boolean): Promise<FileSnapshot> {
+  const signature = await getWikiArticleFileSignature(path)
+  if (!changed && signature && previous?.signature === signature) return previous
+  const text = signature === '!non-file' || signature === 'missing' ? null : await readFile(path)
+  const document = text && /^notegen-wiki-data:/m.test(text) ? parseWikiMarkdown(text, contextId) : null
+  // Parsed titles and IDs can be substring views that retain the entire Markdown buffer.
+  return structuredClone({
+    signature, indexSettings: document?.kind === 'index' ? document.settings : undefined,
+    indexPages: document?.kind === 'index' && text ? readWikiIndexPagePaths(text, path) : undefined,
+    page: document?.kind === 'page' && text ? {
+      id: document.page.id, title: document.page.title, filePath: document.page.filePath,
+      hash: wikiHash(text), status: document.page.status, revisionSourceId: document.revision?.source.stableId,
+    } : undefined,
+    invalidOrigin: !document && text ? readDamagedPageOrigin(text) : undefined,
+    sourceVersion: previous?.sourceVersion,
+    originalSignature: previous?.originalSignature, projectedHash: previous?.projectedHash,
+  })
 }
 
 /** Scan files first. A cache miss or deletion can never resurrect old SQLite prose. */
-async function reconcileFiles(context: WikiContext, findMoved = false): Promise<boolean> {
-  const isCurrent = captureWikiWorkspaceGuard()
+async function reconcileFiles(context: WikiContext, options: WikiReconcileOptions, findMoved = false): Promise<boolean> {
+  const workspaceIsCurrent = captureWikiWorkspaceGuard()
+  const isCurrent = () => workspaceIsCurrent() && (options.isCurrent?.() ?? true)
   const assertCurrent = () => { if (!isCurrent()) throw new Error('WIKI_CONTEXT_CHANGED') }
   await assertContext(context.id)
   assertCurrent()
@@ -389,6 +468,7 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
   // A periodic stat also discovers externally edited notes if their watcher event was missed.
   if (discover) for (const path of paths) candidates.add(path)
   for (const path of hints.keys()) candidates.add(path)
+  for (const path of cache.unreadable) candidates.add(path)
   for (const entry of catalog) candidates.add(entry.path)
   const indexPath = await getWikiMeta<string>(context.id, 'markdown-index-path')
   if (indexPath) candidates.add(indexPath)
@@ -397,48 +477,48 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
   const sourcesById = new Map(sourceStates.map(source => [source.stableId, source]))
   assertCurrent()
   const entries: WikiFileEntry[] = []
-  const changedTopics = new Set<string>()
-  const updatedNoteTopics = new Set<string>()
+  const deferredTopics = await getWikiMeta<Record<string, boolean>>(context.id, 'markdown-deferred-topics') ?? {}
+  const changedTopics = new Set(Object.keys(deferredTopics))
+  const updatedNoteTopics = new Set(Object.keys(deferredTopics).filter(key => deferredTopics[key]))
   let repairNavigation = cache.navigationDirty ?? false
   const found = new Set<string>()
+  const movedFrom = new Set<string>()
   const settingsFiles: Array<{ path: string; settings: WikiSharedSettings }> = []
   const pageFiles: Array<{ path: string; page: PageIdentity; snapshot: FileSnapshot }> = []
   // Deterministic path order also resolves duplicate copies without merging prose.
-  for (const path of [...candidates].sort(compareWikiKeys)) {
+  const scanPaths = new Set([...candidates].sort(compareWikiKeys))
+  for (const path of scanPaths) {
     assertCurrent()
-    const signature = await getWikiArticleFileSignature(path)
-    const previous = snapshots.get(path)
-    let snapshot = previous
-    if (hints.has(path) || !signature || !previous || previous.signature !== signature) {
-      const text = signature === '!non-file' || signature === 'missing' ? null : await readFile(path)
+    let snapshot: FileSnapshot
+    try {
+      snapshot = await readWikiFileSnapshot(path, context.id, snapshots.get(path), hints.has(path) || cache.unreadable.has(path))
+      cache.unreadable.delete(path)
+    } catch (error) {
       assertCurrent()
-      const document = text && /^notegen-wiki-data:/m.test(text) ? parseWikiMarkdown(text, context.id) : null
-      // Parsed titles and IDs can be substring views that retain the entire Markdown buffer.
-      snapshot = structuredClone({
-        signature, indexSettings: document?.kind === 'index' ? document.settings : undefined,
-        page: document?.kind === 'page' && text ? {
-          id: document.page.id, title: document.page.title, filePath: document.page.filePath,
-          hash: wikiHash(text), status: document.page.status, revisionSourceId: document.revision?.source.stableId,
-        } : undefined,
-        invalidOrigin: !document && text ? readDamagedPageOrigin(text) : undefined,
-        sourceVersion: previous?.sourceVersion,
-        originalSignature: previous?.originalSignature, projectedHash: previous?.projectedHash,
-      })
-      snapshots.set(path, snapshot)
+      if (!options.passive && !cache.unreadable.has(path)) throw error
+      // A cloud placeholder can be listed before its contents are readable.
+      // Preserve its last projection and retry it without blocking other pages.
+      cache.unreadable.add(path)
+      continue
     }
+    assertCurrent()
+    snapshots.set(path, snapshot)
     if (snapshot?.page) pageFiles.push({ path, page: snapshot.page, snapshot })
-    if (snapshot?.indexSettings) settingsFiles.push({ path, settings: snapshot.indexSettings })
+    if (snapshot?.indexSettings) {
+      settingsFiles.push({ path, settings: snapshot.indexSettings })
+      for (const linked of snapshot.indexPages ?? []) scanPaths.add(linked)
+    }
   }
   const scannedIds = new Set(pageFiles.map(file => file.page.id))
   const indexMissing = indexPath && !settingsFiles.length && snapshots.get(indexPath)?.signature === 'missing'
   const recoverIndex = indexMissing && cache.missingIndexPath !== indexPath
   assertCurrent()
-  if (initialStructure !== structureRevision) return reconcileFiles(context, findMoved)
+  if (initialStructure !== structureRevision) return reconcileFiles(context, options, findMoved)
   if (!(discover && wholeWorkspace) && (recoverIndex || catalog.some(entry => !scannedIds.has(entry.id)
-    && snapshots.get(entry.path)?.invalidOrigin !== entry.id))) {
+    && !cache.unreadable.has(entry.path) && snapshots.get(entry.path)?.invalidOrigin !== entry.id))) {
     // A missed rename (including a whole directory) is not a deletion. Look outside Wiki/
     // once before writing tombstones, even if compilation is currently disabled.
-    return reconcileFiles(context, true)
+    return reconcileFiles(context, options, true)
   }
   cache.missingIndexPath = indexMissing && indexPath ? indexPath : undefined
   for (const file of settingsFiles) await mergeWikiSyncedSettings(context.id, file.settings)
@@ -461,13 +541,13 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
     const beforeState = identity.revisionSourceId ? sourcesById.get(identity.revisionSourceId) : undefined
     const sourceHint = identity.revisionSourceId?.startsWith('article:')
       ? identity.revisionSourceId.slice('article:'.length) : undefined
-    const originalSignature = sourceHint ? await getWikiArticleFileSignature(sourceHint) : undefined
+    const originalSignature = sourceHint ? await getWikiArticleFileSignature(sourceHint).catch(() => null) : undefined
     assertCurrent()
     const originalChanged = sourceHint
       ? !originalSignature || snapshot.originalSignature !== originalSignature || hints.has(sourceHint)
       : discover
     if (sourceHint && originalChanged) cache.projectionRevision++
-    if (oldPage?.filePath !== path || oldPage?.title !== identity.title || identity.filePath !== path) repairNavigation = true
+    if (identity.filePath !== path || (oldPage && (oldPage.filePath !== path || oldPage.title !== identity.title))) repairNavigation = true
     const changed = !oldEntry || oldEntry.conflicted || oldEntry.path !== path || oldEntry.hash !== identity.hash
       || snapshot.projectedHash !== identity.hash
     const needsRecovery = oldPage?.status === 'archived' && !oldPage.hasBody && identity.status !== 'archived'
@@ -478,9 +558,17 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
     }
 
     // The signature cache owns no Markdown bodies. Import only the selected copy, from disk.
-    const text = await readFile(path)
+    const text = await readFile(path).catch(error => {
+      if (!options.passive) throw error
+      return null
+    })
     assertCurrent()
     if (!text || wikiHash(text) !== identity.hash) {
+      if (options.passive) {
+        cache.unreadable.add(path)
+        if (oldEntry) entries.push(oldEntry)
+        continue
+      }
       snapshots.delete(path)
       throw new Error('WIKI_FILE_EDITED')
     }
@@ -489,9 +577,10 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
     const page = { ...document.page, contextId: context.id, filePath: path }
     let revision = document.revision
     const entry = { id: page.id, path, inputHash: page.inputHash, hash: identity.hash }
+    if (oldEntry && oldEntry.path !== path) movedFrom.add(oldEntry.path)
     if (oldEntry && (oldEntry.conflicted || needsRecovery)) {
       repairNavigation = true
-      if (page.sourceRefs.every(source => source.sourceType === 'article')
+      if (!options.passive && page.sourceRefs.every(source => source.sourceType === 'article')
         && await recoverWikiMarkdownJob(page, oldEntry.inputHash)) jobsAdded = true
     }
     let originalAvailable = true
@@ -520,19 +609,22 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
       sourceRefs: page.sourceRefs, inputHash: page.inputHash, outputHash: page.outputHash, hasBody: Boolean(page.body),
     }))
     const activated = afterState?.status === 'ready' && (beforeState?.revisionId !== afterState.revisionId || beforeState?.status !== 'ready')
-    if (revision?.source.sourceType === 'article' && (oldPage?.outputHash !== page.outputHash || activated)) {
+    // A newly received summary can arrive before the writer has finished its
+    // topics. Importing it alone is never a request to generate those topics.
+    if (revision?.source.sourceType === 'article' && (!options.passive || oldPage)
+      && (oldPage?.outputHash !== page.outputHash || activated)) {
       const oldRevision = beforeState?.revisionId ? await getWikiRevision(context.id, beforeState.revisionId) : null
       for (const contribution of [...revision.contributions, ...(oldRevision?.contributions ?? [])]) {
         changedTopics.add(contribution.topicKey)
         if (oldPage && oldPage.outputHash !== page.outputHash) updatedNoteTopics.add(contribution.topicKey)
       }
     }
-    entries.push(entry)
+    entries.push(options.passive && oldEntry?.conflicted ? { ...entry, inputHash: oldEntry.inputHash, conflicted: true } : entry)
   }
   const previousDeleted = await getWikiMeta<Record<string, string>>(context.id, 'markdown-deleted') ?? {}
   const previousDeletedPaths = await getWikiMeta<string[]>(context.id, 'markdown-deleted-paths') ?? []
   const deleted = { ...previousDeleted }
-  const deletedPaths = new Set(previousDeletedPaths)
+  const deletedPaths = new Set([...previousDeletedPaths, ...movedFrom])
   for (const old of catalog) if (!found.has(old.id)) {
     if (snapshots.get(old.path)?.invalidOrigin === old.id) {
       assertCurrent()
@@ -557,6 +649,10 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
       delete deleted[old.id]
       continue
     }
+    if (options.passive) {
+      entries.push(old)
+      continue
+    }
     repairNavigation = true
     deleted[old.id] = old.inputHash
     deletedPaths.add(old.path)
@@ -579,8 +675,15 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
     cache.projectionRevision++
   }
   for (const id of found) delete deleted[id]
-  for (const entry of entries) deletedPaths.delete(entry.path)
-  if (repairNavigation) {
+  for (const entry of entries) if (found.has(entry.id)) {
+    deletedPaths.delete(entry.path)
+    cache.removedPaths.delete(entry.path)
+  }
+  if (repairNavigation && !entries.some(entry => entry.conflicted) && !await getWikiSyncDirty(context.id)) {
+    await setWikiMeta(context.id, 'dirty', true)
+  }
+  cache.navigationDirty = repairNavigation
+  if (repairNavigation && !options.passive && !entries.some(entry => entry.conflicted)) {
     cache.navigationDirty = false
     const livePages = [...pagesById.values()].filter(page => found.has(page.id))
     for (const entry of entries) {
@@ -597,7 +700,7 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
       const next = refreshWikiNavigation(text, entry.path, livePages)
       if (next === text) continue
       try {
-        await writeFile(context.id, entry.path, next, text)
+        await writeFile(context.id, entry.path, next, text, options.isCurrent)
         snapshot.page.filePath = entry.path
         snapshot.signature = await getWikiArticleFileSignature(entry.path)
         entry.hash = wikiHash(next)
@@ -626,7 +729,10 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
   // Cache imports may change topic dependencies (including handwritten edits).
   // Schedule jobs directly: calling a page writer while holding this file lock
   // would recursively acquire it. Current topic files are kept until rebuilt.
-  if (changedTopics.size) {
+  if (options.passive && changedTopics.size) {
+    const pending = Object.fromEntries([...changedTopics].map(key => [key, updatedNoteTopics.has(key)]))
+    if (JSON.stringify(pending) !== JSON.stringify(deferredTopics)) await setWikiMeta(context.id, 'markdown-deferred-topics', pending)
+  } else if (changedTopics.size) {
     const settings = await getWikiSettings(context.id)
     const revisions = (await getActiveWikiRevisions(context.id)).filter(revision => revision.source.sourceType === 'article')
     const jobs = await listWikiJobs(context.id)
@@ -643,22 +749,29 @@ async function reconcileFiles(context: WikiContext, findMoved = false): Promise<
       const previousJob = jobs.find(job => job.id === `topic:${key}`)
       if (previousJob?.error === WIKI_METADATA_CONFLICT) continue
       if (previousJob?.inputHash === inputHash) continue
+      assertCurrent()
       await upsertWikiJob({ id: `topic:${key}`, contextId: context.id, sourceKey: key, kind: 'topic',
         inputHash, status: 'pending', stage: 'topic', attempts: 0, readyAt: Date.now() + 1000,
         updatedAt: Date.now(), error: null })
       jobsAdded = true
     }
+    if (Object.keys(deferredTopics).length) await setWikiMeta(context.id, 'markdown-deferred-topics', {})
   }
   assertCurrent()
   if (discover && initialStructure === structureRevision) cache.inventory = { paths, checkedAt: Date.now(), wholeWorkspace }
+  const directory = settingsFiles.find(file => file.path === indexPath) ?? settingsFiles[0]
+  const linked = directory ? snapshots.get(directory.path)?.indexPages ?? [] : []
+  for (const removed of cache.removedPaths) {
+    if (!linked.some(path => path === removed || path.startsWith(removed + '/'))) cache.removedPaths.delete(removed)
+  }
   for (const [path, event] of hints) if (cache.changedPaths.get(path) === event) cache.changedPaths.delete(path)
   return jobsAdded
 }
 
-export function reconcileWikiFiles(context: WikiContext): Promise<void> {
+export function reconcileWikiFiles(context: WikiContext, options: WikiReconcileOptions = {}): Promise<void> {
   const isCurrent = captureWikiWorkspaceGuard()
-  return serialize(() => isCurrent() ? reconcileFiles(context) : Promise.resolve(false)).then(async jobsAdded => {
-    if (!jobsAdded || !isCurrent()) return
+  return serialize(() => isCurrent() ? reconcileFiles(context, options) : Promise.resolve(false)).then(async jobsAdded => {
+    if (!jobsAdded || !isCurrent() || options.isCurrent?.() === false) return
     const settings = await getWikiSettings(context.id)
     if ((await getWikiContext()).id !== context.id || !isCurrent() || !settings.enabled || !settings.started || settings.paused) return
     const { resumeWikiQueue } = await import('./queue')
@@ -673,10 +786,10 @@ export function reconcileWikiFiles(context: WikiContext): Promise<void> {
 }
 
 export function refreshWikiFileCache(context: WikiContext): Promise<void> {
-  return reconcileWikiFiles(context)
+  return reconcileWikiFiles(context, { passive: true })
 }
 
-async function ensureIndex(contextId: string, explicit = false): Promise<string> {
+async function ensureIndex(contextId: string, explicit = false, isCurrent?: () => boolean): Promise<string> {
   await assertContext(contextId)
   const settings = await getWikiSettings(contextId)
   const rememberedPath = await getWikiMeta<string>(contextId, 'markdown-index-path')
@@ -697,23 +810,50 @@ async function ensureIndex(contextId: string, explicit = false): Promise<string>
   }
   const links = (kind: WikiPage['kind']) => pages.filter(page => page.kind === kind)
     .sort((a, b) => compareWikiKeys(a.title, b.title) || compareWikiKeys(a.id, b.id)).map(link)
-  const text = serializeWikiIndexFile(sharedSettings(settings), { topic: links('topic'), source: links('source') }, previous)
-  if (text !== previous) await writeFile(contextId, path, text, previous)
+  const shared = sharedSettings(settings)
+  const old = previous ? parseWikiMarkdown(previous, contextId) : null
+  // The feature toggle is per device. Older v2 envelopes require the field.
+  if (old?.kind === 'index') shared.enabled = old.settings.enabled
+  const text = serializeWikiIndexFile(shared, { topic: links('topic'), source: links('source') }, previous)
+  if (text !== previous) await writeFile(contextId, path, text, previous, isCurrent)
   await setWikiMeta(contextId, 'markdown-index-path', path)
   if (explicit && deletedPaths.length) await setWikiMeta(contextId, 'markdown-deleted-paths',
     deletedPaths.filter(item => item !== path && !path.startsWith(`${item}/`)))
   return path
 }
 
-export function ensureWikiIndexFile(contextId: string): Promise<string> {
-  return serialize(async () => { await reconcileFiles(await getWikiContext()); return ensureIndex(contextId, true) })
+export async function ensureWikiIndexFile(contextId: string): Promise<string> {
+  const context = await getWikiContext()
+  if (context.id !== contextId) throw new Error('WIKI_CONTEXT_CHANGED')
+  await reconcileWikiFiles(context, { passive: true })
+  const index = await getWikiMeta<string>(contextId, 'markdown-index-path')
+  if (index && await readFile(index) !== null) return index
+  const { pullWikiBeforeCompilation } = await import('./sync')
+  let isCurrent: () => boolean
+  try {
+    isCurrent = await pullWikiBeforeCompilation(context, true)
+  } catch (error) {
+    // A read-only library or an incomplete batch may still have delivered the index.
+    const received = await getWikiMeta<string>(contextId, 'markdown-index-path')
+    if (received && await readFile(received) !== null) return received
+    throw error
+  }
+  return serialize(async () => {
+    if (!isCurrent()) throw new Error('WIKI_SYNC_INCOMPLETE')
+    const received = await getWikiMeta<string>(contextId, 'markdown-index-path')
+    if (received && await readFile(received) !== null) return received
+    return ensureIndex(contextId, true, isCurrent)
+  })
 }
 
 /** Only maintain the Markdown index; compiled bodies are persisted at commit time. */
-export function flushWikiFiles(context: WikiContext): Promise<void> {
+export function flushWikiFiles(context: WikiContext, isCurrent?: () => boolean): Promise<void> {
   return serialize(async () => {
+    if (!await getWikiSyncDirty(context.id)) return
+    const catalog = await getCatalog(context.id)
+    if (catalog.some(entry => entry.conflicted)) return
     const settings = await getWikiSettings(context.id)
-    if (settings.started || (await getCatalog(context.id)).length) await ensureIndex(context.id)
+    if (settings.started || catalog.length) await ensureIndex(context.id, false, isCurrent)
   })
 }
 
@@ -731,7 +871,7 @@ async function readRegisteredWikiPage(contextId: string, pageId: string) {
   }
   const existing = await readEntry()
   if (existing || !isCurrent()) return existing
-  await reconcileWikiFiles(context)
+  await reconcileWikiFiles(context, { passive: true })
   return readEntry()
 }
 
@@ -772,17 +912,30 @@ export async function getWikiPageForFilePath(path: string): Promise<WikiPage | n
 }
 
 /** One-time compatibility migration. Missing files are never repopulated afterward. */
-export function migrateWikiCacheToFiles(context: WikiContext, fromContextId: string): Promise<void> {
+export async function migrateWikiCacheToFiles(context: WikiContext, fromContextId: string): Promise<void> {
+  const marker = `markdown-storage-migrated:${fromContextId}`
+  if (await getWikiMeta<boolean>(context.id, marker)) return
+  const oldPages = (await listWikiPages(fromContextId)).filter(old =>
+    (!old.filePath || old.contextId !== context.id) && old.status !== 'archived' && old.body.trim())
+  if (!oldPages.length) {
+    await setWikiMeta(context.id, marker, true)
+    return
+  }
+  // Only migration from a real SQLite-backed library needs to publish files.
+  // Check the receiving workspace and its write permissions before entering the file lock.
+  const { pullWikiBeforeCompilation } = await import('./sync')
+  const isCurrent = await pullWikiBeforeCompilation(context)
   return serialize(async () => {
-    const marker = `markdown-storage-migrated:${fromContextId}`
+    if (!isCurrent()) throw new Error('WIKI_SYNC_INCOMPLETE')
     if (await getWikiMeta<boolean>(context.id, marker)) return
-    // Capture old cache before importing files, which can prune missing projections.
-    const oldPages = await listWikiPages(fromContextId)
     const oldStates = await listWikiSourceStates(fromContextId)
-    await reconcileFiles(context)
+    await reconcileFiles(context, { passive: true, isCurrent })
     const known = new Set((await getCatalog(context.id)).map(entry => entry.id))
+    const needsLegacyIndex = !known.size
+    let exported = false
     for (const old of oldPages) {
-      if (known.has(old.id) || old.status === 'archived' || !old.body.trim()) continue
+      if (!isCurrent()) throw new Error('WIKI_SYNC_INCOMPLETE')
+      if (known.has(old.id)) continue
       let revision: WikiSourceRevision | undefined
       if (old.kind === 'source') {
         const state = oldStates.find(item => old.sourceRefs.some(ref => ref.stableId === item.stableId))
@@ -790,11 +943,17 @@ export function migrateWikiCacheToFiles(context: WikiContext, fromContextId: str
         if (!revision) continue
         revision = { ...revision, contextId: context.id }
       }
-      const page = await writePage({ ...old, contextId: context.id, filePath: undefined }, revision)
+      // A restart after exporting one page must still be able to resume this migration.
+      if (!exported) {
+        if (needsLegacyIndex) await ensureIndex(context.id, false, isCurrent)
+        await setWikiMeta(context.id, 'dirty', true)
+      }
+      const page = await writePage({ ...old, contextId: context.id, filePath: undefined }, revision, isCurrent)
       await cacheWikiMarkdownDocument(page, revision)
       known.add(page.id)
+      exported = true
     }
-    if (known.size || (await getWikiSettings(context.id)).started) await ensureIndex(context.id)
+    if (exported) await ensureIndex(context.id, false, isCurrent)
     await setWikiMeta(context.id, marker, true)
   })
 }

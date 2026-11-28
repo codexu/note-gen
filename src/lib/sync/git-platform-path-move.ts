@@ -40,6 +40,7 @@ class GitPathCommitError extends Error {
   }
 }
 interface MoveOptions {
+  message: string
   expected?: GitPlatformPathSnapshot
   rememberSource: (snapshot: GitPlatformPathSnapshot) => Promise<void>
   assertCurrent: () => Promise<boolean>
@@ -136,7 +137,7 @@ export async function getGitPlatformMoveIdentity(provider: GitMoveProvider): Pro
 /** Rename existing remote bytes in one atomic remote operation per platform. */
 export async function moveGitPlatformPath(
   provider: GitMoveProvider, source: string, target: string,
-  { expected, rememberSource, assertCurrent }: MoveOptions,
+  { message, expected, rememberSource, assertCurrent }: MoveOptions,
 ): Promise<GitPlatformPathMoveResult> {
   const failure = (stage: string, detail: string) => new Error(
     `${names[provider]} 路径迁移失败（${source} → ${target}，${stage}）：${detail}`,
@@ -156,7 +157,7 @@ export async function moveGitPlatformPath(
   await current()
   if (!captured?.token) throw failure('读取配置', '同步未配置完整')
   if (provider === 'gitee') return moveGiteePath({
-    source, target, ...captured, expected, rememberSource, assertCurrent,
+    source, target, ...captured, message, expected, rememberSource, assertCurrent,
   })
   return withGitRepoWriteLock(captured.api, provider === 'gitlab' ? captured.projectId : `${captured.username}/${captured.repo}`, async (): Promise<GitPlatformPathMoveResult> => {
     const { api, username, repo, projectId, token, proxy } = captured
@@ -367,7 +368,7 @@ export async function moveGitPlatformPath(
         if (provider === 'gitlab') {
           await current()
           const result = object(await request('/repository/commits', '提交远端改名', 'POST', {
-            branch, commit_message: `Move ${source} to ${target}`, force: false,
+            branch, commit_message: message, force: false,
             actions: frozen.files.map(file => ({
               action: 'move', file_path: join(target, file.path), previous_path: join(source, file.path),
               last_commit_id: file.lastCommitId,
@@ -383,7 +384,7 @@ export async function moveGitPlatformPath(
           // Older Gitea versions support from_path with update; the byte snapshot is
           // fetched by immutable blob SHA and checked, never from the local editor.
           await current()
-          await request('/contents', '提交远端改名', 'POST', { branch, message: `Move ${source} to ${target}`, files })
+          await request('/contents', '提交远端改名', 'POST', { branch, message, files })
         }
       } catch (error) {
         if (error instanceof RemoteMutationTransportError) {

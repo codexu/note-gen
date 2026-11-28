@@ -14,7 +14,14 @@ import type { WikiPageListEntry } from '@/db/wiki'
 
 type List = 'summaries' | 'topics' | 'sources'
 
-export function WikiOverviewStats({ contextId, pages, sources }: { contextId: string; pages: WikiPageListEntry[]; sources: WikiSourceState[] }) {
+interface WikiOverviewStatsProps {
+  contextId: string
+  pages: WikiPageListEntry[]
+  sources: WikiSourceState[]
+  receiving: boolean
+}
+
+export function WikiOverviewStats({ contextId, pages, sources, receiving }: WikiOverviewStatsProps) {
   const t = useTranslations('wiki')
   const { openPage } = useWikiNavigation()
   const [list, setList] = useState<List | null>(null)
@@ -36,7 +43,7 @@ export function WikiOverviewStats({ contextId, pages, sources }: { contextId: st
       {(['summaries', 'topics', 'sources'] as const).map(key => <Button key={key} variant="outline"
         className="h-auto flex-col items-start gap-1 px-3 py-3" onClick={() => { setQuery(''); setLimit(30); setList(key) }}>
         <span className="whitespace-normal text-start text-xs text-muted-foreground">{t(`folder.${key}`)}</span>
-        <span className="text-xl font-medium tabular-nums">{counts[key]}</span>
+        <span className="text-xl font-medium tabular-nums">{receiving && !counts[key] ? '…' : counts[key]}</span>
       </Button>)}
     </div>
     <Dialog open={list !== null} onOpenChange={open => { if (!open) setList(null) }}>

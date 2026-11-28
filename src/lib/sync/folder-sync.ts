@@ -1,4 +1,5 @@
 import { Store } from '@tauri-apps/plugin-store'
+import { isWikiSyncFile, WIKI_SYNC_COMMIT_MESSAGE } from './commit-message'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
@@ -107,7 +108,8 @@ export class FolderSync {
       }
 
       // 3. 根据平台执行批量提交
-      const message = `Sync folder: ${localFolderPath} - ${new Date().toLocaleString('zh-CN')}`
+      const message = filesToUpload.every(file => isWikiSyncFile(file.path, file.content))
+        ? WIKI_SYNC_COMMIT_MESSAGE : `Sync folder: ${localFolderPath} - ${new Date().toLocaleString('zh-CN')}`
       let success = false
       const repoName = this.platform === 's3' || this.platform === 'webdav'
         ? RepoNames.sync

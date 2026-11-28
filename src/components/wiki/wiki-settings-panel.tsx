@@ -135,9 +135,9 @@ export function WikiSettingsPanel({ state, onShowMore }: { state: ReturnType<typ
           {activeJobs.length ? <WikiTaskList jobs={activeJobs} data={data} busy={busy} onRetry={retry} />
             : !failedJobs.length && <p className="text-sm text-muted-foreground">{t('noTasks')}</p>}
           <p className="text-xs text-muted-foreground">{t('syncNotice')}</p>
-          <WikiSyncNotice status={data.syncStatus} />
         </CollapsibleContent>
       </Collapsible>
     </> : null}
+    <WikiSyncNotice key={context.id} status={data.syncStatus} allowManual={context.provider !== 'local'} refresh={refresh} />
   </KnowledgeSettingCard>
 }

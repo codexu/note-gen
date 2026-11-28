@@ -1,3 +1,4 @@
+import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { assertConditionalResponse } from './write-condition'
 import { withGithubRepoWriteLock } from './github-repo-write-lock'
 import { fetchRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
@@ -146,7 +147,8 @@ export async function uploadFile(
       const branch = await githubMutationBranch(baseUrl, headers, proxy, !sha)
       const desiredVersion = await gitBlobVersion(decodeBase64ToBytes(base64Content), sha?.length)
       const logicalPath = buildRemoteLogicalPath({ path, filename }).split('/').filter(Boolean).join('/')
-      const body = JSON.stringify({ message: message || `Upload ${filename || id}`, content: base64Content, sha, branch: branch || undefined })
+      const commitMessage = getGitUploadCommitMessage(logicalPath, file, message || `Upload ${filename || id}`)
+      const body = JSON.stringify({ message: commitMessage, content: base64Content, sha, branch: branch || undefined })
       const response = await recoverRemoteMutation({ beforeWrite,
         send: () => fetch(url, { method: 'PUT', headers: new Headers(headers), body, proxy }),
         reconcile: () => reconcileGithubMutation(baseUrl, logicalPath, branch, headers, proxy, sha || null, desiredVersion),
@@ -299,7 +301,8 @@ export async function deleteFile(
     return await withGithubRepoWriteLock(String(githubUsername), repo, async () => {
       const branch = await githubMutationBranch(baseUrl, headers, proxy)
       const logicalPath = buildRemoteLogicalPath({ path, preserveWhitespace: true }).split('/').filter(Boolean).join('/')
-      const body = JSON.stringify({ sha, branch, message: `Delete ${path}` })
+      const message = await getWikiPathCommitMessage(logicalPath, { platform: 'github', repo, sha }) ?? `Delete ${path}`
+      const body = JSON.stringify({ sha, branch, message })
       const response = await recoverRemoteMutation({ beforeWrite,
         send: () => fetch(url, { method: 'DELETE', headers: new Headers(headers), body, proxy }),
         reconcile: () => reconcileGithubMutation(baseUrl, logicalPath, branch, headers, proxy, sha),

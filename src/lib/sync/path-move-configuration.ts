@@ -33,7 +33,7 @@ export function getWebDAVPathMoveIdentity(config: WebDAVConfig): string {
 export function getS3PathMoveIdentity(config: S3Config): string {
   return JSON.stringify([
     endpointIdentity(config.endpoint || `https://s3.${config.region}.amazonaws.com`),
-    config.region, config.bucket, config.pathPrefix.trim().replace(/^\/+|\/+$/g, ''), config.accessKeyId,
+    config.region, config.bucket, (config.pathPrefix || '').trim().replace(/^\/+|\/+$/g, ''), config.accessKeyId,
   ])
 }
 

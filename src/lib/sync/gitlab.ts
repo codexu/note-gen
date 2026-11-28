@@ -1,3 +1,4 @@
+import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse, type RemoteWriteCondition } from './write-condition'
 import { fetchRemoteRead, recoverRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
@@ -224,7 +225,8 @@ export async function uploadFile({
       const desiredVersion = await gitBlobVersion(decodeBase64ToBytes(base64Content), expected?.sha.length)
       // Keep the first observed file commit for every attempt, including an
       // existing target discovered by a create request.
-      const body = JSON.stringify({ branch, commit_message: message || `Upload ${filename || id}`,
+      const commitMessage = getGitUploadCommitMessage(targetPath, file, message || `Upload ${filename || id}`)
+      const body = JSON.stringify({ branch, commit_message: commitMessage,
         actions: [{ action: expected ? 'update' : 'create', file_path: targetPath,
           content: base64Content, encoding: 'base64',
           ...(expected ? { last_commit_id: expected.lastCommitId } : {}) }] })
@@ -399,7 +401,8 @@ export async function deleteFile({ path, sha, repo, beforeWrite }: { path: strin
       if (!expected) return true
       if (sha && expected.sha !== sha.toLowerCase()) throw new Error('SYNC_SWITCH_STALE')
       const url = `${baseUrl}/projects/${encodeURIComponent(projectId)}/repository/files/${encodeURIComponent(path)}`
-      const body = JSON.stringify({ branch, commit_message: `Delete ${path}`, last_commit_id: expected.lastCommitId })
+      const message = await getWikiPathCommitMessage(path, { platform: 'gitlab', repo, sha: expected.sha }) ?? `Delete ${path}`
+      const body = JSON.stringify({ branch, commit_message: message, last_commit_id: expected.lastCommitId })
       const response = await recoverRemoteMutation({ beforeWrite,
         send: () => fetch(url, { method: 'DELETE', headers: new Headers(headers), body, proxy }),
         reconcile: () => reconcileGitlabMutation(baseUrl, projectId, path, branch, headers, proxy, expected),
@@ -700,7 +703,11 @@ export async function mutateFileConditionally(path: string, repo: string, condit
       throw new Error('SYNC_SWITCH_STALE')
     }
     const desiredVersion = content ? await gitBlobVersion(content, expected?.sha.length) : undefined
-    const body = JSON.stringify({ branch, commit_message: `Sync: ${path}`, last_commit_id: expected?.lastCommitId,
+    const fallback = `Sync: ${path}`
+    const message = content
+      ? getGitUploadCommitMessage(path, content, fallback)
+      : await getWikiPathCommitMessage(path, expected ? { platform: 'gitlab', repo, sha: expected.sha } : undefined) ?? fallback
+    const body = JSON.stringify({ branch, commit_message: message, last_commit_id: expected?.lastCommitId,
       ...(content ? { content: encodeRemoteFileContent(content), encoding: 'base64' } : {}) })
     const response = await recoverRemoteMutation({ beforeWrite,
       send: () => fetch(url, {

@@ -1,3 +1,8 @@
+import emitter from '@/lib/emitter'
+import { captureFileSyncWorkspaceGuard, fileSyncContentHash, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
+import { decodeSyncText } from './file-content'
+import { WIKI_ROOT_FOLDER } from '@/types/wiki'
 import type { RemoteWriteCondition } from './write-condition'
 import { mutateFileConditionally as mutateGitlabFileConditionally } from './gitlab'
 import { exists, mkdir, readDir, readFile, writeFile } from '@tauri-apps/plugin-fs'
@@ -43,6 +48,7 @@ import {
 const MARKDOWN_FILE_PATTERN = /\.md$/i
 const ONE_DRIVE_FILE_TRANSFER_CONCURRENCY = 3
 const pendingLocalLibraryDownloads = new Map<string, Promise<boolean>>()
+type LibraryDownloadTarget = Awaited<ReturnType<typeof captureLibraryDownload>>
 
 async function runWithConcurrency<T>(
   items: T[],
@@ -328,30 +334,33 @@ export async function isLocalLibraryFile(path: string): Promise<boolean> {
 }
 
 export async function ensureLocalLibraryFile(path: string): Promise<boolean> {
-  if (await isLocalLibraryFile(path)) return true
-
-  const pendingDownload = pendingLocalLibraryDownloads.get(path)
-  if (pendingDownload) return await pendingDownload
-
-  const download = downloadRemoteLibraryFile(path)
-    .then(() => true)
-    .catch(() => false)
-    .finally(() => {
-      pendingLocalLibraryDownloads.delete(path)
-    })
-  pendingLocalLibraryDownloads.set(path, download)
-  return await download
+  const isCurrent = captureFileSyncWorkspaceGuard()
+  if (await isLocalLibraryFile(path)) return isCurrent()
+  try {
+    const checkDeletion = captureDownloadDeletionGuard(path)
+    const target = await captureLibraryDownload()
+    if (!isCurrent()) return false
+    const key = await fileSyncContentHash(JSON.stringify([target.identity, target.workspaceRoot, path]))
+    const pending = pendingLocalLibraryDownloads.get(key)
+    if (pending) return (await pending) && isCurrent()
+    const download = downloadLibraryFile(path, target, checkDeletion, true).then(() => true).catch(() => false)
+      .finally(() => { pendingLocalLibraryDownloads.delete(key) })
+    pendingLocalLibraryDownloads.set(key, download)
+    return (await download) && isCurrent()
+  } catch { return false }
 }
 
 export async function pullAllRemoteLibraryFiles(
   options: RemoteLibraryOptions = {},
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
+  const target = await captureLibraryDownload(options.platform)
   await retryWorkspacePathMoves()
   const startedAt = Date.now()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
-  const files = await listRemoteLibraryFiles(options)
-  const result = await pullRemoteLibraryFiles(files, onProgress)
+  const files = await listRemoteLibraryFiles({ ...options, platform: target.platform })
+  await target.assertCurrent()
+  const result = await pullRemoteLibraryFiles(files, target, onProgress)
   recordSyncTiming('workspacePullAll', startedAt, {
     total: result.total,
     downloaded: result.downloaded,
@@ -365,28 +374,30 @@ export async function pullRemoteLibraryFolder(
   folderPath: string,
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
+  const target = await captureLibraryDownload()
   await retryWorkspacePathMoves()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
   const normalizedFolderPath = folderPath.replace(/^\/+|\/+$/g, '')
-  const files = (await listRemoteLibraryFiles({ includeStaticAssets: true }))
+  const files = (await listRemoteLibraryFiles({ includeStaticAssets: true, platform: target.platform }))
     .filter(file => file.path.startsWith(`${normalizedFolderPath}/`))
+  await target.assertCurrent()
   // “下载文件夹”是用户明确发起的远端覆盖操作。已有本地文件也要
   // 重新下载，否则界面显示完成却无法取得远端更新。
-  return await pullRemoteLibraryFiles(files, onProgress, { overwriteExisting: true })
+  return await pullRemoteLibraryFiles(files, target, onProgress, { overwriteExisting: true })
 }
 
 async function pullRemoteLibraryFiles(
   files: RemoteLibraryFile[],
+  target: LibraryDownloadTarget,
   onProgress?: (progress: PullAllProgress) => void,
   options: { overwriteExisting?: boolean } = {}
 ): Promise<PullAllResult> {
   const result: PullAllResult = { total: files.length, downloaded: 0, skipped: 0, failed: [] }
+  const guarded = files.map(file => ({ file, checkDeletion: captureDownloadDeletionGuard(file.path) }))
   const concurrency = await getFileTransferConcurrency()
   let started = 0
 
-  await runWithConcurrency(files, concurrency, async file => {
-    const workspacePath = useSettingStore.getState().workspacePath || ''
-    const deletionRevision = getFileDeletionRevision(file.path, workspacePath)
+  await runWithConcurrency(guarded, concurrency, async ({ file, checkDeletion }) => {
     started += 1
     onProgress?.({ phase: 'downloading', current: started, total: files.length, path: file.path })
 
@@ -397,17 +408,11 @@ async function pullRemoteLibraryFiles(
           return
         }
 
-        const content = await downloadRemoteBytes(file.path)
-        await saveLocalBytes(file.path, content, {
-          operationKey,
-          beforeWrite: () => {
-            if (isFileDeletionPending(file.path, workspacePath)
-              || getFileDeletionRevision(file.path, workspacePath) !== deletionRevision) {
-              throw new Error('The file was deleted during download')
-            }
-          },
+        const written = await downloadLibraryFileToDisk(file.path, target, {
+          operationKey, checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha,
         })
-        result.downloaded += 1
+        if (written) result.downloaded += 1
+        else result.skipped += 1
       })
     } catch (error) {
       result.failed.push({
@@ -417,29 +422,103 @@ async function pullRemoteLibraryFiles(
     }
   })
 
+  await target.assertCurrent()
+  // Existing files skipped by a bulk download can predate the local Wiki catalog.
+  if (files.some(file => MARKDOWN_FILE_PATTERN.test(file.path))) {
+    emitter.emit('workspace-file-changed', { kind: 'rescan', path: WIKI_ROOT_FOLDER, workspaceRoot: target.workspaceRoot })
+  }
   onProgress?.({ phase: 'completed', current: files.length, total: files.length })
   return result
 }
 
 export async function downloadRemoteLibraryFile(path: string): Promise<void> {
+  const checkDeletion = captureDownloadDeletionGuard(path)
+  checkDeletion()
+  return downloadLibraryFile(path, await captureLibraryDownload(), checkDeletion, false)
+}
+
+function captureDownloadDeletionGuard(path: string) {
   const workspacePath = useSettingStore.getState().workspacePath || ''
   const deletionRevision = getFileDeletionRevision(path, workspacePath)
-  if (isFileDeletionPending(path, workspacePath)) throw new Error('The file is being deleted')
+  const deleting = isFileDeletionPending(path, workspacePath)
+  return () => {
+    if (deleting || isFileDeletionPending(path, workspacePath)
+      || getFileDeletionRevision(path, workspacePath) !== deletionRevision) throw new Error('The file was deleted during download')
+  }
+}
+
+async function downloadLibraryFile(
+  path: string, target: LibraryDownloadTarget, checkDeletion: () => void, onlyIfMissing: boolean,
+): Promise<void> {
   await retryWorkspacePathMoves()
   await withStaticAssetSyncLock(path, async operationKey => {
-    const pathOptions = await getFilePathOptions(path)
-    const content = await downloadRemoteBytes(path)
-    await saveLocalBytes(path, content, {
-      operationKey,
-      resolvedPathOptions: pathOptions,
-      beforeWrite: () => {
-        if (isFileDeletionPending(path, workspacePath)
-          || getFileDeletionRevision(path, workspacePath) !== deletionRevision) {
-          throw new Error('The file was deleted during download')
-        }
-      },
-    })
+    await downloadLibraryFileToDisk(path, target, { operationKey, checkDeletion, onlyIfMissing })
   })
+  await target.assertCurrent()
+}
+
+async function captureLibraryDownload(requestedPlatform?: SyncPlatform) {
+  const isCurrent = captureFileSyncWorkspaceGuard()
+  const store = await Store.load('store.json')
+  const platform = await getPlatform(store)
+  if (requestedPlatform && requestedPlatform !== platform) throw new Error('SYNC_SWITCH_STALE')
+  const { targetIdentity } = await import('./platform-switch-plan')
+  const identity = await targetIdentity(platform)
+  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
+  const assertCurrent = async () => {
+    if (!isCurrent() || await store.get('platformSwitchRecovery') || await getPlatform(store) !== platform
+      || await targetIdentity(platform) !== identity || !isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  }
+  await assertCurrent()
+  return { platform, workspaceRoot, identity, isCurrent, assertCurrent }
+}
+
+async function downloadLibraryFileToDisk(
+  path: string, target: LibraryDownloadTarget,
+  options: { operationKey?: string; checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string },
+) {
+  options.checkDeletion()
+  await target.assertCurrent()
+  const resolvedPathOptions = await getFilePathOptions(path)
+  if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  const file = await downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
+  const markdown = MARKDOWN_FILE_PATTERN.test(path)
+  const wiki = markdown && /^notegen-wiki-data:/m.test(decodeSyncText(path, file.content) ?? '')
+  const proofKey = wiki ? await getFileSyncProofKey(path, target.platform).catch(() => null) : null
+  let version = file.version
+  if (wiki && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
+    // GitLab's raw response has no blob ID. A listing determines the object
+    // format only; the accepted version must always describe these exact bytes.
+    const sample = version || options.listedVersion
+      || (await getRemoteFileMetadata(path, 'workspace', target.platform).catch(() => null))?.version
+    if (sample && /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(sample)) {
+      const hash = await gitBlobVersion(file.content, sample.length)
+      if (version && normalizeRemoteVersion(version) !== hash) throw new Error('SYNC_SWITCH_STALE')
+      version = hash
+    } else {
+      version = undefined
+    }
+  }
+  const written = await saveLocalBytes(path, file.content, {
+    operationKey: options.operationKey, platform: target.platform, workspaceRoot: target.workspaceRoot,
+    resolvedPathOptions, onlyIfMissing: options.onlyIfMissing,
+    beforeWrite: async () => {
+      await target.assertCurrent()
+      options.checkDeletion()
+    },
+    afterWrite: proofKey ? async () => {
+      try {
+        await target.assertCurrent()
+        if (proofKey === await getFileSyncProofKey(path, target.platform)) {
+          await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
+        }
+      } catch (error) { console.warn('Unable to record downloaded Wiki file:', error) }
+    } : undefined,
+  })
+  if (written && markdown && target.isCurrent()) {
+    emitter.emit('workspace-file-changed', { kind: 'changed', path, workspaceRoot: target.workspaceRoot })
+  }
+  return written
 }
 
 export async function uploadAllLocalLibraryFiles(
@@ -560,13 +639,15 @@ export async function saveLocalBytes(
   options: {
     operationKey?: string
     platform?: SyncPlatform
+    workspaceRoot?: string
     resolvedPathOptions?: Awaited<ReturnType<typeof getFilePathOptions>>
-    beforeWrite?: () => void
+    onlyIfMissing?: boolean
+    beforeWrite?: () => void | Promise<void>
+    afterWrite?: () => Promise<void>
   } = {},
-): Promise<void> {
-  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
-  await runEditorPathWriteTransaction(path, async () => {
-    options.beforeWrite?.()
+): Promise<boolean> {
+  const workspaceRoot = options.workspaceRoot ?? await getCurrentEditorWorkspaceRoot()
+  return runEditorPathWriteTransaction(path, async () => {
     if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
     const { operationKey, resolvedPathOptions } = options
     if (!resolvedPathOptions) {
@@ -582,7 +663,8 @@ export async function saveLocalBytes(
         await mkdir(parentPath, { recursive: true })
       }
     }
-    options.beforeWrite?.()
+    if (options.onlyIfMissing && await exists(pathOptions.path, { baseDir: pathOptions.baseDir })) return false
+    await options.beforeWrite?.()
     if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
     if (pathOptions.baseDir) {
       await writeFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
@@ -590,6 +672,7 @@ export async function saveLocalBytes(
       await writeFile(pathOptions.path, content)
     }
     rememberStaticAssetSyncMarker(marker)
+    await options.afterWrite?.()
     return true
   }, workspaceRoot)
 }

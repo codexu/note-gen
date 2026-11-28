@@ -215,10 +215,9 @@ export function useDesktopOnboarding({
       }
 
       if (step === 'organize-note' && progress.recordId) {
-        showRecordSidebar(progress.recordId)
-        if (!stillCurrent() || useDesktopOnboardingStore.getState().progress !== progress) return
         store.beginOrganize(workspace, progress.recordId)
         setHintAttemptId(useDesktopOnboardingStore.getState().attempt?.id ?? null)
+        showRecordSidebar(progress.recordId)
         return
       }
 

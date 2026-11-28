@@ -10,6 +10,8 @@ A local-first Markdown app that helps you collect scattered information and orga
   <a href="./README.md">English</a>
   ·
   <a href="./README.zh-CN.md">简体中文</a>
+  ·
+  <a href="./README.zh-TW.md">繁體中文</a>
 </p>
 
 <p>
@@ -34,12 +36,14 @@ A local-first Markdown app that helps you collect scattered information and orga
   <a href="https://github.com/codexu/note-gen/stargazers">
     <img alt="GitHub stars" src="https://img.shields.io/github/stars/codexu/note-gen?style=flat-square">
   </a>
-  <a href="https://github.com/codexu/note-gen/blob/dev/LICENSE">
-    <img alt="License" src="https://img.shields.io/github/license/codexu/note-gen?style=flat-square&color=0f766e">
+  <a href="https://github.com/ShiGaChenTW/note-gen/blob/dev/LICENSE">
+    <img alt="License" src="https://img.shields.io/github/license/ShiGaChenTW/note-gen?style=flat-square&color=0f766e">
   </a>
 </p>
 
 </div>
+
+**Almanac Notes** is a modified fork of [codexu/note-gen](https://github.com/codexu/note-gen). Scott Chen ([ShiGaChenTW](https://github.com/ShiGaChenTW)) maintains and modifies this fork. Last updated on **2026-11-29**.
 
 ![NoteGen on desktop and mobile](https://s2.loli.net/2025/12/22/jlpEP2c6ogwHhIA.png)
 
@@ -248,4 +252,6 @@ We also appreciate the service support provided by:
 
 ## License
 
-NoteGen is released under the [GNU General Public License v3.0](./LICENSE).
+Copyright (C) 2025 codexu, https://notegen.top/.
+
+NoteGen is released under the [GNU General Public License v3.0](https://github.com/ShiGaChenTW/note-gen/blob/dev/LICENSE).

@@ -39,11 +39,12 @@
         "installMode": "currentUser"
       }
     },
-    "resources": [
-      "icons",
-      "resources/ocr/*",
-      "resources/calendar/*"
-    ],
+    "resources": {
+      "icons": "icons",
+      "resources/ocr/*": "resources/ocr",
+      "resources/calendar/*": "resources/calendar",
+      "../LICENSE": "LICENSE"
+    },
     "fileAssociations": [
       {
         "ext": ["md", "markdown"],

@@ -116,7 +116,7 @@ export function CopyButton({ editor, markdown, getMarkdown, kind, submenuLabel }
       </DropdownMenuItem>
       <DropdownMenuItem onClick={handleCopyText} disabled={copying !== null}>
         <FileText size={12} />
-        <span>纯文本</span>
+        <span>{t('plainText')}</span>
       </DropdownMenuItem>
     </DropdownMenuGroup>
   )

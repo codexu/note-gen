@@ -15,6 +15,7 @@ import useThreadsStore from "@/stores/threads"
 import { memo, useCallback, useEffect, useState, useRef } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
 import { Layout, PanelImperativeHandle } from 'react-resizable-panels'
+import emitter from '@/lib/emitter'
 import { restoreEditorWindows } from '@/lib/editor-windows'
 import { MainStatusBar, WorkspaceCoveredContext } from './main-status-bar'
 import { RightSidebarCollapsedContext } from './right-sidebar-visibility'
@@ -246,6 +247,7 @@ function ResizableWrapper() {
   const revealEditorPanel = useCallback(async () => {
     await useSidebarStore.getState().showCenterPanel()
     centerPanelRef.current?.expand()
+    emitter.emit('show-editor')
   }, [])
 
   const revealRightPanel = useCallback(async () => {

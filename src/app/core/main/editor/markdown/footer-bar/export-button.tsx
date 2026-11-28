@@ -31,9 +31,9 @@ interface ExportButtonProps {
 }
 
 export function ExportButton({ editor, markdown, getMarkdown, recordExportName, submenuLabel }: ExportButtonProps) {
-  const t = useTranslations('record.mark.detail')
-  const tDocument = useTranslations('editor.statusBar.documentActions')
-  const label = recordExportName !== undefined ? t('exportBody') : tDocument('export')
+  const t = useTranslations('editor.statusBar.documentActions')
+  const tRecord = useTranslations('record.mark.detail')
+  const label = recordExportName !== undefined ? tRecord('exportBody') : t('export')
   const [isOpen, setIsOpen] = useState(false)
   const [exporting, setExporting] = useState<MarkdownExportFormat | null>(null)
 
@@ -77,7 +77,7 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       setExporting(null)
       setIsOpen(false)
     }
-  }, [editor, getMarkdown, markdown, recordExportName, showPdfExportStart])
+  }, [editor, getMarkdown, markdown, recordExportName, showPdfExportStart, t])
 
   const handleExport = (event: Event, format: MarkdownExportFormat) => {
     if (submenuLabel === undefined) event.preventDefault()

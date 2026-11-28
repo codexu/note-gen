@@ -468,7 +468,7 @@ export function EmptyState({
             <AppLogo size={96} className="shadow-sm" priority />
           </EmptyMedia>
           <div className="flex min-w-0 flex-col items-start gap-2">
-            <EmptyTitle className="text-4xl font-semibold">NoteGen</EmptyTitle>
+            <EmptyTitle className="text-4xl font-semibold">Almanac Notes</EmptyTitle>
             <p className="text-base font-medium">{t('title')}</p>
             <EmptyDescription className="max-w-sm leading-6">{t('subtitle')}</EmptyDescription>
           </div>
@@ -487,7 +487,7 @@ export function EmptyState({
               <div className="flex min-w-0 items-center gap-2.5">
                 <AppLogo size={36} priority />
                 <div className="flex min-w-0 flex-col gap-1">
-                  <h1 className="font-heading text-xl leading-none font-semibold tracking-tight">NoteGen</h1>
+                  <h1 className="font-heading text-xl leading-none font-semibold tracking-tight">Almanac Notes</h1>
                   <p className="text-sm leading-none font-medium">{t('title')}</p>
                 </div>
               </div>

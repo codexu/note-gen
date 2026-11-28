@@ -8,6 +8,7 @@ import {
   type CanvasHistoryState,
   type CanvasProject,
   type CanvasProjectRow,
+  type CanvasProjectSummary,
   type CanvasProjectType,
 } from '@/types/canvas'
 
@@ -43,7 +44,7 @@ function rowToProject(row: CanvasProjectRow): CanvasProject {
     canvasType: row.canvasType,
     schemaVersion: row.schemaVersion,
     document: normalizeCanvasDocument(parsed),
-    history: {
+    history: row.undoStack === undefined && row.redoStack === undefined ? undefined : {
       undo: parseHistoryStack(row.undoStack),
       redo: parseHistoryStack(row.redoStack),
     },
@@ -93,8 +94,29 @@ function reconcileCanvasKnowledgeIndex() {
   })
 }
 
-export async function initCanvasesDb() {
+type CanvasDatabase = Awaited<ReturnType<typeof getDb>>
+
+const canvasSchema = new WeakMap<CanvasDatabase, Promise<void>>()
+
+async function getCanvasDb() {
   const db = await getDb()
+  let schema = canvasSchema.get(db)
+  if (!schema) {
+    schema = createCanvasSchema(db).catch(error => {
+      canvasSchema.delete(db)
+      throw error
+    })
+    canvasSchema.set(db, schema)
+  }
+  await schema
+  return db
+}
+
+export async function initCanvasesDb() {
+  await getCanvasDb()
+}
+
+async function createCanvasSchema(db: CanvasDatabase) {
   await db.execute(`
     create table if not exists canvases (
       id text primary key,
@@ -123,19 +145,41 @@ export async function initCanvasesDb() {
   }
 }
 
-export async function getCanvasProjects(options: { includeDeleted?: boolean } = {}) {
-  const db = await getDb()
+const summaryColumns = 'id, title, canvasType, schemaVersion, thumbnailPath, createdAt, updatedAt, pinnedAt, deletedAt'
+
+export async function getCanvasProjectSummaries(options: { includeDeleted?: boolean } = {}) {
+  const db = await getCanvasDb()
   const where = options.includeDeleted ? '' : 'where deletedAt is null'
+  return db.select<CanvasProjectSummary[]>(`
+    select ${summaryColumns} from canvases ${where} order by updatedAt desc
+  `)
+}
+
+export async function getCanvasResourceList() {
+  const db = await getCanvasDb()
+  return db.select<Array<{ id: string; title: string; nodes: number; edges: number }>>(
+    `select id, title,
+       case when json_valid(content) then coalesce(json_array_length(content, '$.nodes'), 0) else 0 end as nodes,
+       case when json_valid(content) then coalesce(json_array_length(content, '$.edges'), 0) else 0 end as edges
+     from canvases where deletedAt is null order by updatedAt desc`
+  )
+}
+
+export async function getCanvasProjects(options: { includeDeleted?: boolean; includeHistory?: boolean } = {}) {
+  const db = await getCanvasDb()
+  const where = options.includeDeleted ? '' : 'where deletedAt is null'
+  const columns = options.includeHistory === false ? `${summaryColumns}, content` : '*'
   const rows = await db.select<CanvasProjectRow[]>(`
-    select * from canvases ${where} order by updatedAt desc
+    select ${columns} from canvases ${where} order by updatedAt desc
   `)
   return rows.map(rowToProject)
 }
 
-export async function getCanvasProject(id: string) {
-  const db = await getDb()
+export async function getCanvasProject(id: string, options: { includeHistory?: boolean } = {}) {
+  const db = await getCanvasDb()
+  const columns = options.includeHistory === false ? `${summaryColumns}, content` : '*'
   const rows = await db.select<CanvasProjectRow[]>(
-    'select * from canvases where id = $1 limit 1',
+    `select ${columns} from canvases where id = $1 limit 1`,
     [id]
   )
   return rows[0] ? rowToProject(rows[0]) : null
@@ -149,7 +193,7 @@ export async function insertCanvasProject(input: {
   createdAt?: number
   updatedAt?: number
 }) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const now = Date.now()
   const createdAt = input.createdAt ?? now
   const updatedAt = input.updatedAt ?? now
@@ -174,7 +218,7 @@ export async function insertCanvasProject(input: {
 }
 
 export async function updateCanvasDocument(id: string, document: CanvasDocument, options: { enqueueSync?: boolean } = {}) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const updatedAt = Date.now()
   const content = JSON.stringify(document)
   await db.execute(
@@ -184,13 +228,15 @@ export async function updateCanvasDocument(id: string, document: CanvasDocument,
   if (options.enqueueSync !== false) enqueueCanvasSync('canvas-updated')
   await invalidateCanvasKnowledgeIndex(id)
   enqueueCanvasKnowledgeIndex(id)
-  const project = await getCanvasProject(id)
-  if (options.enqueueSync !== false) await recordCanvasProjectActivity(id, project?.title || id, updatedAt)
+  if (options.enqueueSync !== false) {
+    const rows = await db.select<Array<{ title: string }>>('select title from canvases where id = $1', [id])
+    await recordCanvasProjectActivity(id, rows[0]?.title || id, updatedAt)
+  }
   return updatedAt
 }
 
 export async function updateCanvasHistory(id: string, history: CanvasHistoryState) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   await db.execute(
     'update canvases set undoStack = $1, redoStack = $2 where id = $3',
     [JSON.stringify(history.undo), JSON.stringify(history.redo), id]
@@ -198,7 +244,7 @@ export async function updateCanvasHistory(id: string, history: CanvasHistoryStat
 }
 
 export async function renameCanvasProject(id: string, title: string) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const updatedAt = Date.now()
   await db.execute(
     'update canvases set title = $1, updatedAt = $2 where id = $3',
@@ -212,12 +258,12 @@ export async function renameCanvasProject(id: string, title: string) {
 }
 
 export async function updateCanvasThumbnailPath(id: string, thumbnailPath: string | null) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   await db.execute('update canvases set thumbnailPath = $1 where id = $2', [thumbnailPath, id])
 }
 
 export async function setCanvasPinnedAt(id: string, pinnedAt: number | null) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const updatedAt = Date.now()
   await db.execute(
     'update canvases set pinnedAt = $1, updatedAt = $2 where id = $3',
@@ -236,7 +282,7 @@ export async function softDeleteCanvasProject(
     source?: 'canvas-sidebar' | 'mcp' | 'other'
   } = {}
 ) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const project = await getCanvasProject(id)
   const deletedAt = Date.now()
   await db.execute(
@@ -259,7 +305,7 @@ export async function softDeleteCanvasProject(
 }
 
 export async function restoreCanvasProject(id: string) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   const updatedAt = Date.now()
   await db.execute(
     'update canvases set deletedAt = null, updatedAt = $1 where id = $2',
@@ -273,7 +319,7 @@ export async function restoreCanvasProject(id: string) {
 }
 
 export async function permanentlyDeleteCanvasProject(id: string) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   await db.execute('delete from canvases where id = $1', [id])
   await removeCanvasKnowledgeIndex(id)
   const { removeDbTrashEntry } = await import('@/lib/trash/runtime')
@@ -281,14 +327,14 @@ export async function permanentlyDeleteCanvasProject(id: string) {
 }
 
 export async function clearCanvasProjects() {
-  const db = await getDb()
+  const db = await getCanvasDb()
   await db.execute('delete from canvases')
   enqueueCanvasSync('canvases-cleared')
   reconcileCanvasKnowledgeIndex()
 }
 
 export async function replaceAllCanvasProjects(projects: CanvasProject[]) {
-  const db = await getDb()
+  const db = await getCanvasDb()
   for (const project of projects) {
     await db.execute(
       `insert into canvases

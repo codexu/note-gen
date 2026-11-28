@@ -36,9 +36,15 @@ import { useWeekOverlay } from '@/lib/week/overlay'
 import { useInboxPendingCount } from '@/lib/inbox/use-inbox-pending'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import { useEditorOutlineStore } from '@/stores/editor-outline'
-import { Outline } from './editor/markdown/outline'
+import dynamic from 'next/dynamic'
+import { Spinner } from '@/components/ui/spinner'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { SidebarV3 } from './sidebar-v3/sidebar-v3'
+
+const Outline = dynamic(
+  () => import('./editor/markdown/outline').then(module => module.Outline),
+  { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
+)
 
 // Fork（#45）：功能入口的標籤六種語言都用英文。記錄不再放在下半部，改由 Inbox 頁（#46）處理。
 const SIDEBAR_TABS = [

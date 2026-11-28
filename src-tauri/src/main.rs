@@ -3,11 +3,15 @@
 
 mod ai;
 mod analytics;
+mod article_search;
 #[cfg(target_os = "android")]
 mod android_ocr;
 mod app_setup;
+#[cfg(target_os = "macos")]
+mod apple_sync_credentials;
 mod backup;
 mod backup_manager;
+mod bm25_index;
 mod browser;
 mod cloud_folder_sync;
 mod database_recovery;
@@ -21,6 +25,7 @@ mod focus_window;
 mod fonts;
 mod fuzzy_search;
 mod git_versions;
+mod initial_setup;
 mod local_mcp;
 mod mcp;
 mod mcp_runtime;
@@ -28,6 +33,7 @@ mod notion_import;
 mod ocr_packages;
 mod printing;
 mod record_transaction;
+mod vector_search;
 mod quick_record;
 mod plugins;
 mod plugin_terminal;
@@ -156,6 +162,7 @@ fn main() {
         // 核心插件
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(backup_manager::startup_plugin())
         .plugin(tauri_plugin_sql::Builder::default().build())
         // MCP 服务器管理器
         .manage(file_open::PendingOpenFiles::default())
@@ -211,6 +218,11 @@ fn main() {
             #[cfg(target_os = "macos")]
             system_permissions::request_screen_capture_permission,
             record_transaction::execute_record_transaction,
+            bm25_index::replace_bm25_source,
+            article_search::search_article_fuzzy,
+            vector_search::read_vector_documents,
+            vector_search::write_vector_documents,
+            vector_search::search_vector_documents,
             quick_record::remember_quick_record_foreground,
             quick_record::hide_quick_record_window,
             open_developer_tools,
@@ -357,6 +369,10 @@ fn main() {
             self_hosted_security::self_hosted_secure_set,
             self_hosted_security::self_hosted_secure_get,
             self_hosted_security::self_hosted_secure_delete,
+            #[cfg(target_os = "macos")]
+            self_hosted_security::self_hosted_secure_store_session,
+            #[cfg(target_os = "macos")]
+            self_hosted_security::self_hosted_secure_clear_session,
             self_hosted_security::self_hosted_secure_retry_access,
             self_hosted_files::self_hosted_portable_path,
             self_hosted_files::self_hosted_move_source_path,
@@ -381,6 +397,9 @@ fn main() {
         ])
         // 应用设置 - 在所有插件和命令注册后
         .setup(|app| {
+            if let Err(error) = initial_setup::initialize(app.handle()) {
+                eprintln!("Failed to initialize first-use state: {error}");
+            }
             screenshot::cleanup_temp_screenshot_dir(app.handle());
             screenshot::cleanup_desktop_screenshot_captures(app.handle());
             screenshot::cleanup_pinned_screenshot_cache(app.handle());

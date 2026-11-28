@@ -12,6 +12,15 @@ export interface NormalizedServerUrl {
   local: boolean
 }
 
+interface SyncObjectVersion {
+  kind: string
+  revision: string
+  sequence: string
+  deleted: boolean
+  keyVersion: number
+  ciphertext: string
+}
+
 export class SelfHostedApiError extends Error {
   constructor(readonly body: ApiErrorBody, readonly status: number) {
     super(formatApiErrorMessage(body))
@@ -20,6 +29,14 @@ export class SelfHostedApiError extends Error {
 }
 
 function formatApiErrorMessage(body: ApiErrorBody) {
+  switch (body.code) {
+    case 'rate_limited': return 'SELF_HOSTED_RATE_LIMITED'
+    case 'server_maintenance': return 'SELF_HOSTED_SERVER_MAINTENANCE'
+    case 'quota_exceeded': return body.details?.scope === 'account' ? 'SELF_HOSTED_ACCOUNT_QUOTA' : 'SELF_HOSTED_SERVER_QUOTA'
+    case 'storage_space_low': return 'SELF_HOSTED_SERVER_QUOTA'
+    case 'blob_too_large': return 'SELF_HOSTED_ATTACHMENT_TOO_LARGE'
+    case 'sync_epoch_changed': return 'SELF_HOSTED_SYNC_EPOCH_REVIEW_REQUIRED'
+  }
   const fieldErrors = body.details?.fieldErrors
   if (!fieldErrors || typeof fieldErrors !== 'object' || Array.isArray(fieldErrors)) return body.message
   const first = Object.entries(fieldErrors)[0]
@@ -122,15 +139,23 @@ export class SelfHostedClient {
   constructor(
     serverUrl: string,
     private readonly accessToken?: string,
-    private readonly onAuthenticationRejected?: () => Promise<void>,
+    private readonly onAuthenticationRejected?: (code: string) => Promise<void>,
   ) {
     this.baseUrl = normalizeServerUrl(serverUrl).url
   }
 
-  async capabilities() {
-    const capabilities = await this.request<ServerCapabilities>('/v1/capabilities')
+  async capabilities(signal?: AbortSignal) {
+    const capabilities = await this.request<ServerCapabilities>('/v1/capabilities', { signal })
     this.bootstrapReleaseSupported = capabilities.features.bootstrapRelease === true
     return capabilities
+  }
+
+  readiness(signal?: AbortSignal) {
+    return this.request<{ status: 'ok'; version: string }>('/health/ready', { signal })
+  }
+
+  account() {
+    return this.request<{ id: string; login: string }>('/v1/account')
   }
 
   login(input: { login: string; password: string; totpCode?: string; deviceId: string; deviceName: string; platform: string; encryptionPublicKey?: string }) {
@@ -166,17 +191,17 @@ export class SelfHostedClient {
   }
 
   createDeviceAuthorization(input: {
-    deviceId: string; deviceName: string; platform: string; encryptionPublicKey: string
-  }) {
+    deviceId: string; deviceName: string; platform: string; encryptionPublicKey?: string
+  }, signal?: AbortSignal) {
     return this.request<{
       deviceCode: string; userCode: string; expiresIn: number; interval: number
       verificationUri: string; verificationUriComplete: string
-    }>('/v1/device-authorizations', { method: 'POST', body: input })
+    }>('/v1/device-authorizations', { method: 'POST', body: input, signal })
   }
 
-  exchangeDeviceAuthorization(deviceCode: string) {
+  exchangeDeviceAuthorization(deviceCode: string, signal?: AbortSignal) {
     return this.request<ClientSession>('/v1/device-authorizations/token', {
-      method: 'POST', body: { deviceCode },
+      method: 'POST', body: { deviceCode }, signal,
     })
   }
 
@@ -314,6 +339,24 @@ export class SelfHostedClient {
     return this.request<SyncEventsPage>(`/v1/workspaces/${workspaceId}/sync/events?${query}`)
   }
 
+  async latestObjectVersion(workspaceId: string, objectId: string, expectedSyncEpoch: string) {
+    const query = new URLSearchParams({ limit: '1', expectedSyncEpoch })
+    const page = await this.request<{ versions: SyncObjectVersion[]; syncEpoch: string }>(
+      `/v1/workspaces/${workspaceId}/sync/objects/${encodeURIComponent(objectId)}/versions?${query}`,
+    )
+    if (page.syncEpoch !== expectedSyncEpoch) throw new Error('SELF_HOSTED_SYNC_EPOCH_REVIEW_REQUIRED')
+    return page.versions[0] ?? null
+  }
+
+  async currentObjectVersion(workspaceId: string, objectId: string, expectedSyncEpoch: string) {
+    const query = new URLSearchParams({ expectedSyncEpoch })
+    const response = await this.request<{ object: SyncObjectVersion | null; syncEpoch: string }>(
+      `/v1/workspaces/${workspaceId}/sync/objects/${encodeURIComponent(objectId)}/current?${query}`,
+    )
+    if (response.syncEpoch !== expectedSyncEpoch) throw new Error('SELF_HOSTED_SYNC_EPOCH_REVIEW_REQUIRED')
+    return response.object
+  }
+
   acknowledge(workspaceId: string, through: string, expectedSyncEpoch: string) {
     return this.request<{ acknowledgedSequence: string; syncEpoch: string }>(
       `/v1/workspaces/${workspaceId}/sync/ack`,
@@ -355,12 +398,12 @@ export class SelfHostedClient {
         }
       )
       requestSignal.throwIfAborted()
-      const value = await response.json() as { partNumber: number; etag: string; receivedSize: string } | ApiErrorBody
       if (!response.ok) {
-        if (response.status === 401) await this.onAuthenticationRejected?.()
-        throw new SelfHostedApiError(value as ApiErrorBody, response.status)
+        const body = await response.json() as ApiErrorBody
+        if (response.status === 401 && typeof body.code === 'string') await this.onAuthenticationRejected?.(body.code)
+        throw new SelfHostedApiError(body, response.status)
       }
-      return value as { partNumber: number; etag: string; receivedSize: string }
+      return await response.json() as { partNumber: number; etag: string; receivedSize: string }
     }, signal, 120_000)
   }
 
@@ -384,9 +427,9 @@ export class SelfHostedClient {
       })
       requestSignal.throwIfAborted()
       if (!response.ok) {
-        const value = await response.json() as ApiErrorBody
-        if (response.status === 401) await this.onAuthenticationRejected?.()
-        throw new SelfHostedApiError(value, response.status)
+        const body = await response.json() as ApiErrorBody
+        if (response.status === 401 && typeof body.code === 'string') await this.onAuthenticationRejected?.(body.code)
+        throw new SelfHostedApiError(body, response.status)
       }
       return new Uint8Array(await response.arrayBuffer())
     }, signal, 120_000)
@@ -504,7 +547,6 @@ export class SelfHostedClient {
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       })
       signal.throwIfAborted()
-      if (response.status === 401) await this.onAuthenticationRejected?.()
       let value: unknown = null
       if (response.status !== 204) {
         const content = await response.text()
@@ -518,12 +560,18 @@ export class SelfHostedClient {
       }
       if (!response.ok) {
         const body = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Partial<ApiErrorBody>
+        if (response.status === 401 && typeof body.code === 'string') await this.onAuthenticationRejected?.(body.code)
+        const retryAfter = response.headers.get('retry-after')
+        const seconds = retryAfter === null ? NaN : Number(retryAfter)
+        const details = Number.isFinite(seconds) && seconds >= 0
+          ? { ...body.details, retryAfterSeconds: seconds }
+          : body.details
         throw new SelfHostedApiError({
           code: body.code ?? 'request_failed',
           message: body.message ?? `服务器请求失败 (${response.status})`,
-          requestId: body.requestId ?? '',
+          requestId: body.requestId ?? response.headers.get('x-request-id') ?? '',
           retryable: body.retryable ?? response.status >= 500,
-          ...(body.details === undefined ? {} : { details: body.details }),
+          ...(details === undefined ? {} : { details }),
         }, response.status)
       }
       return value as T

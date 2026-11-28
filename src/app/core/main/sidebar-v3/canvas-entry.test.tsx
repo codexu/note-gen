@@ -9,7 +9,7 @@ import type { CanvasProject } from '@/types/canvas'
 
 const db = vi.hoisted(() => ({
   insertCanvasProject: vi.fn(),
-  getCanvasProjects: vi.fn(),
+  getCanvasProjectSummaries: vi.fn(),
   getCanvasProject: vi.fn(),
 }))
 
@@ -71,7 +71,7 @@ const showEditor = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
-  db.getCanvasProjects.mockResolvedValue([])
+  db.getCanvasProjectSummaries.mockResolvedValue([])
   db.insertCanvasProject.mockImplementation(async (input: { id: string, title: string }) => project(input.id, input.title, 3000))
   useCanvasStore.setState({
     ...initialCanvas,
@@ -108,7 +108,7 @@ describe('側欄＋選單：新增畫布', () => {
 
 describe('命令面板：畫布', () => {
   it('不輸入時列出最近畫布（依修改時間），選了直接開啟', async () => {
-    db.getCanvasProjects.mockResolvedValue([
+    db.getCanvasProjectSummaries.mockResolvedValue([
       project('old', '舊的畫布', 1000),
       project('roadmap', '產品路線圖', 2000),
     ])
@@ -130,7 +130,7 @@ describe('命令面板：畫布', () => {
   })
 
   it('輸入畫布名稱可搜尋到「開啟畫布：<名稱>」', async () => {
-    db.getCanvasProjects.mockResolvedValue([
+    db.getCanvasProjectSummaries.mockResolvedValue([
       project('roadmap', '產品路線圖', 2000),
       project('swot', '競品分析', 1000),
     ])
@@ -157,7 +157,7 @@ describe('命令面板：畫布', () => {
   })
 
   it('最近刪除的畫布不出現在命令面板', async () => {
-    db.getCanvasProjects.mockResolvedValue([
+    db.getCanvasProjectSummaries.mockResolvedValue([
       project('roadmap', '產品路線圖', 2000),
       { ...project('gone', '已刪除畫布', 3000), deletedAt: 3500 },
     ])

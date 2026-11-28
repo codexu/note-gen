@@ -4,7 +4,10 @@ import "./globals.css";
 // Fork：預設視覺（色票、字型細節），要排在 globals.css 之後
 import "./fork-theme.css";
 import 'react-photo-view/dist/react-photo-view.css';
-import { Suspense, useEffect } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import emitter from "@/lib/emitter";
+import type { WikiRelatedFilesRequest } from "@/components/wiki/wiki-related-files";
 import { NextIntlProvider } from "@/components/providers/NextIntlProvider";
 import Script from "next/script";
 import { getSyncPushQueue } from "@/lib/sync/sync-push-queue";
@@ -18,12 +21,25 @@ import { UI_MODE_BOOT_SCRIPT } from '@/lib/fork-ui'
 // Fork（almanac ALMNC-72）：撤回成立領域提案時的詢問（全 App 一個）。
 import { DomainUndoAskHost } from '@/components/ops/domain-undo-dialog'
 
+const WikiRelatedFiles = dynamic(() => import("@/components/wiki/wiki-related-files"))
+
 function AppRuntime({ children }: { children: React.ReactNode }) {
+  const [relatedFiles, setRelatedFiles] = useState<WikiRelatedFilesRequest | null>(null)
+  const dismiss = useCallback(() => {
+    setRelatedFiles(current => current === relatedFiles ? null : current)
+  }, [relatedFiles])
   useEffect(() => {
     if (['/editor-window', '/quick-record', '/print', '/screenshot'].some(path => window.location.pathname.startsWith(path))) return
     getSyncPushQueue()
+    emitter.on('wiki-show-related-files', setRelatedFiles)
+    return () => { emitter.off('wiki-show-related-files', setRelatedFiles) }
   }, [])
-  return <>{children}</>
+  return (
+    <>
+      <Fragment key="route">{children}</Fragment>
+      {relatedFiles && <WikiRelatedFiles key={relatedFiles.key} request={relatedFiles} dismiss={dismiss} />}
+    </>
+  )
 }
 
 export default function RootLayout({

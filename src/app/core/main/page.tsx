@@ -12,9 +12,10 @@ import dynamic from 'next/dynamic'
 import { useSidebarStore } from "@/stores/sidebar"
 import { useShallow } from "zustand/react/shallow"
 import useThreadsStore from "@/stores/threads"
-import { memo, useEffect, useState, useRef } from 'react'
+import { memo, useCallback, useEffect, useState, useRef } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
 import { Layout, PanelImperativeHandle } from 'react-resizable-panels'
+import emitter from '@/lib/emitter'
 import { restoreEditorWindows } from '@/lib/editor-windows'
 import { MainStatusBar, WorkspaceCoveredContext } from './main-status-bar'
 import { RightSidebarCollapsedContext } from './right-sidebar-visibility'
@@ -81,15 +82,11 @@ function ResizableWrapper() {
     centerPanelVisible: preferredCenterPanelVisible,
     rightSidebarVisible,
     initSidebarState,
-    toggleLeftSidebar,
-    toggleRightSidebar,
   } = useSidebarStore(useShallow(state => ({
     leftSidebarVisible: state.leftSidebarVisible,
     centerPanelVisible: state.centerPanelVisible,
     rightSidebarVisible: state.rightSidebarVisible,
     initSidebarState: state.initSidebarState,
-    toggleLeftSidebar: state.toggleLeftSidebar,
-    toggleRightSidebar: state.toggleRightSidebar,
   })))
   
   const leftPanelRef = useRef<PanelImperativeHandle>(null)
@@ -241,21 +238,23 @@ function ResizableWrapper() {
   
   const actualLayout = getActualLayout()
 
-  const revealLeftPanel = () => {
-    if (!leftSidebarVisible) {
-      void toggleLeftSidebar()
-      return
-    }
+  const revealLeftPanel = useCallback(async () => {
+    const sidebar = useSidebarStore.getState()
+    if (!sidebar.leftSidebarVisible) await sidebar.toggleLeftSidebar()
     leftPanelRef.current?.expand()
-  }
+  }, [])
 
-  const revealRightPanel = () => {
-    if (!rightSidebarVisible) {
-      void toggleRightSidebar()
-      return
-    }
+  const revealEditorPanel = useCallback(async () => {
+    await useSidebarStore.getState().showCenterPanel()
+    centerPanelRef.current?.expand()
+    emitter.emit('show-editor')
+  }, [])
+
+  const revealRightPanel = useCallback(async () => {
+    const sidebar = useSidebarStore.getState()
+    if (!sidebar.rightSidebarVisible) await sidebar.toggleRightSidebar()
     rightPanelRef.current?.expand()
-  }
+  }, [])
   
   const onLayout = (layout: Layout) => {
     // 對話頁暫時借用中間面板時，版面不是使用者選的，不存；其他時候（含對話頁期間拖曳分隔線）照常存
@@ -328,7 +327,7 @@ function ResizableWrapper() {
           <div className="flex h-full w-full min-h-0 min-w-0 flex-1">
             <NoteListPanel />
             <div className="flex h-full min-h-0 min-w-0 flex-1">
-              <EditorLayout />
+              <EditorLayout revealEditorPanel={revealEditorPanel} revealAgentPanel={revealRightPanel} />
             </div>
           </div>
         </WorkspaceCoveredContext.Provider>

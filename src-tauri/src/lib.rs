@@ -1,5 +1,6 @@
 mod ai;
 mod analytics;
+mod article_search;
 #[cfg(target_os = "android")]
 mod android_cloud_folder;
 #[cfg(target_os = "android")]
@@ -7,12 +8,17 @@ mod android_ocr;
 mod backup;
 mod backup_manager;
 mod calendar;
+mod bm25_index;
 mod cloud_folder_sync;
 mod database_recovery;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod record_file;
 mod record_transaction;
+mod vector_search;
 mod device;
 mod document_parser;
 mod fonts;
+mod initial_setup;
 #[cfg(target_os = "ios")]
 mod ios_ocr;
 mod mcp;
@@ -30,6 +36,8 @@ mod remote_skills;
 mod self_hosted_crypto;
 mod self_hosted_files;
 mod self_hosted_security;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple_sync_credentials;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skill_runtime;
 mod skills;
@@ -115,6 +123,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(backup_manager::startup_plugin())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(McpServerManager::new())
         .manage(RuntimeInstallManager::new())
@@ -131,6 +140,8 @@ pub fn run() {
     let builder = builder.plugin(android_ocr::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(mobile_system_bars::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(record_file::init());
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(ios_ocr::init());
 
@@ -143,6 +154,17 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             system_permissions::request_screen_capture_permission,
             record_transaction::execute_record_transaction,
+            bm25_index::replace_bm25_source,
+            article_search::search_article_fuzzy,
+            vector_search::read_vector_documents,
+            vector_search::write_vector_documents,
+            vector_search::search_vector_documents,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            record_file::open_record_file,
+            #[cfg(target_os = "android")]
+            record_file::pick_android_record_file,
+            #[cfg(target_os = "android")]
+            record_file::take_android_markdown_files,
             start_mcp_stdio_server,
             stop_mcp_server,
             send_mcp_message,
@@ -253,11 +275,9 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios_ocr::release_ios_sync_folder,
             #[cfg(target_os = "ios")]
-            ios_ocr::set_ios_secure_value,
+            microsoft_oauth::set_ios_one_drive_session,
             #[cfg(target_os = "ios")]
-            ios_ocr::get_ios_secure_value,
-            #[cfg(target_os = "ios")]
-            ios_ocr::delete_ios_secure_value,
+            microsoft_oauth::get_ios_one_drive_session,
             #[cfg(target_os = "android")]
             android_cloud_folder::set_android_secure_value,
             #[cfg(target_os = "android")]
@@ -308,6 +328,10 @@ pub fn run() {
             self_hosted_security::self_hosted_secure_set,
             self_hosted_security::self_hosted_secure_get,
             self_hosted_security::self_hosted_secure_delete,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            self_hosted_security::self_hosted_secure_store_session,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            self_hosted_security::self_hosted_secure_clear_session,
             self_hosted_security::self_hosted_secure_retry_access,
             self_hosted_files::self_hosted_portable_path,
             self_hosted_files::self_hosted_move_source_path,
@@ -323,6 +347,9 @@ pub fn run() {
             self_hosted_files::self_hosted_recover_file_journal,
         ])
         .setup(|app| {
+            if let Err(error) = initial_setup::initialize(app.handle()) {
+                eprintln!("Failed to initialize first-use state: {error}");
+            }
             plugins::cleanup_plugin_artifacts(app.handle());
             Ok(())
         })

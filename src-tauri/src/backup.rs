@@ -9,6 +9,29 @@ use zip::CompressionMethod;
 use zip::ZipArchive;
 use zip::ZipWriter;
 
+pub(crate) const PRIVATE_SYNC_CREDENTIALS_DIRECTORY: &str = ".notegen-sync-credentials";
+
+pub(crate) fn is_bm25_cache_file(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        ["bm25.db", "bm25.db-wal", "bm25.db-shm", "bm25.db-journal"]
+            .iter()
+            .any(|cache_name| name.eq_ignore_ascii_case(cache_name))
+    })
+}
+
+pub(crate) fn is_sync_credential_path(path: &Path) -> bool {
+    path.iter().filter_map(|component| component.to_str()).any(|name| {
+        name.eq_ignore_ascii_case(PRIVATE_SYNC_CREDENTIALS_DIRECTORY)
+            || name.eq_ignore_ascii_case("self-hosted-secrets.json")
+            || name.eq_ignore_ascii_case(".self-hosted-secrets.json.tmp")
+    })
+}
+
+pub(crate) fn resolves_to_sync_credentials(path: &Path) -> bool {
+    is_sync_credential_path(path)
+        || fs::canonicalize(path).is_ok_and(|resolved| is_sync_credential_path(&resolved))
+}
+
 #[command]
 pub async fn import_app_data_from_file(
     app_handle: AppHandle,
@@ -51,7 +74,7 @@ pub async fn import_app_data_from_file(
         let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
         let file_name = entry.file_name();
 
-        if file_name == "store.json" {
+        if file_name == "store.json" || file_name == crate::initial_setup::INITIAL_SETUP_FILE {
             continue;
         }
 
@@ -63,6 +86,9 @@ pub async fn import_app_data_from_file(
 
         let src_path = entry.path();
         let dest_path = data_dir.join(&file_name);
+        if resolves_to_sync_credentials(&dest_path) {
+            continue;
+        }
 
         if src_path.is_file() {
             fs::copy(&src_path, &dest_path).map_err(|e| {
@@ -161,7 +187,7 @@ pub async fn import_app_data(app_handle: AppHandle, zip_path: String) -> Result<
         let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
         let file_name = entry.file_name();
 
-        if file_name == "store.json" {
+        if file_name == "store.json" || file_name == crate::initial_setup::INITIAL_SETUP_FILE {
             continue;
         }
 
@@ -173,6 +199,9 @@ pub async fn import_app_data(app_handle: AppHandle, zip_path: String) -> Result<
 
         let src_path = entry.path();
         let dest_path = data_dir.join(&file_name);
+        if resolves_to_sync_credentials(&dest_path) {
+            continue;
+        }
 
         if src_path.is_file() {
             fs::copy(&src_path, &dest_path).map_err(|e| {
@@ -205,6 +234,9 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
         let src_path = entry.path();
         let dest_path = dest.join(entry.file_name());
+        if resolves_to_sync_credentials(&dest_path) {
+            continue;
+        }
 
         if src_path.is_file() {
             fs::copy(&src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
@@ -218,6 +250,12 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
 
 // 使用 zip crate 压缩目录
 fn compress_dir(src_dir: &Path, dest_file: &Path) -> Result<(), String> {
+    if resolves_to_sync_credentials(dest_file)
+        || dest_file.parent().is_some_and(resolves_to_sync_credentials)
+    {
+        return Err("Cannot write a backup in the private credential store".to_string());
+    }
+
     // 确保父目录存在
     if let Some(parent) = dest_file.parent() {
         if parent != src_dir {
@@ -260,6 +298,15 @@ fn add_dir_to_zip<W: Write + Seek>(
             .strip_prefix(base_path)
             .map_err(|e| format!("Failed to get relative path: {}", e))?;
 
+        if relative_path == Path::new(crate::initial_setup::INITIAL_SETUP_FILE)
+            || is_sync_credential_path(relative_path)
+            || (is_bm25_cache_file(relative_path) && !path.is_dir())
+            || (entry.file_type().is_ok_and(|kind| kind.is_symlink())
+                && resolves_to_sync_credentials(&path))
+        {
+            continue;
+        }
+
         if path.is_file() {
             let file_name = relative_path.to_string_lossy();
             zip.start_file(file_name, *options)
@@ -294,10 +341,11 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
             .by_index(i)
             .map_err(|e| format!("Failed to read file from zip: {}", e))?;
 
-        let outpath = match file.enclosed_name() {
-            Some(path) => dest_dir.join(path),
-            None => continue,
-        };
+        let Some(path) = file.enclosed_name() else { continue };
+        if is_sync_credential_path(&path) || (!file.is_dir() && is_bm25_cache_file(&path)) {
+            continue;
+        }
+        let outpath = dest_dir.join(path);
 
         if file.name().ends_with('/') {
             fs::create_dir_all(&outpath)

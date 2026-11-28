@@ -7,6 +7,7 @@ import { getSelfHostedSyncRuntime } from './runtime'
 import { withSelfHostedPrepareLock } from './prepare-lock'
 import { moveToAppTrash } from '@/lib/trash/runtime'
 import type { TrashActor, TrashSource } from '@/lib/trash/types'
+import { encodeUtf8Base64Url } from './crypto'
 
 function normalizeSlashes(path: string) {
   return path.normalize('NFC').replaceAll('\\', '/').replace(/\/{2,}/g, '/').replace(/\/$/, '')
@@ -26,18 +27,9 @@ function workspaceRelativePath(path: string, workspaceRoot: string) {
 }
 
 export async function moveSelfHostedWorkspacePath(sourceRelativePath: string, targetRelativePath: string) {
-  const store = await Store.load('store.json')
-  if (await store.get<string>('primaryBackupMethod') !== 'selfHosted') return false
-  const workspace = await getWorkspacePath()
-  const workspaceRoot = workspace.isCustom ? workspace.path : await getDefaultArticleAbsolutePath('')
-  const database = await getDb()
-  const bindings = await database.select<Array<{ workspaceId: string }>>(
-    `select workspace_id as workspaceId from self_hosted_workspace_bindings
-     where local_root = $1 and binding_state = 'bound' limit 1`,
-    [workspaceRoot]
-  )
-  const workspaceId = bindings[0]?.workspaceId
-  if (!workspaceId) return false
+  const binding = await activeBinding()
+  if (!binding) return false
+  const { workspaceId, workspaceRoot } = binding
   const normalizedSourcePath = workspaceRelativePath(sourceRelativePath, workspaceRoot)
   const normalizedTargetPath = workspaceRelativePath(targetRelativePath, workspaceRoot)
   if (!normalizedSourcePath || !normalizedTargetPath) return false
@@ -51,28 +43,58 @@ export async function moveSelfHostedWorkspacePath(sourceRelativePath: string, ta
 }
 
 export async function writeSelfHostedWorkspaceText(relativePath: string, content: string) {
+  return await writeBoundWorkspaceText(relativePath, content) === 'written'
+}
+
+export function writeSelfHostedWorkspaceTextGuarded(
+  relativePath: string,
+  content: string,
+  expectedContent: string | null,
+) {
+  return writeBoundWorkspaceText(relativePath, content, expectedContent)
+}
+
+async function writeBoundWorkspaceText(
+  relativePath: string,
+  content: string,
+  expectedContent?: string | null,
+): Promise<'written' | 'not-bound' | 'conflict'> {
   const binding = await activeBinding()
-  if (!binding) return false
+  if (!binding) return 'not-bound'
   const normalizedPath = workspaceRelativePath(relativePath, binding.workspaceRoot)
-  if (!normalizedPath) return false
+  if (!normalizedPath) return 'not-bound'
   const database = await getDb()
   const mappings = await database.select<Array<{ objectId: string }>>(
     `select object_id as objectId from self_hosted_object_mappings
      where workspace_id = $1 and relative_path = $2 and deleted_at is null limit 1`,
     [binding.workspaceId, normalizedPath]
   )
-  const bytes = new TextEncoder().encode(content)
-  let binary = ''
-  bytes.forEach(byte => { binary += String.fromCharCode(byte) })
-  await invoke('self_hosted_atomic_write', {
-    workspaceId: binding.workspaceId,
-    objectId: mappings[0]?.objectId ?? null,
-    workspaceRoot: binding.workspaceRoot,
-    relativePath: normalizedPath,
-    contents: btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, ''),
-    expectedHash: await invoke<string>('self_hosted_sha256', { value: content }),
-  })
-  return true
+  const tryWrite = async (next: string, previous?: string | null): Promise<'written' | 'conflict'> => {
+    const targetSnapshot = previous === undefined ? undefined : {
+      hash: previous === null ? null : await invoke<string>('self_hosted_sha256', { value: previous }),
+      acceptIdentical: true,
+    }
+    try {
+      await invoke('self_hosted_atomic_write', {
+        workspaceId: binding.workspaceId,
+        objectId: mappings[0]?.objectId ?? null,
+        workspaceRoot: binding.workspaceRoot,
+        relativePath: normalizedPath,
+        contents: encodeUtf8Base64Url(next),
+        expectedHash: await invoke<string>('self_hosted_sha256', { value: next }),
+        targetSnapshot,
+      })
+      return 'written'
+    } catch (error) {
+      if (targetSnapshot && error === 'remote_asset_local_activity') return 'conflict'
+      throw error
+    }
+  }
+  const result = await tryWrite(content, expectedContent)
+  // The filesystem text reader removes a UTF-8 BOM when opening a note.
+  if (result !== 'conflict' || expectedContent == null || expectedContent.startsWith('\uFEFF')) return result
+  const withBom = '\uFEFF' + expectedContent
+  return tryWrite(content === expectedContent ? withBom : content, withBom)
 }
 
 export interface SelfHostedTrashOptions {
@@ -138,8 +160,9 @@ async function activeBinding() {
   const workspaceRoot = workspace.isCustom ? workspace.path : await getDefaultArticleAbsolutePath('')
   const database = await getDb()
   const bindings = await database.select<Array<{ workspaceId: string }>>(
-    `select workspace_id as workspaceId from self_hosted_workspace_bindings
-     where local_root = $1 and binding_state = 'bound' limit 1`,
+    `select b.workspace_id as workspaceId from self_hosted_workspace_bindings b
+     join self_hosted_sync_profiles p on p.id = b.profile_id and p.state = 'connected'
+     where b.workspace_type = 'library' and b.local_root = $1 and b.binding_state = 'bound' limit 1`,
     [workspaceRoot]
   )
   return bindings[0] ? { ...bindings[0], workspaceRoot } : null

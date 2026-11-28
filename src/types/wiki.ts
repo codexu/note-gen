@@ -27,6 +27,11 @@ export interface WikiScope {
   clock: Record<string, number>
 }
 
+export function isWikiNoteScope(scope: Pick<WikiScope, 'kind' | 'id'>) {
+  return scope.kind === 'article' || scope.kind === 'article-folder'
+    || (scope.kind === 'source-type' && scope.id === 'article')
+}
+
 export interface WikiSettings {
   enabled: boolean
   semanticSearchEnabled: boolean
@@ -49,6 +54,8 @@ export interface WikiSourceReference {
   syncDomain: WikiSyncDomain
   /** Remote source version used to verify a snapshot without downloading the original. */
   remoteVersion?: string
+  /** Original source modification time, when known. */
+  updatedAt?: number
   tagKeys?: string[]
 }
 
@@ -71,6 +78,12 @@ export interface WikiSourceState {
 export interface WikiEvidence {
   quote: string
   nodeId?: string
+}
+
+export interface WikiTopicCitation {
+  pageId: string
+  number: number
+  source: WikiSourceReference
 }
 
 export interface WikiContribution {
@@ -122,6 +135,16 @@ export interface WikiPage {
   filePath?: string
 }
 
+/** Identifies the same Markdown page revision across devices and workspace paths. */
+export function wikiPageVersion(page: Pick<WikiPage, 'inputHash' | 'outputHash'>) {
+  return `${page.inputHash}:${page.outputHash}`
+}
+
+export function canOrganizeWikiPage(page: Pick<WikiPage, 'kind' | 'sourceRefs'>) {
+  if (page.kind === 'source') return page.sourceRefs[0]?.sourceType === 'article'
+  return !page.sourceRefs.length || page.sourceRefs.some(source => source.sourceType === 'article')
+}
+
 export interface WikiJob {
   id: string
   contextId: string
@@ -130,10 +153,17 @@ export interface WikiJob {
   inputHash: string
   status: 'pending' | 'running' | 'failed' | 'paused'
   stage: string
+  /** Failed source whose last successful revision contributes to this topic. */
+  waitingSourceId?: string
   attempts: number
   readyAt: number
   updatedAt: number
   error: string | null
+}
+
+/** Manual actions check the published page. Automatic topic jobs check current note contributions. */
+export function canRunWikiJob(job: Pick<WikiJob, 'kind' | 'sourceKey'>, page?: Pick<WikiPage, 'kind' | 'sourceRefs'> | null) {
+  return job.kind === 'source' ? job.sourceKey.startsWith('article:') : !page || canOrganizeWikiPage(page)
 }
 
 export interface WikiSegmentCache {
@@ -145,7 +175,15 @@ export interface WikiSegmentCache {
 export type WikiSharedSettings = Pick<WikiSettings,
   'enabled' | 'started' | 'language' | 'languageClock' | 'generation' | 'scopes'>
 
+export interface WikiEvidenceRange {
+  start: number
+  end: number
+  reference: number
+}
+
 export interface WikiSearchResult {
+  /** Scoped topic views are built from known source contributions. */
+  evidenceRanges?: WikiEvidenceRange[]
   page: WikiPage
   score: number
   /** A view assembled exclusively from allowed, current source contributions. */

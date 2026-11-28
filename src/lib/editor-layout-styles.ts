@@ -81,16 +81,9 @@ export function resolveEditorViewPresentation(options: {
 export function getEditorContentContainerClass(options: {
   contentWidth: EditorContentWidth
   isMobile: boolean
-  outlineOpen?: boolean
-  outlinePosition?: 'left' | 'right'
-  contentInset?: boolean
   /** Fork（almanac）：V3 的「最寬」兩邊只留 20px（classic 維持 px-10） */
   v3?: boolean
 }) {
-  if (options.contentInset === false) {
-    return ''
-  }
-
   if (options.isMobile) {
     return ''
   }

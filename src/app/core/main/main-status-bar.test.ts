@@ -3,6 +3,7 @@ import React, { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useUiModeStore } from '@/lib/fork-ui'
+import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useHomeStore from '@/stores/home'
 import useInboxStore from '@/stores/inbox'
 import usePromptLibraryStore from '@/stores/prompt-library'
@@ -65,6 +66,8 @@ let root: Root
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   useUiModeStore.setState({ mode: 'v3' })
+  useSettingsHydrationStore.setState({ status: 'ready' })
+  useSettingStore.setState({ primaryBackupMethod: 'cloudFolder' })
   useHomeStore.setState({ visible: false, loaded: false })
   usePluginStore.setState({
     installed: [editorStats, globalStatus],

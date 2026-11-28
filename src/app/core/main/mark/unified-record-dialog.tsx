@@ -104,7 +104,6 @@ export function UnifiedRecordDialog() {
   const t = useTranslations()
   const rssT = useTranslations('settings.rss')
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const onboardingPrefillRef = useRef<string | null>(null)
   const [open, setOpen] = useState(false)
   // Fork（almanac ALMNC-54.8）：側欄「新增資料源」（N）沿用這個對話框；source 模式存進 V3 資料源表，不寫 Inbox 記錄。
   const [target, setTarget] = useState<'record' | 'source'>('record')
@@ -163,21 +162,16 @@ export function UnifiedRecordDialog() {
       setTarget(payload?.target ?? 'record')
       setSelection(payload?.type ?? 'auto')
       setJournal(false)
-      const prefillText = payload?.prefillText ?? onboardingPrefillRef.current
+      const prefillText = payload?.prefillText
       if (prefillText) setText(prefillText)
       setOpen(true)
     }
     const handleQuickRecord = (payload?: { prefillText?: string }) => openDialog({ type: 'text', prefillText: payload?.prefillText })
-    const handleOnboardingPrefillChange = (payload?: { prefillText?: string }) => {
-      onboardingPrefillRef.current = payload?.prefillText || null
-    }
     emitter.on('unified-record-open', openDialog)
     emitter.on('quickRecordTextHandler', handleQuickRecord)
-    emitter.on('onboarding-record-prefill-changed', handleOnboardingPrefillChange)
     return () => {
       emitter.off('unified-record-open', openDialog)
       emitter.off('quickRecordTextHandler', handleQuickRecord)
-      emitter.off('onboarding-record-prefill-changed', handleOnboardingPrefillChange)
     }
   }, [])
 

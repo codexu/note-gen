@@ -1,16 +1,19 @@
-import { getKnowledgeSource, upsertKnowledgeSource } from '@/db/knowledge'
-import { getKnowledgeSourceDocument } from '@/lib/knowledge-content'
+import { getKnowledgeSource, registerArticleKnowledgeSource } from '@/db/knowledge'
+import { getAllMarkdownFiles } from '@/lib/files'
+import { getKnowledgeArticleImportRevision } from '@/lib/knowledge-article-import'
 import { estimateTokens } from '@/lib/ai/token-counter'
 import {
-  commitWikiSourceRevision, getWikiMeta, getWikiPage, getWikiRevision, getWikiSourceState, listWikiJobs, listWikiSourceStates,
+  commitWikiSourceRevision, getWikiJob, getWikiMeta, getWikiPage, getWikiRevision, getWikiRevisionInput, getWikiSourceState,
+  hasReadyWikiSourcePage, listWikiJobs, listWikiSourceStates,
   removeWikiJob, setWikiMeta, upsertWikiJob, upsertWikiPage, upsertWikiSourceState,
 } from '@/db/wiki'
-import type { WikiContext, WikiJob, WikiSettings, WikiSourceState, WikiSourceStatus } from '@/types/wiki'
-import { assertWikiContextCurrent, captureWikiWorkspaceGuard, getWikiContext } from './context'
-import { addWikiScope, getWikiSettings, isWikiSourceSelected, normalizeWikiScopeId, removeWikiScope, updateWikiSettings } from './settings'
+import { canOrganizeWikiPage, canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceReference, type WikiSourceState, type WikiSourceStatus } from '@/types/wiki'
+import { assertWikiContextCurrent, captureWikiSelectionGuard, captureWikiWorkspaceGuard, getWikiContext } from './context'
+import { addWikiScope, getWikiSettings, isWikiArticlePathSelected, isWikiSourceSelected, normalizeWikiScopeId, removeWikiScope, updateWikiSettings } from './settings'
 import {
-  collectWikiSourceDocuments, ensureWikiSourceIdentity, getWikiSourceAvailability, getWikiSourceDocument, isWikiSourceDocumentAllowed,
-  wikiHash, type WikiSourceDocument,
+  visitWikiArticleDocuments, getLocalWikiSourceStableId, getWikiSourceAvailability, getWikiSourceDocument,
+  getWikiSourcePolicy, isWikiSourceDocumentAllowed, resolveWikiSourceReference,
+  scanWikiArticle, wikiHash, type WikiArticleScan, type WikiSourceMetadata,
 } from './sources'
 import {
   buildWikiSourceInputHash, compileWikiSource, compileWikiTopic, getWikiSourceGeneration,
@@ -25,15 +28,31 @@ let running: Promise<void> | null = null
 let mutations: Promise<void> = Promise.resolve()
 let timer: ReturnType<typeof setTimeout> | null = null
 let controller: AbortController | null = null
-let activeSourceKey: string | null = null
+let activeSourceId: string | null = null
 let attached = false
 let stopped = false
 let pausedLocally = false
 let runningWorkspaceCurrent: (() => boolean) | null = null
 let controlRevision = 0
+let discoveryRevision = 0
+let uncompiledArticles: {
+  contextId: string
+  version: string
+  isCurrent: () => boolean
+  paths: Promise<string[]>
+  sources: Map<string, Promise<WikiArticleScan | null>>
+} | undefined
+let scanCache: {
+  contextId: string
+  articles: Map<string, WikiArticleScan>
+  discoveryRevision: number
+  importRevision: number
+  verified: boolean
+  isCurrent: () => boolean
+} | null = null
 
 function isWikiContextChanged(error: unknown) {
-  return error instanceof Error && error.message === 'WIKI_CONTEXT_CHANGED'
+  return error instanceof Error && (error.message === 'WIKI_CONTEXT_CHANGED' || error.message === 'WIKI_SELECTION_CHANGED')
 }
 
 function assertWorkspaceCurrent(isCurrent: () => boolean) {
@@ -73,19 +92,24 @@ function wakeWikiQueue(delay = 0) {
   }, Math.max(0, delay))
 }
 
-async function registerOriginalSource(sourceKey: string, context: WikiContext, isCurrent: () => boolean) {
+async function registerOriginalSource(document: WikiSourceMetadata, context: WikiContext, isCurrent: () => boolean) {
+  const { source } = document
+  const path = source.locator.filePath
+  if (!path) return
+  const contentHash = document.knowledgeContentHash ?? source.contentHash
+  const updatedAt = source.updatedAt ?? 0
+  const previous = await getKnowledgeSource(source.sourceKey)
+  if (previous?.contentHash === contentHash && previous.updatedAt === updatedAt
+    && previous.title === source.title && previous.locator.filePath === path) return
   await assertOperationCurrent(context, isCurrent)
-  const document = await getKnowledgeSourceDocument(sourceKey)
-  if (!document) return
-  const previous = await getKnowledgeSource(sourceKey)
-  await assertOperationCurrent(context, isCurrent)
-  await upsertKnowledgeSource({ ...document, indexedHash: previous?.indexedHash ?? null,
-    status: previous?.status ?? 'pending', error: previous?.error ?? null })
+  await registerArticleKnowledgeSource(path, source.title, contentHash, updatedAt)
 }
 
 async function setSourceUnavailable(context: WikiContext, state: WikiSourceState, status: WikiSourceStatus, isCurrent: () => boolean) {
   await assertOperationCurrent(context, isCurrent)
   if (state.status === status) return
+  // An excluded or removed source can also be present in another job's topic vocabulary or synthesis input.
+  if (status === 'deleted' || status === 'excluded' || activeSourceId === state.stableId) abortActiveWikiJob()
   const next: WikiSourceState = { ...state, status, version: state.version + 1, updatedAt: Date.now(), error: null }
   await upsertWikiSourceState(next)
   await assertOperationCurrent(context, isCurrent)
@@ -93,67 +117,49 @@ async function setSourceUnavailable(context: WikiContext, state: WikiSourceState
   await removeWikiJob(context.id, `source:${state.stableId}`)
 }
 
-async function hasReadySourcePage(contextId: string, stableId: string, inputHash: string) {
-  const page = await getWikiPage(contextId, `source:${wikiHash(stableId)}`)
-  return page?.kind === 'source' && page.status === 'ready' && page.inputHash === inputHash
-    && page.sourceRefs.length === 1 && page.sourceRefs[0].stableId === stableId
-}
-
 async function enqueueDocument(
-  document: WikiSourceDocument, context: WikiContext, settings: WikiSettings,
+  document: WikiSourceMetadata, context: WikiContext, settings: WikiSettings,
   options: { immediate?: boolean; force?: boolean; retry?: boolean; reconcile?: boolean },
-  isCurrent: () => boolean,
+  isCurrent: () => boolean, scanPolicy?: Awaited<ReturnType<typeof getWikiSourcePolicy>>,
 ) {
+  if (document.source.sourceType !== 'article') return
   await assertOperationCurrent(context, isCurrent)
-  if (!isWikiSourceSelected(document.source, settings) || !await isWikiSourceDocumentAllowed(document, context.id)) {
-    const existing = await getWikiSourceState(context.id, document.source.stableId)
-    if (existing) await setSourceUnavailable(context, existing, 'excluded', isCurrent)
-    return
-  }
-  const oldStableId = document.source.stableId
-  document = await ensureWikiSourceIdentity(document)
-  await assertOperationCurrent(context, isCurrent)
-  if (oldStableId !== document.source.stableId) {
-    for (const scope of settings.scopes) {
-      if (scope.enabled && scope.kind === 'record' && (scope.id === oldStableId || `record:${scope.id}` === oldStableId)) {
-        await assertOperationCurrent(context, isCurrent)
-        await removeWikiScope(scope.key, context.id)
-        await addWikiScope({ kind: 'record', id: document.source.stableId.replace(/^record:/, ''), label: scope.label }, context.id)
-      }
-    }
-    settings = await getWikiSettings(context.id)
-  }
   const existing = await getWikiSourceState(context.id, document.source.stableId)
   // A surviving local file is not proof that a synchronized deletion was undone.
   if (options.reconcile && existing?.status === 'deleted') return
-  await registerOriginalSource(document.source.sourceKey, context, isCurrent)
-  if (options.force) {
-    await setWikiMeta(context.id, `markdown-overwrite:source:${wikiHash(document.source.stableId)}`, true)
-    const generation = await getWikiSourceGeneration(context.id, document.source.stableId, settings)
-    await setWikiMeta(context.id, `source-generation:${document.source.stableId}`, generation + 1)
+  const policy = scanPolicy ?? await getWikiSourcePolicy(context.id, settings)
+  if (!isWikiSourceSelected(document.source, settings) || !policy.allows(document.source, document.derived)) {
+    if (existing) await setSourceUnavailable(context, existing, 'excluded', isCurrent)
+    return
   }
-  const generation = await getWikiSourceGeneration(context.id, document.source.stableId, settings)
+  await registerOriginalSource(document, context, isCurrent)
+  const stableId = document.source.stableId
+  const pageId = `source:${wikiHash(stableId)}`
+  const revision = await getWikiRevisionInput(context.id, existing?.revisionId)
+  let generation = await getWikiSourceGeneration(context.id, stableId, settings, revision?.generation)
+  if (options.force) {
+    generation++
+    await setWikiMeta(context.id, `markdown-overwrite:${pageId}`, true)
+    await setWikiMeta(context.id, `source-generation:${stableId}`, generation)
+  }
   const inputHash = buildWikiSourceInputHash(document, settings, generation)
   const deletedPages = await getWikiMeta<Record<string, string>>(context.id, 'markdown-deleted') ?? {}
   const deletedSourceHash = await getWikiMeta<string>(context.id, `markdown-deleted-source:${document.source.stableId}`)
-  if (!options.force && (deletedPages[`source:${wikiHash(document.source.stableId)}`] === inputHash
+  if (!options.force && (deletedPages[pageId] === inputHash
     || deletedSourceHash === document.source.contentHash)) return
-  const previousJob = (await listWikiJobs(context.id)).find(job => job.id === `source:${document.source.stableId}`)
+  const previousJob = await getWikiJob(context.id, `source:${document.source.stableId}`)
   await assertOperationCurrent(context, isCurrent)
   if (!options.force && !options.retry && existing?.contentHash === document.source.contentHash
     && previousJob?.inputHash === inputHash && JSON.stringify(existing.source) === JSON.stringify(document.source)) {
     if (previousJob.status === 'pending' || previousJob.status === 'running' || previousJob.status === 'failed') return
   }
-  if (existing?.status === 'ready' && existing.contentHash === document.source.contentHash && existing.revisionId) {
-    const revision = await getWikiRevision(context.id, existing.revisionId)
-    if (!options.force && revision?.inputHash === inputHash
-      && await hasReadySourcePage(context.id, document.source.stableId, inputHash)) {
-      if (JSON.stringify(existing.source) !== JSON.stringify(document.source)) {
-        await upsertWikiSourceState({ ...existing, source: document.source, sourceKey: document.source.sourceKey,
-          version: existing.version + 1, updatedAt: Date.now() })
-      }
-      return
+  if (!options.force && existing?.status === 'ready' && existing.contentHash === document.source.contentHash
+    && revision?.inputHash === inputHash && await hasReadyWikiSourcePage(context.id, pageId, stableId, inputHash)) {
+    if (JSON.stringify(existing.source) !== JSON.stringify(document.source)) {
+      await upsertWikiSourceState({ ...existing, source: document.source, sourceKey: document.source.sourceKey,
+        version: existing.version + 1, updatedAt: Date.now() })
     }
+    return
   }
   const next: WikiSourceState = {
     contextId: context.id, stableId: document.source.stableId, sourceKey: document.source.sourceKey,
@@ -161,7 +167,7 @@ async function enqueueDocument(
     contentHash: document.source.contentHash, status: 'pending', revisionId: existing?.revisionId ?? null,
     version: (existing?.version ?? 0) + 1, updatedAt: Date.now(), error: null,
   }
-  if (activeSourceKey === document.source.sourceKey) abortActiveWikiJob()
+  if (activeSourceId === document.source.stableId) abortActiveWikiJob()
   await upsertWikiSourceState(next)
   await assertOperationCurrent(context, isCurrent)
   if (existing?.revisionId) await invalidateWikiSourcePages(context.id, next)
@@ -172,20 +178,30 @@ async function enqueueDocument(
   })
 }
 
-export async function enqueueWikiSource(sourceKey: string, options: { immediate?: boolean; force?: boolean; retry?: boolean; expectedContextId?: string } = {}) {
+export async function enqueueWikiSource(sourceKey: string, options: {
+  immediate?: boolean; force?: boolean; retry?: boolean; expectedContextId?: string; reference?: WikiSourceReference
+} = {}) {
+  if (!sourceKey.startsWith('article:') || (options.reference && options.reference.sourceType !== 'article')) return
   const isCurrent = captureWikiWorkspaceGuard()
   return serializeMutation(async () => {
     const context = await operationContext(isCurrent, options.expectedContextId)
+    const path = normalizeWikiScopeId((options.reference?.stableId ?? sourceKey).replace(/^article:/, ''))
+    const cached = scanCache?.contextId === context.id ? scanCache.articles : null
+    cached?.delete(path)
     const settings = await getWikiSettings(context.id)
     if (!settings.enabled || !settings.started) return
-    const document = await getWikiSourceDocument(sourceKey)
+    // An explicit edit or retry must read the original even when the file's stat is unchanged.
+    const scanned = await scanWikiArticle(path)
     await assertOperationCurrent(context, isCurrent)
-    if (document) await enqueueDocument(document, context, settings, options, isCurrent)
-    else {
-      if (activeSourceKey === sourceKey) abortActiveWikiJob()
-      const state = (await listWikiSourceStates(context.id)).find(item => item.sourceKey === sourceKey)
+    if (scanned) {
+      await enqueueDocument(scanned.metadata, context, settings, options, isCurrent)
+      if (isCurrent() && isWikiArticlePathSelected(path, settings)) cached?.set(path, scanned)
+    } else {
+      if (options.reference && (options.force || options.retry)) throw new Error('WIKI_SOURCE_NOT_FOUND')
+      const stableId = options.reference?.stableId ?? await getLocalWikiSourceStableId(sourceKey)
+      const state = stableId ? await getWikiSourceState(context.id, stableId) : null
       if (state) {
-        const availability = await getWikiSourceAvailability(sourceKey)
+        const availability = await getWikiSourceAvailability(state.source)
         await setSourceUnavailable(context, state, availability === 'deleted' ? 'deleted' : 'unavailable', isCurrent)
       }
     }
@@ -193,43 +209,145 @@ export async function enqueueWikiSource(sourceKey: string, options: { immediate?
   })
 }
 
-export async function reconcileWikiSources(expectedContextId?: string) {
-  const isCurrent = captureWikiWorkspaceGuard()
+/** A watcher can request a new inventory before its debounced scan starts. */
+export function invalidateWikiSourceInventory() { discoveryRevision++ }
+
+export function reconcileWikiSources(expectedContextId?: string, verifyContents = false) {
+  return scanWikiSources(expectedContextId, verifyContents, false)
+}
+
+/** Wait for source registration only. Compilation runs on the Wiki worker. */
+export async function ensureAgentWikiSourcesReady(contextId: string) {
+  const workspaceCurrent = captureWikiWorkspaceGuard()
+  for (;;) {
+    const revision = discoveryRevision
+    const importRevision = getKnowledgeArticleImportRevision()
+    await scanWikiSources(contextId, false, true)
+    assertWorkspaceCurrent(workspaceCurrent)
+    if (revision === discoveryRevision && importRevision === getKnowledgeArticleImportRevision()) return
+  }
+}
+
+function captureArticleDiscoveryGuard() {
+  const workspaceCurrent = captureWikiWorkspaceGuard()
+  const assertSelection = captureWikiSelectionGuard()
+  return () => {
+    assertSelection()
+    return workspaceCurrent()
+  }
+}
+
+function scanStillCurrent(isCurrent: () => boolean) {
+  try { return isCurrent() } catch (error) {
+    if (!isWikiContextChanged(error)) throw error
+    return false
+  }
+}
+
+function scanWikiSources(expectedContextId: string | undefined, verifyContents: boolean, forSearch: boolean) {
+  const discoveryCurrent = captureArticleDiscoveryGuard()
+  const revision = controlRevision
+  const isCurrent = () => discoveryCurrent() && revision === controlRevision
+  const previousScan = scanCache
   return serializeMutation(async () => {
     const context = await operationContext(isCurrent, expectedContextId)
     const settings = await getWikiSettings(context.id)
-    if (!settings.enabled || !settings.started) return
-    const documents = await collectWikiSourceDocuments()
-    await assertOperationCurrent(context, isCurrent)
-    const current = new Map(documents.map(document => [document.source.stableId, document]))
-    for (const state of await listWikiSourceStates(context.id)) {
-      await assertOperationCurrent(context, isCurrent)
-      const document = current.get(state.stableId)
-      if (!document) {
-        if (state.sourceType === 'article') {
-          if (!isWikiSourceSelected(state.source, settings)) await setSourceUnavailable(context, state, 'excluded', isCurrent)
-          // Do not classify an undownloaded remote note as deleted.
-          else if (!['deleted', 'excluded'].includes(state.status)) {
-            const { isWikiSourceCurrent } = await import('./sync')
-            if (!await isWikiSourceCurrent(state.source)) await setSourceUnavailable(context, state, 'unavailable', isCurrent)
-          }
-        } else {
-          const availability = await getWikiSourceAvailability(state.sourceKey)
-          if (availability === 'deleted') await setSourceUnavailable(context, state, 'deleted', isCurrent)
-          else if (availability === 'unavailable') {
-            const { isWikiSourceCurrent } = await import('./sync')
-            if (!await isWikiSourceCurrent(state.source)) await setSourceUnavailable(context, state, 'unavailable', isCurrent)
-          }
-        }
-      } else if (!isWikiSourceSelected(document.source, settings)) await setSourceUnavailable(context, state, 'excluded', isCurrent)
+    if (!settings.enabled || !settings.started || settings.paused) return
+    const sourceRevision = discoveryRevision
+    const importRevision = getKnowledgeArticleImportRevision()
+    // The mutation queue puts us after any in-flight scan and pending file registrations.
+    if (scanCache?.contextId === context.id && (forSearch || scanCache !== previousScan)
+      && scanCache.discoveryRevision === sourceRevision && scanCache.importRevision === importRevision
+      && (!verifyContents || scanCache.verified) && scanStillCurrent(scanCache.isCurrent)) return
+    const policy = await getWikiSourcePolicy(context.id, settings)
+    const previous = !verifyContents && scanCache?.contextId === context.id && scanCache.importRevision === importRevision
+      ? scanCache.articles : null
+    const articles = new Map<string, WikiArticleScan>()
+    for (const file of await getAllMarkdownFiles(false, true)) {
+      assertWorkspaceCurrent(isCurrent)
+      const path = normalizeWikiScopeId(file.relativePath)
+      if (!isWikiArticlePathSelected(path, settings) || !policy.allowsArticle(path)) continue
+      const scanned = await scanWikiArticle(path, previous?.get(path))
+      if (!scanned) continue
+      articles.set(path, scanned)
+      await enqueueDocument(scanned.metadata, context, settings, { immediate: true, reconcile: true }, isCurrent, policy)
     }
-    for (const document of documents) await enqueueDocument(document, context, settings, { immediate: true, reconcile: true }, isCurrent)
-    if (isCurrent()) wakeWikiQueue()
+    await assertOperationCurrent(context, isCurrent)
+    for (const state of await listWikiSourceStates(context.id)) {
+      if (state.sourceType !== 'article' || state.status === 'deleted') continue
+      const source = state.source
+      const path = source.locator.filePath ?? state.stableId.slice('article:'.length)
+      if (articles.has(path)) continue
+      await assertOperationCurrent(context, isCurrent)
+      if (!isWikiSourceSelected(source, settings) || !policy.allows(source)) {
+        await setSourceUnavailable(context, state, 'excluded', isCurrent)
+        continue
+      }
+      // Directory enumeration can fail or omit an original that is not downloaded yet.
+      const original = await resolveWikiSourceReference(source)
+      if (original?.derived) await setSourceUnavailable(context, state, 'excluded', isCurrent)
+      else if (!original && state.status !== 'excluded') {
+        const { isWikiSourceCurrent } = await import('./sync')
+        if (!await isWikiSourceCurrent(source)) await setSourceUnavailable(context, state, 'unavailable', isCurrent)
+      }
+    }
+    await assertOperationCurrent(context, isCurrent)
+    scanCache = {
+      contextId: context.id, articles, discoveryRevision: sourceRevision, importRevision,
+      verified: !previous, isCurrent: discoveryCurrent,
+    }
+    wakeWikiQueue()
   })
 }
 
-async function currentJob(contextId: string, job: WikiJob) {
-  return (await listWikiJobs(contextId)).find(item => item.id === job.id)
+async function listSelectedArticlePaths(contextId: string, settings: WikiSettings, isCurrent: () => boolean) {
+  const policy = await getWikiSourcePolicy(contextId, settings)
+  assertWorkspaceCurrent(isCurrent)
+  const files = await getAllMarkdownFiles(false, true)
+  assertWorkspaceCurrent(isCurrent)
+  return files.map(file => normalizeWikiScopeId(file.relativePath))
+    .filter(path => isWikiArticlePathSelected(path, settings) && policy.allowsArticle(path))
+}
+
+/** Selected originals remain readable before compilation starts and while it is paused. */
+export async function listUncompiledAgentWikiArticles(contextId: string, settings: WikiSettings): Promise<WikiSourceReference[]> {
+  if (!settings.enabled || settings.semanticSearchEnabled || (settings.started && !settings.paused)) return []
+  const isCurrent = captureArticleDiscoveryGuard()
+  const { getWikiFileCacheRevision } = await import('./files')
+  const currentVersion = () => `${discoveryRevision}:${getKnowledgeArticleImportRevision()}:${getWikiFileCacheRevision(contextId)}`
+  for (;;) {
+    await operationContext(isCurrent, contextId)
+    const version = currentVersion()
+    if (uncompiledArticles?.contextId !== contextId || uncompiledArticles.version !== version
+      || !scanStillCurrent(uncompiledArticles.isCurrent)) {
+      uncompiledArticles = { contextId, version, isCurrent, paths: listSelectedArticlePaths(contextId, settings, isCurrent), sources: new Map() }
+    }
+    const scan = uncompiledArticles
+    const sources: WikiSourceReference[] = []
+    try {
+      const [paths, states] = await Promise.all([scan.paths, listWikiSourceStates(contextId)])
+      const known = new Set(states.map(state => state.sourceKey))
+      for (const path of paths) {
+        assertWorkspaceCurrent(isCurrent)
+        if (known.has(`article:${path}`)) continue
+        let pending = scan.sources.get(path)
+        if (!pending) {
+          pending = scanWikiArticle(path)
+          scan.sources.set(path, pending)
+        }
+        const article = await pending
+        if (article && !article.metadata.derived) sources.push(article.metadata.source)
+      }
+    } catch (error) {
+      if (uncompiledArticles === scan) uncompiledArticles = undefined
+      throw error
+    }
+    assertWorkspaceCurrent(isCurrent)
+    // Reading newly imported originals can overlap a remote deletion or exclusion.
+    const knownNow = new Set(sources.length ? (await listWikiSourceStates(contextId)).map(state => state.sourceKey) : [])
+    await operationContext(isCurrent, contextId)
+    if (version === currentVersion()) return sources.filter(source => !knownNow.has(source.sourceKey))
+  }
 }
 
 class WikiTopicSourcesPendingError extends Error {
@@ -239,25 +357,32 @@ class WikiTopicSourcesPendingError extends Error {
   }
 }
 
+class WikiTopicSourceFailedError extends Error {
+  constructor(readonly sourceId: string) {
+    super('WIKI_TOPIC_SOURCE_FAILED')
+  }
+}
+
 /** A topic must not temporarily discard a source that is still being updated. */
 async function topicDependencyDelays(
   contextId: string, topicKeys: Set<string>, settings: WikiSettings, jobs: WikiJob[],
 ): Promise<Map<string, number>> {
   const sourceJobs = jobs.filter(job => job.kind === 'source'
+    && canRunWikiJob(job)
     && (job.status === 'pending' || job.status === 'running'))
   const delays = new Map<string, number>()
   if (!sourceJobs.length || !topicKeys.size) return delays
   const states = await listWikiSourceStates(contextId)
   const byId = new Map(states.map(state => [state.stableId, state]))
-  const byKey = new Map(states.map(state => [state.sourceKey, state]))
+  const policy = await getWikiSourcePolicy(contextId, settings)
   const pendingSources = new Map<string, number>()
   const block = (key: string, readyAt: number) => {
     if (topicKeys.has(key)) delays.set(key, Math.max(delays.get(key) ?? 0, readyAt))
   }
   for (const job of sourceJobs) {
-    const state = byId.get(job.id.replace(/^source:/, '')) || byKey.get(job.sourceKey)
+    const state = byId.get(job.id.replace(/^source:/, ''))
     if (!state || ['deleted', 'excluded', 'unavailable', 'failed'].includes(state.status)
-      || !isWikiSourceSelected(state.source, settings)) continue
+      || !isWikiSourceSelected(state.source, settings) || !policy.allows(state.source)) continue
     const readyAt = Math.max(Date.now() + 1000, job.readyAt)
     const previous = state.revisionId ? await getWikiRevision(contextId, state.revisionId) : null
     if (state.status === 'ready' && previous?.inputHash === job.inputHash
@@ -295,6 +420,20 @@ async function assertTopicSourcesReady(context: WikiContext, topicKey: string, i
   await assertOperationCurrent(context, isCurrent)
   const readyAt = delays.get(topicKey)
   if (readyAt !== undefined) throw new WikiTopicSourcesPendingError(readyAt)
+  const failures = jobs.filter(job => job.kind === 'source' && canRunWikiJob(job) && job.status === 'failed')
+  if (!failures.length) return
+  const policy = await getWikiSourcePolicy(context.id, settings)
+  const existing = await getWikiPage(context.id, `topic:${topicKey}`)
+  for (const job of failures) {
+    const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
+    if (!state || !state.revisionId || state.status !== 'failed') continue
+    const document = await resolveWikiSourceReference(state.source)
+    const source = document?.source ?? state.source
+    if (!isWikiSourceSelected(source, settings) || !policy.allows(source, document?.derived)) continue
+    const previous = await getWikiRevision(context.id, state.revisionId)
+    if (previous?.contributions.some(item => item.topicKey === topicKey)
+      || existing?.sourceRefs.some(ref => ref.stableId === state.stableId)) throw new WikiTopicSourceFailedError(state.stableId)
+  }
 }
 
 async function executeWikiJob(
@@ -302,6 +441,7 @@ async function executeWikiJob(
   isCurrent: () => boolean,
 ) {
   await assertOperationCurrent(context, isCurrent)
+  if (!canRunWikiJob(job)) return
   const { pullWikiBeforeCompilation } = await import('./sync')
   try { await pullWikiBeforeCompilation(context) } catch (error) {
     // Synchronization is an optimization here; locally available sources remain usable offline.
@@ -323,20 +463,22 @@ async function executeWikiJob(
     }, beforeCommit)
     return
   }
-  const document = await getWikiSourceDocument(job.sourceKey)
+  const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
+  if (!state || ['deleted', 'excluded', 'unavailable'].includes(state.status)) throw new WikiSourceChangedError()
+  if (state.sourceType !== 'article') return
+  const document = await resolveWikiSourceReference(state.source)
   await assertOperationCurrent(context, isCurrent)
-  if (!document) throw new WikiSourceChangedError()
+  if (!document) throw new Error('WIKI_SOURCE_NOT_FOUND')
   updateWikiActivityPaths(activityToken, document.source.sourceType === 'article'
     ? [document.source.locator.filePath || document.source.sourceKey.replace(/^article:/, '')] : [])
-  const state = await getWikiSourceState(context.id, document.source.stableId)
-  if (!state || ['deleted', 'excluded', 'unavailable'].includes(state.status)) throw new WikiSourceChangedError()
   if (!isWikiSourceSelected(document.source, settings) || !await isWikiSourceDocumentAllowed(document, context.id)) throw new WikiSourceChangedError()
-  const generation = await getWikiSourceGeneration(context.id, document.source.stableId, settings)
-  const inputHash = buildWikiSourceInputHash(document, settings, generation)
   if (state.status === 'ready' && state.contentHash === document.source.contentHash && state.revisionId) {
-    const revision = await getWikiRevision(context.id, state.revisionId)
+    const stableId = document.source.stableId
+    const revision = await getWikiRevisionInput(context.id, state.revisionId)
+    const generation = await getWikiSourceGeneration(context.id, stableId, settings, revision?.generation)
+    const inputHash = buildWikiSourceInputHash(document, settings, generation)
     if (revision?.inputHash === inputHash
-      && await hasReadySourcePage(context.id, document.source.stableId, inputHash)) return
+      && await hasReadyWikiSourcePage(context.id, `source:${wikiHash(stableId)}`, stableId, inputHash)) return
   }
   const processing = { ...state, status: 'processing' as const, version: state.version + 1, updatedAt: Date.now(), error: null }
   await assertOperationCurrent(context, isCurrent)
@@ -369,12 +511,9 @@ async function drainWikiQueue() {
         for (const candidate of topicJobs) {
           const readyAt = delays.get(candidate.sourceKey)
           if (readyAt === undefined) { job = candidate; break }
-          const latest = await currentJob(context.id, candidate)
           await assertOperationCurrent(context, isCurrent)
-          if (latest?.status !== 'pending' || latest.updatedAt !== candidate.updatedAt || latest.inputHash !== candidate.inputHash) continue
           const deferred = { ...candidate, readyAt, updatedAt: Date.now() }
-          await upsertWikiJob(deferred)
-          Object.assign(candidate, deferred)
+          if (await upsertWikiJob(deferred, candidate)) Object.assign(candidate, deferred)
         }
       }
       if (!job) {
@@ -389,34 +528,44 @@ async function drainWikiQueue() {
         || !currentSettings.started || currentSettings.paused) break
       const jobController = new AbortController()
       controller = jobController
-      activeSourceKey = job.kind === 'source' ? job.sourceKey : null
-      const startedAt = Date.now()
+      activeSourceId = job.kind === 'source' ? job.id.slice('source:'.length) : null
+      const claimed: WikiJob = { ...job, status: 'running', updatedAt: Date.now() }
       let activityToken: string | undefined
       try {
+        if (!await upsertWikiJob(claimed, job)) continue
         activityToken = beginWikiActivity(context, job.id,
           job.kind === 'source' && job.sourceKey.startsWith('article:') ? [job.sourceKey.slice('article:'.length)] : [])
-        await upsertWikiJob({ ...job, status: 'running', updatedAt: startedAt })
         await executeWikiJob(job, context, currentSettings, jobController.signal, activityToken, isCurrent)
         await assertOperationCurrent(context, isCurrent)
-        const pending = await currentJob(context.id, job)
-        if (pending?.inputHash === job.inputHash && pending.updatedAt <= startedAt) await removeWikiJob(context.id, job.id)
+        await removeWikiJob(context.id, job.id, claimed)
       } catch (error) {
         if (activityToken) endWikiActivity(activityToken)
-        const pending = await currentJob(context.id, job)
-        if (!pending || pending.inputHash !== job.inputHash || pending.updatedAt > startedAt) continue
-        if (error instanceof WikiTopicSourcesPendingError && isCurrent()) {
-          await upsertWikiJob({ ...job, status: 'pending', readyAt: error.readyAt, updatedAt: Date.now(), error: null })
+        if (error instanceof WikiTopicSourceFailedError && isCurrent()) {
+          await upsertWikiJob({ ...job, status: 'paused', stage: 'waiting-source', waitingSourceId: error.sourceId,
+            updatedAt: Date.now(), error: null }, claimed)
+        } else if (error instanceof WikiTopicSourcesPendingError && isCurrent()) {
+          await upsertWikiJob({ ...job, status: 'pending', readyAt: error.readyAt, updatedAt: Date.now(), error: null }, claimed)
         } else if (!isCurrent() || isWikiContextChanged(error) || isWikiAbort(error) || error instanceof WikiSourceChangedError) {
-          await upsertWikiJob({ ...job, status: 'pending', readyAt: Date.now() + 1000, updatedAt: Date.now(), error: null })
+          const deferred: WikiJob = { ...job, status: 'pending', readyAt: Date.now() + 1000, updatedAt: Date.now(), error: null }
+          if (!await upsertWikiJob(deferred, claimed)) continue
           if (isCurrent() && error instanceof WikiSourceChangedError && (await getWikiContext()).id === context.id) {
-            if (job.kind === 'source') void enqueueWikiSource(job.sourceKey, { immediate: true, expectedContextId: context.id })
+            if (job.kind === 'source') {
+              const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
+              if (!state || ['deleted', 'excluded', 'unavailable'].includes(state.status)) {
+                await removeWikiJob(context.id, job.id, deferred)
+              } else {
+                await enqueueWikiSource(job.sourceKey, { immediate: true, reference: state.source, expectedContextId: context.id })
+              }
+            }
           }
         } else {
           const message = error instanceof Error ? error.message : String(error)
-          await upsertWikiJob({ ...job, status: 'failed', attempts: job.attempts + 1, updatedAt: Date.now(), error: message })
+          if (!await upsertWikiJob({ ...job, status: 'failed', attempts: job.attempts + 1, updatedAt: Date.now(), error: message }, claimed)) continue
           if (job.kind === 'source') {
-            const state = (await listWikiSourceStates(context.id)).find(item => item.sourceKey === job.sourceKey)
-            if (state && state.contentHash === (await getWikiSourceDocument(job.sourceKey))?.source.contentHash) {
+            const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
+            const original = state ? await resolveWikiSourceReference(state.source) : null
+            if (state && !['deleted', 'excluded', 'unavailable'].includes(state.status)
+              && (!original || state.contentHash === original.source.contentHash)) {
               await upsertWikiSourceState({ ...state, status: 'failed', version: state.version + 1, updatedAt: Date.now(), error: message })
             }
           }
@@ -426,7 +575,7 @@ async function drainWikiQueue() {
         if (activityToken) endWikiActivity(activityToken)
         if (controller === jobController) {
           controller = null
-          activeSourceKey = null
+          activeSourceId = null
         }
       }
     }
@@ -458,8 +607,17 @@ export async function resumeWikiQueue(options: { unpause?: boolean; expectedCont
   }
   if (!running) for (const job of await listWikiJobs(context.id)) {
     await assertOperationCurrent(context, isCurrent)
+    if (!canRunWikiJob(job)) {
+      await removeWikiJob(context.id, job.id, job)
+      continue
+    }
     if (job.status === 'running' || job.status === 'paused') {
-      await upsertWikiJob({ ...job, status: 'pending', readyAt: Date.now(), updatedAt: Date.now() })
+      if (job.stage === 'waiting-source' && job.waitingSourceId) {
+        const source = await getWikiSourceState(context.id, job.waitingSourceId)
+        if (source?.sourceType === 'article' && source.status === 'failed') continue
+      }
+      await upsertWikiJob({ ...job, status: 'pending', stage: job.kind, waitingSourceId: undefined,
+        readyAt: Date.now(), updatedAt: Date.now() }, job)
     }
   }
   await assertOperationCurrent(context, isCurrent)
@@ -468,18 +626,23 @@ export async function resumeWikiQueue(options: { unpause?: boolean; expectedCont
   pausedLocally = false
   if (typeof document !== 'undefined' && !attached) {
     document.addEventListener('visibilitychange', onWikiVisibility)
+    window.addEventListener('wiki-settings-changed', abortActiveWikiJob)
     attached = true
   }
   wakeWikiQueue()
 }
 
 export function stopWikiQueue() {
+  scanCache = null
   controlRevision++
   stopped = true
   abortActiveWikiJob()
   if (timer) clearTimeout(timer)
   timer = null
-  if (typeof document !== 'undefined' && attached) document.removeEventListener('visibilitychange', onWikiVisibility)
+  if (typeof document !== 'undefined' && attached) {
+    document.removeEventListener('visibilitychange', onWikiVisibility)
+    window.removeEventListener('wiki-settings-changed', abortActiveWikiJob)
+  }
   attached = false
 }
 
@@ -512,24 +675,28 @@ export async function estimateWikiScope(expectedContextId?: string) {
   const isCurrent = captureWikiWorkspaceGuard()
   const context = await operationContext(isCurrent, expectedContextId)
   const settings = await getWikiSettings(context.id)
-  const documents = (await collectWikiSourceDocuments()).filter(document => isWikiSourceSelected(document.source, settings))
+  const policy = await getWikiSourcePolicy(context.id, settings)
+  const files = await getAllMarkdownFiles()
+  let estimatedTokens = 0
+  const sourceCount = await visitWikiArticleDocuments(files.map(file => file.relativePath), policy, isCurrent, document => {
+    estimatedTokens += Math.ceil(estimateTokens(document.content) * 1.5) + 1200
+  })
   await assertOperationCurrent(context, isCurrent)
-  return {
-    sourceCount: documents.length,
-    estimatedTokens: documents.reduce((sum, document) => sum + Math.ceil(estimateTokens(document.content) * 1.5) + 1200, 0),
-  }
+  return { sourceCount, estimatedTokens }
 }
 
 export async function retryWikiJob(id: string, options: { overwriteEdited?: boolean; expectedContextId?: string } = {}) {
   const isCurrent = captureWikiWorkspaceGuard()
   const context = await operationContext(isCurrent, options.expectedContextId)
-  const job = (await listWikiJobs(context.id)).find(item => item.id === id)
+  const job = await getWikiJob(context.id, id)
   await assertOperationCurrent(context, isCurrent)
-  if (!job) return
-  if (job.kind === 'source') await enqueueWikiSource(job.sourceKey, {
-    immediate: true, retry: true, force: options.overwriteEdited, expectedContextId: context.id,
-  })
-  else {
+  if (!job || !canRunWikiJob(job, job.kind === 'topic' ? await getWikiPage(context.id, job.id) : null)) return
+  if (job.kind === 'source') {
+    const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
+    if (!state) throw new Error('WIKI_SOURCE_NOT_FOUND')
+    await enqueueWikiSource(job.sourceKey, { immediate: true, retry: true, force: options.overwriteEdited,
+      reference: state.source, expectedContextId: context.id })
+  } else {
     if (options.overwriteEdited) {
       await setWikiMeta(context.id, `markdown-overwrite:${job.id}`, true)
       const page = await getWikiPage(context.id, job.id)
@@ -552,19 +719,20 @@ export async function rebuildWikiPage(id: string, expectedContextId?: string) {
   const context = await operationContext(isCurrent, expectedContextId)
   const page = await getWikiPage(context.id, id)
   await assertOperationCurrent(context, isCurrent)
-  if (!page) return
-  await setWikiMeta(context.id, `markdown-overwrite:${page.id}`, true)
+  if (!page || !canOrganizeWikiPage(page)) return
   if (page.kind === 'source') {
     const source = page.sourceRefs[0]
-    if (source) await enqueueWikiSource(source.sourceKey, { immediate: true, force: true, expectedContextId: context.id })
+    if (!source) throw new Error('WIKI_SOURCE_NOT_FOUND')
+    await enqueueWikiSource(source.sourceKey, { immediate: true, force: true, reference: source, expectedContextId: context.id })
   } else {
+    await setWikiMeta(context.id, `markdown-overwrite:${page.id}`, true)
     const key = page.topicKey || page.id.replace(/^topic:/, '')
     const settings = await getWikiSettings(context.id)
     const generation = Math.max(settings.generation, page.generation ?? 0,
       await getWikiMeta<number>(context.id, `topic-generation:${key}`) ?? 0) + 1
     await assertOperationCurrent(context, isCurrent)
     await setWikiMeta(context.id, `topic-generation:${key}`, generation)
-    await upsertWikiPage({ ...page, status: 'stale' })
+    if (page.sourceRefs.every(source => source.sourceType === 'article')) await upsertWikiPage({ ...page, status: 'stale' })
     await upsertWikiJob({ id: `topic:${key}`, contextId: context.id, sourceKey: key, kind: 'topic',
       inputHash: '', status: 'pending', stage: 'topic', attempts: 0, error: null, readyAt: Date.now(), updatedAt: Date.now() })
   }
@@ -572,14 +740,15 @@ export async function rebuildWikiPage(id: string, expectedContextId?: string) {
   await resumeWikiQueue({ expectedContextId: context.id })
 }
 
-export async function removeWikiSource(sourceKey: string, reason: 'deleted' | 'excluded' = 'deleted', expectedContextId?: string) {
+export async function removeWikiSource(sourceKey: string, reason: 'deleted' | 'excluded' = 'deleted', expectedContextId?: string, knownStableId?: string | null) {
+  if (!sourceKey.startsWith('article:')) return
   const isCurrent = captureWikiWorkspaceGuard()
   return serializeMutation(async () => {
     const context = await operationContext(isCurrent, expectedContextId)
-    if (activeSourceKey === sourceKey) abortActiveWikiJob()
-    for (const state of await listWikiSourceStates(context.id)) {
-      if (state.sourceKey === sourceKey) await setSourceUnavailable(context, state, reason, isCurrent)
-    }
+    scanCache?.articles.delete(normalizeWikiScopeId(sourceKey.slice('article:'.length)))
+    const stableId = knownStableId === undefined ? await getLocalWikiSourceStableId(sourceKey) : knownStableId
+    const state = stableId ? await getWikiSourceState(context.id, stableId) : null
+    if (state) await setSourceUnavailable(context, state, reason, isCurrent)
     if (isCurrent()) wakeWikiQueue()
   })
 }
@@ -613,7 +782,7 @@ export async function moveWikiArticleSources(oldPath: string, newPath: string, i
     const settings = await getWikiSettings(context.id)
     if (document && previous && previous.source.contentHash === document.source.contentHash
       && isWikiSourceSelected(document.source, settings) && await isWikiSourceDocumentAllowed(document, context.id)) {
-      await registerOriginalSource(document.source.sourceKey, context, isCurrent)
+      await registerOriginalSource(document, context, isCurrent)
       const current = await getWikiSourceState(context.id, document.source.stableId)
       await assertOperationCurrent(context, isCurrent)
       const next: WikiSourceState = {

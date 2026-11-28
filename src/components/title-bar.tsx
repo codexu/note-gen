@@ -8,6 +8,7 @@ import { isMobileDevice } from '@/lib/check'
 import { Minus, Square, Copy, X, PanelRight, SquarePen, BookOpen } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useSidebarStore } from '@/stores/sidebar'
+import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
 import { PluginTitleBar } from './plugins/plugin-title-bar'
 import { PinToggle } from './pin-toggle'
 import AppStatus from './app-status'
@@ -15,13 +16,14 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { Button } from '@/components/ui/button'
 import { useToolbarShortcuts } from '@/hooks/use-toolbar-shortcuts'
 import { LeftSidebarToggleButton, SettingsButton, usePanelVisibility, wouldCauseLeftOnly, type PanelKey } from './shell-buttons'
+import { ControlText } from '@/app/core/main/mark/control-text'
 import { UnifiedRecordButton } from '@/app/core/main/mark/unified-record-dialog'
 import { useUiV3 } from '@/lib/fork-ui'
 import { useWikiNavigation } from '@/components/wiki/use-wiki-navigation'
 
 type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
-export function TitleBar() {
+export function TitleBar({ minimal = false }: { minimal?: boolean }) {
   const { openFolder: openWikiFolder } = useWikiNavigation()
   const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
   const [isMobile, setIsMobile] = useState(true)
@@ -30,6 +32,7 @@ export function TitleBar() {
   
   const visibility = usePanelVisibility()
   const blocked = (panel: PanelKey) => wouldCauseLeftOnly(visibility, panel)
+  const showPracticeRecordTrigger = useDesktopOnboardingStore(state => state.attempt?.step === 'create-record')
   const t = useTranslations()
   const v3 = useUiV3()
   const centerLabel = t(centerPanelVisible ? 'navigation.hideCenterPanel' : 'navigation.showCenterPanel')
@@ -149,19 +152,21 @@ export function TitleBar() {
         }}
         data-tauri-drag-region
       >
-        <div id="onboarding-target-record-toolbar" className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
-          {/* Fork（almanac ALMNC-54.18）：V3 左上＋改開新增資料源；classic 照舊開記錄對話框 */}
-          <UnifiedRecordButton compact target={v3 ? 'source' : undefined} />
-        </div>
-
-        <PluginTitleBar location="title-bar-left" />
+        {!minimal && <>
+          <div id="onboarding-target-record-toolbar" className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
+            {/* V3 的「＋」開啟新增資料源，classic 則開啟記錄對話框。 */}
+            <UnifiedRecordButton compact target={v3 ? 'source' : undefined} />
+            {showPracticeRecordTrigger && <ControlText setupCapturePath="/core/main" />}
+          </div>
+          <PluginTitleBar location="title-bar-left" />
+        </>}
 
         <div className="flex min-w-[120px] flex-1 items-center justify-center self-stretch px-[60px]" data-tauri-drag-region>
-          <PluginTitleBar location="title-bar-center" />
+          {!minimal && <PluginTitleBar location="title-bar-center" />}
         </div>
 
         {/* 右侧按钮 */}
-        <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
+        {!minimal && <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
           <PluginTitleBar location="title-bar-right" />
           <Tooltip>
             <TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-8" aria-label={t('wiki.open')} onClick={() => void openWikiFolder()}><BookOpen /></Button></TooltipTrigger>
@@ -220,7 +225,7 @@ export function TitleBar() {
           {!shellButtonsInSidebar && <SettingsButton />}
           
           <AppStatus />
-        </div>
+        </div>}
 
         {/* Windows 控制按钮 */}
         {!isMacOS && (

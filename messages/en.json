@@ -7674,6 +7674,8 @@
       "pinned": "Pinned",
       "more": "{count} more",
       "moreHeading": "Less recently viewed",
+      "allTabs": "All {count}",
+      "allTabsHeading": "Open tabs",
       "expand": "Show stack",
       "collapse": "Hide stack",
       "position": "{index} of {total}"

@@ -54,14 +54,18 @@ test('設定 › 外觀切換文件切換樣式，立即生效並保存', async 
   expect(await page.evaluate(() => localStorage.getItem('almanac:doc-switcher-style'))).toBe('stack')
 })
 
-test('減少動態效果：點標籤直接切換，標籤沒有浮起或滑動', async ({ page }) => {
+test('減少動態效果：點標籤直接切換，底板不滑動、內容不做淡入', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1600, height: 900 })
   for (const name of ['原子習慣', '番茄鐘', '卡片盒']) await openNote(page, name)
   const tabs = page.getByRole('tablist', { name: '已開啟的文件' })
   await tabs.getByRole('tab', { name: /原子習慣/ }).click()
-  const transforms = await tabs.getByRole('tab').evaluateAll(els => els.map(el => (el as HTMLElement).style.transform))
-  expect(transforms.every(value => value === '')).toBe(true)
+  expect(await page.locator('[data-doc-switcher-indicator]').evaluate(el => (el as HTMLElement).style.transition)).toBe('none')
+  const sliding = await page.evaluate(() => document.getAnimations().some(animation => {
+    const effect = animation.effect as KeyframeEffect | null
+    return Boolean(effect?.getKeyframes().some(frame => String(frame.transform).includes('translateX(')))
+  }))
+  expect(sliding).toBe(false)
   await expect(page.getByRole('textbox', { name: '標題', exact: true })).toHaveValue('原子習慣')
 })
 
@@ -143,21 +147,27 @@ test('wikilink 建議框出現在游標範圍內', async ({ page }) => {
   await page.keyboard.press('Escape')
 })
 
-test('樣式 B 切換時內容從左淡入，結束後容器不留 transform', async ({ page }) => {
+test('樣式 B 切換時底板滑動、內容依方向淡入，結束後容器不留 transform', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   for (const name of ['原子習慣', '番茄鐘']) await openNote(page, name)
-  await page.getByRole('tablist', { name: '已開啟的文件' }).getByRole('tab', { name: /原子習慣/ }).click()
-  const fading = await page.evaluate(() => document.getAnimations().some(animation => {
+  const tabs = page.getByRole('tablist', { name: '已開啟的文件' })
+  const indicator = page.locator('[data-doc-switcher-indicator]')
+  const running = (transform: string) => page.evaluate(value => document.getAnimations().filter(animation => {
     const effect = animation.effect as KeyframeEffect | null
-    return Boolean(effect?.getKeyframes().some(frame => String(frame.transform).includes('translateX(-16px)')))
-  }))
-  expect(fading).toBe(true)
+    return Boolean(effect?.getKeyframes().some(frame => String(frame.transform).includes(value)))
+  }).length, transform)
   await page.waitForTimeout(500)
-  const leftover = await page.evaluate(() => document.getAnimations().filter(animation => {
-    const effect = animation.effect as KeyframeEffect | null
-    return Boolean(effect?.getKeyframes().some(frame => String(frame.transform).includes('translateX(-16px)')))
-  }).length)
-  expect(leftover).toBe(0)
+
+  await tabs.getByRole('tab', { name: /原子習慣/ }).click() // 往左切
+  expect(await running('translateX(-16px)')).toBeGreaterThan(0)
+  expect(await indicator.evaluate(el => (el as HTMLElement).style.transition)).toContain('transform')
+  await page.waitForTimeout(500)
+  expect(await running('translateX(-16px)')).toBe(0)
+
+  await tabs.getByRole('tab', { name: /番茄鐘/ }).click() // 往右切
+  expect(await running('translateX(16px)')).toBeGreaterThan(0)
+  await page.waitForTimeout(500)
+  expect(await running('translateX(16px)')).toBe(0)
 })
 
 for (const style of ['stack', 'fan'] as const) {

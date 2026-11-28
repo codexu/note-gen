@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": [
-      "icons"
+      "icons",
+      "../LICENSE"
     ],
     "iOS": {
       "developmentTeam": "RGZC4ZTJMU"

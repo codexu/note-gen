@@ -64,7 +64,7 @@ import { UnsupportedFile } from './unsupported-file'
 import BasesPage from '@/app/core/main/bases/bases-page' // Fork (2-3b)
 import ObsidianCanvasPage from '@/app/core/main/obsidian-canvas/obsidian-canvas-page' // Fork (2-3b)
 import { getRecordIdFromTabPath, isRecordTabPath } from '../mark/mark-record-tab'
-import { getRecordTabCloseGuards, type RecordTabCloseGuard } from '../mark/record-detail-tab-guard'
+import { getRecordTabCloseGuards, useRetainedRecordTabs, type RecordTabCloseGuard } from '../mark/record-detail-tab-guard'
 import { createCanvasTab, getCanvasIdFromTabPath, isCanvasTabPath } from '../canvas/canvas-tab'
 import { canOpenInEditorWindow, focusEditorWindowForPath, openEditorWindow } from '@/lib/editor-windows'
 import {
@@ -274,9 +274,14 @@ function EditorGroupPane({
   // Fork（almanac ALMNC-97.1）：V3 可同時開多篇，只掛載最近使用的幾張（MOUNTED_TAB_LIMIT），其餘保留分頁但先卸載內容，
   // 再切回來時重新讀檔，捲動位置照 editorViewStates 還原。
   const recency = useDocSwitcherStore(state => state.recency)
+  const retainedRecordTabs = useRetainedRecordTabs(group.id)
   const mountedTabIds = useMemo(
-    () => isV3 ? pickMountedTabIds(groupTabs, recency, activeTab?.id) : null,
-    [activeTab?.id, groupTabs, isV3, recency],
+    () => isV3 ? pickMountedTabIds(
+      groupTabs.map(tab => retainedRecordTabs.has(tab.id) ? { id: tab.id, pinned: true } : tab),
+      recency,
+      activeTab?.id,
+    ) : null,
+    [activeTab?.id, groupTabs, isV3, recency, retainedRecordTabs],
   )
 
   const content = (

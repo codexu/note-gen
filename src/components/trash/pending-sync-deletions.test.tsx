@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   rejectAllPendingSyncDeletions: vi.fn(async () => 0),
   toast: Object.assign(vi.fn(), {
     success: vi.fn(),
+    warning: vi.fn(),
     error: vi.fn(),
   }),
   isMobile: false,
@@ -128,6 +129,18 @@ describe('PendingSyncDeletions UI (ALMNC-84.8)', () => {
     await user.click(within(remainingRow).getByRole('button', { name: '保留本機檔案' }))
     expect(mocks.rejectPendingSyncDeletion).toHaveBeenCalledWith('del-2')
     expect(screen.queryByRole('heading', { name: '遠端同步刪除確認' })).not.toBeInTheDocument()
+  })
+
+  it('有本機編輯時保留待確認項目並提示，避免顯示已移至最近刪除', async () => {
+    mocks.confirmPendingSyncDeletion.mockResolvedValueOnce(false)
+    const { user } = renderV3(<PendingSyncDeletionsPanel />)
+    const fileRow = await screen.findByRole('listitem', { name: 'Projects/notes.md' })
+
+    await user.click(within(fileRow).getByRole('button', { name: '移至最近刪除' }))
+
+    expect(fileRow).toBeInTheDocument()
+    expect(mocks.toast.warning).toHaveBeenCalledWith(expect.stringContaining('保留在本機'))
+    expect(mocks.toast.success).not.toHaveBeenCalled()
   })
 
   it('支援全部移至最近刪除與全部保留本機的批次操作', async () => {

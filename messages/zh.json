@@ -3324,6 +3324,7 @@
       "almanacV3": {
         "title": "V3 跨设备同步",
         "desc": "数据源、伙伴、MOC 状态等新界面数据也一起同步（测试中）。第一次开启前会先做一次备份；每台设备都要先升级到同一版本再开启。",
+        "officialServiceUnavailable": "NoteGen 官方服务不支持 V3 跨设备同步。请使用自行部署的服务器或其他支持的同步方式。",
         "primary": "主力设备：{name}",
         "primarySelf": "主力设备：{name}（这台）",
         "primaryUnknown": "主力设备：同步完成后显示",
@@ -4442,6 +4443,7 @@
         "later": "稍后决定",
         "confirmedToast": "已将“{path}”移至最近删除",
         "rejectedToast": "已保留本地项目“{path}”",
+        "confirmationDeferred": "有些项目已保留在本地，因为文件或编辑器有变动，或仍在等待保存。请在保存完成后重试。",
         "actionFailed": "处理远程删除失败，请稍后再试",
         "recordGroup": "设置与伙伴",
         "rssFeedBadge": "RSS 订阅",

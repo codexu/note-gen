@@ -3324,6 +3324,7 @@
       "almanacV3": {
         "title": "V3 cross-device sync",
         "desc": "Also syncs new-interface data such as sources, crew, and MOC state (beta). A backup is made before the first run; update every device to the same version first.",
+        "officialServiceUnavailable": "NoteGen’s official service does not support V3 cross-device sync. Use a self-hosted server or another supported sync provider.",
         "primary": "Primary device: {name}",
         "primarySelf": "Primary device: {name} (this device)",
         "primaryUnknown": "Primary device: shown after the first sync",
@@ -4442,6 +4443,7 @@
         "later": "Decide later",
         "confirmedToast": "Moved “{path}” to Recently Deleted",
         "rejectedToast": "Kept local item “{path}”",
+        "confirmationDeferred": "Some items stayed local because the file or editor changed or a save is pending. Try again once saving finishes.",
         "actionFailed": "Failed to process remote deletion, please try again",
         "recordGroup": "Settings & partners",
         "rssFeedBadge": "RSS feed",

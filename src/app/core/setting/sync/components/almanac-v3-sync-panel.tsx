@@ -16,13 +16,14 @@ interface AlmanacV3SyncPanelProps {
   status: AlmanacSyncStatus | null
   busy: boolean
   error: string | null
+  officialService?: boolean
   onToggle: (checked: boolean) => void
   onMakePrimary: () => void
 }
 
-export function AlmanacV3SyncPanel({ status, busy, error, onToggle, onMakePrimary }: AlmanacV3SyncPanelProps) {
+export function AlmanacV3SyncPanel({ status, busy, error, officialService = false, onToggle, onMakePrimary }: AlmanacV3SyncPanelProps) {
   const t = useTranslations('settings.sync.almanacV3')
-  const enabled = Boolean(status?.enabled)
+  const enabled = !officialService && Boolean(status?.enabled)
   const primaryId = status?.devices?.primaryDeviceId ?? null
   const primaryName = primaryId ? status?.devices?.devices[primaryId]?.name ?? primaryId : null
   const primaryLabel = !primaryName
@@ -40,7 +41,7 @@ export function AlmanacV3SyncPanel({ status, busy, error, onToggle, onMakePrimar
       <ItemMedia variant="icon"><Layers /></ItemMedia>
       <ItemContent>
         <ItemTitle>{t('title')}</ItemTitle>
-        <ItemDescription>{t('desc')}</ItemDescription>
+        <ItemDescription>{t(officialService ? 'officialServiceUnavailable' : 'desc')}</ItemDescription>
         {enabled && (
           <div className="mt-2 flex flex-col gap-1 text-sm">
             {!status?.firstCompletedAt && <p className="text-muted-foreground">{t('firstSyncPending')}</p>}
@@ -61,15 +62,16 @@ export function AlmanacV3SyncPanel({ status, busy, error, onToggle, onMakePrimar
         {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
       </ItemContent>
       <ItemActions className="mobile-setting-inline-action">
-        <Switch checked={enabled} disabled={busy} onCheckedChange={onToggle} aria-label={t('title')} />
+        <Switch checked={enabled} disabled={busy || officialService} onCheckedChange={onToggle} aria-label={t('title')} />
       </ItemActions>
     </Item>
   )
 }
 
 /** 接上 runtime 的版本：讀狀態、開關、指定主力裝置。 */
-export function AlmanacV3SyncSection() {
+export function AlmanacV3SyncSection({ selfHosted = false }: { selfHosted?: boolean }) {
   const [status, setStatus] = useState<AlmanacSyncStatus | null>(null)
+  const [officialService, setOfficialService] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -88,6 +90,29 @@ export function AlmanacV3SyncSection() {
     emitter.on('almanac-sync-state-changed', listener)
     return () => emitter.off('almanac-sync-state-changed', listener)
   }, [refresh])
+
+  useEffect(() => {
+    if (!selfHosted) return
+    let current = true
+    let revision = 0
+    const refreshService = async () => {
+      const request = ++revision
+      setOfficialService(null)
+      try {
+        const { isOfficialAlmanacSyncService } = await import('@/lib/almanac-sync/self-hosted-transport')
+        const official = await isOfficialAlmanacSyncService()
+        if (current && request === revision) setOfficialService(official)
+      } catch (reason) {
+        if (current && request === revision) setError(reason instanceof Error ? reason.message : String(reason))
+      }
+    }
+    void refreshService()
+    window.addEventListener('self-hosted-profile-state-changed', refreshService)
+    return () => {
+      current = false
+      window.removeEventListener('self-hosted-profile-state-changed', refreshService)
+    }
+  }, [selfHosted])
 
   const handleToggle = async (checked: boolean) => {
     setBusy(true)
@@ -121,11 +146,20 @@ export function AlmanacV3SyncSection() {
     }
   }
 
-  return <AlmanacV3SyncPanel status={status} busy={busy} error={error} onToggle={handleToggle} onMakePrimary={handleMakePrimary} />
+  return (
+    <AlmanacV3SyncPanel
+      status={selfHosted && officialService === null ? null : status}
+      busy={busy || (selfHosted && officialService === null)}
+      error={error}
+      officialService={selfHosted && officialService === true}
+      onToggle={handleToggle}
+      onMakePrimary={handleMakePrimary}
+    />
+  )
 }
 
 /** ALMNC-85.5：會同步的方式（Git 類、S3、WebDAV、雲端資料夾、自架）都顯示 V3 同步開關；本機不同步就不顯示。桌面與行動版共用。 */
 export function AlmanacV3SyncSlot({ platform }: { platform: SyncPlatform }) {
   if (platform === 'local') return null
-  return <AlmanacV3SyncSection />
+  return <AlmanacV3SyncSection key={platform} selfHosted={platform === 'selfHosted'} />
 }

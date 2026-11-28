@@ -3,6 +3,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderV3, screen } from '@/test/render-v3'
 import type { AlmanacSyncStatus } from '@/lib/almanac-sync/runtime'
+import { OFFICIAL_SYNC_ORIGIN } from '@/lib/self-hosted-sync/service-source'
+
+const connectedProfile = vi.hoisted(() => ({ serverUrl: 'https://sync.example.test' }))
+vi.mock('@/lib/self-hosted-sync/profile', () => ({
+  getActiveProfileId: async () => 'active',
+  getProfile: async () => ({ state: 'connected', ...connectedProfile }),
+}))
 
 const getAlmanacSyncStatus = vi.fn<() => Promise<AlmanacSyncStatus>>()
 vi.mock('@/lib/almanac-sync/runtime', () => ({
@@ -96,12 +103,27 @@ describe('AlmanacV3SyncSlot：哪些同步方式顯示 V3 同步開關', () => {
   it.each(['selfHosted', 'github', 'cloudFolder', 'webdav'] as const)('%s：顯示開關與主力裝置', async (platform) => {
     getAlmanacSyncStatus.mockResolvedValue(status({ enabled: true, firstCompletedAt: 1, devices: devices('dev-a') }))
     renderV3(<AlmanacV3SyncSlot platform={platform} />)
-    expect(await screen.findByRole('switch', { name: 'V3 跨裝置同步' })).toBeChecked()
     expect(await screen.findByText('主力裝置：Scott 的 MacBook（這台）')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'V3 跨裝置同步' })).toBeChecked()
   })
 
   it('本機（不同步）：不顯示', () => {
     renderV3(<AlmanacV3SyncSlot platform="local" />)
     expect(screen.queryByRole('switch', { name: 'V3 跨裝置同步' })).not.toBeInTheDocument()
   })
+
+  it('官方服務停用 V3 同步開關並說明原因，即使之前曾啟用', async () => {
+    connectedProfile.serverUrl = OFFICIAL_SYNC_ORIGIN
+    getAlmanacSyncStatus.mockResolvedValue(status({ enabled: true }))
+    try {
+      renderV3(<AlmanacV3SyncSlot platform="selfHosted" />)
+      expect(await screen.findByText(/NoteGen 官方服務不支援 V3 跨裝置同步/)).toBeInTheDocument()
+      const toggle = screen.getByRole('switch', { name: 'V3 跨裝置同步' })
+      expect(toggle).toBeDisabled()
+      expect(toggle).not.toBeChecked()
+    } finally {
+      connectedProfile.serverUrl = 'https://sync.example.test'
+    }
+  })
+
 })

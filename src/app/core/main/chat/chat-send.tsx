@@ -771,9 +771,11 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     // 只有 Scott 親口交代的任務和行程由秘書直接寫；準備失敗就退回只讀，絕不退回會直接改檔的工具。
     // 「問」模式也以指揮官身分回答，但不換工具、維持只讀。
     // Fork（almanac ALMNC-54.11）：路由器把查詢交給專家時這次只讀回答；日程、處理照「處理」模式（秘書的直接修改在指揮官的工具裡）。
-    let routed = routedRunRef.current
+    // 練習由上游限定在範例筆記的編輯器，並走一般編輯審核。
+    const useCommander = v3 && !onboardingAttempt
+    let routed = useCommander ? routedRunRef.current : null
     routedRunRef.current = null
-    if (!routed && v3 && !isMobileDevice()) {
+    if (!routed && useCommander && !isMobileDevice()) {
       const chat = useChatStore.getState()
       const conversation = chat.conversations.find(entry => entry.id === placeholderMessage.conversationId)
       if (conversation && !chat.isTemporaryConversation) {
@@ -793,14 +795,17 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       }
     }
     const routedReadOnly = Boolean(routed?.readOnly)
-    const commanderMode = v3 && agentPermissionMode !== 'read-only' && !routedReadOnly
-    const commanderRun = v3
+    const commanderMode = useCommander && agentPermissionMode !== 'read-only' && !routedReadOnly
+    const commanderRun = useCommander
       ? await prepareCommanderRun(placeholderMessage, request.requestText, !commanderMode, routed, modelSnapshot.config).catch(error => {
           console.error('[commander] sidebar run unavailable, answering read-only:', error)
           return null
         })
       : null
-    const runPermissionMode: AgentPermissionMode = commanderMode ? (commanderRun ? 'auto-edit' : 'read-only') : routedReadOnly ? 'read-only' : agentPermissionMode
+    let runPermissionMode: AgentPermissionMode = agentPermissionMode
+    if (v3 && onboardingAttempt) runPermissionMode = 'ask'
+    else if (commanderMode) runPermissionMode = commanderRun ? 'auto-edit' : 'read-only'
+    else if (routedReadOnly) runPermissionMode = 'read-only'
 
     // 每次都创建新的 AgentHandler，使用当前的 placeholderMessage
     const agentWorkspacePath = useSettingStore.getState().workspacePath

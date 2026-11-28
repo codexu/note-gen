@@ -30,6 +30,10 @@ vi.mock('@/stores/sync-platform-switch', () => ({
   usePlatformSwitchStore: { getState: () => ({ platform: null }) },
   useSelfHostedSetupReturnStore: () => null,
 }))
+vi.mock('@/lib/self-hosted-sync/profile', () => ({
+  getActiveProfileId: async () => 'active',
+  getProfile: async () => ({ state: 'connected', serverUrl: 'https://sync.example.test' }),
+}))
 vi.mock('@/lib/diagnostics/self-hosted', () => ({ hasConfiguredSelfHostedSync: vi.fn(async () => true) }))
 vi.mock('@/lib/sync/provider-status', () => ({ checkSyncProviderStatus: vi.fn(async () => undefined) }))
 vi.mock('@/lib/sync/workspace-repos', () => ({ getWorkspaceSyncRepos: vi.fn(async () => ({})) }))

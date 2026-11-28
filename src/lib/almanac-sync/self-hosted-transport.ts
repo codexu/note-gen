@@ -5,6 +5,7 @@
 // 讀：自架 runtime 收件時，所有收到的物件連同 revision 都會存進 self_hosted_remote_objects（runtime.ts applyRemoteEventRaw），
 //     almanac 物件不會被 applyStructuredPayload 套用（不認得的 domain 直接略過），只留在快取。
 // 寫：直接送 upsert-object（不經 outbox），因為 engine 需要同步拿到「成功／被搶先」的結果才能決定重合併。
+import { isOfficialSyncOrigin } from '@/lib/self-hosted-sync/service-source'
 import type { AlmanacRemote } from './remote'
 import { createSelfHostedAlmanacRemote, isNewerOrSameRevision, type AlmanacSelfHostedWorkspace } from './self-hosted-remote'
 
@@ -21,7 +22,7 @@ function normalizeRoot(value: string) {
   return value.trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
-async function findBinding(workspaceType: 'account-data' | 'library'): Promise<BindingRow | null> {
+async function findBinding(workspaceType: 'account-data' | 'library', profileId: string): Promise<BindingRow | null> {
   const { getDb } = await import('@/db/index')
   const database = await getDb()
   const rows = await database.select<BindingRow[]>(
@@ -30,9 +31,9 @@ async function findBinding(workspaceType: 'account-data' | 'library'): Promise<B
      from self_hosted_workspace_bindings b
      join self_hosted_sync_profiles p on p.id = b.profile_id and p.state = 'connected'
      left join self_hosted_cursors c on c.workspace_id = b.workspace_id
-     where b.workspace_type = $1 and b.binding_state = 'bound'
+     where b.workspace_type = $1 and b.profile_id = $2 and b.binding_state = 'bound'
      order by b.created_at`,
-    [workspaceType],
+    [workspaceType, profileId],
   )
   if (workspaceType === 'account-data') return rows[0] ?? null
   const { getCurrentWorkspaceRoot } = await import('@/lib/self-hosted-sync/workspaces')
@@ -75,12 +76,14 @@ function workspaceFor(binding: BindingRow): AlmanacSelfHostedWorkspace {
       return structuredObjectId(binding.workspaceId, 'setting', localKey)
     },
     async writeSession() {
-      const [{ authenticatedClient }, { ensureManagedWorkspaceKeys }, { encryptJson, loadWorkspaceKey }] = await Promise.all([
+      const [{ authenticatedClient, getActiveProfileId }, { ensureManagedWorkspaceKeys }, { encryptJson, loadWorkspaceKey }] = await Promise.all([
         import('@/lib/self-hosted-sync/profile'),
         import('@/lib/self-hosted-sync/workspaces'),
         import('@/lib/self-hosted-sync/crypto'),
       ])
-      const { client } = await authenticatedClient(binding.profileId)
+      if (await getActiveProfileId() !== binding.profileId) throw new Error('ALMANAC_SYNC_PROFILE_CHANGED')
+      const { client, profile } = await authenticatedClient(binding.profileId)
+      if (isOfficialSyncOrigin(profile.serverUrl)) throw new Error('ALMANAC_SYNC_OFFICIAL_SERVICE_UNSUPPORTED')
       const session = await client.syncSession(binding.workspaceId, binding.appliedSequence, binding.syncEpoch ?? undefined)
       if (!session.protocol.compatible) throw new Error('SELF_HOSTED_PROTOCOL_INCOMPATIBLE: almanac')
       const keyVersions = session.keyVersions.map(key => key.keyVersion)
@@ -111,8 +114,28 @@ export interface SelfHostedAlmanacRemotes {
   library: AlmanacRemote | null
 }
 
+async function getConnectedProfile() {
+  const { getActiveProfileId, getProfile } = await import('@/lib/self-hosted-sync/profile')
+  const profileId = await getActiveProfileId()
+  const profile = profileId ? await getProfile(profileId) : null
+  return profile?.state === 'connected' ? profile : null
+}
+
+export async function isOfficialAlmanacSyncService(): Promise<boolean> {
+  const profile = await getConnectedProfile()
+  if (profile) return isOfficialSyncOrigin(profile.serverUrl)
+  const { Store } = await import('@tauri-apps/plugin-store')
+  return await (await Store.load('store.json')).get<string>('selfHostedServiceSource') === 'official'
+}
+
 export async function createSelfHostedAlmanacRemotes(): Promise<SelfHostedAlmanacRemotes> {
-  const [account, library] = await Promise.all([findBinding('account-data'), findBinding('library')])
+  const profile = await getConnectedProfile()
+  if (!profile || isOfficialSyncOrigin(profile.serverUrl)) return { account: null, library: null }
+
+  const [account, library] = await Promise.all([
+    findBinding('account-data', profile.id),
+    findBinding('library', profile.id),
+  ])
   return {
     account: account ? createSelfHostedAlmanacRemote(workspaceFor(account)) : null,
     library: library ? createSelfHostedAlmanacRemote(workspaceFor(library)) : null,

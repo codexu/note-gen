@@ -2,7 +2,8 @@
 name = "note-gen"
 version = "0.1.0"
 description = "A Tauri App"
-authors = ["codexu"]
+authors = ["codexu", "Scott Chen (GitHub: ShiGaChenTW)"]
+license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.88"
 

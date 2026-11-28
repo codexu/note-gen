@@ -10,6 +10,8 @@
   <a href="./README.md">English</a>
   ·
   <a href="./README.zh-CN.md">简体中文</a>
+  ·
+  <a href="./README.zh-TW.md">繁體中文</a>
 </p>
 
 <p>
@@ -34,12 +36,14 @@
   <a href="https://github.com/codexu/note-gen/stargazers">
     <img alt="GitHub Stars" src="https://img.shields.io/github/stars/codexu/note-gen?style=flat-square">
   </a>
-  <a href="https://github.com/codexu/note-gen/blob/dev/LICENSE">
-    <img alt="开源协议" src="https://img.shields.io/github/license/codexu/note-gen?style=flat-square&color=0f766e">
+  <a href="https://github.com/ShiGaChenTW/note-gen/blob/dev/LICENSE">
+    <img alt="开源协议" src="https://img.shields.io/github/license/ShiGaChenTW/note-gen?style=flat-square&color=0f766e">
   </a>
 </p>
 
 </div>
+
+**Almanac Notes** 改自 [codexu/note-gen](https://github.com/codexu/note-gen)。本分支由 Scott Chen（[ShiGaChenTW](https://github.com/ShiGaChenTW)）修改与维护，最后更新日期为 **2026-11-29**。
 
 ![NoteGen 桌面端与移动端界面](https://s2.loli.net/2025/12/22/jlpEP2c6ogwHhIA.png)
 
@@ -252,4 +256,6 @@ NoteGen 使用 BrowserStack 进行兼容性测试。
 
 ## 开源协议
 
-NoteGen 使用 [GNU General Public License v3.0](./LICENSE) 开源。
+Copyright (C) 2025 codexu, https://notegen.top/.
+
+NoteGen 使用 [GNU General Public License v3.0](https://github.com/ShiGaChenTW/note-gen/blob/dev/LICENSE) 开源。

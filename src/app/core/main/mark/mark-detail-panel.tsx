@@ -92,7 +92,7 @@ import { canEditRecordImage, RecordImageWorkspace } from './record-image-workspa
 import { RecordTagEditor } from './record-tag-editor'
 import { TodoRecordDetails } from './todo-record-details'
 import { useRecordDetailSave } from './use-record-detail-save'
-import { registerRecordTabCloseGuard } from './record-detail-tab-guard'
+import { registerRecordTabCloseGuard, useRetainRecordTab } from './record-detail-tab-guard'
 
 function getRecordWebSource(address: string | null | undefined) {
   const url = address?.trim()
@@ -910,6 +910,7 @@ function MarkDetailView({ mark, groupId, tabId, onClose, isActive }: RecordDetai
   const isTrash = mark.deleted === 1
   const audioPath = draft.type === 'recording' ? (draft.url?.trim() ?? '') : ''
   const isSaving = markdownDirty || status === 'pending' || status === 'saving'
+  useRetainRecordTab(groupId, tabId, isSaving || status === 'failed')
   const retryLabel = `${t('record.mark.detail.saveFailed')} · ${t('record.mark.detail.retrySave')}`
   const contentWidth = useSettingStore((state) => state.editorContentWidth)
   const contentClassName = cn('w-full min-w-0 @max-sm/record-detail:px-4', getEditorContentContainerClass({ contentWidth, isMobile: false }))

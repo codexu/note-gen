@@ -243,8 +243,11 @@ export function PendingSyncDeletionsPanel({
   const handleConfirm = async (item: PendingSyncDeletion) => {
     setBusyId(item.id)
     try {
-      await confirmPendingSyncDeletion(item.id)
-      toast.success(t('confirmedToast', { path: item.path }))
+      if (await confirmPendingSyncDeletion(item.id)) {
+        toast.success(t('confirmedToast', { path: item.path }))
+      } else {
+        toast.warning(t('confirmationDeferred'))
+      }
       await refresh()
       onTrashUpdated?.()
     } catch {
@@ -270,7 +273,7 @@ export function PendingSyncDeletionsPanel({
   const handleConfirmAll = async () => {
     setBatchBusy(true)
     try {
-      await confirmAllPendingSyncDeletions()
+      if (await confirmAllPendingSyncDeletions() < items.length) toast.warning(t('confirmationDeferred'))
       await confirmAllRecords(records)
       await refresh()
       onTrashUpdated?.()
@@ -380,8 +383,11 @@ export function PendingSyncDeletionsPrompt() {
   const handleConfirm = async (item: PendingSyncDeletion) => {
     setBusyId(item.id)
     try {
-      await confirmPendingSyncDeletion(item.id)
-      toast.success(t('confirmedToast', { path: item.path }))
+      if (await confirmPendingSyncDeletion(item.id)) {
+        toast.success(t('confirmedToast', { path: item.path }))
+      } else {
+        toast.warning(t('confirmationDeferred'))
+      }
       await reload(false)
     } catch {
       toast.error(t('actionFailed'))
@@ -406,7 +412,7 @@ export function PendingSyncDeletionsPrompt() {
   const handleConfirmAll = async () => {
     setBatchBusy(true)
     try {
-      await confirmAllPendingSyncDeletions()
+      if (await confirmAllPendingSyncDeletions() < items.length) toast.warning(t('confirmationDeferred'))
       await confirmAllRecords(records)
       await reload(false)
     } catch {

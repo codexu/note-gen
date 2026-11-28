@@ -1061,12 +1061,12 @@ interface NoteState {
   cleanTabsByDeletedFile: (
     deletedPath: string,
     workspaceRootOverride?: string,
-    options?: { preservePendingSaves?: boolean },
+    options?: { preservePendingSaves?: boolean; beforeClose?: () => void },
   ) => Promise<void>
   cleanTabsByDeletedFolder: (
     deletedFolderPath: string,
     workspaceRootOverride?: string,
-    options?: { preservePendingSaves?: boolean },
+    options?: { preservePendingSaves?: boolean; beforeClose?: () => void },
   ) => Promise<void>
   clearTabs: () => void
 
@@ -1175,6 +1175,7 @@ interface NoteState {
     path: string,
     transaction: (context: EditorPathWriteTransactionContext) => Promise<boolean>,
     workspaceRoot?: string,
+    includeDescendants?: boolean,
   ) => Promise<boolean>
   // 更新文件 sha 状态（推送成功后调用）
   updateFileSha: (path: string, sha: string) => void
@@ -1642,7 +1643,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   cleanTabsByDeletedFile: async (
     deletedPath: string,
     workspaceRootOverride?: string,
-    options?: { preservePendingSaves?: boolean },
+    options?: { preservePendingSaves?: boolean; beforeClose?: () => void },
   ) => {
     const currentWorkspaceRoot = await getCurrentEditorWorkspaceRoot()
     if (
@@ -1666,6 +1667,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         || [...inFlightArticleSaves.keys()].some(isDeletedFile)
       ) return
     }
+    options?.beforeClose?.()
     discardQueuedArticleSaves(deletedPath, workspaceRoot, false)
     discardPendingVectorCalculation(deletedPath, workspaceRoot, false)
 
@@ -1776,7 +1778,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   cleanTabsByDeletedFolder: async (
     deletedFolderPath: string,
     workspaceRootOverride?: string,
-    options?: { preservePendingSaves?: boolean },
+    options?: { preservePendingSaves?: boolean; beforeClose?: () => void },
   ) => {
     const currentWorkspaceRoot = await getCurrentEditorWorkspaceRoot()
     if (
@@ -1800,6 +1802,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         || [...inFlightArticleSaves.keys()].some(isInDeletedFolder)
       ) return
     }
+    options?.beforeClose?.()
     discardQueuedArticleSaves(deletedFolderPath, workspaceRoot)
     discardPendingVectorCalculation(deletedFolderPath, workspaceRoot)
 
@@ -4062,7 +4065,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
 
-  runPathWriteTransaction: async (path, transaction, workspaceRoot) => {
+  runPathWriteTransaction: async (path, transaction, workspaceRoot, includeDescendants = false) => {
     if (workspaceRoot) {
       const currentWorkspaceRoot = await getCurrentEditorWorkspaceRoot()
       if (!workspaceRootsReferToSameLocation(currentWorkspaceRoot, workspaceRoot)) {
@@ -4075,16 +4078,23 @@ const useArticleStore = create<NoteState>((set, get) => ({
     // Promote a queued debounce save into the in-flight chain before installing
     // the transaction gate. Do not call a durable flush from inside the
     // transaction callback: it would wait on this same gate.
+    const matchesPath = (candidate: string) => (
+      editorPathsCouldReferToSameFile(candidate, path, workspaceRoot)
+      || (includeDescendants && pathIsSameOrDescendant(candidate, path, workspaceRoot))
+    )
     const transactionPaths = new Set<string>([path])
+    if (includeDescendants) {
+      for (const tab of get().openTabs) if (matchesPath(tab.path)) transactionPaths.add(tab.path)
+    }
     const activeFilePath = get().activeFilePath
-    if (editorPathsCouldReferToSameFile(activeFilePath, path, workspaceRoot)) {
+    if (matchesPath(activeFilePath)) {
       transactionPaths.add(activeFilePath)
     }
     for (const savePath of new Set([
       ...pendingArticleSaves.keys(),
       ...inFlightArticleSaves.keys(),
     ])) {
-      if (editorPathsCouldReferToSameFile(savePath, path, workspaceRoot)) {
+      if (matchesPath(savePath)) {
         transactionPaths.add(savePath)
       }
     }
@@ -4108,10 +4118,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return await transaction({
         hasQueuedSave: () => (
           [...pendingArticleSaves.keys()].some(savePath => (
-            editorPathsCouldReferToSameFile(savePath, path, workspaceRoot)
+            matchesPath(savePath)
           ))
           || [...inFlightArticleSaves.entries()].some(([savePath, save]) => (
-            editorPathsCouldReferToSameFile(savePath, path, workspaceRoot)
+            matchesPath(savePath)
             && save !== transactionGate
           ))
         ),

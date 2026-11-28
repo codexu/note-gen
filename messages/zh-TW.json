@@ -3391,6 +3391,7 @@
       "almanacV3": {
         "title": "V3 跨裝置同步",
         "desc": "資料源、夥伴、MOC 狀態等新介面資料也跟著同步（測試中）。第一次開啟前會先做一次備份；每台裝置都要先升到同一版再開。",
+        "officialServiceUnavailable": "NoteGen 官方服務不支援 V3 跨裝置同步。請使用自行架設的伺服器或其他支援的同步方式。",
         "primary": "主力裝置：{name}",
         "primarySelf": "主力裝置：{name}（這台）",
         "primaryUnknown": "主力裝置：同步完成後顯示",
@@ -4509,6 +4510,7 @@
         "later": "稍後決定",
         "confirmedToast": "已將「{path}」移至最近刪除",
         "rejectedToast": "已保留本機項目「{path}」",
+        "confirmationDeferred": "有些項目已保留在本機，因為檔案或編輯器有變動，或仍在等待存檔。請在存檔完成後再試。",
         "actionFailed": "處理遠端刪除失敗，請稍後再試",
         "recordGroup": "設定與夥伴",
         "rssFeedBadge": "RSS 訂閱",

@@ -1,6 +1,7 @@
 // Fork（almanac ALMNC-97.1）：V3 文件切換的「最近使用順序」。
-// 三種切換樣式（A 上方疊列、B 資料夾標籤、C 斜向錯開）共用同一份順序：
-// 最近使用的排前面；固定的分頁排最左、照原本順序，不參與排序。
+// A 上方疊列、C 斜向錯開照最近使用排卡片；B 資料夾標籤照開啟順序、位置固定。
+// 掛載上限、關閉後切到哪張、按住 ⌃Tab 的選取順序，三種樣式都用最近使用順序。
+// 固定的分頁一律排最左。
 // 這裡只放純函式，狀態在 stores/doc-switcher.ts。
 
 export interface RecencyTab {
@@ -41,7 +42,12 @@ function rankOf(recency: readonly string[]) {
   return (id: string) => rank.get(id) ?? Number.MAX_SAFE_INTEGER
 }
 
-/** 顯示順序：固定的分頁照原本順序排最左，其餘依最近使用排序（沒記錄的排最後，維持原本相對順序）。 */
+/** 樣式 B 的顯示順序：固定的分頁排最左，其餘照開啟順序；切換分頁不會改變順序（decision-2）。 */
+export function orderTabsPinnedFirst<T extends RecencyTab>(tabs: readonly T[]): T[] {
+  return [...tabs.filter(tab => tab.pinned), ...tabs.filter(tab => !tab.pinned)]
+}
+
+/** 樣式 A、C 的顯示順序：固定的分頁照原本順序排最左，其餘依最近使用排序（沒記錄的排最後，維持原本相對順序）。 */
 export function orderTabsByRecency<T extends RecencyTab>(tabs: readonly T[], recency: readonly string[]): T[] {
   const rank = rankOf(recency)
   const pinned = tabs.filter(tab => tab.pinned)
@@ -88,34 +94,13 @@ export function pickFallbackAfterClose(
   return recency.find(id => id !== closedId && remaining.has(id)) ?? remainingIds.find(id => id !== closedId)
 }
 
-/** 樣式 B 的標籤尺寸（px）：每張寬度、彼此重疊、列的左右留白、「更多」按鈕寬度。 */
-export const FOLDER_TAB = { width: 150, overlap: 8, padding: 20, more: 76 } as const
+/** 樣式 B 的標籤尺寸（px）：標籤寬度、放不下時最多縮到多窄、標籤間距、列的左右留白。 */
+export const FOLDER_TAB = { width: 150, minWidth: 110, gap: 2, padding: 20 } as const
 
-/** 標籤列寬度放得下幾張標籤（至少 1 張）。全部放得下就不留「更多」的位置。 */
-export function folderTabCapacity(rowWidth: number, total: number): number {
-  const step = FOLDER_TAB.width - FOLDER_TAB.overlap
-  const usable = rowWidth - FOLDER_TAB.padding + FOLDER_TAB.overlap
-  if (total * step <= usable) return total
-  return Math.max(1, Math.floor((usable - FOLDER_TAB.more) / step))
-}
-
-/**
- * 依容量分成看得到的標籤與收進「更多」的標籤（ordered 已經是顯示順序）。
- * 目前這張一定看得到：被擠出去時（例如固定的分頁太多）換掉最後一張看得到的。
- */
-export function splitVisibleTabs<T extends RecencyTab>(
-  ordered: readonly T[],
-  activeId: string | undefined,
-  capacity: number,
-): { visible: T[], hidden: T[] } {
-  if (ordered.length <= capacity) return { visible: [...ordered], hidden: [] }
-  const visible = ordered.slice(0, capacity)
-  if (activeId && !visible.some(tab => tab.id === activeId)) {
-    const active = ordered.find(tab => tab.id === activeId)
-    if (active) visible[visible.length - 1] = active
-  }
-  const shown = new Set(visible.map(tab => tab.id))
-  return { visible, hidden: ordered.filter(tab => !shown.has(tab.id)) }
+/** 樣式 B：標籤縮到最窄還是排不進標籤列（要橫向捲動）。還沒量到寬度時當作放得下。 */
+export function folderTabsOverflow(rowWidth: number, total: number): boolean {
+  if (rowWidth <= 0 || total <= 0) return false
+  return total * FOLDER_TAB.minWidth + (total - 1) * FOLDER_TAB.gap > rowWidth - FOLDER_TAB.padding
 }
 
 /** 確保 id 在看得到的清單裡：不在的話換掉最後一張（不換掉 keepId）。用在選卡時把選到的那張換進來。 */

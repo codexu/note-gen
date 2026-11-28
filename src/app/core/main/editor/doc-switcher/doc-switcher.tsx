@@ -6,7 +6,7 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode, type WheelEvent } from 'react'
 import { useDocSwitcherStore } from '@/stores/doc-switcher'
 import type { TabInfo } from '../tab-bar'
-import { orderTabsByRecency } from './recency'
+import { orderTabsByRecency, orderTabsPinnedFirst } from './recency'
 import { FolderTabsSwitcher } from './folder-tabs'
 import { StackSwitcher } from './stack-switcher'
 import { useSwitchInput } from './use-switch-input'
@@ -23,7 +23,7 @@ export interface DocSwitcherActions {
 }
 
 export interface DocSwitcherViewProps extends DocSwitcherActions {
-  /** 依顯示順序排好的分頁（固定的在前，其餘依最近使用）。 */
+  /** 依顯示順序排好的分頁（固定的在前；其餘 B 依開啟順序，A、C 依最近使用）。 */
   tabs: TabInfo[]
   activeTabId: string
   children: ReactNode
@@ -43,8 +43,11 @@ export function DocSwitcher({ tabs, activeTabId, children, ...actions }: DocSwit
   const style = useDocSwitcherStore(state => state.style)
   const recency = useDocSwitcherStore(state => state.recency)
   const cycleTargetId = useDocSwitcherStore(state => state.cycleTargetId)
-  const ordered = useMemo(() => orderTabsByRecency(tabs, recency), [recency, tabs])
-  const { onWheel } = useSwitchInput({ tabs, activeTabId, onSwitch: actions.onSwitch })
+  const ordered = useMemo(
+    () => style === 'folder' ? orderTabsPinnedFirst(tabs) : orderTabsByRecency(tabs, recency),
+    [recency, style, tabs],
+  )
+  const { onWheel } = useSwitchInput({ tabs: ordered, activeTabId, onSwitch: actions.onSwitch })
   const expanded = useDocSwitcherStore(state => state.expanded)
 
   // 換篇或展開／收合疊卡時標記動畫中，讓瀏覽器分頁的原生 webview 先藏起來（ALMNC-97.6）。

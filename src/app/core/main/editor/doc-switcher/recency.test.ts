@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  folderTabCapacity,
+  folderTabsOverflow,
+  orderTabsPinnedFirst,
   orderTabsByRecency,
   pickFallbackAfterClose,
   pickMountedTabIds,
   reconcileRecency,
   splitStackTabs,
-  splitVisibleTabs,
   touchRecency,
 } from './recency'
 
@@ -81,30 +81,21 @@ describe('pickFallbackAfterClose', () => {
   })
 })
 
-describe('folderTabCapacity', () => {
-  it('全部放得下時回傳總張數', () => {
-    expect(folderTabCapacity(1000, 3)).toBe(3)
-  })
-  it('放不下時扣掉「更多」按鈕的位置', () => {
-    // (400 - 20 + 8 - 76) / 142 = 2.19 → 2 張
-    expect(folderTabCapacity(400, 6)).toBe(2)
-  })
-  it('再窄也至少一張', () => {
-    expect(folderTabCapacity(80, 6)).toBe(1)
+describe('orderTabsPinnedFirst', () => {
+  it('固定的排最左，其餘照傳入（開啟）順序', () => {
+    const tabs = [{ id: 'a' }, { id: 'p1', pinned: true }, { id: 'b' }, { id: 'p2', pinned: true }]
+    expect(orderTabsPinnedFirst(tabs).map(tab => tab.id)).toEqual(['p1', 'p2', 'a', 'b'])
   })
 })
 
-describe('splitVisibleTabs', () => {
-  const ordered = [{ id: 'p', pinned: true }, { id: 'a' }, { id: 'b' }, { id: 'c' }]
-  it('依容量切開，最久沒看的收進更多', () => {
-    const { visible, hidden } = splitVisibleTabs(ordered, 'a', 2)
-    expect(visible.map(tab => tab.id)).toEqual(['p', 'a'])
-    expect(hidden.map(tab => tab.id)).toEqual(['b', 'c'])
+describe('folderTabsOverflow', () => {
+  it('縮到最窄排得下就不算放不下', () => {
+    // 3 × 110 + 2 × 2 = 334 ≤ 354 - 20
+    expect(folderTabsOverflow(354, 3)).toBe(false)
+    expect(folderTabsOverflow(353, 3)).toBe(true)
   })
-  it('目前這張被擠出去時換掉最後一張看得到的', () => {
-    const { visible, hidden } = splitVisibleTabs(ordered, 'c', 2)
-    expect(visible.map(tab => tab.id)).toEqual(['p', 'c'])
-    expect(hidden.map(tab => tab.id)).toEqual(['a', 'b'])
+  it('還沒量到寬度時當作放得下', () => {
+    expect(folderTabsOverflow(0, 20)).toBe(false)
   })
 })
 

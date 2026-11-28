@@ -25,6 +25,19 @@ async function openNote(page: Page, name: string) {
   await expect(page.getByRole('textbox', { name: '標題', exact: true })).toHaveValue(name)
 }
 
+/** 樣式 B 每張標籤的名稱與左緣位置。 */
+const tabPositions = (page: Page) => page.getByRole('tablist', { name: '已開啟的文件' }).getByRole('tab')
+  .evaluateAll(els => els.map(el => ({ name: el.textContent ?? '', left: Math.round(el.getBoundingClientRect().left) })))
+
+/** 滑動底板停在指定標籤正下方。 */
+async function expectIndicatorUnder(page: Page, name: RegExp) {
+  const tab = page.getByRole('tablist', { name: '已開啟的文件' }).getByRole('tab', { name })
+  await expect.poll(async () => {
+    const [tabBox, indicatorBox] = await Promise.all([tab.boundingBox(), page.locator('[data-doc-switcher-indicator]').boundingBox()])
+    return Math.abs(tabBox!.x - indicatorBox!.x) + Math.abs(tabBox!.width - indicatorBox!.width)
+  }).toBeLessThanOrEqual(1)
+}
+
 test.beforeEach(async ({ page }) => {
   pageErrors = []
   page.on('pageerror', error => { pageErrors.push(error) })
@@ -39,7 +52,7 @@ test.afterEach(() => {
   expect(pageErrors, `Uncaught page errors: ${pageErrors.map(e => e.message).join('; ')}`).toHaveLength(0)
 })
 
-test('預設樣式 B：開三篇都留著，最近開的排前面，點標籤切回去', async ({ page }) => {
+test('預設樣式 B：開三篇都留著，依開啟順序排，點標籤切回去時標籤不移動', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   await openNote(page, '原子習慣')
   await openNote(page, '番茄鐘')
@@ -50,32 +63,50 @@ test('預設樣式 B：開三篇都留著，最近開的排前面，點標籤切
   await expect(tabs.getByRole('tab', { name: /番茄鐘/ })).toBeVisible()
   await expect(tabs.getByRole('tab', { name: /卡片盒/ })).toHaveAttribute('aria-selected', 'true')
   await page.screenshot({ path: test.info().outputPath('folder-tabs.png') })
+  const before = await tabPositions(page)
+  expect(before.findIndex(tab => tab.name === '原子習慣')).toBeLessThan(before.findIndex(tab => tab.name === '番茄鐘'))
+  expect(before.findIndex(tab => tab.name === '番茄鐘')).toBeLessThan(before.findIndex(tab => tab.name === '卡片盒'))
 
   await tabs.getByRole('tab', { name: /原子習慣/ }).click()
+  // 底板滑動途中截圖
+  await page.waitForTimeout(80)
+  await page.screenshot({ path: test.info().outputPath('folder-tabs-sliding.png') })
   await expect(page.getByRole('textbox', { name: '標題', exact: true })).toHaveValue('原子習慣')
   await expect(tabs.getByRole('tab', { name: /原子習慣/ })).toHaveAttribute('aria-selected', 'true')
+  await page.waitForTimeout(400)
+  expect(await tabPositions(page)).toEqual(before)
+  await expectIndicatorUnder(page, /原子習慣/)
+  await page.screenshot({ path: test.info().outputPath('folder-tabs-after.png') })
 })
 
-test('樣式 B：放不下的分頁收進「更多」，從選單選的那張移到最前面', async ({ page }) => {
-  for (const name of ['原子習慣', '番茄鐘', '卡片盒', '間隔重複', '費曼學習法']) await openNote(page, name)
+test('樣式 B：放不下時橫向捲動，目前分頁自動捲進可見範圍；「全部 N」跳過去不改順序', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 760 })
+  for (const [file] of NOTES) await openNote(page, file.slice('知識/'.length, -'.md'.length))
 
   const tabs = page.getByRole('tablist', { name: '已開啟的文件' })
-  await expect(tabs.getByRole('tab', { name: /費曼學習法/ })).toHaveAttribute('aria-selected', 'true')
-  const more = page.getByRole('button', { name: /^更多 \d+/ })
-  await expect(more).toBeVisible()
-  await expect(tabs.getByRole('tab', { name: /原子習慣/ })).toHaveCount(0)
+  const all = page.getByRole('button', { name: /^全部 \d+/ })
+  await expect(all).toBeVisible()
+  const names = () => tabs.getByRole('tab').evaluateAll(els => els.map(el => el.textContent))
+  const before = await names()
+  // 最後開的在最右邊，已經捲進可見範圍
+  await expect(tabs.getByRole('tab', { name: /心流/ })).toBeInViewport({ ratio: 0.95 })
+  await expect(tabs.getByRole('tab', { name: /原子習慣/ })).not.toBeInViewport({ ratio: 0.95 })
 
-  // 標籤切換的中途截圖：選到的那張浮起、滑向最前面
-  await tabs.getByRole('tab').nth(1).click()
-  await page.waitForTimeout(120)
-  await page.screenshot({ path: test.info().outputPath('folder-tabs-switching.png'), clip: { x: 500, y: 30, width: 420, height: 80 } })
-
-  await more.click()
+  await all.click()
   await page.getByRole('menuitem', { name: /原子習慣/ }).click()
   await expect(page.getByRole('textbox', { name: '標題', exact: true })).toHaveValue('原子習慣')
-  await expect(tabs.getByRole('tab').first()).toHaveAccessibleName(/原子習慣/)
-  await expect(tabs.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true')
-  await page.screenshot({ path: test.info().outputPath('folder-tabs-more.png') })
+  await expect(tabs.getByRole('tab', { name: /原子習慣/ })).toBeInViewport({ ratio: 0.95 })
+  await page.waitForTimeout(600)
+  expect(await names()).toEqual(before)
+  await expectIndicatorUnder(page, /原子習慣/)
+  await page.screenshot({ path: test.info().outputPath('folder-tabs-overflow.png') })
+
+  // 放不下時，在標籤列左右滑只捲動、不切換
+  await tabs.getByRole('tab', { name: /原子習慣/ }).hover()
+  const scrollBefore = await tabs.evaluate(el => el.scrollLeft)
+  await page.mouse.wheel(300, 0)
+  await expect.poll(() => tabs.evaluate(el => el.scrollLeft)).toBeGreaterThan(scrollBefore)
+  await expect(page.getByRole('textbox', { name: '標題', exact: true })).toHaveValue('原子習慣')
 })
 
 for (const [style, label] of [['stack', 'A 上方疊列'], ['fan', 'C 斜向錯開']] as const) {
@@ -160,6 +191,8 @@ for (const style of ['folder', 'stack', 'fan'] as const) {
     const title = page.getByRole('textbox', { name: '標題', exact: true })
     const tabs = page.getByRole('tablist', { name: '已開啟的文件' })
     const expand = page.getByRole('button', { name: '展開疊卡' })
+    // B 用窄一點的視窗，讓標籤列放不下、出現「全部 N」
+    if (style === 'folder') await page.setViewportSize({ width: 1100, height: 760 })
 
     for (const name of ['原子習慣', '番茄鐘', '卡片盒', '費曼學習法', '心流', '間隔重複']) await openNote(page, name)
 
@@ -172,9 +205,9 @@ for (const style of ['folder', 'stack', 'fan'] as const) {
     }
     await expect(title).toHaveValue('心流')
 
-    // 從「更多」選最久沒看的原子習慣
+    // 從「更多」（A、C）或「全部」（B）選最久沒看的原子習慣
     if (style !== 'folder') await page.getByRole('button', { name: '展開疊卡' }).click()
-    await page.getByRole('button', { name: /^更多 \d+/ }).click()
+    await page.getByRole('button', { name: style === 'folder' ? /^全部 \d+/ : /^更多 \d+/ }).click()
     await page.getByRole('menuitem', { name: /原子習慣/ }).click()
     await expect(title).toHaveValue('原子習慣')
 
@@ -193,7 +226,7 @@ for (const style of ['folder', 'stack', 'fan'] as const) {
     await page.getByRole('button', { name: '關閉「心流」' }).click()
     await expect(title).toHaveValue('原子習慣')
 
-    // 重開：固定的原子習慣還在，最近使用順序（費曼學習法比卡片盒新）還在
+    // 重開：固定的原子習慣還在；B 的開啟順序（卡片盒比費曼學習法早開）、A／C 的最近使用順序（費曼學習法比卡片盒新）都還在
     await page.reload()
     await waitForMainBoot(page)
     if (style === 'folder') {
@@ -203,8 +236,8 @@ for (const style of ['folder', 'stack', 'fan'] as const) {
       const names = await tabs.getByRole('tab').evaluateAll(els => els.map(el => el.getAttribute('aria-label') ?? ''))
       const feynman = names.findIndex(name => name.startsWith('費曼學習法'))
       const cards = names.findIndex(name => name.startsWith('卡片盒'))
-      expect(feynman).toBeGreaterThan(-1)
-      expect(feynman).toBeLessThan(cards)
+      expect(cards).toBeGreaterThan(-1)
+      expect(cards).toBeLessThan(feynman)
     } else {
       // 重開後 App 會先停在「今天」頁蓋住編輯區（編輯區變成 inert），這裡不點，直接讀後面的卡（收合時是 aria-hidden）。
       // 開機會自動打開今天日記成為目前這篇，等它落定後，原子習慣（重開前的目前這篇）會在後面的卡裡。

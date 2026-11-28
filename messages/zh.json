@@ -7676,6 +7676,8 @@
       "pinned": "已固定",
       "more": "更多 {count}",
       "moreHeading": "较久没看的标签页",
+      "allTabs": "全部 {count}",
+      "allTabsHeading": "已打开的标签页",
       "expand": "展开叠卡",
       "collapse": "收起叠卡",
       "position": "第 {index} 张，共 {total} 张"

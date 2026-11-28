@@ -537,9 +537,9 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
         align="start"
         sideOffset={8}
         aria-labelledby={popoverTitleId}
-        className="max-h-(--radix-popover-content-available-height) w-88 max-w-[calc(100vw-1rem)] gap-4 overflow-y-auto overscroll-contain p-4"
+        className="h-72 max-h-(--radix-popover-content-available-height) w-88 max-w-[calc(100vw-1rem)] gap-4 overflow-y-auto overscroll-contain p-4"
       >
-        <div className="flex items-start gap-3">
+        <div className="flex shrink-0 items-start gap-3">
           <div aria-hidden="true" className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl', appearance.surface)}>
             <StatusIcon className={cn('size-5', statusTone === 'busy' && 'animate-spin')} />
           </div>
@@ -560,80 +560,85 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           </Button>}
         </div>
 
-        {canContinuePendingSetup && <PopoverDescription>{t('selfHostedStatus.confirmationHint')}</PopoverDescription>}
-        {settingsReady && !canContinuePendingSetup && method === 'local' && <PopoverDescription>{t('localOnlyDescription')}</PopoverDescription>}
-        {settingsReady && !canContinuePendingSetup && method === 'selfHosted' && <PopoverDescription>{selfHostedHint}</PopoverDescription>}
-        {settingsReady && !canContinuePendingSetup && method === 'selfHosted' && <div className="flex flex-col gap-2 text-xs text-muted-foreground" role="status">
-          {realtimeFallback && <p className="text-warning-foreground">{t('selfHostedStatus.realtimeFallback')}</p>}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="flex items-center gap-2"><Clock3 aria-hidden="true" className="size-3.5" />{t('lastSuccess')}</span>
-            {selfHostedStatus.lastSuccessAt ? <time dateTime={new Date(selfHostedStatus.lastSuccessAt).toISOString()} className="tabular-nums">
-              {formatSyncTime(selfHostedStatus.lastSuccessAt, locale)}
-            </time> : <span>{t('noActivity')}</span>}
-          </div>
-          {selfHostedStatus.loaded && !selfHostedStatus.error && <>
-            <p>{t('selfHostedStatus.pendingCount', { count: selfHostedStatus.pendingCount })}</p>
-            {selfHostedStatus.incomingCount > 0 && <p>{t('selfHostedStatus.incomingCount', { count: selfHostedStatus.incomingCount })}</p>}
-            {selfHostedStatus.blockedCount > 0 && <p className="text-warning-foreground">{t('selfHostedStatus.blockedCount', { count: selfHostedStatus.blockedCount })}</p>}
-            {selfHostedStatus.pausedCount > 0 && <p>{t('selfHostedStatus.pausedCount', { count: selfHostedStatus.pausedCount })}</p>}
-          </>}
-          {selfHostedBlocked && <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal [overflow-wrap:anywhere]" onClick={openSyncSettings}>
-            {t('selfHostedStatus.reviewIssues')}
-          </Button>}
-        </div>}
-        {settingsReady && method === 'selfHosted' && engineProgress?.startupTask && (
-          <div role="status" className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-            <span>{p(`startupTasks.${engineProgress.startupTask}`)}</span>
-            {engineProgress.path && <span className="truncate" title={engineProgress.path}>{engineProgress.path}</span>}
-            {Boolean(engineProgress.total) && <span className="tabular-nums">{engineProgress.current ?? 0} / {engineProgress.total}</span>}
-          </div>
-        )}
+        <div
+          role="region" aria-labelledby={popoverTitleId} tabIndex={0}
+          className="min-h-12 flex-1 space-y-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+        >
+          {canContinuePendingSetup && <PopoverDescription>{t('selfHostedStatus.confirmationHint')}</PopoverDescription>}
+          {settingsReady && !canContinuePendingSetup && method === 'local' && <PopoverDescription>{t('localOnlyDescription')}</PopoverDescription>}
+          {settingsReady && !canContinuePendingSetup && method === 'selfHosted' && <PopoverDescription>{selfHostedHint}</PopoverDescription>}
+          {settingsReady && !canContinuePendingSetup && method === 'selfHosted' && <div className="flex flex-col gap-2 text-xs text-muted-foreground" role="status">
+            {realtimeFallback && <p className="text-warning-foreground">{t('selfHostedStatus.realtimeFallback')}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="flex items-center gap-2"><Clock3 aria-hidden="true" className="size-3.5" />{t('lastSuccess')}</span>
+              {selfHostedStatus.lastSuccessAt ? <time dateTime={new Date(selfHostedStatus.lastSuccessAt).toISOString()} className="tabular-nums">
+                {formatSyncTime(selfHostedStatus.lastSuccessAt, locale)}
+              </time> : <span>{t('noActivity')}</span>}
+            </div>
+            {selfHostedStatus.loaded && !selfHostedStatus.error && <>
+              <p>{t('selfHostedStatus.pendingCount', { count: selfHostedStatus.pendingCount })}</p>
+              {selfHostedStatus.incomingCount > 0 && <p>{t('selfHostedStatus.incomingCount', { count: selfHostedStatus.incomingCount })}</p>}
+              {selfHostedStatus.blockedCount > 0 && <p className="text-warning-foreground">{t('selfHostedStatus.blockedCount', { count: selfHostedStatus.blockedCount })}</p>}
+              {selfHostedStatus.pausedCount > 0 && <p>{t('selfHostedStatus.pausedCount', { count: selfHostedStatus.pausedCount })}</p>}
+            </>}
+            {selfHostedBlocked && <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal [overflow-wrap:anywhere]" onClick={openSyncSettings}>
+              {t('selfHostedStatus.reviewIssues')}
+            </Button>}
+          </div>}
+          {settingsReady && method === 'selfHosted' && engineProgress?.startupTask && (
+            <div role="status" className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+              <span>{p(`startupTasks.${engineProgress.startupTask}`)}</span>
+              {engineProgress.path && <span className="truncate" title={engineProgress.path}>{engineProgress.path}</span>}
+              {Boolean(engineProgress.total) && <span className="tabular-nums">{engineProgress.current ?? 0} / {engineProgress.total}</span>}
+            </div>
+          )}
 
-        {errorMessages.length > 0 && (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>{t('failedCount', { count: errorMessages.length })}</AlertTitle>
-            <AlertDescription className="min-w-0">
-              {method === 'selfHosted' ? <details>
-                <summary className="cursor-pointer">{t('selfHostedStatus.technicalDetails')}</summary>
-                <ol tabIndex={0} aria-label={t('failed')} className="mt-2 flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {errorMessages.length > 0 && (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>{t('failedCount', { count: errorMessages.length })}</AlertTitle>
+              <AlertDescription className="min-w-0">
+                {method === 'selfHosted' ? <details>
+                  <summary className="cursor-pointer">{t('selfHostedStatus.technicalDetails')}</summary>
+                  <ol tabIndex={0} aria-label={t('failed')} className="mt-2 flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {errorMessages.map(error => <li key={error}>{error}</li>)}
+                  </ol>
+                </details> : <ol tabIndex={0} aria-label={t('failed')} className="flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {errorMessages.map(error => <li key={error}>{error}</li>)}
-                </ol>
-              </details> : <ol tabIndex={0} aria-label={t('failed')} className="flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {errorMessages.map(error => <li key={error}>{error}</li>)}
-              </ol>}
-            </AlertDescription>
-          </Alert>
-        )}
+                </ol>}
+              </AlertDescription>
+            </Alert>
+          )}
 
-        {settingsReady && method === 'selfHosted' && noteConflicts.length > 0 && (
-          <Alert>
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>{tConflict('pendingCount', { count: new Set(noteConflicts.map(item => item.relativePath)).size })}</AlertTitle>
-            <AlertDescription className="flex min-w-0 flex-col gap-2">
-              {Array.from(new Map(noteConflicts.map(item => [item.relativePath, item])).values()).map(conflict => (
-                <Button key={conflict.id} type="button" variant="outline" size="sm"
-                  disabled={openingConflict} title={conflict.relativePath}
-                  aria-label={`${tConflict('openNote')}: ${conflict.relativePath}`}
-                  onClick={() => void openNoteConflict(conflict)}>
-                  <span className="min-w-0 flex-1 truncate">{conflict.relativePath}</span>
-                  <span>{tConflict('resolve')}</span>
-                </Button>
-              ))}
-            </AlertDescription>
-          </Alert>
-        )}
+          {settingsReady && method === 'selfHosted' && noteConflicts.length > 0 && (
+            <Alert>
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>{tConflict('pendingCount', { count: new Set(noteConflicts.map(item => item.relativePath)).size })}</AlertTitle>
+              <AlertDescription className="flex min-w-0 flex-col gap-2">
+                {Array.from(new Map(noteConflicts.map(item => [item.relativePath, item])).values()).map(conflict => (
+                  <Button key={conflict.id} type="button" variant="outline" size="sm"
+                    disabled={openingConflict} title={conflict.relativePath}
+                    aria-label={`${tConflict('openNote')}: ${conflict.relativePath}`}
+                    onClick={() => void openNoteConflict(conflict)}>
+                    <span className="min-w-0 flex-1 truncate">{conflict.relativePath}</span>
+                    <span>{tConflict('resolve')}</span>
+                  </Button>
+                ))}
+              </AlertDescription>
+            </Alert>
+          )}
 
-        {settingsReady && currentDocument && <DocumentSyncPanel
-          document={currentDocument}
-          disabled={availability.status !== 'available' || (switchStep !== null && switchStep !== 'completed') || switchSkipped}
-          onBeforeAction={() => setOpen(false)}
-          summaryStatus={currentStatus}
-        />}
+          {settingsReady && currentDocument && <DocumentSyncPanel
+            document={currentDocument}
+            disabled={availability.status !== 'available' || (switchStep !== null && switchStep !== 'completed') || switchSkipped}
+            onBeforeAction={() => setOpen(false)}
+            summaryStatus={currentStatus}
+          />}
+        </div>
 
         {settingsReady && (method !== 'local' && method !== 'selfHosted' || opensConfiguration || switchNeedsReview || canRetry) && <>
           <Separator />
-          <div className="flex flex-col gap-3">
+          <div className="flex shrink-0 flex-col gap-3">
             {method !== 'local' && method !== 'selfHosted' && <div
               className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
               title={lastSuccess ? lastSuccess.types.map(type => t(type)).join(t('typeSeparator')) : undefined}

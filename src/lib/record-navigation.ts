@@ -1,7 +1,12 @@
+import useInboxStore from '@/stores/inbox'
 import { isMobileDevice } from './check'
 
 type RecordRouter = {
   push: (path: string) => void
+}
+
+export function showRecordSidebar(focusMarkId?: number) {
+  useInboxStore.getState().show({ focusMarkId })
 }
 
 /**
@@ -19,7 +24,5 @@ export function handleRecordComplete(router?: RecordRouter) {
     } else if (typeof window !== 'undefined') {
       window.location.href = '/mobile/record'
     }
-  } else {
-    // 記錄不再放在左側欄，桌面端不切換任何畫面
   }
 }

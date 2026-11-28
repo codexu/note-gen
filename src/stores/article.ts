@@ -2,6 +2,7 @@ import type { RemoteDirectoryEntry } from '@/lib/sync/directory-listing'
 import { getDirectoryFiles as getGithubFiles } from '@/lib/sync/github'
 import { getDirectoryFiles as getGiteeFiles } from '@/lib/sync/gitee'
 import { getDirectoryFiles as getGiteaFiles } from '@/lib/sync/gitea'
+import { getGiteaConnection } from '@/lib/sync/gitea-connection'
 import { getDirectoryFiles as getGitlabFiles } from '@/lib/sync/gitlab'
 import { getSyncRepoName } from '@/lib/sync/repo-utils'
 import { s3ListObjects } from '@/lib/sync/s3'
@@ -12,6 +13,7 @@ import { hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-syn
 import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-manager'
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
+import type { EditorViewMode } from '@/lib/editor-layout-styles'
 import { getCurrentFolder, computedParentPath } from '@/lib/path'
 import useVectorStore from './vector'
 import { join, appDataDir } from '@tauri-apps/api/path'
@@ -56,7 +58,8 @@ import {
   workspaceRootsReferToSameLocation,
   type EditorPathWriteTransactionContext,
 } from '@/lib/editor-deactivation'
-import { writeSelfHostedWorkspaceText } from '@/lib/self-hosted-sync/files'
+import { writeSelfHostedWorkspaceText, writeSelfHostedWorkspaceTextGuarded } from '@/lib/self-hosted-sync/files'
+import { saveEditorText, type EditorTextSaveState } from '@/lib/editor-text-save'
 import { isFileDeletionPending } from './file-deletion'
 import { toast } from '@/hooks/use-toast'
 import type { EditorWorkspaceLayout } from '@/app/core/main/editor/editor-group-layout'
@@ -73,6 +76,7 @@ let storeInstance: Store | null = null
 type PendingArticleSave = {
   timer: ReturnType<typeof setTimeout> | null
   content: string
+  diskState?: EditorTextSaveState
   commit: () => Promise<void>
 }
 
@@ -83,6 +87,8 @@ let pendingVectorCalculation: { path: string; content: string } | null = null
 let inFlightVectorCalculation: { path: string; promise: Promise<void> } | null = null
 let fileTabOpenRequestSequence = 0
 let fileActivationIntentSequence = 0
+let allArticlesReadSequence = 0
+let indexedArticleWorkspace: string | null = null
 const EDITOR_WORKSPACE_LAYOUT_STORE_KEY = 'editorWorkspaceLayout:main'
 let persistedEditorNavigationQueue: Promise<void> = Promise.resolve()
 
@@ -706,6 +712,7 @@ export interface EditorViewState {
   sourceSelectionTo?: number
   sourceScrollTop?: number
   largeDocumentVisualOverride?: boolean
+  recordEditorMode?: EditorViewMode
 }
 
 export type EditorTabKind = 'file' | 'record' | 'canvas' | 'blank' | 'plugin' | 'browser'
@@ -1157,7 +1164,7 @@ interface NoteState {
   setSkipSyncOnSave: (skip: boolean) => void
   setAiGeneratingFilePath: (path: string | null) => void
   setAiTerminateFn: (fn: (() => void) | null) => void
-  saveCurrentArticle: (content: string, pathOverride?: string) => Promise<void>
+  saveCurrentArticle: (content: string, pathOverride?: string, diskState?: EditorTextSaveState) => Promise<void>
   flushPendingArticleSave: (path: string) => Promise<void>
   flushPendingArticleSavesForPaths: (
     paths: string[],
@@ -2266,13 +2273,13 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return path
     }
 
-    const queuedSavesToRebase: Array<{ path: string; content: string }> = []
+    const queuedSavesToRebase: Array<Pick<PendingArticleSave, 'content' | 'diskState'> & { path: string }> = []
     for (const [savePath, pendingSave] of pendingArticleSaves) {
       const nextSavePath = mapMovedPath(savePath)
       if (nextSavePath === savePath) continue
       if (pendingSave.timer) clearTimeout(pendingSave.timer)
       pendingArticleSaves.delete(savePath)
-      queuedSavesToRebase.push({ path: nextSavePath, content: pendingSave.content })
+      queuedSavesToRebase.push({ path: nextSavePath, content: pendingSave.content, diskState: pendingSave.diskState })
     }
 
     if (pendingVectorCalculation) {
@@ -2361,7 +2368,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     await persistencePromise
 
     for (const queuedSave of queuedSavesToRebase) {
-      await get().saveCurrentArticle(queuedSave.content, queuedSave.path)
+      await get().saveCurrentArticle(queuedSave.content, queuedSave.path, queuedSave.diskState)
       await get().flushPendingArticleSave(queuedSave.path)
     }
   },
@@ -2677,7 +2684,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
           return
         }
       } else if (primaryBackupMethod === 'gitea') {
-        const giteaAccessToken = await store.get<string>('giteaAccessToken')
+        const { token: giteaAccessToken } = await getGiteaConnection()
         if (!giteaAccessToken) {
           return
         }
@@ -2951,7 +2958,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       const gitlabAccessToken = await store.get<string>('gitlabAccessToken')
       if (!gitlabAccessToken) return
     } else if (primaryBackupMethod === 'gitea') {
-      const giteaAccessToken = await store.get<string>('giteaAccessToken')
+      const { token: giteaAccessToken } = await getGiteaConnection()
       if (!giteaAccessToken) return
     } else if (primaryBackupMethod === 's3') {
       const s3Config = await store.get<S3Config>('s3SyncConfig')
@@ -3765,13 +3772,43 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
 
-  saveCurrentArticle: async (content: string, pathOverride?: string) => {
+  saveCurrentArticle: async (content: string, pathOverride?: string, diskState?: EditorTextSaveState) => {
     const path = pathOverride ?? get().activeFilePath
     if (isFileDeletionPending(path)) return
     if (path && !isSyncTextPath(path)) {
       throw new Error('Binary files cannot be saved through the article text editor')
     }
-    const justPulled = get().justPulledFile
+    const justPulled = path === get().activeFilePath && get().justPulledFile
+    const saveLocalEditorText = async (
+      pathOptions: Awaited<ReturnType<typeof getFilePathOptions>>,
+      contents: string,
+      preserveSeparately: boolean,
+    ) => {
+      if (!diskState) {
+        await writeTextFile(pathOptions.path, contents, { baseDir: pathOptions.baseDir })
+        return true
+      }
+      const previousRecoveryPath = diskState.recovery?.path
+      const recoveryPath = await saveEditorText(pathOptions, contents, diskState, preserveSeparately)
+      if (recoveryPath && recoveryPath !== previousRecoveryPath) {
+        const fileName = recoveryPath.split(/[\\/]/).pop() || recoveryPath
+        if (!isAbsoluteFsPath(path)) {
+          const relative = path.replace(/[^\\/]+$/, () => fileName)
+          get().insertLocalEntry(relative, false)
+        }
+        emitter.emit('editor-external-change-preserved', { path, fileName })
+      }
+      return recoveryPath === null
+    }
+    const saveBoundEditorText = async (contents: string) => {
+      if (!diskState) {
+        return await writeSelfHostedWorkspaceText(path, contents) ? 'written' : 'not-bound'
+      }
+      if (diskState.recovery) return 'conflict'
+      const result = await writeSelfHostedWorkspaceTextGuarded(path, contents, diskState.content)
+      if (result === 'written') diskState.content = contents
+      return result
+    }
 
     if (path && content !== undefined && content !== null) {
       // 如果是从远程刚拉取的文件，不触发推送（避免 SHA 不匹配错误）
@@ -3788,12 +3825,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
           if (isFileDeletionPending(path)) return
           // 只保存本地文件，不触发同步推送
           const pathOptions = await getFilePathOptions(path)
-          if (await writeSelfHostedWorkspaceText(path, content)) {
-            // Rust journal already persisted the file.
-          } else if (!pathOptions.baseDir) {
-            await writeTextFile(pathOptions.path, content)
-          } else {
-            await writeTextFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
+          const write = await saveBoundEditorText(content)
+          if (write !== 'written' && !await saveLocalEditorText(pathOptions, content, write === 'conflict')) {
+            return
           }
           if (get().activeFilePath === path) {
             set({ currentArticle: content })
@@ -3820,6 +3854,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       // 这样可以合并短时间内多次 content change
       const pendingSave: PendingArticleSave = {
         content,
+        diskState,
         timer: null as ReturnType<typeof setTimeout> | null,
         commit: async () => {},
       }
@@ -3835,7 +3870,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
         const previousSave = inFlightArticleSaves.get(path)
         const commitPromise = (async () => {
-          if (previousSave) await previousSave
+          if (previousSave) await previousSave.catch(() => undefined)
           if (isFileDeletionPending(path)) return
 
           // 执行实际保存操作
@@ -3849,8 +3884,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
           } else {
             isLocale = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
           }
-          const wroteSelfHosted = await writeSelfHostedWorkspaceText(savePath, saveContent)
-          if (!wroteSelfHosted) {
+          const write = await saveBoundEditorText(saveContent)
+          if (write !== 'written') {
             // Ensure the fallback path exists before a regular filesystem write.
             if (savePath.includes('/')) {
               let dir = ''
@@ -3874,11 +3909,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
               }
             }
 
-            if (!pathOptions.baseDir) {
-              await writeTextFile(pathOptions.path, saveContent)
-            } else {
-              await writeTextFile(pathOptions.path, saveContent, { baseDir: pathOptions.baseDir })
-            }
+            if (!await saveLocalEditorText(pathOptions, saveContent, write === 'conflict')) return
           }
           get().markFileDirty(savePath)
 
@@ -3962,6 +3993,12 @@ const useArticleStore = create<NoteState>((set, get) => ({
         inFlightArticleSaves.set(path, commitPromise)
         try {
           await commitPromise
+        } catch (error) {
+          if (!pendingArticleSaves.has(path) && !isFileDeletionPending(path)) {
+            pendingArticleSaves.set(path, pendingSave)
+          }
+          emitter.emit('editor-save-failed', { path })
+          throw error
         } finally {
           if (inFlightArticleSaves.get(path) === commitPromise) {
             inFlightArticleSaves.delete(path)
@@ -4199,19 +4236,14 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
   // 检查文件是否已被向量索引
   checkFileVectorIndexed: async (filePath: string) => {
-    const { checkVectorDocumentExists, getVectorDocumentsByFilename } = await import('@/db/vector')
+    const { getVectorIndexStatsForFiles } = await import('@/db/vector')
     const vectorKey = getVectorDocumentKey(filePath)
-    const hasVector = await checkVectorDocumentExists(vectorKey)
-    if (hasVector) {
-      // 获取向量文档记录更新时间
-      const docs = await getVectorDocumentsByFilename(vectorKey)
-      if (docs.length > 0) {
-        const latestTime = Math.max(...docs.map(d => d.updated_at))
-        const newMap = new Map(get().vectorIndexedFiles)
-        newMap.set(vectorKey, latestTime)
-        set({ vectorIndexedFiles: newMap })
-        return true
-      }
+    const { lastUpdatedAt } = await getVectorIndexStatsForFiles([vectorKey])
+    if (lastUpdatedAt !== null) {
+      const newMap = new Map(get().vectorIndexedFiles)
+      newMap.set(vectorKey, lastUpdatedAt)
+      set({ vectorIndexedFiles: newMap })
+      return true
     }
     // 如果没有向量，从映射中移除
     const newMap = new Map(get().vectorIndexedFiles)
@@ -4295,16 +4327,26 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
   allArticle: [],
   loadAllArticle: async () => {
+    const readSequence = ++allArticlesReadSequence
     const workspace = await getWorkspacePath()
+    if (readSequence !== allArticlesReadSequence) return
+    const workspaceKey = workspace.isCustom ? workspace.path : ''
+    if (indexedArticleWorkspace !== workspaceKey) {
+      indexedArticleWorkspace = workspaceKey
+      set({ allArticle: [] })
+    }
     let allArticle: Article[] = []
     
     const readDirRecursively = async (dirPath: string, basePath: string, isCustomWorkspace: boolean): Promise<Article[]> => {
       let allArticles: Article[] = []
       
       // 读取当前目录内容
-      const res = isCustomWorkspace 
-        ? await readDir(dirPath)
-        : await readDir(dirPath, { baseDir: BaseDirectory.AppData })
+      const options = isCustomWorkspace ? undefined : { baseDir: BaseDirectory.AppData }
+      // Entries can disappear during a sync move or become unreadable while scanning.
+      const res = await readDir(dirPath, options).catch((error: unknown) => {
+        if (!basePath) console.warn('Unable to scan the workspace folder for search:', error)
+        return []
+      })
       
       // 过滤文件
       const files = res.filter(file => 
@@ -4320,15 +4362,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
         const relativePath = await join(basePath, file.name)
         
         // 读取文件内容
-        let article = ''
-        if (isCustomWorkspace) {
-          const fullPath = await join(dirPath, file.name)
-          article = await readTextFile(fullPath)
-        } else {
-          article = await readTextFile(`${dirPath}/${file.name}`, { baseDir: BaseDirectory.AppData })
-        }
-        
-        allArticles.push({ article, path: relativePath })
+        const fullPath = await join(dirPath, file.name)
+        const article = await readTextFile(fullPath, options).catch(() => null)
+        if (article !== null) allArticles.push({ article, path: relativePath })
       }
       
       // 递归处理子目录
@@ -4355,7 +4391,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       allArticle = await readDirRecursively('article', '', false)
     }
 
-    set({ allArticle })
+    if (readSequence === allArticlesReadSequence) set({ allArticle })
   }
 }))
 

@@ -2426,11 +2426,69 @@
       },
       "selfHosted": {
         "title": "自行架設",
+        "accountUnavailable": "帳號資訊暫不可用",
+        "currentSyncAccount": "目前同步帳號 · {login}",
+        "currentLinkedAccount": "目前連結帳號 · {login}",
+        "pendingAccount": "待切換帳號 · {login}",
+        "signInAgain": "重新登入",
+        "reauthenticationAccountHint": "請重新登入 {login} 以繼續。瀏覽器若已登入其他帳號，請先在瀏覽器裡切換帳號。",
+        "reauthenticationAccountMismatch": "剛才授權的是其他帳號。請在瀏覽器中切換到此處顯示的帳號，再重新授權。",
+        "initializeServer": "開啟頁面初始化伺服器",
+        "serverCheckFailedHint": "檢查網路和伺服器位址，然後重新檢查。",
+        "serverNotReadyHint": "伺服器可以連線，但暫時無法提供同步。請檢查部署狀態或聯絡管理員，再重新檢查。",
+        "serverProtocolMismatchHint": "更新 Almanac Notes 或自建伺服器到相容版本，再重新檢查。",
+        "serviceUnavailableHint": "確認伺服器已啟動且本裝置能存取它，然後重試。已儲存的改動會在連線恢復後繼續同步。",
+        "editServerAddress": "修改伺服器位址",
+        "cancelSetup": "放棄待設定連線",
+        "cancelSetupDescription": "這會結束本次設定。已綁定的帳號和本機資料可以繼續使用。",
+        "cancelSetupConfirm": "放棄設定",
+        "setupCancelledToast": "已放棄本次同步設定",
+        "keepConnection": "保留連線",
+        "initialLibraryChoose": "選擇雲端工作區",
+        "initialLibraryRequired": "無法自動確定目標，請選擇一個雲端工作區。",
+        "initialLibraryAutomaticExisting": "自動使用 {name}",
+        "initialLibraryAutomaticNew": "確認後建立雲端工作區",
+        "initialLibraryBoundToOtherAccount": "{name}（已關聯本機另一個同步帳號）",
+        "personalDataLoading": "正在讀取個人資料選項…",
+        "personalDataLoadFailed": "暫時無法讀取個人資料選項。請重試。",
+        "personalDataEnabledCount": "已開啟 {enabled}/{total} 項",
+        "officialSource": "官方同步（測試版）",
+        "customSource": "自建伺服器",
+        "serviceSource": "選擇同步服務",
+        "changeConnection": "切換服務或帳號",
+        "officialDescription": "使用 NoteGen 官方測試服務，在多台裝置間同步資料庫和個人資料。",
+        "officialServiceDetails": "檢視測試服務說明",
+        "checkServer": "檢測伺服器",
+        "serverCheckPassed": "伺服器可用",
+        "serverCheckFailed": "伺服器檢測失敗",
+        "serverNotReady": "伺服器未就緒",
+        "serverProtocolMismatch": "同步協議不相容",
+        "serverSetupRequired": "伺服器待初始化",
+        "openAccountPage": "開啟帳號頁面",
+        "registerInBrowser": "註冊",
+        "invitationRegistrationHint": "在瀏覽器開啟管理員發來的邀請連結。註冊後回到 Almanac Notes 登入。",
+        "closedRegistrationHint": "伺服器已關閉新帳號註冊。已有帳號可登入。",
+        "associatedAccount": "已連結帳號 {login}",
+        "manageDevices": "管理裝置",
+        "waitingForBrowser": "在瀏覽器中確認裝置關聯",
+        "deviceCode": "驗證碼 {code}，剩餘 {seconds} 秒",
+        "reopenBrowser": "重新開啟瀏覽器",
+        "copyDeviceCode": "複製驗證碼",
+        "copyRequestId": "複製請求 ID {id}",
+        "copied": "已複製",
+        "authorizationDenied": "瀏覽器已拒絕此裝置授權。",
+        "authorizationExpired": "裝置授權已過期，請重新發起瀏覽器連線。",
+        "authorizationInProgress": "已有一次登入正在等待完成。",
+        "credentialsInvalid": "使用者名稱或密碼有誤。",
+        "totpRequired": "請輸入驗證器中的六位驗證碼。",
+        "officialOriginMismatch": "官方同步服務返回了異常地址，連線已停止。",
+        "browserUnavailable": "伺服器未開啟瀏覽器授權，請使用帳號密碼連線。",
         "experimentalWarningTitle": "自行架設同步仍處於實驗階段",
         "experimentalWarningDescription": "此功能可能存在未知缺陷，目前無法保證同步過程及遠端儲存中的資料安全。",
         "experimentalBackupTitle": "使用前請先備份",
         "experimentalBackupDescription": "啟用前請完整備份現有工作區，並在使用期間定期保留可復原的副本。請勿將自行架設同步作為重要資料的唯一備份。",
         "experimentalAcknowledge": "我已了解風險並繼續",
+        "dismissExperimentalNotice": "關閉實驗階段提醒",
         "deploymentGuide": "查看伺服器部署指南",
         "transferTarget": "選擇自己的可寫工作區",
         "transferToLibrary": "轉存到工作區",
@@ -2442,7 +2500,6 @@
         "instanceChangeDescription": "伺服器 {server} 的實例身分已變更。確認是你重設或替換伺服器後，可繼續重新登入。登入成功後會停用舊同步綁定並清除舊憑證與同步金鑰，本機筆記保留；開始同步前仍需核對資料差異。",
         "instanceChangeConfirm": "確認並重新連線",
         "instanceChangeCancel": "取消",
-        "connectedToast": "授權成功，確認資料後開始同步",
         "connectionFailed": "連線失敗",
         "disconnectedToast": "已中斷自行架設同步",
         "connectionTitle": "連線自行架設服務",
@@ -2457,6 +2514,7 @@
         "connected": "已連線",
         "browserAuthorization": "瀏覽器授權",
         "passwordLogin": "密碼登入",
+        "recentAccounts": "最近登入的帳號",
         "usePassword": "使用密碼或 TOTP",
         "reauthenticationTitle": "登入授權已失效",
         "reauthenticationDescription": "請重新進行瀏覽器授權。現有本機資料與工作區關聯不會被刪除。",
@@ -2496,6 +2554,15 @@
           }
         },
         "librariesTitle": "工作區同步",
+        "initialLibraryTitle": "首次同步的雲端工作區",
+        "initialLibraryDescription": "選擇一個你擁有的雲端工作區，與目前本機目錄關聯。確認同步前僅儲存選擇。",
+        "initialLibraryLocalRoot": "本機目錄",
+        "initialLibraryAutomatic": "自動選擇",
+        "initialLibraryLoading": "正在讀取雲端工作區…",
+        "initialLibraryUnavailable": "已選工作區不可用",
+        "initialLibraryLoadFailed": "暫時無法讀取雲端工作區。",
+        "initialLibrarySaveFailed": "暫時無法儲存工作區選擇，請重試。",
+        "initialLibraryRetry": "重新讀取",
         "librariesDescription": "雲端工作區與本機工作區一一對應。選擇其他工作區時會開啟其獨立的本機副本。",
         "currentWorkspaceLibrary": "目前雲端工作區",
         "currentWorkspacePath": "目前本機工作區：{path}",
@@ -2567,6 +2634,8 @@
         },
         "personalDomainDependencyHint": "關閉標籤會暫停依賴標籤的記錄、關聯筆記、畫布與訊息，關閉對話會暫停訊息。重新啟用後會補齊遠端內容。附件傳輸涵蓋 Almanac Notes 管理的本機資源，外部檔案仍須另外備份。",
         "setupReview": "確認同步內容",
+        "setupDialogTitle": "完成同步設定",
+        "setupLater": "稍後設定",
         "serverUrlHint": "填寫伺服器位址，例如 https://sync.example.com 或 http://192.168.1.10:3789。",
         "syncNeedsAttention": "部分變更尚未同步，請開啟同步狀態重試或處理衝突。",
         "technicalDetails": "技術詳細資訊",
@@ -2589,7 +2658,8 @@
           "viewer": "檢視者",
           "editor": "編輯者",
           "manager": "管理員"
-        }
+        },
+        "connectedToast": "授權成功，確認資料後開始同步"
       },
       "connectionTab": "連線設定",
       "syncOptionsTab": "同步選項",
@@ -2837,6 +2907,10 @@
         "workspaceSetupFailed": "無法建立或切換 OneDrive 工作區",
         "statusDisconnectedTitle": "尚未連線 OneDrive",
         "statusDisconnectedDescription": "點選連線後，Almanac Notes 會引導你完成 Microsoft 登入。",
+        "statusSignInRequiredTitle": "請重新登入 OneDrive",
+        "statusSignInRequiredDescription": "請使用原 Microsoft 帳號登入，繼續同步已有工作區。",
+        "credentialStorageUnavailable": "暫時無法存取此裝置儲存的 OneDrive 認證資訊。請解鎖裝置後重試。",
+        "signInAgain": "重新登入",
         "statusRequestingCodeTitle": "正在取得登入驗證碼",
         "statusRequestingCodeDescription": "正在向 Microsoft 請求一次性登入驗證碼。",
         "statusCodeCopiedTitle": "登入驗證碼已複製",
@@ -2961,6 +3035,16 @@
         "autoSync": "上傳/下載時會自動同步設定（排除工作區路徑等裝置特定設定）"
       },
       "switchPlan": {
+        "targetAccount": "目標帳號",
+        "targetService": "目標服務",
+        "editSyncScope": "修改同步範圍",
+        "returnToSetup": "返回同步設定",
+        "returnToConnection": "檢查連線設定",
+        "signInToContinue": "重新登入後繼續",
+        "searchDifferences": "搜尋差異",
+        "noMatchingDifferences": "沒有匹配的差異",
+        "showMoreDifferences": "顯示更多差異",
+        "differenceSearchCount": "顯示 {shown} / {matched} 個匹配項（共 {total} 項差異）",
         "incrementalReads": "已重用 {cached} 個檔案 · 本次下載 {downloaded} 個檔案",
         "moduleProgress": "本組已處理 {current} / {total} 個模組",
         "itemProgress": "已處理 {current} / {total} 項",
@@ -3011,6 +3095,29 @@
         "linkedModules": "關聯模組會連動選取；未選模組將暫停自動同步。",
         "nativeEngine": "先選擇本次切換的資料處理方式，再核對差異並確認。合併沿用物件同步協定；保留本機或使用遠端會按所選方向取代參與同步的資料。",
         "nativeMode": "雙向同步，保留雙方獨有內容",
+        "officialFirstSync": {
+          "upload": {
+            "action": "上傳本機內容並啟用同步",
+            "description": "伺服器暫無筆記等內容。確認後將本機參與同步的內容上傳到伺服器。"
+          },
+          "download": {
+            "action": "下載到本機並啟用同步",
+            "description": "本機暫無筆記等內容。確認後將伺服器上的內容同步到本機。"
+          },
+          "merge": {
+            "action": "合併兩端內容並啟用同步",
+            "description": "兩端都有內容。確認後會同步各自獨有的內容，並按版本處理同一項及刪除記錄。"
+          },
+          "enable": {
+            "action": "啟用雙向同步",
+            "description": "兩端暫無筆記等內容。啟用後，新內容會自動同步，偏好按現有同步設定處理。"
+          }
+        },
+        "officialMergeRequired": "Almanac Notes 官方同步使用雙向合併。請重新檢查資料並確認同步。",
+        "localLibraryFolder": "本機目錄",
+        "remoteLibrary": "目標雲端工作區",
+        "newRemoteLibrary": "確認後建立雲端工作區",
+        "initialLibraryInvalid": "選定的雲端工作區已不可用於目前目錄。請回到官方同步設定，重新選擇工作區後再檢查。",
         "nativeDescriptions": {
           "merge": "雙向同步雙方獨有內容，同名筆記嘗試合併；同一物件與刪除記錄按同步版本處理。",
           "local": "以本機參與同步的資料為準，取代遠端相同項目並刪除遠端獨有內容；保留本機內容。",
@@ -3038,6 +3145,13 @@
         "nativeBackupLocation": "應用程式資料目錄：{path}。包含原始檔案、個人資料和同步對應；復原前會另存目前狀態。",
         "nativeConnectionRequired": "請先連線自行架設伺服器，再重新掃描差異。",
         "nativeInstanceChanged": "伺服器實例身分已變更，請確認是否已重設或替換後重新連線。",
+        "nativeEpochReviewRequired": "官方服務的同步版本已變化，目前工作區已暫停同步。本機檔案和待同步改動已保留，請聯絡 Almanac Notes 支援確認恢復方案。",
+        "nativeWorkspaceProfileMismatch": "這個雲端資料庫已關聯另一個同步帳號。請選擇其他資料庫。",
+        "nativeRateLimited": "請求過於頻繁，稍後再試。",
+        "nativeMaintenance": "伺服器正在維護。本機變更已保留，服務恢復後可繼續同步。",
+        "nativeAccountQuota": "帳號同步空間已滿。請在帳號頁面釋放空間後重試。",
+        "nativeServerQuota": "伺服器同步空間不足。請聯絡維護者或稍後重試。",
+        "nativeAttachmentTooLarge": "附件超過伺服器允許的單檔案大小。請減小附件後重試。",
         "nativeLibraryRequired": "無法確定目標工作區，請先在自行架設設定確認工作區綁定，再重新掃描。",
         "nativeContinueWithoutSettings": "保留本機設定，繼續檢查",
         "nativeSkipSettingsHint": "可先暫停此連線的設定同步，保留兩端原設定，繼續檢查與遷移筆記等資料。不會刪除或重設伺服器設定，也不會復原無法解密的歷史設定。",
@@ -3179,6 +3293,7 @@
         "selfHostedInvalidResponse": "自行架設介面回應為空或格式異常（{path}）。請確認伺服器正常執行、位址指向 API 服務後重試。",
         "selfHostedAuthenticationRequired": "自行架設登入已失效（{path}），請在自行架設設定中重新授權後重試。",
         "selfHostedSecureStorageUnavailable": "系統憑證儲存空間存取失敗，自動同步已暫停。請點選「重試」重新授權。",
+        "selfHostedSessionRequired": "請登入同步帳號後繼續。",
         "emptyJsonFile": "遠端資料「{path}」傳回空內容，已停止本次同步。請檢查檔案內容或網路回應後點選重試。",
         "invalidSchemaFile": "遠端資料「{path}」的結構不符合要求，已停止本次同步。請修復檔案後點選重試，本機資料不會因此被清空。",
         "conditionalUnsupported": "目前平台或檔案版本不支援可靠的條件寫入，已停止操作。可選擇「使用遠端」僅讀取資料，或改用支援版本條件的平台。",
@@ -4762,7 +4877,37 @@
       "detail": {
         "notFound": "記錄不存在或已被刪除",
         "moreActions": "更多操作",
+        "bodyTools": "正文工具",
+        "copyBody": "複製正文",
+        "exportBody": "匯出正文",
+        "openOriginalPage": "開啟原網頁",
+        "recognizeText": "辨識文字",
+        "recognitionChanged": "辨識期間記錄已更新，請確認目前內容後重新辨識。",
+        "regeneratingDescription": "正在重新生成描述…",
+        "imageBody": "正文",
+        "imageView": "圖片",
+        "imageViewMode": "記錄檢視",
+        "showImageDescription": "顯示圖片描述",
+        "hideImageDescription": "隱藏圖片描述",
+        "editImageConflict": "圖片已更新，請重新開啟這條記錄。",
+        "editImageProcessing": "圖片正在處理，請稍後儲存。",
+        "editDescription": "編輯描述",
+        "descriptionHelp": "描述用於記錄列表和標籤頁的預覽。",
+        "descriptionLoadFailed": "無法讀取記錄描述。",
+        "descriptionChanged": "記錄描述可能已更新，請重新開啟編輯視窗。",
+        "backToTop": "返回頂部",
         "tag": "所屬標籤",
+        "classification": "標籤",
+        "copySource": "複製路徑",
+        "todoTitle": "標題",
+        "todoNotes": "備註",
+        "todoNotesPlaceholder": "新增備註…",
+        "linkUrl": "連結地址",
+        "readOnly": "只讀",
+        "emptyContent": "暫無內容",
+        "saveFailed": "儲存失敗",
+        "retrySave": "重試儲存",
+        "previewImage": "預覽圖片",
         "discardTitle": "放棄未儲存的修改？",
         "discardDescription": "返回後，本次修改將不會保留。",
         "discard": "放棄修改"
@@ -4846,6 +4991,7 @@
         "priorityLow": "低",
         "priorityMedium": "中",
         "priorityHigh": "高",
+        "status": "狀態",
         "dateRange": "日期範圍",
         "dateRangePlaceholder": "選擇日期範圍",
         "dueDate": "截止日期",
@@ -4857,7 +5003,9 @@
         "cancel": "取消",
         "selectTag": "選擇標籤",
         "completed": "已完成",
-        "uncompleted": "未完成"
+        "uncompleted": "未完成",
+        "markCompleted": "標為完成",
+        "markUncompleted": "標為未完成"
       },
       "clipboard": {
         "detectedImage": "偵測到剪貼簿圖片",
@@ -5904,6 +6052,8 @@
         "openRecord": "開啟記錄",
         "openCanvas": "開啟畫布",
         "openSource": "開啟來源",
+        "recordUnavailable": "原記錄在本機不可用",
+        "sourceUnavailable": "原文在本機不可用",
         "typeArticle": "文章",
         "typeRecord": "記錄",
         "typeCanvas": "畫布",
@@ -6138,7 +6288,12 @@
       "fileType": "畫布檔案",
       "defaultTitle": "匯入的畫布",
       "success": "畫布匯入成功",
-      "error": "無法匯入這個檔案"
+      "error": "無法匯入這個檔案",
+      "mermaid": {
+        "header": "請以 flowchart 或 graph 開頭並指定方向，例如 flowchart TD。",
+        "syntax": "第 {line} 行包含不支援或無效的 Mermaid 語法。",
+        "empty": "Mermaid 流程圖中沒有節點。"
+      }
     },
     "untitled": "未命名畫布",
     "more": "更多操作",
@@ -6629,14 +6784,25 @@
       },
       "onboarding": {
         "title": "新手引導",
-        "subtitle": "跟著這三步體驗 Almanac Notes 的核心工作流。",
+        "progress": "已完成 {completed}/{total} 步",
         "start": "開始引導",
-        "viewHint": "查看提示",
         "continue": "繼續下一步",
         "completed": "已完成",
         "allDone": "新手任務已全部完成，你已經體驗了 Almanac Notes 的基礎工作流。",
-        "stepLabel": "任務 ({current}/{total})",
-        "stepCompletedLabel": "已完成任務 ({current}/{total})",
+        "status": {
+          "current": "下一步",
+          "pending": "待完成"
+        },
+        "configureModel": "選擇對話模型",
+        "modelRequired": "先選擇一個對話模型，再繼續整理或翻譯。",
+        "recreateRecord": "重新記錄",
+        "recreateNote": "重新整理",
+        "artifactMissing": "原來的練習內容已不可用，請重新完成這一步。",
+        "workspaceMismatch": "練習內容在另一個工作區。可以切回去繼續，也可以在這裡重新開始。",
+        "restartInWorkspace": "在這裡重新開始",
+        "openPracticeFailed": "沒能開啟這一步，請重試。",
+        "dismissHint": "關閉提示",
+        "sampleRecord": "這周想試試先記後寫。想到什麼就先記一句，有空再回頭整理。\n\n週五花十分鐘翻一遍這周的記錄，把相關的想法放在一起，挑一個寫成短筆記。",
         "afterOrganizeDialog": {
           "title": "已完成任務 (2/3)",
           "description": "你已經把記錄整理成一篇筆記。要繼續體驗下一步，使用 AI Agent 將這篇筆記翻譯成雙語版本嗎？",
@@ -6644,9 +6810,11 @@
           "cancel": "暫時不用"
         },
         "agentPrompt": {
+          "intro": "請將我剛剛整理出的這篇筆記直接修改為中英雙語版本。",
+          "unavailable": "請從新手引導重新開啟練習筆記。",
+          "retry": "Agent 未完成筆記修改，可以再次傳送示例。",
           "label": "示例提示詞",
           "use": "使用這條提示詞",
-          "intro": "請將我剛剛整理出的這篇筆記直接修改為中英雙語版本。",
           "requirement1": "",
           "requirement2": "",
           "requirement3": "",
@@ -6655,30 +6823,19 @@
         },
         "steps": {
           "createRecord": {
+            "shortTitle": "記錄",
             "title": "建立第一則記錄",
             "desc": "先記錄一段示例內容，熟悉記錄入口。"
           },
           "organizeNote": {
+            "shortTitle": "整理",
             "title": "整理成筆記",
             "desc": "把剛才的記錄整理成一篇正式筆記。"
           },
           "aiPolish": {
+            "shortTitle": "翻譯",
             "title": "用 Agent 翻譯成雙語",
             "desc": "使用 AI Agent 將剛整理好的筆記翻譯成雙語版本。"
-          }
-        },
-        "completedStates": {
-          "create-record": {
-            "title": "你已經建立了第一則記錄",
-            "desc": "現在你已經知道如何快速記錄內容了。"
-          },
-          "organize-note": {
-            "title": "你已經把記錄整理成筆記",
-            "desc": "下一步可以體驗 AI 如何繼續修改這篇筆記。"
-          },
-          "ai-polish": {
-            "title": "你已經用 Agent 處理了筆記",
-            "desc": "你已經體驗了從記錄到整理，再到 Agent 處理內容的完整流程。"
           }
         },
         "spotlight": {
@@ -6693,6 +6850,24 @@
           "ai-polish": {
             "title": "這裡可以用 Agent 處理剛生成的筆記",
             "desc": "將示例提示詞填入對話框後送出，Agent 會基於當前筆記生成雙語版本。"
+          }
+        },
+        "subtitle": "跟著這三步體驗 Almanac Notes 的核心工作流。",
+        "viewHint": "查看提示",
+        "stepLabel": "任務 ({current}/{total})",
+        "stepCompletedLabel": "已完成任務 ({current}/{total})",
+        "completedStates": {
+          "create-record": {
+            "title": "你已經建立了第一則記錄",
+            "desc": "現在你已經知道如何快速記錄內容了。"
+          },
+          "organize-note": {
+            "title": "你已經把記錄整理成筆記",
+            "desc": "下一步可以體驗 AI 如何繼續修改這篇筆記。"
+          },
+          "ai-polish": {
+            "title": "你已經用 Agent 處理了筆記",
+            "desc": "你已經體驗了從記錄到整理，再到 Agent 處理內容的完整流程。"
           }
         }
       }
@@ -7260,6 +7435,20 @@
     "pendingTranscription": "原音訊已儲存，待重新辨識",
     "pendingModelConfiguration": "原音訊已儲存，設定語音辨識後可轉寫",
     "doubleClickToSelectFile": "按兩下選擇音訊檔案",
+    "playback": {
+      "label": "錄音播放",
+      "play": "播放錄音",
+      "pause": "暫停錄音",
+      "progress": "播放進度",
+      "elapsed": "已播放 {time}",
+      "skipBackward": "後退 {seconds} 秒",
+      "skipForward": "前進 {seconds} 秒",
+      "options": "播放選項，{rate}×",
+      "currentSpeed": "播放倍速，{rate}×",
+      "loading": "正在載入錄音…",
+      "unavailable": "無法播放這段錄音",
+      "retry": "重新載入錄音"
+    },
     "mode": {
       "builtin": "瀏覽器辨識",
       "builtinDesc": "免費，即時辨識",
@@ -7341,6 +7530,11 @@
       "collapse": "摺疊此標題內容"
     },
     "tableHorizontalScrollbar": "表格水平捲軸",
+    "externalSave": {
+      "title": "此筆記已在磁碟上發生變化",
+      "description": "你的編輯已另存為 {fileName}。",
+      "failed": "無法儲存筆記。編輯內容仍在，請檢查寫入許可權後重試。"
+    },
     "tableToolbar": {
       "row": "列",
       "column": "欄",
@@ -7854,6 +8048,7 @@
     },
     "localOnly": "僅本機儲存",
     "localOnlyDescription": "目前只儲存在本機，不會同步到遠端。",
+    "enableSync": "設定同步",
     "title": "同步狀態",
     "target": "同步目標",
     "lastSuccess": "最近同步成功",
@@ -7902,6 +8097,10 @@
     "failedCount": "同步失敗（{count} 項）",
     "selfHostedStatus": {
       "sessionExpired": "登入已過期",
+      "serverInstanceChanged": "伺服器例項已變化",
+      "serverInstanceChangedHint": "開啟同步設定，確認伺服器是否被重置或替換，然後重新連線。",
+      "protocolMismatch": "同步協議不相容",
+      "protocolMismatchHint": "更新 Almanac Notes 或自建伺服器到相容版本，再重新檢查。",
       "sessionExpiredHint": "自動同步已暫停。重新登入後會繼續處理本機已儲存的變更。",
       "confirmationRequired": "等待確認同步設定",
       "confirmationHint": "請先確認伺服器與工作區的關聯，再開始同步。",
@@ -7914,6 +8113,7 @@
       "failedHint": "本次同步未完成。可以重試；詳細原因可在下方展開查看。",
       "attachmentsPaused": "附件等待同步",
       "attachmentsPausedHint": "附件同步已暫停。可在同步設定中調整附件選項。",
+      "realtimeFallback": "實時連線地址異常，正在透過定期檢查繼續同步。",
       "pendingHint": "本機已儲存的變更正在等待同步，請保持應用程式執行。",
       "syncedHint": "目前工作區及已啟用同步的個人資料中，已儲存的變更已完成同步。",
       "pendingCount": "待上傳：{count} 項",
@@ -8436,6 +8636,16 @@
     "kindUnknown": "其他版本"
   },
   "editorImage": {
+    "crop": "裁剪",
+    "applyCrop": "應用裁剪",
+    "moreTools": "更多圖片工具",
+    "rotate": "旋轉",
+    "flipHorizontal": "水平翻轉",
+    "flipVertical": "垂直翻轉",
+    "reset": "重置",
+    "preview": "圖片預覽",
+    "loadError": "無法載入圖片",
+    "saveError": "儲存圖片失敗",
     "changedOnDisk": "圖片已被同步或其他操作更新。請重新開啟圖片後再編輯儲存。"
   },
   "wiki": {
@@ -8506,6 +8716,9 @@
       "excluded": "已從範圍移除",
       "unavailable": "等待下載"
     },
+    "originalEvidence": "原文摘錄",
+    "compiledAt": "Wiki 更新於 {date}",
+    "sourceUpdatedAt": "原文更新於 {date}",
     "evidence": "來自 Wiki 整理",
     "viewPage": "開啟 Wiki 檔案",
     "errors": {
@@ -8523,6 +8736,7 @@
       "WIKI_SUMMARY_TOO_LARGE": "來源摘要過長，請調整整理模型後再試。",
       "WIKI_TOPIC_TOO_LARGE": "主題內容超過模型可處理的範圍，請調整模型後再試。",
       "WIKI_SOURCE_NOT_FOUND": "原始資料尚未下載或已不存在。",
+      "WIKI_UNSUPPORTED_SCOPE": "請選擇筆記或資料夾作為 Wiki 整理來源。",
       "WIKI_SYNC_CONTEXT_CHANGED": "儲存 Wiki 檔案時工作區已變更，將在目前的工作區重試。",
       "WIKI_FILE_EDITED": "這個 Wiki 檔案曾手動修改，系統已保留你的內容。如要重新產生，請在 Wiki 檔案上按右鍵，選擇「重新整理」。系統會先備份現有檔案。",
       "WIKI_FILE_DELETED": "這個 Wiki 檔案已刪除，這次整理已停止。可重新選擇來源，或選擇「重新整理」來產生檔案。",
@@ -8536,6 +8750,19 @@
     "optionalMode": "選用功能",
     "sharedMode": "共用設定",
     "wikiDescription": "使用對話模型將資料整理成 Markdown 摘要和主題筆記，並在資料變更時更新。無須設定嵌入模型。",
+    "includeAndOrganize": "加入並開始整理",
+    "showingLastResult": "目前顯示上次整理的結果。",
+    "backupAndRebuild": "備份後重新整理",
+    "folderManagementMobileHint": "在寫作頁開啟來原始檔夾，點搜尋框旁的“LLM Wiki”即可選擇來源並開始整理。",
+    "relatedEmpty": "這份資料還沒有關聯的 Wiki 檔案。",
+    "relatedPending": "這份資料已在整理佇列中，生成的 Wiki 檔案會顯示在這裡。",
+    "relatedFailed": "這份資料整理失敗。可在知識庫設定中檢視原因並重試。",
+    "citation": {
+      "title": "引用 [{number}]",
+      "excerpts": "該來源關於此主題的原文摘錄",
+      "unavailable": "暫無可核對的原文摘錄。",
+      "openSummary": "開啟來源摘要"
+    },
     "folderManagementHint": "從檔案樹開啟資料夾，即可在詳細資訊中管理 Wiki 整理。",
     "wikiAdvanced": "Wiki 進階設定與任務",
     "outputLanguage": "Wiki 語言",
@@ -8545,6 +8772,7 @@
     "chatSettingsDescription": "資料類型與排除項目會同時影響 Wiki 整理和 RAG 檢索。你可以另外設定對話是否自動引用資料。",
     "chatAdvanced": "檢索策略與排除項目",
     "topicTask": "整理主題",
+    "waitingForSource": "等待來源“{source}”整理完成。",
     "sourceTask": "整理來源",
     "folder": {
       "title": "Wiki 知識空間",
@@ -8552,6 +8780,19 @@
       "outputLabel": "AI 整理結果",
       "overviewTitle": "Wiki 空間總覽",
       "overviewDescription": "以下統計涵蓋整個 Wiki。來源摘要擷取各份資料的重點，主題筆記彙整不同來源的知識。兩者都是一般的 Markdown 檔案。",
+      "openIndex": "開啟索引",
+      "selectSources": "選擇整理來源",
+      "noMatchingSources": "沒有匹配的來源",
+      "emptySelection": "選定範圍內暫時沒有可整理的資料。",
+      "files": "目錄內容",
+      "backups": "備份",
+      "upFolder": "上一級目錄",
+      "emptyFolder": "此目錄中尚無檔案",
+      "emptyResults": "暫無可顯示的專案",
+      "progress": "已整理 {ready} 個來源 · 待處理 {pending} 項 · 失敗 {failed} 項",
+      "workingOn": "正在整理 {title}",
+      "issues": "需要處理",
+      "showMore": "顯示更多",
       "summaries": "來源摘要",
       "topics": "主題筆記",
       "sources": "已整理的來源",
@@ -10008,5 +10249,95 @@
     "repaired": "「{moc}」有 {count} 條斷掉的連結已依編號修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 個 MOC、共 {changes} 處（移除 {removals} 條），先不生效，請到工作台的「整批檢查」卡確認",
     "applied": "已套用在 Obsidian 對 MOC 的 {count} 處修改，30 天內可在活動紀錄復原"
+  },
+  "initialSetup": {
+    "back": "返回",
+    "steps": {
+      "workspace": "工作區",
+      "model": "AI 模型",
+      "knowledge": "知識庫",
+      "sync": "同步方式"
+    },
+    "welcome": {
+      "title": "先記錄，再整理",
+      "description": "隨手記下一段文字，再用 AI 把它整理成筆記。",
+      "capture": "開始記錄",
+      "practice": "開始練習",
+      "continuePractice": "繼續練習",
+      "viewPractice": "檢視練習進度",
+      "enterApp": "進入應用",
+      "enter": "進入工作區",
+      "close": "關閉指南",
+      "preferences": "可選設定",
+      "defaultFolder": "預設資料夾",
+      "noModel": "未選擇模型"
+    },
+    "workspace": {
+      "title": "筆記儲存在哪裡？",
+      "description": "筆記以 Markdown 檔案儲存在這裡。你可以使用預設位置，也可以開啟現有的筆記資料夾。",
+      "default": "使用預設工作區",
+      "defaultDescription": "用 Almanac Notes 準備好的資料夾開始寫。",
+      "custom": "開啟本機資料夾",
+      "customDescription": "使用你現有的資料夾和筆記。",
+      "location": "筆記儲存位置",
+      "notSelected": "尚未選擇資料夾",
+      "browse": "選擇資料夾",
+      "chooseFolder": "選擇工作區資料夾",
+      "unsupportedDirectory": "目前無法直接使用這個目錄，請選擇可存取的本機資料夾，或使用預設工作區。",
+      "invalidDirectory": "請選擇有效的資料夾，暫不支援符號連結目錄。",
+      "failed": "無法使用這個工作區，請重試或選擇預設工作區。",
+      "changeFolder": "變更",
+      "apply": "使用此工作區"
+    },
+    "model": {
+      "title": "選擇對話模型",
+      "description": "這個模型用於 AI 對話，也可以幫你把零散記錄整理成筆記。",
+      "chatHint": "選一個 AI 模型就能開始對話。",
+      "chatAction": "選擇模型",
+      "save": "使用此模型",
+      "choose": "選擇模型設定方式",
+      "free": "Almanac Notes 內建模型",
+      "freeDescription": "無需填寫 API Key。每日額度用完後會自動切換至備用模型。",
+      "custom": "連線自己的模型",
+      "customDescription": "選擇模型服務商，或連線本地模型。",
+      "settingsSavedFocusedHint": "服務商設定會自動儲存。選好對話模型後，點選「使用此模型」。",
+      "saveFailed": "模型設定儲存失敗，請重試。"
+    },
+    "knowledge": {
+      "title": "選擇知識庫功能",
+      "description": "這些選項可隨時在入門指南中調整。",
+      "ragDescription": "使用向量模型為原始資料建立索引，按語義查詢相關內容。",
+      "save": "儲存設定",
+      "loadFailed": "無法讀取知識庫設定。",
+      "saveFailed": "知識庫設定儲存失敗，請重試。",
+      "retry": "重試",
+      "disabled": "未啟用"
+    },
+    "sync": {
+      "title": "筆記如何同步？",
+      "description": "選擇儲存筆記的方式。你可以只用本機，也可以在多台裝置上接著寫。",
+      "remoteTitle": "跨裝置同步",
+      "remoteDescription": "選擇雲端硬碟或連線自己的服務。",
+      "done": "完成",
+      "settingsSavedHint": "設定連線後，確認啟用同步。",
+      "loadFailed": "讀取同步設定失敗，請重新開啟此步驟。",
+      "connectionFailed": "連線失敗，請檢查地址、認證資訊和網路。",
+      "activationFailed": "同步尚未啟用，請在同步任務中檢視並處理。",
+      "selfHostedSetupLaterHint": "已儲存同步設定進度。你可以先進入 Almanac Notes，之後從同步設定繼續。",
+      "cloudWorkspaceRequired": "請先將目前工作區切換或遷移到所選雲端硬碟目錄，再啟用同步。",
+      "taskHint": "同步任務正在進行或等待處理。你可以退出引導，稍後繼續檢視進度。",
+      "categories": {
+        "local": {
+          "title": "僅儲存在本機",
+          "description": "筆記儲存在目前工作區。"
+        }
+      },
+      "useLocal": "切換為僅本地"
+    },
+    "reopen": {
+      "title": "入門指南",
+      "description": "練習記錄和整理筆記，或調整工作區、對話模型、知識庫和同步方式。",
+      "action": "開啟指南"
+    }
   }
 }

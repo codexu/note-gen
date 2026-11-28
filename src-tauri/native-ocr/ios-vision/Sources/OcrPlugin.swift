@@ -1,5 +1,5 @@
 import Foundation
-import Security
+import QuickLook
 import UniformTypeIdentifiers
 import UIKit
 import Vision
@@ -24,13 +24,25 @@ struct FolderBookmarkArgs: Decodable {
     let bookmarkBase64: String
 }
 
-struct SecureKeyArgs: Decodable {
-    let key: String
+private struct OpenRecordFileArgs: Decodable {
+    let path: String
 }
 
-struct SecureValueArgs: Decodable {
-    let key: String
-    let value: String
+private final class RecordFilePreviewSource: NSObject, QLPreviewControllerDataSource {
+    let item: NSURL
+
+    init(url: URL) {
+        item = url as NSURL
+        super.init()
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+        1
+    }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        item
+    }
 }
 
 struct FolderPickerResponse: Encodable {
@@ -160,88 +172,11 @@ func recognizeText(imagePath: String, languages: [String]) throws -> String {
     return sortedRecognizedLines(from: request.results ?? []).joined(separator: "\n")
 }
 
-class OcrPlugin: Plugin, UIDocumentPickerDelegate {
+class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
     private var pendingFolderInvoke: Invoke?
     private var activeFolders: [String: ActiveFolderAccess] = [:]
-    private let keychainService = "com.codexu.NoteGen.secure-storage"
-
-    private func keychainQuery(for key: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: key,
-        ]
-    }
-
-    private func keychainError(_ status: OSStatus, operation: String) -> OcrFailure {
-        let detail = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
-        return OcrFailure(message: "Failed to \(operation) secure value: \(detail)")
-    }
-
-    @objc public func setSecureValue(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SecureValueArgs.self)
-        guard !args.key.isEmpty, let value = args.value.data(using: .utf8) else {
-            invoke.reject("The secure value is invalid.")
-            return
-        }
-
-        let query = keychainQuery(for: args.key)
-        let updateStatus = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: value] as CFDictionary
-        )
-        if updateStatus == errSecSuccess {
-            invoke.resolve()
-            return
-        }
-        guard updateStatus == errSecItemNotFound else {
-            invoke.reject(keychainError(updateStatus, operation: "update").localizedDescription)
-            return
-        }
-
-        var item = query
-        item[kSecValueData as String] = value
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let addStatus = SecItemAdd(item as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            invoke.reject(keychainError(addStatus, operation: "save").localizedDescription)
-            return
-        }
-        invoke.resolve()
-    }
-
-    @objc public func getSecureValue(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SecureKeyArgs.self)
-        var query = keychainQuery(for: args.key)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            let missingValue: String? = nil
-            invoke.resolve(missingValue)
-            return
-        }
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            invoke.reject(keychainError(status, operation: "read").localizedDescription)
-            return
-        }
-        invoke.resolve(value)
-    }
-
-    @objc public func deleteSecureValue(_ invoke: Invoke) throws {
-        let args = try invoke.parseArgs(SecureKeyArgs.self)
-        let status = SecItemDelete(keychainQuery(for: args.key) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            invoke.reject(keychainError(status, operation: "delete").localizedDescription)
-            return
-        }
-        invoke.resolve()
-    }
-
+    private weak var recordFileController: UIViewController?
+    private var recordFilePreviewSource: RecordFilePreviewSource?
     deinit {
         var releasedURLs = Set<URL>()
         for active in activeFolders.values where releasedURLs.insert(active.url).inserted {
@@ -356,6 +291,69 @@ class OcrPlugin: Plugin, UIDocumentPickerDelegate {
             }
             presenter.present(picker, animated: true)
         }
+    }
+
+    @objc public func openRecordFile(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            let path: String
+            do {
+                path = try invoke.parseArgs(OpenRecordFileArgs.self).path
+            } catch {
+                invoke.reject(error.localizedDescription)
+                return
+            }
+
+            let fileURL = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL(string: path)
+            guard let fileURL = fileURL,
+                  fileURL.isFileURL,
+                  fileURL.path.hasPrefix("/"),
+                  (fileURL.host ?? "").isEmpty || fileURL.host?.lowercased() == "localhost",
+                  (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: fileURL.path) else {
+                invoke.reject("The record file is unavailable or could not be read.")
+                return
+            }
+            guard self.recordFileController == nil, var presenter = self.manager.viewController else {
+                invoke.reject("The record file could not be opened right now.")
+                return
+            }
+            while let presented = presenter.presentedViewController {
+                presenter = presented
+            }
+            guard presenter.viewIfLoaded?.window != nil,
+                  !presenter.isBeingPresented, !presenter.isBeingDismissed else {
+                invoke.reject("The record file could not be opened right now.")
+                return
+            }
+
+            let source = RecordFilePreviewSource(url: fileURL)
+            let controller: UIViewController
+            if QLPreviewController.canPreview(source.item) {
+                let preview = QLPreviewController()
+                preview.dataSource = source
+                preview.delegate = self
+                self.recordFilePreviewSource = source
+                controller = preview
+            } else {
+                let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+                UIUtils.centerPopover(rootViewController: presenter, popoverController: activity)
+                activity.completionWithItemsHandler = { [weak self, weak activity] _, _, _, _ in
+                    if let activity = activity, self?.recordFileController === activity {
+                        self?.recordFileController = nil
+                    }
+                }
+                controller = activity
+            }
+
+            self.recordFileController = controller
+            presenter.present(controller, animated: true) { invoke.resolve() }
+        }
+    }
+
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        guard recordFileController === controller else { return }
+        recordFileController = nil
+        recordFilePreviewSource = nil
     }
 
     @objc public func restoreFolder(_ invoke: Invoke) throws {

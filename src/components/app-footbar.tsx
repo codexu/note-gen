@@ -25,6 +25,8 @@ import useCanvasStore from '@/stores/canvas'
 import useArticleStore from '@/stores/article'
 import useChatStore from '@/stores/chat'
 
+import type { OrganizeNotesHandle } from '@/app/core/main/mark/organize-notes'
+
 const OrganizeNotes = dynamic(
   () => import('@/app/core/main/mark/organize-notes').then(module => module.OrganizeNotes),
   { ssr: false },
@@ -54,7 +56,7 @@ export function AppFootbar() {
   const router = useRouter()
   const t = useTranslations()
   const [quickActionOpen, setQuickActionOpen] = useState(false)
-  const organizeRef = useRef<{ openOrganize: () => void }>(null)
+  const organizeRef = useRef<OrganizeNotesHandle>(null)
   const pendingOrganizeRef = useRef(false)
   const dockSwipeStartRef = useRef<{ x: number; y: number } | null>(null)
   const suppressDockClickRef = useRef(false)

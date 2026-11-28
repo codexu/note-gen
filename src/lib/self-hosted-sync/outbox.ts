@@ -3,9 +3,9 @@ import { exists, readTextFile } from '@tauri-apps/plugin-fs'
 import { join } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
-import { filterSyncData } from '@/config/sync-exclusions'
+import { filterSyncData, isBM25CacheFile } from '@/config/sync-exclusions'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
-import { encryptJson, loadWorkspaceKey, objectAssociatedData, structuredObjectId } from './crypto'
+import { decryptPackedJson, encryptJson, loadWorkspaceKey, objectAssociatedData, structuredObjectId } from './crypto'
 import type { SyncObjectKind, WorkspaceType } from './protocol'
 import { base64UrlByteLength, uploadAsset, removeAssetUploadStaging } from './blob'
 import { SelfHostedApiError } from './client'
@@ -15,6 +15,10 @@ import { getDefaultArticleAbsolutePath, getWorkspacePath } from '@/lib/workspace
 import { withSelfHostedPrepareLock } from './prepare-lock'
 import { preparePersonalAssetsUpload } from './personal-assets'
 import { hasMarkdownCollaboration, persistedMarkdownMatches } from './markdown-state'
+import { sanitizeOfficialSettingsPayload } from './official-settings'
+import { isOfficialSyncOrigin } from './service-source'
+import { isolatedNoteConflictPredicate, queuedObjectId } from './queue-conflicts'
+import { readReceivedPathMoves } from './received-path-moves'
 
 interface PendingChange {
   id: number
@@ -41,6 +45,7 @@ export async function enqueueFileSnapshot(
   workspaceId?: string,
   identityMode: 'import' | 'new' = 'new',
 ) {
+  if (isBM25CacheFile(relativePath)) return
   const database = await getDb()
   const resolvedWorkspaceId = workspaceId ?? await activeLibraryWorkspaceId()
   if (!resolvedWorkspaceId) return
@@ -95,6 +100,7 @@ export async function enqueueAssetSnapshot(
   workspaceId?: string,
   identityMode: 'import' | 'new' = 'new',
 ) {
+  if (isBM25CacheFile(relativePath)) return
   const database = await getDb()
   const resolvedWorkspaceId = workspaceId ?? await activeLibraryWorkspaceId()
   if (!resolvedWorkspaceId) return
@@ -175,6 +181,7 @@ export async function enqueuePathMove(oldPath: string, newPath: string) {
     const relativePath = mapping.relativePath === oldPath
       ? newPath
       : `${newPath}${mapping.relativePath.slice(oldPath.length)}`
+    if (mapping.kind !== 'folder' && (isBM25CacheFile(mapping.relativePath) || isBM25CacheFile(relativePath))) continue
     const portable = await invoke<{ normalized: string; caseFolded: string }>(
       'self_hosted_portable_path', { relativePath },
     )
@@ -232,8 +239,9 @@ async function activeLibraryWorkspaceId() {
   const localRoot = workspace.isCustom ? workspace.path : await getDefaultArticleAbsolutePath('')
   const database = await getDb()
   const bindings = await database.select<Array<{ workspaceId: string }>>(
-    `select workspace_id as workspaceId from self_hosted_workspace_bindings
-     where workspace_type = 'library' and local_root = $1 and binding_state = 'bound' limit 1`,
+    `select b.workspace_id as workspaceId from self_hosted_workspace_bindings b
+     join self_hosted_sync_profiles p on p.id = b.profile_id and p.state = 'connected'
+     where b.workspace_type = 'library' and b.local_root = $1 and b.binding_state = 'bound' limit 1`,
     [localRoot]
   )
   return bindings[0]?.workspaceId ?? null
@@ -372,6 +380,14 @@ async function materializeOutboxRaw(
   if (allowedDomains.length === 0) return { errors: [] as string[], hasMore: false }
   const allowedDeleteDomains = workspaceType === 'library' ? allowedDomains
     : allowedDomains.filter(domain => isPersonalSyncKindEnabled(domain, domainToggles, true))
+  const blockedFileKeys = workspaceType === 'library' ? await blockedLibraryFileKeys(database, workspaceId) : []
+  const pendingPathMoves = workspaceType === 'library'
+    && (await (await Store.load('store.json')).get<string>('primaryBackupMethod')) === 'selfHosted'
+    && workspaceId === await activeLibraryWorkspaceId()
+    ? await (await import('@/lib/sync/workspace-path-moves')).getPendingWorkspacePathMoves()
+    : []
+  if (workspaceType === 'library') pendingPathMoves.push(...await readReceivedPathMoves(workspaceId))
+  const heldPaths = pendingPathMoves.flatMap(move => [move.source, move.target])
   const pending = await database.select<PendingChange[]>(
     `select c.id, c.domain, c.local_key as localKey, c.operation, c.reason, c.attempt_count as attemptCount,
        case when exists (
@@ -387,6 +403,13 @@ async function materializeOutboxRaw(
        and (c.operation <> 'delete' or c.domain in (select value from json_each($6)))
        and ((c.workspace_id = $1) or (c.workspace_id is null and $2 = 'account-data'))
        and c.domain in (select value from json_each($4))
+       and (c.domain <> 'file' or c.local_key not in (select value from json_each($8)))
+       and not exists (
+         select 1 from json_each($9) held
+         where c.local_key = held.value
+           or substr(c.local_key, 1, length(held.value) + 1) = held.value || '/'
+           or (c.domain = 'folder' and substr(held.value, 1, length(c.local_key) + 1) = c.local_key || '/')
+       )
        and c.id = (
          select max(latest.id) from self_hosted_local_changes latest
          where latest.state = 'pending' and latest.domain = c.domain and latest.local_key = c.local_key
@@ -403,14 +426,11 @@ async function materializeOutboxRaw(
          else 0 end,
        c.id
      limit $3`,
-    [workspaceId, workspaceType, maxCommands, JSON.stringify(allowedDomains), Date.now(), JSON.stringify(allowedDeleteDomains), attachmentsEnabled ? 1 : 0]
+    [workspaceId, workspaceType, maxCommands, JSON.stringify(allowedDomains), Date.now(),
+      JSON.stringify(allowedDeleteDomains), attachmentsEnabled ? 1 : 0, JSON.stringify(blockedFileKeys),
+      JSON.stringify(heldPaths)]
   )
   const workspaceKey = await loadWorkspaceKey(workspaceId, keyVersion)
-  const pendingPathMoves = workspaceType === 'library'
-    && (await (await Store.load('store.json')).get<string>('primaryBackupMethod')) === 'selfHosted'
-    && workspaceId === await activeLibraryWorkspaceId()
-    ? await (await import('@/lib/sync/workspace-path-moves')).getPendingWorkspacePathMoves()
-    : []
   let processedChanges = 0
   for (const change of pending) {
     if (workspaceType === 'library' && !['file', 'asset', 'folder'].includes(change.domain)) continue
@@ -418,13 +438,6 @@ async function materializeOutboxRaw(
     if (workspaceType === 'account-data' && !isDomainEnabled(change.domain, domainToggles)) continue
     if (workspaceType === 'account-data'
       && !isPersonalSyncKindEnabled(change.domain, domainToggles, change.operation === 'delete')) continue
-    // A path move copies an accepted remote snapshot. Uploading a local edit
-    // first would create the destination or change the frozen base revision.
-    // The dedicated encrypted path-move commands bypass this materializer.
-    if (pendingPathMoves.some(move => [move.source, move.target].some(root => (
-      change.localKey === root || change.localKey.startsWith(`${root}/`)
-      || (change.domain === 'folder' && root.startsWith(`${change.localKey}/`))
-    )))) continue
     if ((change.domain === 'file' || change.domain === 'asset') && !localRoot) continue
     const sourceIds = await database.select<Array<{ id: number }>>(
       `select id from self_hosted_local_changes
@@ -436,6 +449,10 @@ async function materializeOutboxRaw(
     if (sourceIds.length === 0) continue
     processedChanges++
     try {
+      if (workspaceType === 'library' && change.domain !== 'folder' && isBM25CacheFile(change.localKey)) {
+        await markChanges(sourceIds.map(item => item.id), 'superseded')
+        continue
+      }
       if (
         workspaceType === 'library'
         && change.operation === 'upsert'
@@ -667,6 +684,31 @@ async function materializeOutboxRaw(
   return { errors: failures.map(failure => failure.code), hasMore: pending.length >= maxCommands && processedChanges > 0 }
 }
 
+async function blockedLibraryFileKeys(database: Awaited<ReturnType<typeof getDb>>, workspaceId: string) {
+  const blocked = await database.select<Array<{ pathCasefold: string }>>(
+    `select distinct mapping.path_casefold as pathCasefold
+     from self_hosted_outbox blocked
+     join self_hosted_object_mappings mapping on mapping.workspace_id = blocked.workspace_id
+       and mapping.object_id = ${queuedObjectId('blocked')}
+     where blocked.workspace_id = $1 and mapping.path_casefold is not null and (${isolatedNoteConflictPredicate})`,
+    [workspaceId],
+  )
+  if (blocked.length === 0) return []
+  const blockedPaths = new Set(blocked.map(row => row.pathCasefold))
+  const pending = await database.select<Array<{ localKey: string }>>(
+    `select distinct local_key as localKey from self_hosted_local_changes
+     where workspace_id = $1 and state = 'pending' and domain = 'file'`,
+    [workspaceId],
+  )
+  // Captured paths may use decomposed Unicode or platform separators. Match
+  // the portable mapping while leaving the original key usable on disk.
+  return pending.filter(({ localKey }) => {
+    const casefold = localKey.normalize('NFC').replaceAll('\\', '/').split('/')
+      .filter(part => part && part !== '.').join('/').toLowerCase()
+    return blockedPaths.has(casefold)
+  }).map(row => row.localKey)
+}
+
 function materializationErrorCode(error: unknown) {
   if (error instanceof SelfHostedApiError) return error.body.code.slice(0, 120)
   return (error instanceof Error ? error.message : String(error)).slice(0, 120) || 'local_change_preparation_failed'
@@ -824,13 +866,16 @@ export async function structuredPayload(
   if (domain === 'setting') {
     const store = await Store.load('store.json')
     const entries = Object.fromEntries(await store.entries()) as Record<string, unknown>
-    const excludeSensitiveConfig = await store.get<boolean>('excludeSensitiveConfig') !== false
-    const { getMemoryPolicy } = await import('@/db/memory-policy')
-    const profiles = await (await getDb()).select<Array<{ toggles: string }>>(
-      `select p.domain_toggles as toggles from self_hosted_workspace_bindings b
+    const profiles = await (await getDb()).select<Array<{ toggles: string; serverUrl: string }>>(
+      `select p.domain_toggles as toggles, p.server_url as serverUrl from self_hosted_workspace_bindings b
        join self_hosted_sync_profiles p on p.id = b.profile_id where b.workspace_id = $1 limit 1`,
       [workspaceId],
     )
+    if (profiles[0] && isOfficialSyncOrigin(profiles[0].serverUrl)) {
+      return sanitizeOfficialSettingsPayload({ value: entries })
+    }
+    const excludeSensitiveConfig = await store.get<boolean>('excludeSensitiveConfig') !== false
+    const { getMemoryPolicy } = await import('@/db/memory-policy')
     const toggles = JSON.parse(profiles[0]?.toggles ?? '{}') as Record<string, boolean>
     return {
       version: 1,
@@ -909,6 +954,53 @@ export async function structuredPayload(
     value: sanitizeStructuredRow(domain, row),
     references,
   }
+}
+
+export async function replaceUnsafeOfficialSettingsCommand(
+  workspaceId: string,
+  row: { commandId: string; payload: string },
+  command: Record<string, unknown>,
+) {
+  const { type, objectId, keyVersion, ciphertext } = command
+  if ((type !== 'upsert-object' && type !== 'delete-object') || command.kind !== 'setting'
+    || typeof objectId !== 'string' || typeof keyVersion !== 'number' || typeof ciphertext !== 'string') {
+    throw new Error('invalid_setting_command')
+  }
+  const key = await loadWorkspaceKey(workspaceId, keyVersion)
+  const aad = objectAssociatedData(workspaceId, objectId, 'setting')
+  const payload = await decryptPackedJson<Record<string, unknown>>(key, ciphertext, aad)
+  const deleted = type === 'delete-object'
+  const sanitized = sanitizeOfficialSettingsPayload({ ...payload, deleted })
+  if (JSON.stringify(payload) === JSON.stringify(sanitized)
+    && command.nameCiphertext == null && command.nameBlindIndex == null
+    && Array.isArray(command.blobRefs) && command.blobRefs.length === 0
+    && (deleted ? command.conflictCiphertext === ciphertext : command.conflictCiphertext === undefined)) return null
+
+  // The server may have accepted an earlier version before its response was
+  // lost. A changed payload needs a new command ID and the usual CAS handling.
+  const commandId = crypto.randomUUID()
+  const encrypted = await encryptJson(key, sanitized, aad)
+  const replacement = {
+    commandId, type, objectId, keyVersion, kind: 'setting', parentObjectId: null, nameCiphertext: null,
+    baseRevision: command.baseRevision, blobRefs: [],
+    ciphertext: encrypted.packedCiphertext, ciphertextHash: encrypted.packedCiphertextHash,
+    ...(deleted ? {
+      expectedDocumentSequence: command.expectedDocumentSequence,
+      conflictId: crypto.randomUUID(), conflictCiphertext: encrypted.packedCiphertext, conflictCiphertextHash: encrypted.packedCiphertextHash,
+    } : {}),
+  }
+  const now = Date.now()
+  await executeRecordTransaction([
+    { sql: `update self_hosted_outbox set state = 'superseded', last_error_code = 'official-settings-filtered', updated_at = $1
+         where workspace_id = $2 and command_id = $3 and payload = $4 and state in ('pending', 'retry')`,
+      values: [now, workspaceId, row.commandId, row.payload], expectedRows: 1 },
+    { sql: `insert into self_hosted_outbox(command_id, workspace_id, source_change_ids, command_type, payload, state,
+         restore_local_snapshot, created_at, updated_at)
+         select $1, workspace_id, source_change_ids, command_type, $2, 'pending', restore_local_snapshot, created_at, $3
+         from self_hosted_outbox where workspace_id = $4 and command_id = $5`,
+      values: [commandId, JSON.stringify(replacement), now, workspaceId, row.commandId] },
+  ])
+  return replacement
 }
 
 function sanitizeStructuredRow(domain: string, row: Record<string, unknown>) {

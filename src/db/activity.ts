@@ -1,6 +1,6 @@
-import { getDb } from './index'
+import { getDb, initAllDatabases } from './index'
 import { getAllChats } from './chats'
-import { getCanvasProjects } from './canvases'
+import { getCanvasProjectSummaries } from './canvases'
 import { getAllMarks } from './marks'
 import { getAllMarkdownFiles } from '@/lib/files'
 import { shouldCreateWritingSession, truncateActivityText } from '@/lib/activity/events'
@@ -28,9 +28,25 @@ interface InsertActivityEventInput {
   createdAt?: number
 }
 
-export async function initActivityDb() {
-  const db = await getDb()
+type ActivityDatabase = Awaited<ReturnType<typeof getDb>>
 
+const activitySchema = new WeakMap<ActivityDatabase, Promise<void>>()
+
+async function getActivityDb() {
+  const db = await getDb()
+  let schema = activitySchema.get(db)
+  if (!schema) {
+    schema = createActivitySchema(db).catch(error => {
+      activitySchema.delete(db)
+      throw error
+    })
+    activitySchema.set(db, schema)
+  }
+  await schema
+  return db
+}
+
+async function createActivitySchema(db: ActivityDatabase) {
   await db.execute(`
     create table if not exists activity_events (
       id integer primary key autoincrement,
@@ -62,32 +78,35 @@ export async function initActivityDb() {
     create index if not exists idx_activity_events_source_path_created_at
     on activity_events(source, path, createdAt desc)
   `)
+}
 
-  await backfillActivityEvents()
+export async function initActivityDb() {
+  const db = await getActivityDb()
+  await backfillActivityEvents(db)
+}
+
+function activityValues(event: InsertActivityEventInput) {
+  return [
+    event.source, event.title, event.description ?? null, event.path ?? null,
+    event.tagId ?? null, event.dedupeKey ?? null, event.createdAt ?? Date.now(),
+  ]
 }
 
 export async function insertActivityEvent(event: InsertActivityEventInput) {
-  const db = await getDb()
-  const createdAt = event.createdAt ?? Date.now()
+  const db = await getActivityDb()
 
   return await db.execute(
     `insert or ignore into activity_events
       (source, title, description, path, tagId, dedupeKey, createdAt)
      values ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      event.source,
-      event.title,
-      event.description ?? null,
-      event.path ?? null,
-      event.tagId ?? null,
-      event.dedupeKey ?? null,
-      createdAt,
-    ]
+    activityValues(event)
   )
 }
 
 export async function getAllActivityEvents() {
-  const db = await getDb()
+  // Calendar reads include the initial backfill. Backfill writes only need the schema.
+  await initAllDatabases().catch(error => console.error('Failed to initialize activity history:', error))
+  const db = await getActivityDb()
   return await db.select<ActivityEvent[]>(`
     select id, source, title, description, path, tagId, dedupeKey, createdAt
     from activity_events
@@ -96,7 +115,7 @@ export async function getAllActivityEvents() {
 }
 
 async function getLatestWritingEventTimestamp(path: string) {
-  const db = await getDb()
+  const db = await getActivityDb()
   const result = await db.select<{ createdAt: number }[]>(
     `select createdAt from activity_events
      where source = 'writing' and path = $1
@@ -109,7 +128,7 @@ async function getLatestWritingEventTimestamp(path: string) {
 }
 
 async function getLatestCanvasEventTimestamp(path: string) {
-  const db = await getDb()
+  const db = await getActivityDb()
   const result = await db.select<{ createdAt: number }[]>(
     `select createdAt from activity_events
      where source = 'canvas' and path = $1
@@ -168,20 +187,38 @@ export async function recordCanvasActivity(params: {
   })
 }
 
-async function backfillActivityEvents() {
+async function backfillActivityEvents(db: ActivityDatabase) {
   const [marks, chats, files, canvases] = await Promise.all([
     getAllMarks(),
     getAllChats(),
     getAllMarkdownFiles(true),
-    getCanvasProjects(),
+    getCanvasProjectSummaries(),
   ])
+
+  // 128 rows × 7 parameters stays below SQLite's legacy 999-variable limit.
+  const rows: ReturnType<typeof activityValues>[] = []
+  async function flush() {
+    if (!rows.length) return
+    const values = rows.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')
+    await db.execute(`
+      with incoming(source, title, description, path, tagId, dedupeKey, createdAt) as (values ${values})
+      insert or ignore into activity_events (source, title, description, path, tagId, dedupeKey, createdAt)
+      select * from incoming
+      where not exists (select 1 from activity_events e where e.dedupeKey = incoming.dedupeKey)
+    `, rows.flat())
+    rows.length = 0
+  }
+  async function add(event: InsertActivityEventInput) {
+    rows.push(activityValues(event))
+    if (rows.length === 128) await flush()
+  }
 
   for (const mark of marks) {
     if (mark.deleted === 1) continue
 
     const preview = truncateActivityText(mark.desc || mark.content || mark.url || '', 140)
 
-    await insertActivityEvent({
+    await add({
       source: 'record',
       title: preview || mark.type,
       description: preview || mark.type,
@@ -196,7 +233,7 @@ async function backfillActivityEvents() {
 
     const preview = truncateActivityText(chat.content, 140)
 
-    await insertActivityEvent({
+    await add({
       source: 'chat',
       title: truncateActivityText(chat.content, 64),
       description: preview,
@@ -210,7 +247,7 @@ async function backfillActivityEvents() {
     const modifiedAt = file.metadata?.modifiedAt?.getTime()
     if (!modifiedAt) continue
 
-    await insertActivityEvent({
+    await add({
       source: 'writing',
       title: truncateActivityText(file.name, 64),
       description: truncateActivityText(file.relativePath, 140),
@@ -221,7 +258,7 @@ async function backfillActivityEvents() {
   }
 
   for (const canvas of canvases) {
-    await insertActivityEvent({
+    await add({
       source: 'canvas',
       title: truncateActivityText(canvas.title, 64),
       description: truncateActivityText(canvas.title, 140),
@@ -230,4 +267,5 @@ async function backfillActivityEvents() {
       createdAt: canvas.updatedAt,
     })
   }
+  await flush()
 }

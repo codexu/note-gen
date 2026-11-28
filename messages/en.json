@@ -2359,12 +2359,70 @@
         "description": "Notes, records, and settings stay on this device. Existing remote settings are kept so you can switch back at any time."
       },
       "selfHosted": {
-        "title": "Self-hosted",
-        "experimentalWarningTitle": "Self-hosted sync is experimental",
+        "title": "NoteGen Sync",
+        "accountUnavailable": "Account details unavailable",
+        "currentSyncAccount": "Currently syncing with {login}",
+        "currentLinkedAccount": "Currently linked account · {login}",
+        "pendingAccount": "Pending account · {login}",
+        "signInAgain": "Sign in again",
+        "reauthenticationAccountHint": "Sign in again as {login} to continue. If the browser is signed in to another account, switch accounts there first.",
+        "reauthenticationAccountMismatch": "You authorized a different account. Switch to the account shown here in your browser and start authorization again.",
+        "initializeServer": "Open server setup",
+        "serverCheckFailedHint": "Check your network and the server address, then run the check again.",
+        "serverNotReadyHint": "The server is reachable but cannot sync yet. Check the deployment or contact its administrator, then try again.",
+        "serverProtocolMismatchHint": "Update NoteGen or your server to a compatible version, then run the check again.",
+        "serviceUnavailableHint": "Make sure the server is running and this device can reach it, then retry. Saved changes will sync when the connection returns.",
+        "editServerAddress": "Edit server address",
+        "cancelSetup": "Discard pending connection",
+        "cancelSetupDescription": "This ends the pending setup. You can continue using your linked account and local data.",
+        "cancelSetupConfirm": "Discard setup",
+        "setupCancelledToast": "Pending sync setup discarded",
+        "keepConnection": "Keep connection",
+        "initialLibraryChoose": "Select a cloud workspace",
+        "initialLibraryRequired": "Choose a cloud workspace to continue.",
+        "initialLibraryAutomaticExisting": "Use {name} automatically",
+        "initialLibraryAutomaticNew": "Create a cloud workspace after confirmation",
+        "initialLibraryBoundToOtherAccount": "{name} (linked to another sync account on this device)",
+        "personalDataLoading": "Loading personal data options…",
+        "personalDataLoadFailed": "Could not load personal data options. Try again.",
+        "personalDataEnabledCount": "{enabled} of {total} enabled",
+        "officialSource": "Official Sync (Beta)",
+        "customSource": "Self-hosted server",
+        "serviceSource": "Choose a sync service",
+        "changeConnection": "Change service or account",
+        "officialDescription": "Sync libraries and personal data across devices with the official NoteGen beta service.",
+        "officialServiceDetails": "About the beta service",
+        "checkServer": "Check server",
+        "serverCheckPassed": "Server available",
+        "serverCheckFailed": "Server check failed",
+        "serverNotReady": "Server not ready",
+        "serverProtocolMismatch": "Incompatible sync protocol",
+        "serverSetupRequired": "Server setup required",
+        "openAccountPage": "Open account page",
+        "registerInBrowser": "Register",
+        "invitationRegistrationHint": "Open the invitation link from your administrator in a browser. After registering, return to NoteGen to sign in.",
+        "closedRegistrationHint": "Registration is closed. Existing users can sign in.",
+        "associatedAccount": "Connected account {login}",
+        "manageDevices": "Manage devices",
+        "waitingForBrowser": "Confirm this device in your browser",
+        "deviceCode": "Code {code}. {seconds} seconds remaining.",
+        "reopenBrowser": "Reopen browser",
+        "copyDeviceCode": "Copy device code",
+        "copyRequestId": "Copy request ID {id}",
+        "copied": "Copied",
+        "authorizationDenied": "This device was declined in the browser.",
+        "authorizationExpired": "Device authorization expired. Start a new browser connection.",
+        "authorizationInProgress": "A sign-in attempt is already in progress.",
+        "credentialsInvalid": "The username or password is incorrect.",
+        "totpRequired": "Enter the six-digit code from your authenticator.",
+        "officialOriginMismatch": "The official sync service returned an unexpected address. The connection was stopped.",
+        "browserUnavailable": "This server has browser authorization turned off. Connect with your username and password.",
+        "experimentalWarningTitle": "NoteGen sync is experimental",
         "experimentalWarningDescription": "This feature may contain unknown defects. The safety of data during synchronization or in remote storage cannot currently be guaranteed.",
         "experimentalBackupTitle": "Back up your data before continuing",
-        "experimentalBackupDescription": "Create a complete backup of your workspace before enabling this feature and keep recoverable copies while using it. Do not use self-hosted sync as the only backup for important data.",
+        "experimentalBackupDescription": "Make a separate backup of your workspace before enabling sync, and keep recoverable copies while using it.",
         "experimentalAcknowledge": "I understand the risks and want to continue",
+        "dismissExperimentalNotice": "Dismiss the experimental sync notice",
         "deploymentGuide": "View server deployment guide",
         "transferTarget": "Choose an owned writable workspace",
         "transferToLibrary": "Transfer to workspace",
@@ -2376,7 +2434,6 @@
         "instanceChangeDescription": "The instance identity at {server} has changed. Continue only after confirming that you reset or replaced the server. After successful sign-in, old sync bindings, credentials and sync keys will be retired. Local notes are preserved, and you must review data differences before syncing.",
         "instanceChangeConfirm": "Confirm and reconnect",
         "instanceChangeCancel": "Cancel",
-        "connectedToast": "Authorized. Confirm your data to start syncing.",
         "connectionFailed": "Connection failed",
         "disconnectedToast": "Self-hosted sync disconnected",
         "connectionTitle": "Connect to self-hosted sync",
@@ -2387,16 +2444,17 @@
         "insecureDescription": "This is a non-local HTTP address. Login and sync traffic may be visible on the network.",
         "login": "Account",
         "password": "Password",
-        "totp": "Two-factor code (optional)",
+        "totp": "Two-factor code",
         "connected": "Connected",
-        "browserAuthorization": "Authorize in browser",
-        "passwordLogin": "Sign in with password",
-        "usePassword": "Use password or TOTP",
+        "browserAuthorization": "Sign in with browser",
+        "passwordLogin": "Sign in",
+        "recentAccounts": "Recently used accounts",
+        "usePassword": "Sign in with username and password",
         "disconnectTitle": "Disconnect server",
         "disconnectDescription": "Credentials and workspace keys are removed from secure storage; downloaded local files are kept.",
         "disconnect": "Disconnect",
         "reauthenticationTitle": "Authorization expired",
-        "reauthenticationDescription": "Authorize again in your browser. Existing local data and workspace associations will be preserved.",
+        "reauthenticationDescription": "Sign in to your current account again to resume sync.",
         "personalDataTitle": "Personal data",
         "personalDataDescription": "Choose which personal-space domains sync. Paths, secrets, caches, indexes, and hardware choices always stay local.",
         "domains": {
@@ -2430,6 +2488,15 @@
           }
         },
         "librariesTitle": "Workspace sync",
+        "initialLibraryTitle": "Cloud workspace for first sync",
+        "initialLibraryDescription": "Choose a cloud workspace you own to link with the current local folder. Your choice takes effect after you confirm sync.",
+        "initialLibraryLocalRoot": "Local folder",
+        "initialLibraryAutomatic": "Choose automatically",
+        "initialLibraryLoading": "Loading cloud workspaces…",
+        "initialLibraryUnavailable": "Selected workspace unavailable",
+        "initialLibraryLoadFailed": "Could not load cloud workspaces.",
+        "initialLibrarySaveFailed": "Could not save the workspace selection. Try again.",
+        "initialLibraryRetry": "Reload workspaces",
         "librariesDescription": "Cloud and local workspaces have a one-to-one relationship. Choosing another workspace opens its separate local copy.",
         "currentWorkspaceLibrary": "Current cloud workspace",
         "currentWorkspacePath": "Current local workspace: {path}",
@@ -2501,6 +2568,8 @@
         },
         "personalDomainDependencyHint": "Disabling tags pauses dependent records, linked notes, canvases, and messages. Disabling conversations pauses messages. Re-enabling retrieves remote data. Attachment transfer covers Almanac Notes-managed resources; back up external files separately.",
         "setupReview": "Review your data",
+        "setupDialogTitle": "Finish sync setup",
+        "setupLater": "Set up later",
         "serverUrlHint": "Enter the server origin, for example https://sync.example.com or http://192.168.1.10:3789.",
         "syncNeedsAttention": "Some changes could not be synced. Open sync status to retry or handle conflicts.",
         "technicalDetails": "Technical details",
@@ -2770,6 +2839,10 @@
         "workspaceSetupFailed": "Could not create or switch to the OneDrive workspace",
         "statusDisconnectedTitle": "OneDrive is not connected",
         "statusDisconnectedDescription": "Select Connect and Almanac Notes will guide you through Microsoft sign-in.",
+        "statusSignInRequiredTitle": "Sign in to OneDrive again",
+        "statusSignInRequiredDescription": "Sign in with the same Microsoft account to resume syncing your workspace.",
+        "credentialStorageUnavailable": "NoteGen couldn't access the OneDrive credentials saved on this device. Unlock your device and try again.",
+        "signInAgain": "Sign in again",
         "statusRequestingCodeTitle": "Getting a sign-in code",
         "statusRequestingCodeDescription": "Requesting a one-time sign-in code from Microsoft.",
         "statusCodeCopiedTitle": "Sign-in code copied",
@@ -2895,6 +2968,16 @@
       },
       "jsdelivrSettingDesc": "Use jsdelivr to accelerate image access.",
       "switchPlan": {
+        "targetAccount": "Target account",
+        "targetService": "Target service",
+        "editSyncScope": "Change sync scope",
+        "returnToSetup": "Return to sync setup",
+        "returnToConnection": "Check connection settings",
+        "signInToContinue": "Sign in again to continue",
+        "searchDifferences": "Search differences",
+        "noMatchingDifferences": "No matching differences",
+        "showMoreDifferences": "Show more differences",
+        "differenceSearchCount": "Showing {shown} of {matched} matches ({total} total differences)",
         "incrementalReads": "{cached} files reused · {downloaded} files downloaded",
         "moduleProgress": "This group: {current} / {total} modules processed",
         "itemProgress": "{current} / {total} items processed",
@@ -2945,6 +3028,29 @@
         "linkedModules": "Related modules are selected together. Automatic sync pauses for unselected modules.",
         "nativeEngine": "Choose how to handle this switch, then review the differences and confirm. Merge follows the object sync protocol; keeping local or using remote replaces synced data in the selected direction.",
         "nativeMode": "Two-way sync, keeping content unique to either side",
+        "officialFirstSync": {
+          "upload": {
+            "action": "Upload local content and enable sync",
+            "description": "The server has no notes or other content. Confirm to upload content within the current sync scope."
+          },
+          "download": {
+            "action": "Download content and enable sync",
+            "description": "This device has no notes or other content. Confirm to sync the server's content to this device."
+          },
+          "merge": {
+            "action": "Merge content and enable sync",
+            "description": "Both sides have content. Sync will keep content unique to either side and use sync versions to process shared items and deletions."
+          },
+          "enable": {
+            "action": "Enable two-way sync",
+            "description": "Neither side has notes or other content. New content will sync automatically, and preferences will follow your sync settings."
+          }
+        },
+        "officialMergeRequired": "NoteGen Official Sync uses two-way merge. Review the data again and confirm to continue.",
+        "localLibraryFolder": "Local folder",
+        "remoteLibrary": "Destination cloud workspace",
+        "newRemoteLibrary": "Create a cloud workspace after confirmation",
+        "initialLibraryInvalid": "The selected cloud workspace is no longer available for this folder. Return to Official Sync settings, choose a workspace, and scan again.",
         "nativeDescriptions": {
           "merge": "Sync content unique to either side and try to merge notes at the same path. Shared objects and deletion records follow sync versions.",
           "local": "Use local synced data as the source, replace matching remote items and delete remote-only content. Keep local content.",
@@ -2972,6 +3078,13 @@
         "nativeBackupLocation": "App data directory: {path}. Includes original files, personal data, and sync mappings. Recovery first saves the current state.",
         "nativeConnectionRequired": "Connect to your self-hosted server, then scan again.",
         "nativeInstanceChanged": "The server instance identity has changed. Check whether it was reset or replaced, then reconnect.",
+        "nativeEpochReviewRequired": "The official service's sync version changed. Sync for this workspace is paused. Local files and pending changes are preserved. Contact NoteGen support to review recovery options.",
+        "nativeWorkspaceProfileMismatch": "This library is already linked to another sync account. Select a different library.",
+        "nativeRateLimited": "Too many requests. Try again later.",
+        "nativeMaintenance": "The server is undergoing maintenance. Your local changes are saved and can sync when service returns.",
+        "nativeAccountQuota": "Your account has run out of sync storage. Free up space in your web account, then try again.",
+        "nativeServerQuota": "The server has run out of sync storage. Contact your administrator or try again later.",
+        "nativeAttachmentTooLarge": "An attachment exceeds the server's file size limit. Reduce its size, then try again.",
         "nativeLibraryRequired": "The destination workspace could not be determined. Check its binding in self-hosted settings, then scan again.",
         "nativeContinueWithoutSettings": "Keep local settings and continue",
         "nativeSkipSettingsHint": "Pause settings sync for this connection, preserve settings on both sides, and continue reviewing notes and other data. This neither deletes nor resets server settings, nor recovers undecryptable historical settings.",
@@ -3112,7 +3225,8 @@
         "invalidJsonFile": "Remote data “{path}” contains invalid or truncated JSON. Sync stopped. Repair the file and retry; corrupt content will not be treated as empty data.",
         "selfHostedInvalidResponse": "The self-hosted API returned an empty or invalid response ({path}). Check that the server is running and the address points to the API service, then retry.",
         "selfHostedAuthenticationRequired": "Your self-hosted session has expired ({path}). Authorize again in self-hosted settings, then retry.",
-        "selfHostedSecureStorageUnavailable": "Could not access the system credential store. Automatic sync is paused. Click “Retry” to authorize access again.",
+        "selfHostedSecureStorageUnavailable": "Local sync credentials are unavailable. Automatic sync is paused. Retry the current action.",
+        "selfHostedSessionRequired": "Sign in to your sync account to continue.",
         "emptyJsonFile": "Remote data “{path}” returned empty content. Sync stopped. Check the file or network response and retry.",
         "invalidSchemaFile": "Remote data “{path}” has an invalid structure. Sync stopped. Repair the file and retry; local data will not be cleared.",
         "conditionalUnsupported": "This provider or file version cannot support reliable conditional writes. The operation stopped. Choose “Use remote” to read only, or use a provider with version conditions.",
@@ -4553,7 +4667,7 @@
   },
   "record": {
     "tagging": {
-      "manage": "Manage tags",
+      "manage": "Edit tags",
       "help": "Select multiple tags. Use / for nesting, such as Ideas/Music. The primary tag remains the save destination; use Move Tag to change it. Changes apply on save.",
       "primary": "Primary",
       "search": "Search or create tags",
@@ -4697,9 +4811,39 @@
       "detail": {
         "notFound": "This record does not exist or has been deleted",
         "moreActions": "More actions",
+        "bodyTools": "Content tools",
+        "copyBody": "Copy content",
+        "exportBody": "Export content",
+        "openOriginalPage": "Open original page",
+        "recognizeText": "Recognize text",
+        "recognitionChanged": "The record changed during recognition. Review it and try again.",
+        "regeneratingDescription": "Regenerating description…",
+        "imageBody": "Text",
+        "imageView": "Image",
+        "imageViewMode": "Record view",
+        "showImageDescription": "Show image description",
+        "hideImageDescription": "Hide image description",
+        "editImageConflict": "The image has changed. Reopen this record to load the latest image.",
+        "editImageProcessing": "The image is still being processed. Try saving again in a moment.",
+        "editDescription": "Edit description",
+        "descriptionHelp": "The description appears in record lists and tabs.",
+        "descriptionLoadFailed": "Could not load the record description.",
+        "descriptionChanged": "The description may have changed. Reopen the editor to load the latest version.",
+        "backToTop": "Back to top",
         "tag": "Tag",
+        "classification": "Tags",
+        "copySource": "Copy path",
+        "todoTitle": "Title",
+        "todoNotes": "Notes",
+        "todoNotesPlaceholder": "Add notes…",
+        "linkUrl": "URL",
+        "readOnly": "Read-only",
+        "emptyContent": "No content",
+        "saveFailed": "Could not save",
+        "retrySave": "Retry save",
+        "previewImage": "Preview image",
         "discardTitle": "Discard unsaved changes?",
-        "discardDescription": "Your changes will not be kept after leaving this page.",
+        "discardDescription": "You can keep editing or discard this draft.",
         "discard": "Discard changes"
       },
       "type": {
@@ -4771,6 +4915,7 @@
         "priorityLow": "Low",
         "priorityMedium": "Medium",
         "priorityHigh": "High",
+        "status": "Status",
         "dateRange": "Date Range",
         "dateRangePlaceholder": "Select date range",
         "dueDate": "Due Date",
@@ -4782,7 +4927,9 @@
         "cancel": "Cancel",
         "selectTag": "Select Tag",
         "completed": "Completed",
-        "uncompleted": "Uncompleted"
+        "uncompleted": "Incomplete",
+        "markCompleted": "Mark complete",
+        "markUncompleted": "Mark incomplete"
       },
       "clipboard": {
         "detectedImage": "Clipboard image detected",
@@ -5925,6 +6072,8 @@
         "openRecord": "Open record",
         "openCanvas": "Open canvas",
         "openSource": "Open source",
+        "recordUnavailable": "Original record unavailable on this device",
+        "sourceUnavailable": "Original source unavailable on this device",
         "typeArticle": "Article",
         "typeRecord": "Record",
         "typeCanvas": "Canvas",
@@ -6072,7 +6221,12 @@
       "fileType": "Canvas file",
       "defaultTitle": "Imported canvas",
       "success": "Canvas imported",
-      "error": "This file could not be imported"
+      "error": "This file could not be imported",
+      "mermaid": {
+        "header": "Start the Mermaid diagram with flowchart or graph followed by a direction, such as flowchart TD.",
+        "syntax": "Line {line} contains unsupported or invalid Mermaid syntax.",
+        "empty": "The Mermaid diagram contains no nodes."
+      }
     },
     "untitled": "Untitled canvas",
     "more": "More actions",
@@ -6534,7 +6688,7 @@
         "menuLabel": "Show and reorder",
         "dragHandle": "Drag to reorder: {section}",
         "reset": "Restore defaults",
-        "resetOnboarding": "Restart onboarding",
+        "resetOnboarding": "Restart guide",
         "sections": {
           "actions": "Quick actions",
           "onboarding": "Getting started",
@@ -6562,71 +6716,66 @@
         }
       },
       "onboarding": {
-        "title": "Onboarding",
-        "subtitle": "Walk through these three tasks to learn the core Almanac Notes flow.",
-        "start": "Start",
-        "viewHint": "Show hint",
+        "title": "Getting started",
+        "progress": "{completed} of {total} complete",
+        "start": "Find the record button",
         "continue": "Continue",
         "completed": "Done",
-        "allDone": "All getting-started tasks are complete. You've already tried the core Almanac Notes workflow.",
-        "stepLabel": "Task ({current}/{total})",
-        "stepCompletedLabel": "Completed Task ({current}/{total})",
+        "allDone": "Guide complete. You saved a record, organized a note, and edited it with the Agent.",
+        "status": {
+          "current": "Next",
+          "pending": "Pending"
+        },
+        "configureModel": "Choose a chat model",
+        "modelRequired": "Choose a chat model to continue organizing or translating.",
+        "recreateRecord": "Record again",
+        "recreateNote": "Organize again",
+        "artifactMissing": "Your practice content is unavailable. Repeat this step to continue.",
+        "workspaceMismatch": "Your practice content is in another workspace. Switch back to continue or start over here.",
+        "restartInWorkspace": "Start over here",
+        "openPracticeFailed": "Could not open this step. Please try again.",
+        "dismissHint": "Dismiss hint",
+        "sampleRecord": "This week I want to jot ideas down before I try to write them up. When something comes to mind, I'll save one sentence and sort it out later.\n\nOn Friday I'll spend ten minutes reading through the week's records, grouping related ideas, and turning one of them into a short note.",
         "afterOrganizeDialog": {
-          "title": "Completed Task (2/3)",
-          "description": "You've turned the record into a note. Do you want to continue and use the AI Agent to turn this note into a bilingual version?",
-          "confirm": "Continue",
-          "cancel": "Not now"
+          "title": "Practice note saved",
+          "description": "Next, use the Agent to make this note bilingual in Chinese and English.",
+          "confirm": "Try bilingual translation",
+          "cancel": "Continue later"
         },
         "agentPrompt": {
-          "label": "Sample Prompt",
-          "use": "Use This Prompt",
-          "intro": "Please directly revise the note I just organized into a bilingual Chinese-English version.",
-          "requirement1": "",
-          "requirement2": "",
-          "requirement3": "",
-          "requirement4": "",
-          "outro": ""
+          "intro": "Make the practice note “{path}” bilingual in Chinese and English. Keep the original text and add the corresponding translation after each paragraph. Edit only this note.",
+          "unavailable": "Reopen the practice note from the getting-started checklist.",
+          "retry": "The Agent did not finish editing the note. You can send the sample again."
         },
         "steps": {
           "createRecord": {
-            "title": "Create your first record",
-            "desc": "Save a sample record and learn where quick capture lives."
+            "shortTitle": "Capture",
+            "title": "Save a text record",
+            "desc": "Try the sample or replace it with your own text."
           },
           "organizeNote": {
-            "title": "Organize it into a note",
-            "desc": "Turn that record into a structured note."
+            "shortTitle": "Organize",
+            "title": "Turn the record into a note",
+            "desc": "Use AI to create a Markdown note from the record you just saved."
           },
           "aiPolish": {
-            "title": "Use Agent for bilingual translation",
-            "desc": "Use the AI Agent to turn the note you just organized into a bilingual version."
-          }
-        },
-        "completedStates": {
-          "create-record": {
-            "title": "Your first record is saved",
-            "desc": "You now know where quick capture lives."
-          },
-          "organize-note": {
-            "title": "Your record is now a note",
-            "desc": "Next, try using AI to revise the note."
-          },
-          "ai-polish": {
-            "title": "You used the Agent on the note",
-            "desc": "You've completed the flow from capture to note organization to Agent-assisted processing."
+            "shortTitle": "Translate",
+            "title": "Make the note bilingual",
+            "desc": "Send the sample in chat so the Agent can edit the note you just created."
           }
         },
         "spotlight": {
           "create-record": {
-            "title": "This is the quick record entry",
-            "desc": "Click here to open text capture. We'll preload a sample record so you can save it right away."
+            "title": "Open text capture",
+            "desc": "Click Text in the title bar. Edit the sample, then save it."
           },
           "organize-note": {
-            "title": "This button organizes records into a note",
-            "desc": "Use it to turn your captured record into a full Markdown note."
+            "title": "Organize your record with AI",
+            "desc": "Click Organize Notes in the left sidebar. The record you just saved will be selected for you."
           },
           "ai-polish": {
-            "title": "Use the Agent on the note you just created here",
-            "desc": "Insert the sample prompt into chat and send it. The Agent will generate a bilingual version based on the current note."
+            "title": "Send the sample in chat",
+            "desc": "The sample appears when the chat input has no draft, attachments, or references. Review it and click Send."
           }
         }
       }
@@ -7194,6 +7343,20 @@
     "pendingTranscription": "Original audio saved. Ready to retry transcription.",
     "pendingModelConfiguration": "Original audio saved. Configure speech recognition to transcribe it.",
     "doubleClickToSelectFile": "Double click to select audio file",
+    "playback": {
+      "label": "Recording playback",
+      "play": "Play recording",
+      "pause": "Pause recording",
+      "progress": "Playback position",
+      "elapsed": "{time} elapsed",
+      "skipBackward": "Back {seconds} seconds",
+      "skipForward": "Forward {seconds} seconds",
+      "options": "Playback options, {rate}×",
+      "currentSpeed": "Playback speed, {rate}×",
+      "loading": "Loading recording…",
+      "unavailable": "Could not play the recording",
+      "retry": "Reload recording"
+    },
     "mode": {
       "builtin": "Browser Recognition",
       "builtinDesc": "Free, real-time recognition",
@@ -7275,6 +7438,11 @@
       "collapse": "Collapse section"
     },
     "tableHorizontalScrollbar": "Table horizontal scrollbar",
+    "externalSave": {
+      "title": "This note changed on disk",
+      "description": "Your edits were saved separately in {fileName}.",
+      "failed": "Unable to save this note. Your edits remain open. Check write access and retry."
+    },
     "tableToolbar": {
       "row": "Row",
       "column": "Column",
@@ -7788,6 +7956,7 @@
     },
     "localOnly": "Local storage only",
     "localOnlyDescription": "Data stays on this device and will not sync remotely.",
+    "enableSync": "Set up sync",
     "title": "Sync status",
     "target": "Sync destination",
     "lastSuccess": "Last successful sync",
@@ -7836,11 +8005,15 @@
     "failedCount": "Sync failed ({count} errors)",
     "selfHostedStatus": {
       "sessionExpired": "Sign-in expired",
+      "serverInstanceChanged": "Server instance changed",
+      "serverInstanceChangedHint": "Open Sync settings, confirm whether the server was reset or replaced, then reconnect.",
+      "protocolMismatch": "Incompatible sync protocol",
+      "protocolMismatchHint": "Update NoteGen or your server to a compatible version, then run the check again.",
       "sessionExpiredHint": "Automatic sync is paused. Sign in again to continue syncing changes saved on this device.",
       "confirmationRequired": "Sync setup needs confirmation",
       "confirmationHint": "Confirm the server and workspace connection before starting sync.",
-      "offline": "Waiting for the server",
-      "offlineHint": "The server is temporarily unreachable. Changes saved on this device will continue syncing when the connection returns.",
+      "offline": "Device offline",
+      "offlineHint": "This device is offline. Saved changes will sync when it reconnects.",
       "statusUnavailable": "Sync status is unavailable",
       "statusUnavailableHint": "We cannot confirm that all changes have synced. Retry or check the connection in sync settings.",
       "attentionRequired": "Some sync items need attention",
@@ -7848,6 +8021,7 @@
       "failedHint": "This sync did not finish. You can retry or expand the details below to see the cause.",
       "attachmentsPaused": "Attachments waiting to sync",
       "attachmentsPausedHint": "Attachment sync is paused. You can change attachment options in sync settings.",
+      "realtimeFallback": "The real-time connection address is invalid. Sync continues through periodic checks.",
       "pendingHint": "Changes saved on this device are waiting to sync. Keep the app running.",
       "syncedHint": "Saved changes in the enabled sync content have synced. Further changes will sync automatically.",
       "pendingCount": "Waiting to upload: {count} items",
@@ -8370,25 +8544,35 @@
     "kindUnknown": "Other version"
   },
   "editorImage": {
+    "crop": "Crop",
+    "applyCrop": "Apply crop",
+    "moreTools": "More image tools",
+    "rotate": "Rotate",
+    "flipHorizontal": "Flip horizontally",
+    "flipVertical": "Flip vertically",
+    "reset": "Reset",
+    "preview": "Image preview",
+    "loadError": "Could not load the image",
+    "saveError": "Could not save the image",
     "changedOnDisk": "The image was updated by sync or another operation. Reopen it before editing and saving again."
   },
   "wiki": {
     "title": "Knowledge base",
-    "description": "Organize material into Markdown files with LLM Wiki. Enable RAG semantic search separately when your collection grows.",
+    "description": "Organize notes into Markdown files with LLM Wiki. Enable RAG semantic search separately when your collection grows.",
     "open": "Open Wiki folder",
     "enabled": "Enable LLM Wiki",
     "model": "Organization model",
     "modelDescription": "Use the primary model by default, or choose a dedicated model.",
     "inheritModel": "Use primary model",
     "scopeTitle": "Source scope",
-    "scopeDescription": "Choose material for AI to organize. Once started, new content and edits update the Wiki automatically.",
+    "scopeDescription": "Choose notes or folders to organize. Once started, new and edited notes update the Wiki automatically.",
     "scopeKind": "Source type",
     "scopeItem": "Choose material",
     "scopeSearch": "Filter material",
     "addScope": "Add to scope",
     "removeScope": "Remove from scope",
     "scopeEmpty": "No material selected",
-    "scopeEmptyDescription": "Add folders, notes, record tags, or canvases, then start organizing.",
+    "scopeEmptyDescription": "Add notes or folders, then start organizing.",
     "start": "Start organizing",
     "refreshEstimate": "Refresh estimate",
     "estimate": "{count} sources, approximately {tokens} input tokens",
@@ -8440,6 +8624,9 @@
       "excluded": "Out of scope",
       "unavailable": "Download pending"
     },
+    "originalEvidence": "Original source",
+    "compiledAt": "Wiki updated {date}",
+    "sourceUpdatedAt": "Source updated {date}",
     "evidence": "From organized Wiki",
     "viewPage": "Open Wiki file",
     "errors": {
@@ -8457,6 +8644,7 @@
       "WIKI_SUMMARY_TOO_LARGE": "The source summary is too large. Adjust the model and retry.",
       "WIKI_TOPIC_TOO_LARGE": "The topic exceeds the model capacity. Adjust the model and retry.",
       "WIKI_SOURCE_NOT_FOUND": "The original is not downloaded or no longer exists.",
+      "WIKI_UNSUPPORTED_SCOPE": "Choose notes or folders as Wiki sources.",
       "WIKI_SYNC_CONTEXT_CHANGED": "The workspace changed while saving Wiki files. Saving will retry in the current workspace.",
       "WIKI_FILE_EDITED": "This Wiki file was edited manually. Automatic organization has kept your changes. To generate it again, right-click the Wiki file and choose Reorganize. The existing file will be backed up first.",
       "WIKI_FILE_DELETED": "This Wiki file was deleted, so organization has stopped. Select its source again or use Reorganize to generate it again.",
@@ -8469,23 +8657,50 @@
     "defaultMode": "Default approach",
     "optionalMode": "Optional enhancement",
     "sharedMode": "Shared settings",
-    "wikiDescription": "Use your chat model to organize material into Markdown summaries and topic notes, updated as the material changes. No embedding model is required.",
+    "wikiDescription": "Use your chat model to organize notes into Markdown summaries and topic notes that update with the originals. No embedding model is required.",
+    "includeAndOrganize": "Include and organize",
+    "showingLastResult": "The last compiled version is still available.",
+    "backupAndRebuild": "Back up and reorganize",
+    "folderManagementMobileHint": "In Writing, open a source folder and tap LLM Wiki next to the search field to include it and start organizing.",
+    "relatedEmpty": "There are no Wiki files linked to this source yet.",
+    "relatedPending": "This source is in the queue. Its Wiki files will appear here when ready.",
+    "relatedFailed": "This source could not be organized. Open Knowledge Base settings to see the reason and retry.",
+    "citation": {
+      "title": "Citation [{number}]",
+      "excerpts": "Excerpts from this source about this topic",
+      "unavailable": "No supporting excerpts are available.",
+      "openSummary": "Open source summary"
+    },
     "folderManagementHint": "Open a folder in the file tree to manage Wiki organization in its details.",
     "wikiAdvanced": "Wiki advanced settings and tasks",
     "outputLanguage": "Wiki language",
     "outputLanguageDescription": "Defaults to the interface language when organization first starts. Changing it reorganizes selected material.",
     "failedTasks": "{count} tasks failed. Expand advanced settings to see why.",
     "chatSettingsTitle": "Material and chat",
-    "chatSettingsDescription": "Source types and exclusions affect both Wiki organization and RAG retrieval. Automatic use of material in chat is controlled separately.",
+    "chatSettingsDescription": "Wiki organization uses enabled notes and respects path exclusions. RAG can retrieve enabled notes, records, and canvases. Automatic use of material in chat is controlled separately.",
     "chatAdvanced": "Retrieval strategy and exclusions",
     "topicTask": "Topic organization",
+    "waitingForSource": "Waiting for “{source}” to finish organizing.",
     "sourceTask": "Source organization",
     "folder": {
       "title": "Wiki knowledge space",
-      "description": "AI organizes selected material into linked Markdown notes. Manage the source scope in the original folders.",
+      "description": "Browse summaries and topics, choose sources, and follow compilation progress.",
       "outputLabel": "AI-organized knowledge",
       "overviewTitle": "Wiki space overview",
       "overviewDescription": "These counts cover the entire Wiki. Source summaries preserve key points, while topic notes bring knowledge from multiple sources together. Both remain ordinary Markdown files.",
+      "openIndex": "Open index",
+      "selectSources": "Choose sources",
+      "noMatchingSources": "No matching sources",
+      "emptySelection": "There are no eligible sources in this selection yet.",
+      "files": "Folder contents",
+      "backups": "Backups",
+      "upFolder": "Parent folder",
+      "emptyFolder": "This folder is empty",
+      "emptyResults": "No items to display yet",
+      "progress": "{ready, plural, one {# source ready} other {# sources ready}} · {pending} pending · {failed} failed",
+      "workingOn": "Working on {title}",
+      "issues": "Needs attention",
+      "showMore": "Show more",
       "summaries": "Source summaries",
       "topics": "Topic notes",
       "sources": "Organized sources",
@@ -9942,5 +10157,95 @@
     "repaired": "{count} broken links in “{moc}” were repaired by ID",
     "batch": "Your Obsidian edits touch {mocs} MOCs with {changes} changes ({removals} removals). They are on hold — confirm them on the “Batch check” card in the workbench",
     "applied": "Applied {count} MOC changes made in Obsidian. You can undo them from the activity log for 30 days"
+  },
+  "initialSetup": {
+    "back": "Back",
+    "steps": {
+      "workspace": "Workspace",
+      "model": "AI model",
+      "knowledge": "Knowledge base",
+      "sync": "Sync method"
+    },
+    "welcome": {
+      "title": "Capture first, organize later",
+      "description": "Jot down an idea, then use AI to turn it into a note.",
+      "capture": "Start a record",
+      "practice": "Try the guide",
+      "continuePractice": "Resume the guide",
+      "viewPractice": "View progress",
+      "enterApp": "Open the app",
+      "enter": "Open workspace",
+      "close": "Close guide",
+      "preferences": "Optional settings",
+      "defaultFolder": "Default folder",
+      "noModel": "No model selected"
+    },
+    "workspace": {
+      "title": "Where should your notes go?",
+      "description": "NoteGen saves Markdown files here. Use the default location or open a folder that already holds your notes.",
+      "default": "Use the default workspace",
+      "defaultDescription": "Start writing in a folder NoteGen sets up for you.",
+      "custom": "Open a local folder",
+      "customDescription": "Use a folder and notes you already have.",
+      "location": "Where your notes are saved",
+      "notSelected": "No folder selected",
+      "browse": "Choose folder",
+      "chooseFolder": "Choose a workspace folder",
+      "unsupportedDirectory": "This folder cannot be used directly. Choose an accessible local folder or use the default workspace.",
+      "invalidDirectory": "Choose a valid folder. Symbolic link folders are not supported.",
+      "failed": "Could not use this workspace. Try again or choose the default workspace.",
+      "changeFolder": "Change",
+      "apply": "Use this workspace"
+    },
+    "model": {
+      "title": "Choose a chat model",
+      "description": "Use this model for conversations and for turning your captures into notes.",
+      "chatHint": "Choose an AI model to start chatting.",
+      "chatAction": "Choose a model",
+      "save": "Use this model",
+      "choose": "Choose how to configure a model",
+      "free": "Built-in NoteGen model",
+      "freeDescription": "No API key needed. When the daily allowance runs out, NoteGen switches to a fallback model.",
+      "custom": "Connect your own model",
+      "customDescription": "Choose a provider or connect a local model.",
+      "settingsSavedFocusedHint": "Provider settings save automatically. Choose a chat model, then select Use this model.",
+      "saveFailed": "Could not save the model configuration. Please try again."
+    },
+    "knowledge": {
+      "title": "Choose knowledge base features",
+      "description": "You can change these options anytime in the getting started guide.",
+      "ragDescription": "Uses an embedding model to index your sources and find related material by meaning.",
+      "save": "Save settings",
+      "loadFailed": "Could not load knowledge base settings.",
+      "saveFailed": "Could not save knowledge base settings. Please try again.",
+      "retry": "Retry",
+      "disabled": "Disabled"
+    },
+    "sync": {
+      "title": "How would you like to sync?",
+      "description": "Keep your notes on this device or connect a service to continue writing on another.",
+      "remoteTitle": "Sync across devices",
+      "remoteDescription": "Use cloud storage or connect your own service.",
+      "done": "Done",
+      "settingsSavedHint": "Set up the connection, then confirm to enable sync.",
+      "loadFailed": "Could not load sync settings. Please reopen this step.",
+      "connectionFailed": "Could not connect. Check the address, credentials, and network.",
+      "activationFailed": "Sync is not enabled yet. Open the sync task to review it.",
+      "selfHostedSetupLaterHint": "Your sync setup progress is saved. You can enter NoteGen now and continue from Sync settings later.",
+      "cloudWorkspaceRequired": "Move or switch the current workspace into the selected cloud folder before enabling sync.",
+      "taskHint": "A sync task is running or waiting for your input. You can leave setup and return to its progress later.",
+      "categories": {
+        "local": {
+          "title": "Keep notes on this device",
+          "description": "Save notes in your current workspace."
+        }
+      },
+      "useLocal": "Switch to local only"
+    },
+    "reopen": {
+      "title": "Getting started",
+      "description": "Practice capturing and organizing notes, or adjust your workspace, chat model, knowledge base, and sync settings.",
+      "action": "Open guide"
+    }
   }
 }

@@ -149,7 +149,10 @@ vi.mock('@/lib/sync/cloud-folder', () => ({
   supportsCloudFolderWorkspace: () => false,
 }))
 vi.mock('@/lib/sync/repo-utils', () => ({ getSyncRepoName: async () => 'notes' }))
-vi.mock('@/lib/sync/workspace-path-moves', () => ({ retryWorkspacePathMoves: async () => undefined }))
+vi.mock('@/lib/sync/workspace-path-moves', () => ({
+  retryWorkspacePathMoves: async () => undefined,
+  getWorkspacePathMoveContext: async () => null,
+}))
 vi.mock('@/lib/emitter', () => ({
   default: {
     emit: (event: string) => {

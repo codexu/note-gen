@@ -1,8 +1,10 @@
 import { Store } from '@tauri-apps/plugin-store'
+import { getGiteaConnection, getGiteaEndpoint } from './gitea-connection'
 import { getSyncMetadataKey } from './sync-context'
+import { syncStaleError } from './sync-stale-error'
 import { captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
-import { getWorkspaceOverwriteVersion, readVersionedWorkspaceFile, uploadGuardedWorkspaceFile } from './guarded-workspace-upload'
-import { prepareWorkspacePathUpload, retryWorkspacePathMoves } from './workspace-path-moves'
+import { findMatchingWorkspaceVersion, getWorkspaceOverwriteVersion, readVersionedWorkspaceFile, uploadGuardedWorkspaceFile } from './guarded-workspace-upload'
+import { prepareWorkspacePathUpload, retryWorkspacePathMoves, runWorkspacePathPullWrite } from './workspace-path-moves'
 import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
 import { calculateFileSha, getLocalFileMetadata, getRemoteFileInfo, compareFileVersions, pullRemoteFile, setLocalRecordedSha, getLocalRecordedSha } from './auto-sync'
 import { isPathBlockedByPendingSyncDeletion, recordRemoteDeletionTombstones } from './deletion-tombstones'
@@ -22,8 +24,8 @@ import { toast } from '@/hooks/use-toast'
 import { BaseDirectory, exists, mkdir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs'
 import { dirname, join } from '@tauri-apps/api/path'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
-import { decodeSyncText, isBinaryFilePath, sameFileBytes, syncContentBytes } from './file-content'
-import { shouldExclude } from '@/config/sync-exclusions'
+import { decodeSyncText, isBinaryFilePath, syncContentBytes } from './file-content'
+import { isBM25CacheFile, shouldExclude } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
 import { noteSyncWrite } from '@/lib/moc/app-writes'
 import {
@@ -228,7 +230,7 @@ export class SyncManager {
         ? await getFileSyncProofKey(path, platform).catch(() => null) : null
       const acceptedVersion = overwrite
         ? await getWorkspaceOverwriteVersion(path, platform)
-        : await getLocalRecordedSha(path)
+        : await getLocalRecordedSha(path, metadataKey)
       const message = `Sync: ${path} - ${new Date().toLocaleString('zh-CN')}`
       let version: string
       const config = platform === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
@@ -238,16 +240,14 @@ export class SyncManager {
         const result = await androidCloudFolderWorkspaceUpload(config, path, content, undefined, beforeWrite)
         version = result.etag
       } else {
-        // An idempotent manual retry must also accept the version attached to
-        // the downloaded bytes, rather than a separate, newer metadata read.
-        let matchingVersion: string | undefined
-        try {
-          const remoteFile = await readVersionedWorkspaceFile(path, platform)
-          if (sameFileBytes(remoteFile.content, bytes)) matchingVersion = remoteFile.version
-        } catch { /* Missing/unreadable remote: the conditional write remains authoritative. */ }
+        const matchingVersion = await findMatchingWorkspaceVersion(path, bytes, platform)
         version = matchingVersion || await uploadGuardedWorkspaceFile(path, content, platform, acceptedVersion, message, metadataKey)
       }
       if (version) {
+        if (platform === 'webdav' && (!proofWorkspaceIsCurrent() || await this.getCurrentPlatform() !== platform
+          || await getSyncMetadataKey(path, platform) !== metadataKey)) {
+          throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
+        }
         await setLocalRecordedSha(path, version, metadataKey)
         if (proofKey && proofWorkspaceIsCurrent() && proofKey === await getFileSyncProofKey(path, platform).catch(() => null)) {
           await recordFileSyncProof(proofKey, bytes, version, proofWorkspaceIsCurrent).catch(error => console.warn('Unable to record accepted upload:', error))
@@ -276,6 +276,7 @@ export class SyncManager {
     initialEditorMutationRevision = getEditorPathMutationRevision(path),
     localGuard?: { expectedHash?: string; expectedMissing?: boolean },
   ): Promise<SyncResult> {
+    if (isBM25CacheFile(path)) return { success: true, action: 'none', message: '文件被排除在同步之外' }
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
     if (isFileDeletionPending(path)) return { success: true, action: 'none', message: '文件正在删除' }
     try {
@@ -292,6 +293,8 @@ export class SyncManager {
       const localPathOptions = workspace.isCustom
         ? { path: await join(workspace.path, safePath), baseDir: undefined }
         : { path: `article/${safePath}`, baseDir: BaseDirectory.AppData }
+      const localPathIsCurrent = () => getEditorPathMutationRevision(path) === initialEditorMutationRevision
+        && !isFileDeletionPending(path)
       await retryWorkspacePathMoves()
       const pullMetadataKey = await getSyncMetadataKey(path, platform)
       const proofKey = /\.md$/i.test(path) ? await getFileSyncProofKey(path, platform).catch(() => null) : null
@@ -321,8 +324,8 @@ export class SyncManager {
           if (parent && parent !== '.') await mkdir(parent, { ...options, recursive: true })
           await writeFile(localPathOptions.path, content, options)
         }
-        const pullAccepted = await runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
-          if (isFileDeletionPending(path)) return false
+        const applyPull = () => runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
+          if (!localPathIsCurrent()) return false
           const stableFileExists = localPathOptions.baseDir
             ? await exists(localPathOptions.path, { baseDir: localPathOptions.baseDir })
             : await exists(localPathOptions.path)
@@ -352,8 +355,7 @@ export class SyncManager {
             }
           }
 
-          if (!await targetIsCurrent() || getEditorPathMutationRevision(path) !== initialEditorMutationRevision
-            || isFileDeletionPending(path)) {
+          if (!await targetIsCurrent() || !localPathIsCurrent()) {
             return false
           }
 
@@ -373,15 +375,15 @@ export class SyncManager {
             !syncContextIsStable
             || !editorIsStable
             || hasQueuedSave()
-            || getEditorPathMutationRevision(path) !== initialEditorMutationRevision
-            || isFileDeletionPending(path)
+            || !localPathIsCurrent()
           ) {
             await restoreStableContent()
             return false
           }
           return true
         })
-        if (!pullAccepted) {
+        const pullAccepted = await runWorkspacePathPullWrite(applyPull)
+        if (!pullAccepted || !localPathIsCurrent()) {
           return { success: false, action: 'none', error: '本地内容在拉取期间发生变化' }
         }
         // Fork（almanac ALMNC-85.4）：同步來的 MOC 記成 App 寫入，不當成 Obsidian 手動編輯（設計 2.11 第一層）。
@@ -391,11 +393,17 @@ export class SyncManager {
         // in the background so there is no extra await window between the
         // final content verification and handing the snapshot to the editor.
         void (async () => {
-          if (acceptedVersion) await setLocalRecordedSha(path, acceptedVersion, pullMetadataKey)
-          await updateFileSyncTime(path, pullMetadataKey)
-          if (proofKey && proofWorkspaceIsCurrent() && /^notegen-wiki-data:/m.test(decodedContent || '')
+          const metadataAccepted = await runWorkspacePathPullWrite(async () => {
+            if (!await targetIsCurrent() || !localPathIsCurrent()) return false
+            if (acceptedVersion) await setLocalRecordedSha(path, acceptedVersion, pullMetadataKey)
+            await updateFileSyncTime(path, pullMetadataKey)
+            return true
+          })
+          if (!metadataAccepted) return
+          const proofIsCurrent = () => proofWorkspaceIsCurrent() && localPathIsCurrent()
+          if (proofKey && proofIsCurrent() && /^notegen-wiki-data:/m.test(decodedContent || '')
             && proofKey === await getFileSyncProofKey(path, platform).catch(() => null)) {
-            await recordFileSyncProof(proofKey, remoteFile.content, acceptedVersion, proofWorkspaceIsCurrent)
+            await recordFileSyncProof(proofKey, remoteFile.content, acceptedVersion, proofIsCurrent)
           }
           await this.logSync(path, 'pull', true)
         })().catch(error => {
@@ -504,6 +512,7 @@ export class SyncManager {
   async syncFile(path: string, options: {
     onConflict?: (local: string, remote: string) => Promise<'local' | 'remote' | 'cancel'>
   } = {}): Promise<SyncResult> {
+    if (isBM25CacheFile(path)) return { success: true, action: 'none', message: '文件被排除在同步之外' }
     if (isFileDeletionPending(path)) return { success: true, action: 'none', message: '文件正在删除' }
     if (await this.getCurrentPlatform() === 'selfHosted') {
       const [{ enqueueFileSnapshot }, { getSelfHostedSyncRuntime }] = await Promise.all([
@@ -650,7 +659,8 @@ export class SyncManager {
     if (shouldExclude(path)) {
       return null
     }
-    if (await this.getCurrentPlatform() === 'selfHosted') {
+    const platform = await this.getCurrentPlatform()
+    if (platform === 'selfHosted') {
       const { getSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/runtime')
       await getSelfHostedSyncRuntime().wake('foreground')
       return null
@@ -666,8 +676,8 @@ export class SyncManager {
       return { updated: result.success }
     }
 
-    // 处理冲突情况：远程文件较新但 SHA 不同（可能是同步过的）
-    if (syncResult.action === 'conflict') {
+    // WebDAV conflicts require an explicit choice before either copy is replaced.
+    if (syncResult.action === 'conflict' && platform !== 'webdav') {
       const result = await this.pullFile(path, initialEditorMutationRevision)
       if (result.success && result.action === 'pull') {
         return { updated: true, content: result.content }
@@ -875,17 +885,9 @@ export async function isSyncConfigured(
           instanceConfigured
       }
       case 'gitea': {
-        const giteaToken = await store.get<string>('giteaAccessToken')
-        const giteaUsername = await store.get<string>('giteaUsername')
-        const repo = await getOptionalSyncRepoName('gitea')
-        const instanceType = await store.get<string>('giteaInstanceType')
-        const customUrl = await store.get<string>('giteaCustomUrl')
-        const instanceConfigured = instanceType !== 'self-hosted' || hasConfiguredText(customUrl)
-
-        return hasConfiguredText(giteaToken) &&
-          hasConfiguredText(giteaUsername) &&
-          hasConfiguredText(repo) &&
-          instanceConfigured
+        const connection = await getGiteaConnection()
+        return Boolean(getGiteaEndpoint(connection) && connection.token && connection.username
+          && await getOptionalSyncRepoName('gitea'))
       }
       case 's3': {
         const s3Config = await store.get<S3Config>('s3SyncConfig')

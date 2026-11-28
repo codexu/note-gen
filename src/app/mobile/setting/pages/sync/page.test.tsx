@@ -28,6 +28,7 @@ vi.mock('@/stores/sync', () => {
 vi.mock('@/stores/sync-platform-switch', () => ({
   restorePlatformSwitchRecovery: vi.fn(async () => undefined),
   usePlatformSwitchStore: { getState: () => ({ platform: null }) },
+  useSelfHostedSetupReturnStore: () => null,
 }))
 vi.mock('@/lib/diagnostics/self-hosted', () => ({ hasConfiguredSelfHostedSync: vi.fn(async () => true) }))
 vi.mock('@/lib/sync/provider-status', () => ({ checkSyncProviderStatus: vi.fn(async () => undefined) }))
@@ -96,7 +97,7 @@ describe('行動版同步設定頁：V3 跨裝置同步', () => {
   it('自架同步：顯示 V3 同步開關、主力裝置，以及「改由這台跑背景工作」', async () => {
     usePlatform('selfHosted')
     renderV3(<SyncPage />)
-    expect(await screen.findByRole('switch', { name: 'V3 跨裝置同步' })).toBeChecked()
+    expect(await screen.findByRole('switch', { name: 'V3 跨裝置同步', checked: true })).toBeChecked()
     expect(await screen.findByText('主力裝置：Scott 的 MacBook')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '改由這台跑背景工作' })).toBeInTheDocument()
   })

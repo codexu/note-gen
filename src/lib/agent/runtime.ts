@@ -21,7 +21,7 @@ import { buildMcpAgentToolCatalog } from '@/lib/mcp/agent-tools'
 import { agentDebugLog, agentDebugText, isAgentDebugEnabled, previewText } from './debug-log'
 import { getRagAgentPolicy } from '@/lib/rag-agent-policy'
 import { WebSearchBudget } from './web-search-budget'
-import { parseKnowledgeSourceKey, type KnowledgeWikiPageGrant } from '@/types/knowledge'
+import { parseKnowledgeSourceKey, type KnowledgeWikiPageGrant, type KnowledgeOriginalGrant, type KnowledgeWikiReadGrant } from '@/types/knowledge'
 import { getChatResponseText, parseChatResponseSpec } from '@/lib/chat-ui/response-catalog'
 import { createChatResponseStream } from '@/lib/chat-ui/response-stream'
 import type {
@@ -778,9 +778,13 @@ export class AgentRuntime {
     const toolCalls: ToolCall[] = []
     const changes: AgentChange[] = []
     const runWorkspaceIdentity = getSkillWorkspaceIdentity(await getWorkspacePath())
-    const assertRunWorkspace = async () => {
+    const activeEditor = input.activeEditorOnly ? (await import('@/stores/article')).default : undefined
+    const assertRunContext = async () => {
       if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== runWorkspaceIdentity) {
         throw new Error('WORKSPACE_CHANGED: 工作区已切换，本次任务已停止。请在目标工作区重新发起请求。')
+      }
+      if (activeEditor && activeEditor.getState().activeFilePath !== input.activeFilePath) {
+        throw new Error('EDITOR_TARGET_CHANGED: 当前笔记已切换，请重新打开目标笔记。')
       }
     }
 
@@ -837,6 +841,7 @@ export class AgentRuntime {
       .filter(tool =>
         (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
         && (aiConfig.enableWebSearch === true || tool.category !== 'web')
+        && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
       )
     const allTools = input.transformTools ? input.transformTools(baseTools) : baseTools // Fork #30
     const toolMap = new Map(allTools.map((tool) => [tool.name, tool]))
@@ -915,9 +920,11 @@ export class AgentRuntime {
     const webSearchBudget = new WebSearchBudget()
     let knowledgeSearchCount = 0
     const readKnowledgeSourceKeys = new Set<string>()
-    const originalSourceGrants = new Set<string>()
+    const originalSourceGrants = new Map<string, KnowledgeOriginalGrant[]>()
     const readWikiPageIds = new Set<string>()
     const readEvidenceSourceKeys = new Set<string>()
+    const readOriginalEvidence = new Map<string, KnowledgeOriginalGrant[]>()
+    const readWikiEvidence = new Map<string, KnowledgeWikiReadGrant>()
     const wikiPageGrants = new Map<string, KnowledgeWikiPageGrant[]>()
     const knowledgeReadLimit = ragAgentPolicy.strategy === 'fast'
       ? 1
@@ -936,7 +943,7 @@ export class AgentRuntime {
       tool: AgentTool,
       args: Record<string, unknown>
     ): Promise<AgentToolResult> => {
-      await assertRunWorkspace()
+      await assertRunContext()
       if (tool.name === 'web_search') {
         const blockedResult = webSearchBudget.startSearch()
         if (blockedResult) return blockedResult
@@ -971,6 +978,8 @@ export class AgentRuntime {
           }
         }
         requestedKeys.forEach(sourceKey => readKnowledgeSourceKeys.add(sourceKey))
+        args = { ...args, sourceGrants: Object.fromEntries(requestedKeys.filter(key => !isExplicitSource(key))
+          .map(key => [key, originalSourceGrants.get(key)!])) }
       }
       if (tool.name === 'knowledge_read_wiki') {
         const requests = Array.isArray(args.requests) ? args.requests : []
@@ -994,6 +1003,12 @@ export class AgentRuntime {
         if (keys.some(key => typeof key !== 'string' || !readEvidenceSourceKeys.has(key))) return {
           ok: false, message: '只能引用本次已读取的 Wiki 证据或原文来源。', error: 'KNOWLEDGE_EVIDENCE_NOT_READ',
         }
+        const originals = [...readOriginalEvidence.keys()].filter(key => keys.includes(key))
+        args = { ...args,
+          explicitKeys: originals.filter(isExplicitSource),
+          sourceGrants: Object.fromEntries(originals.filter(key => !isExplicitSource(key)).map(key => [key, readOriginalEvidence.get(key)!])),
+          wikiCitations: [...readWikiEvidence.values()].filter(read => read.sourceRefs.some(ref => keys.includes(ref.sourceKey))),
+        }
       }
 
       const result = await executeAgentTool(
@@ -1015,19 +1030,32 @@ export class AgentRuntime {
           wikiPageGrants.set(page.pageId, [...previous, { contextId: page.contextId,
             sourceRefs: page.sourceRefs, scope: page.scope }])
         }
+        for (const [key, grant] of Object.entries(result.sourceGrants ?? {})) {
+          originalSourceGrants.set(key, [...(originalSourceGrants.get(key) ?? []), grant])
+        }
       }
       if (result.ok && Array.isArray(result.data)) {
         for (const item of result.data) {
           if (!item || typeof item !== 'object') continue
-          const value = item as { sourceKey?: unknown; sourceRefs?: unknown }
-          if (tool.name === 'knowledge_search' && typeof value.sourceKey === 'string') originalSourceGrants.add(value.sourceKey)
-          if (tool.name === 'knowledge_read_sources' && typeof value.sourceKey === 'string') readEvidenceSourceKeys.add(value.sourceKey)
-          if (tool.name === 'knowledge_read_wiki' && Array.isArray(value.sourceRefs)) {
-            for (const reference of value.sourceRefs) {
-              if (reference && typeof reference === 'object' && typeof (reference as { sourceKey?: unknown }).sourceKey === 'string') {
-                readEvidenceSourceKeys.add((reference as { sourceKey: string }).sourceKey)
-              }
+          const value = item as { sourceKey?: unknown; stableId?: unknown; contentHash?: unknown; sourceRefs?: unknown; pageId?: unknown; viewHash?: unknown }
+          if (tool.name === 'knowledge_read_sources' && typeof value.sourceKey === 'string') {
+            const grants = originalSourceGrants.get(value.sourceKey) ?? []
+            const contentHash = typeof value.contentHash === 'string' ? value.contentHash : undefined
+            readOriginalEvidence.set(value.sourceKey, grants.filter(grant => grant.stableId === value.stableId)
+              .map(grant => ({ ...grant, contentHash })))
+            readEvidenceSourceKeys.add(value.sourceKey)
+          }
+          if (tool.name === 'knowledge_read_wiki' && typeof value.pageId === 'string' && typeof value.viewHash === 'string' && Array.isArray(value.sourceRefs)) {
+            const refs = value.sourceRefs.filter((ref): ref is KnowledgeWikiPageGrant['sourceRefs'][number] =>
+              ref && typeof ref.sourceKey === 'string' && typeof ref.stableId === 'string' && typeof ref.contentHash === 'string')
+            refs.forEach(ref => readEvidenceSourceKeys.add(ref.sourceKey))
+            const previous = readWikiEvidence.get(value.viewHash)
+            const sourceRefs = [...(previous?.sourceRefs ?? [])]
+            for (const ref of refs) {
+              if (!sourceRefs.some(read => read.sourceKey === ref.sourceKey && read.stableId === ref.stableId)) sourceRefs.push(ref)
             }
+            readWikiEvidence.set(value.viewHash, { pageId: value.pageId, viewHash: value.viewHash, sourceRefs,
+              grants: [...(wikiPageGrants.get(value.pageId) ?? [])] })
           }
         }
       }
@@ -1801,7 +1829,7 @@ export class AgentRuntime {
           if (this.stopped) {
             throw new Error('USER_STOPPED')
           }
-          await assertRunWorkspace()
+          await assertRunContext()
           const toolName = toolUse.function.name
           if (input.authorizeToolCall) {
             const refusal = await input.authorizeToolCall(toolName, offeredToolNames.has(toolName))
@@ -2294,7 +2322,7 @@ export class AgentRuntime {
 
           // Approval can remain open while the user switches workspaces.
           // Recheck its original workspace immediately before any tool executes.
-          await assertRunWorkspace()
+          await assertRunContext()
           callbacks.onStatus?.(
             ['editor-write', 'file-create', 'file-update', 'delete', 'medium'].includes(tool.risk)
               ? 'applying_change'
@@ -2442,7 +2470,7 @@ export class AgentRuntime {
           if (updatedTrace) callbacks.onTrace?.(updatedTrace)
           // An in-flight write can finish after Stop. Record its actual result first.
           if (this.stopped) throw new Error('USER_STOPPED')
-          await assertRunWorkspace()
+          await assertRunContext()
           if (editOutcome === 'unverified') {
             appendToolResult(toolUse.id, toolName, args, result)
             return completeFinalResponse(result.message)
@@ -2487,7 +2515,7 @@ export class AgentRuntime {
             const content = typeof data?.content === 'string' ? data.content : ''
             if (content.trim()) {
               appendToolResult(toolUse.id, tool.name, args, result)
-              await assertRunWorkspace()
+              await assertRunContext()
               if (this.stopped) throw new Error('USER_STOPPED')
               if (this.steeringRequested) {
                 callbacks.onCandidateAnswerClear?.()

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
+import { isBM25CacheFile } from '@/config/sync-exclusions'
 import { getDefaultArticleAbsolutePath, getWorkspacePath } from '@/lib/workspace'
 import { authenticatedClient } from './profile'
 import { decryptPackedJson, encryptJson, loadWorkspaceKey, objectAssociatedData } from './crypto'
@@ -79,7 +80,7 @@ async function activeBinding(): Promise<Binding | null> {
     `select b.workspace_id as workspaceId, b.profile_id as profileId, b.local_root as localRoot,
        b.sync_epoch as syncEpoch, b.access_mode as accessMode, p.server_url as serverUrl,
        p.instance_id as instanceId, p.account_id as accountId
-     from self_hosted_workspace_bindings b join self_hosted_sync_profiles p on p.id = b.profile_id
+     from self_hosted_workspace_bindings b join self_hosted_sync_profiles p on p.id = b.profile_id and p.state = 'connected'
      where b.workspace_type = 'library' and b.local_root = $1
        and b.binding_state = 'bound' limit 1`,
     [localRoot],
@@ -139,12 +140,21 @@ function readSnapshot(value: unknown, context: string, source: string, target: s
 export async function moveSelfHostedRemotePath(
   source: string, target: string, { expected, rememberSource, assertCurrent }: PathMoveOptions,
 ): Promise<{ status: 'moved' | 'missing' }> {
-  if (!validPath(source) || !validPath(target) || source === target
-    || within(source.toLowerCase(), target.toLowerCase()) || within(target.toLowerCase(), source.toLowerCase())) {
+  if (!validPath(source) || !validPath(target)) {
     throw new Error('自托管重命名源路径和目标路径无效或互相包含')
   }
   source = await invoke<string>('self_hosted_move_source_path', { relativePath: source })
   target = (await invoke<{ normalized: string }>('self_hosted_portable_path', { relativePath: target })).normalized
+  const sourceCasefold = source.toLowerCase()
+  const targetCasefold = target.toLowerCase()
+  if (source === target || targetCasefold.startsWith(`${sourceCasefold}/`) || sourceCasefold.startsWith(`${targetCasefold}/`)) {
+    throw new Error('自托管重命名源路径和目标路径无效或互相包含')
+  }
+  const excludedFile = (kind: string, path: string) => kind !== 'folder'
+    && (isBM25CacheFile(path) || (within(source, path) && isBM25CacheFile(target + path.slice(source.length))))
+  const touchesMove = (path: string) => [sourceCasefold, targetCasefold].some(root => (
+    within(root, path) || within(path, root)
+  ))
   const binding = await activeBinding()
   if (!binding) throw new Error('自托管工作区未绑定或已断开')
   const context = identity(binding)
@@ -193,10 +203,15 @@ export async function moveSelfHostedRemotePath(
           if (payload.domain !== domain(object.kind as PathKind) || typeof payload.relativePath !== 'string') {
             throw new Error('自托管远端路径载荷无效')
           }
+          if (excludedFile(object.kind, payload.relativePath)) continue
           const path = await invoke<string>('self_hosted_move_source_path', { relativePath: payload.relativePath })
           const casefold = path.toLowerCase()
-          if (paths.has(casefold)) throw new Error('自托管远端路径存在大小写冲突')
-          paths.add(casefold)
+          // An existing collision in another subtree cannot affect the object
+          // identities or parents involved in this move.
+          if (touchesMove(casefold)) {
+            if (paths.has(casefold)) throw new Error('自托管远端路径存在大小写冲突')
+            paths.add(casefold)
+          }
           remote.push({ ...object, path, casefold, payload })
         }
         if (!page.hasMore) return { remote, keyVersion: Math.max(1, ...session.keyVersions.map(key => key.keyVersion)) }
@@ -207,6 +222,10 @@ export async function moveSelfHostedRemotePath(
     })
   }
   let snapshot = expected === undefined ? undefined : readSnapshot(expected, context, source, target)
+  if (snapshot) {
+    snapshot.entries = snapshot.entries.filter(entry => !excludedFile(entry.kind, entry.source ?? entry.target))
+    if (!snapshot.entries.length) return { status: 'missing' }
+  }
   const prepareMove = async (): Promise<'missing' | 'moved' | 'queued'> => {
     await current()
     const mappings = await database.select<Mapping[]>(
@@ -216,7 +235,8 @@ export async function moveSelfHostedRemotePath(
     )
     const remoteState = await loadRemote()
     const movedIds = new Set([
-      ...mappings.filter(row => row.relativePath && within(source, row.relativePath)).map(row => row.objectId),
+      ...mappings.filter(row => row.relativePath && within(source, row.relativePath)
+        && !excludedFile(row.kind, row.relativePath)).map(row => row.objectId),
       ...(snapshot?.entries.map(entry => entry.objectId) || []),
       // The native local-move journal may already have rebased the mappings
       // through several offline moves. Remote object IDs still identify any
@@ -234,10 +254,15 @@ export async function moveSelfHostedRemotePath(
       )
       if (outstanding.some(row => movedIds.has(row.objectId))) throw new ExistingUploadPending()
     }
+    const knownTargets = new Map(snapshot?.entries.map(entry => [entry.objectId, entry.target]))
+    if (remoteState.remote.some(object => within(sourceCasefold, object.casefold)
+      && !within(source, object.path) && knownTargets.get(object.objectId) !== object.path)) {
+      throw new Error('自托管远端路径存在大小写冲突')
+    }
     if (!snapshot) {
       const entries = remoteState.remote.filter(object => within(source, object.path))
       const unrelated = remoteState.remote.filter(object => !within(source, object.path))
-      if (unrelated.some(object => within(target.toLowerCase(), object.casefold))) throw new Error('自托管远端目标已存在，未覆盖任何内容')
+      if (unrelated.some(object => within(targetCasefold, object.casefold))) throw new Error('自托管远端目标已存在，未覆盖任何内容')
       if (!entries.length) return 'missing'
       snapshot = {
         provider: 'selfHosted', context, operationId: crypto.randomUUID(), syncEpoch,
@@ -307,6 +332,11 @@ export async function moveSelfHostedRemotePath(
     const originalIds = new Set(snapshot.entries.filter(entry => entry.source !== null).map(entry => entry.objectId))
     if (remoteState.remote.some(object => within(source, object.path) && !originalIds.has(object.objectId))) {
       throw new Error('自托管旧目录出现新的远端对象，未覆盖或删除新内容，重命名待办已保留')
+    }
+    const targetIds = new Map(snapshot.entries.map(entry => [entry.targetCasefold, entry.objectId]))
+    if (remoteState.remote.some(object => (targetIds.has(object.casefold) || within(targetCasefold, object.casefold))
+      && targetIds.get(object.casefold) !== object.objectId)) {
+      throw new Error('自托管远端目标已存在，未覆盖任何内容')
     }
     const remoteById = () => new Map(remoteState.remote.map(object => [object.objectId, object]))
     const completed = () => {

@@ -5,17 +5,18 @@ import { Sparkles, TagPlus } from "lucide-react"
 import { useTranslations } from "next-intl"
 import useMarkStore from "@/stores/mark"
 import { useSettingsDialogStore } from "@/stores/settings-dialog"
-import { OrganizeNotes } from "./organize-notes"
+import { OrganizeNotes, type OrganizeNotesHandle } from "./organize-notes"
 import { useEffect, useRef } from "react"
 import { MarkFilterPopover } from "./mark-filter-popover"
 import { MarkMoreMenu } from "./mark-more-menu"
 import emitter from "@/lib/emitter"
 import { EmitterRecordEvents } from "@/config/emitters"
+import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
 
 export function MarkActions() {
   const t = useTranslations('record.mark')
   const { initRecordFilters } = useMarkStore()
-  const organizeRef = useRef<{ openOrganize: () => void }>(null)
+  const organizeRef = useRef<OrganizeNotesHandle>(null)
 
   useEffect(() => {
     initRecordFilters()
@@ -30,7 +31,17 @@ export function MarkActions() {
   }
 
   const handleOrganize = () => {
-    organizeRef.current?.openOrganize()
+    const organizer = organizeRef.current
+    if (!organizer) return
+    const onboarding = useDesktopOnboardingStore.getState()
+    if (onboarding.attempt?.step !== 'organize-note') {
+      organizer.openOrganize()
+      return
+    }
+    const request = onboarding.organizeRequest
+    if (request?.id !== onboarding.attempt.id) return
+    onboarding.consumeOrganizeRequest(request.id)
+    organizer.openPractice(request)
   }
 
   return (

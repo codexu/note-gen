@@ -7936,6 +7936,8 @@
       "pinned": "已固定",
       "more": "更多 {count}",
       "moreHeading": "較久沒看的分頁",
+      "allTabs": "全部 {count}",
+      "allTabsHeading": "已開啟的分頁",
       "expand": "展開疊卡",
       "collapse": "收合疊卡",
       "position": "第 {index} 張，共 {total} 張"

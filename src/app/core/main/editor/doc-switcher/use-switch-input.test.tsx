@@ -88,3 +88,14 @@ it('觸控板往右滑回上一篇、往左滑跳到最久沒看的那篇；垂�
   wheel(80)
   expect(onSwitch).toHaveBeenLastCalledWith('d')
 })
+
+it('樣式 B：觸控板左右滑跳到左右相鄰的分頁，到頭就停', async () => {
+  useDocSwitcherStore.setState({ style: 'folder' })
+  const onSwitch = await mount()
+  const wheel = (deltaX: number) => onWheel({ deltaX, deltaY: 0 } as never)
+  wheel(-80) // 目前是最左邊的 a
+  expect(onSwitch).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(500)
+  wheel(80)
+  expect(onSwitch).toHaveBeenLastCalledWith('b')
+})

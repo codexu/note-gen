@@ -3,7 +3,8 @@
 // Fork（almanac ALMNC-97.5）：文件切換的鍵盤與觸控板手勢。
 // - 按住 ⌃ 按 Tab：開始選卡（A、C 展開疊卡、B 標出目標），繼續按 Tab 往下、⌃⇧Tab 往回，過程中順序不變；
 //   放開 ⌃ 才切換並收合；途中按 Esc 取消，留在原本那篇。順序是最近使用（第一下就是上一篇）。
-// - 在切換器的標題區用觸控板左右滑：往左滑（deltaX > 0）跳到最久沒看的那篇，往右滑回上一篇。
+// - 在切換器的標題區用觸控板左右滑。A、C：往左滑（deltaX > 0）跳到最久沒看的那篇，往右滑回上一篇。
+//   B（標籤位置固定）：往左滑到右邊那張、往右滑到左邊那張，到頭就停。
 //   只掛在標題區，內文、表格、程式碼區塊、畫布的左右捲動不受影響。
 import { useCallback, useEffect, useRef, type WheelEvent } from 'react'
 import { useDocSwitcherStore } from '@/stores/doc-switcher'
@@ -97,7 +98,15 @@ export function useSwitchInput({ tabs, activeTabId, onSwitch }: {
     const toOldest = swipe.current.accumulated > 0
     swipe.current = { accumulated: 0, lockedUntil: now + SWIPE_LOCK_MS }
     const { tabs: currentTabs, activeTabId: currentActive, onSwitch: switchTo } = latest.current
-    const ids = mruOrder(currentTabs, useDocSwitcherStore.getState().recency, currentActive)
+    const { recency, style } = useDocSwitcherStore.getState()
+    if (style === 'folder') {
+      // currentTabs 就是畫面上的順序
+      const index = currentTabs.findIndex(tab => tab.id === currentActive)
+      const neighbor = index < 0 ? undefined : currentTabs[index + (toOldest ? 1 : -1)]
+      if (neighbor) switchTo(neighbor.id)
+      return
+    }
+    const ids = mruOrder(currentTabs, recency, currentActive)
     if (ids.length < 2) return
     switchTo(toOldest ? ids[ids.length - 1] : ids[1])
   }, [])

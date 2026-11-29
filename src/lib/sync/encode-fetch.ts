@@ -87,7 +87,12 @@ async function fetch(input: string, init?: RequestInit & ClientOptions) {
 
   Object.defineProperty(res, 'url', { value: url });
 
-  const encodeHeaders = responseHeaders.map(header => [header[0], encodeURI(header[1])]) as [string, string][]
+  // Headers only accepts Latin-1 values. Preserve quotes, dates and existing
+  // percent escapes so ETags, conditional requests and redirects keep working.
+  const encodeHeaders = responseHeaders.map(([name, value]): [string, string] => [
+    name,
+    value.replace(/[^\u0000-\u00ff]+/gu, encodeURIComponent),
+  ]);
 
   Object.defineProperty(res, 'headers', {
     value: new Headers(encodeHeaders)

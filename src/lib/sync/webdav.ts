@@ -1,5 +1,6 @@
 import { conditionalHeaders, assertConditionalResponse, type RemoteWriteCondition } from './write-condition'
-import { fetch, Proxy } from '@tauri-apps/plugin-http'
+import { type Proxy } from '@tauri-apps/plugin-http'
+import { fetch } from './encode-fetch'
 import { WebDAVConfig } from '@/types/sync'
 import { buildRepoContentPath, debugSyncPath, debugSyncPerf } from './remote-file'
 import { withRemotePathWriteLock } from './remote-write-lock'

@@ -10,7 +10,7 @@ touches:
 ---
 
 ## Decided
-- Found by native UAT of the research PoC (ALMNC-96.10). Reported to PM; not fixed in this ticket.
+- Found by native UAT of the research PoC (ALMNC-96.10). Fixed by ALMNC-100 (c104d897, two explicit .almanac-trash allows in capabilities/default.json) and re-verified natively on 2026-11-29: file-tree delete, restore from Recently Deleted, and undo of a research-created note all work. See 2026-11-29-tauri-fs-wildcards-do-not-match-scottchen.md.
 
 ## Tried and ruled out
 - Suspected the research undo order/state machine: a Playwright run with the same order undid the created note fine.

@@ -4154,6 +4154,7 @@ dependencies = [
  "futures-util",
  "fuzzy-matcher",
  "git2",
+ "glob",
  "hkdf",
  "keyring",
  "machine-uid",

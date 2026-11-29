@@ -711,7 +711,7 @@ export interface EditorViewState {
 
 export type EditorTabKind = 'file' | 'record' | 'canvas' | 'blank' | 'plugin' | 'browser'
 export type EditorTabDisposition = 'preview' | 'regular' | 'pinned'
-export type FileTabOpenMode = 'preview' | 'pinned'
+export type FileTabOpenMode = EditorTabDisposition
 
 export interface OpenTabInfo {
   id: string
@@ -1359,6 +1359,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return
     }
     const currentFileTabOpenRequest = get().pendingFileTabOpenRequest
+    const pendingFileRevealPath = get().pendingFileRevealPath === nextPath ? nextPath : null
     const matchingFileTabOpenRequest = currentFileTabOpenRequest?.path === nextPath
       ? currentFileTabOpenRequest
       : null
@@ -1392,7 +1393,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       && hasCurrentPendingArticleRead(nextPath)
 
     if (canReusePendingRead) {
-      set({ selectedFilePaths: [], pendingFileTabOpenRequest, pendingFileRevealPath: null })
+      set({ selectedFilePaths: [], pendingFileTabOpenRequest, pendingFileRevealPath })
       emitter.emit('article-opened', { path: nextPath })
       await persistEditorState({
         activeFilePath: get().activeFilePath,
@@ -1409,7 +1410,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     set({
       currentArticle: '',
       activeFilePath: nextPath,
-      pendingFileRevealPath: null,
+      pendingFileRevealPath,
       isPulling: false,
       justPulledFile: false,
       selectedFilePaths: [],
@@ -2209,10 +2210,14 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return
     }
 
-    const collapsibleList = uniq([...get().collapsibleList, ...folderPaths])
+    const key = await getCollapsibleStoreKey()
     const store = await getStore()
-    await store.set('collapsibleList', collapsibleList)
+    if (key !== await getCollapsibleStoreKey()) return
+    const current = get().collapsibleList
+    if (folderPaths.every(folder => current.includes(folder))) return
+    const collapsibleList = uniq([...current, ...folderPaths])
     set({ collapsibleList })
+    await store.set(key, collapsibleList)
   },
   insertLocalEntry: (relativePath: string, isDirectory: boolean) => {
     const cacheTree = cloneDeep(get().fileTree)

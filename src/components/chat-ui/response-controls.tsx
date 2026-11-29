@@ -7,8 +7,10 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { writeText } from 'tauri-plugin-clipboard-api'
 import { type ResponseAction, type ResponseComponentProps, isResponseImageUrl } from '@/lib/chat-ui/response-catalog'
 import { assertResponseWorkspace, verifyResponseNote } from '@/lib/chat-ui/response-host'
+import { revealChatNote } from '@/lib/chat-ui/reveal-chat-note'
 import { openChatArtifact, resolveChatArtifact, saveChatArtifactAs } from '@/lib/chat-artifacts'
 import useArticleStore from '@/stores/article'
+import { useSidebarStore } from '@/stores/sidebar'
 import { toast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -31,10 +33,19 @@ function useResponseAction(sourceKey?: string) {
     await checkWorkspace()
     const target = await verifyResponseNote(path)
     await checkWorkspace()
-    await useArticleStore.getState().setActiveFilePath(target, true,
-      pathname.startsWith('/mobile') ? undefined : { tabOpenMode: 'preview' })
+    const mobile = pathname.startsWith('/mobile')
+    await useArticleStore.getState().setActiveFilePath(target, true, {
+      createIfMissing: false,
+      tabOpenMode: mobile ? undefined : 'regular',
+    })
     await checkWorkspace()
-    if (pathname.startsWith('/mobile') && useArticleStore.getState().activeFilePath === target) router.push('/mobile/writing')
+    if (useArticleStore.getState().activeFilePath !== target) throw new Error('RESPONSE_NOTE_UNAVAILABLE')
+    if (mobile) router.push('/mobile/writing')
+    else {
+      await useSidebarStore.getState().showCenterPanel()
+      await checkWorkspace()
+      await revealChatNote(target)
+    }
   }
   const run = async (action: ResponseAction) => {
     if (context.isPreview) return
@@ -46,7 +57,9 @@ function useResponseAction(sourceKey?: string) {
     if (action.type !== 'open-source' || !citedSource?.verifiedPortableRecord) await checkWorkspace()
     if (action.type === 'open-note') return openNote(action.path)
     if (action.type === 'open-source') {
-      if (action.sourceKey !== citedSource?.sourceKey || !await sourceLink.open()) throw new Error('RESPONSE_SOURCE_UNAVAILABLE')
+      if (action.sourceKey !== citedSource?.sourceKey || !await sourceLink.open({ tabOpenMode: 'regular', revealInFileTree: true })) {
+        throw new Error('RESPONSE_SOURCE_UNAVAILABLE')
+      }
       return
     }
     const artifact = context.artifacts.artifacts.find(item => item.path === action.path || item.absolutePath === action.path)
@@ -77,6 +90,21 @@ export function ResponseSourceLink({ sourceKey, href, children }: { sourceKey: s
     if (busy.current) return
     busy.current = true
     void run({ type: 'open-source', sourceKey, label: sourceKey }).catch(() => {
+      toast({ title: t('actionFailed'), description: t('unavailable'), variant: 'destructive' })
+    }).finally(() => { busy.current = false })
+  }}>{children}</a>
+}
+
+export function ResponseInlineNoteLink({ path, href, children }: { path: string; href: string; children: ReactNode }) {
+  const { run } = useResponseAction()
+  const t = useTranslations('record.chat.response')
+  const busy = useRef(false)
+  return <a href={href} title={path} className="text-primary underline underline-offset-4" onClick={event => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (busy.current) return
+    busy.current = true
+    void run({ type: 'open-note', path, label: path }).catch(() => {
       toast({ title: t('actionFailed'), description: t('unavailable'), variant: 'destructive' })
     }).finally(() => { busy.current = false })
   }}>{children}</a>

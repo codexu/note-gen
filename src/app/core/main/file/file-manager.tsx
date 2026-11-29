@@ -100,6 +100,9 @@ function prioritizeLocalSearchResults(tree: DirTree[]): DirTree[] {
     })
 }
 
+const FILE_TREE_ROW_HEIGHT = 28
+const FILE_REVEAL_TIMEOUT_MS = 2_000
+
 function getSelectionBox(startX: number, startY: number, currentX: number, currentY: number): SelectionBox {
   const left = Math.min(startX, currentX)
   const top = Math.min(startY, currentY)
@@ -144,6 +147,7 @@ export function FileManager({
   const remoteSearchRootLoadedRef = useRef(false)
   const remoteSearchLoadedPathsRef = useRef(new Set<string>())
   const scrollSaveTimerRef = useRef<number | null>(null)
+  const hasStartedRevealRef = useRef(false)
   const workspacePath = useSettingStore(state => state.workspacePath)
   const deleteEntries = useFileDeletion()
   const pendingDeletionPaths = useFileDeletionStore(state => state.pendingPaths)
@@ -173,6 +177,7 @@ export function FileManager({
 
   const {
     activeFilePath,
+    pendingFileTabOpenPath,
     pendingFileRevealPath,
     setPendingFileRevealPath,
     fileTree,
@@ -196,6 +201,7 @@ export function FileManager({
     loadFolderRemoteFiles,
   } = useArticleStore(useShallow((state) => ({
     activeFilePath: state.activeFilePath,
+    pendingFileTabOpenPath: state.pendingFileTabOpenRequest?.path,
     pendingFileRevealPath: state.pendingFileRevealPath,
     setPendingFileRevealPath: state.setPendingFileRevealPath,
     fileTree: state.fileTree,
@@ -625,12 +631,14 @@ export function FileManager({
     let disposed = false
     const key = `fileTreeScrollTop:${workspacePath || '__default__'}`
     const hasPendingReveal = Boolean(useArticleStore.getState().pendingFileRevealPath)
+    hasStartedRevealRef.current = false
     remoteSearchRootLoadedRef.current = false
     remoteSearchLoadedPathsRef.current.clear()
 
     void Store.load('store.json').then(async store => {
       const scrollTop = await store.get<number>(key) ?? 0
-      if (!disposed && !hasPendingReveal && !useArticleStore.getState().pendingFileRevealPath && containerRef.current) {
+      if (!disposed && !hasPendingReveal && !hasStartedRevealRef.current
+        && !useArticleStore.getState().pendingFileRevealPath && containerRef.current) {
         containerRef.current.scrollTop = scrollTop
       }
     })
@@ -884,28 +892,62 @@ export function FileManager({
   const rowVirtualizer = useVirtualizer({
     count: treeItems.length,
     getScrollElement: () => containerRef.current,
-    estimateSize: () => 28,
+    estimateSize: () => FILE_TREE_ROW_HEIGHT,
     getItemKey: index => treeItems[index]?.getId() ?? index,
     overscan: 12,
     scrollMargin: treeScrollMargin,
   })
+  const revealRowIndex = pendingFileRevealPath ? treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath) : -1
   useEffect(() => {
     if (!pendingFileRevealPath || pendingFileRevealPath !== activeFilePath) return
     if (filterQuery.trim()) {
       setFilterQuery('')
       return
     }
-    const index = treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath)
-    if (index === -1) return
+    if (revealRowIndex === -1 || pendingFileTabOpenPath === pendingFileRevealPath) return
 
-    const frame = requestAnimationFrame(() => {
-      if (useArticleStore.getState().pendingFileRevealPath !== pendingFileRevealPath) return
-      rowVirtualizer.scrollToIndex(index, { align: 'center' })
-      setSelectedFilePaths([pendingFileRevealPath])
-      setPendingFileRevealPath(null)
-    })
+    hasStartedRevealRef.current = true
+    const startedAt = performance.now()
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+    let requestedOffset: number | undefined
+    let frame: number
+    const reveal = () => {
+      const state = useArticleStore.getState()
+      if (state.pendingFileRevealPath !== pendingFileRevealPath || state.activeFilePath !== pendingFileRevealPath) return
+      const expired = performance.now() - startedAt >= FILE_REVEAL_TIMEOUT_MS
+      const container = containerRef.current
+      const list = treeContainerRef.current
+      if (container?.clientHeight && list) {
+        const viewportTop = container.getBoundingClientRect().top + container.clientTop
+        const viewportBottom = viewportTop + container.clientHeight
+        const stickyBottom = toolbarRef.current?.getBoundingClientRect().bottom ?? viewportTop
+        const visibleTop = Math.min(viewportBottom, Math.max(viewportTop, stickyBottom))
+        // Panels above the tree can shift its origin beyond the toolbar height.
+        const listTop = Math.round(list.getBoundingClientRect().top - viewportTop + container.scrollTop)
+        setTreeScrollMargin(listTop)
+        const rowCenter = listTop + (revealRowIndex + 0.5) * FILE_TREE_ROW_HEIGHT
+        const visibleCenter = (visibleTop + viewportBottom) / 2 - viewportTop
+        const maxOffset = container.scrollHeight - container.clientHeight
+        const offset = Math.max(0, Math.min(rowCenter - visibleCenter, maxOffset))
+
+        if (requestedOffset === undefined || Math.abs(offset - requestedOffset) > 1) {
+          requestedOffset = offset
+          container.scrollTo({ top: offset, behavior })
+        }
+        const row = list.querySelector(`[data-file-tree-row="${revealRowIndex}"]`)?.getBoundingClientRect()
+        const visible = row && row.top >= visibleTop - 1 && row.bottom <= viewportBottom + 1
+        if (visible && (expired || Math.abs(container.scrollTop - offset) <= 1)) {
+          setSelectedFilePaths([pendingFileRevealPath])
+          setPendingFileRevealPath(null)
+          return
+        }
+      }
+      if (expired) setPendingFileRevealPath(null)
+      else frame = requestAnimationFrame(reveal)
+    }
+    frame = requestAnimationFrame(reveal)
     return () => cancelAnimationFrame(frame)
-  }, [activeFilePath, filterQuery, pendingFileRevealPath, rowVirtualizer, setPendingFileRevealPath, setSelectedFilePaths, treeItems])
+  }, [activeFilePath, filterQuery, pendingFileRevealPath, pendingFileTabOpenPath, revealRowIndex, setPendingFileRevealPath, setSelectedFilePaths, workspacePath])
   const visibleResultCount = useMemo(
     () => filterQuery.trim()
       ? getFileTreeSearchMatches(searchIndex, filterQuery).size
@@ -1067,6 +1109,7 @@ export function FileManager({
             return node.isFolder ? (
               <div
                 key={node.id}
+                data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
               >
@@ -1086,6 +1129,7 @@ export function FileManager({
             ) : (
               <div
                 key={node.id}
+                data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
               >

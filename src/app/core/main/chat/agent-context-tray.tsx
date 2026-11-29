@@ -116,7 +116,7 @@ export function AgentContextTray({
                     <Marker>
                       <MarkerIcon>{sourceIcon(detail?.sourceType)}</MarkerIcon>
                       <MarkerContent className="flex-1 truncate">{source}</MarkerContent>
-                      {detail && <KnowledgeSourceLink source={detail} articleWorkspace={workspaceFingerprint} />}
+                      {detail && <KnowledgeSourceLink source={detail} articleWorkspace={workspaceFingerprint} revealInFileTree />}
                     </Marker>
 
                     {detail && (

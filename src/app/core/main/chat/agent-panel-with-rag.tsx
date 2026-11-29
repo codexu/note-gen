@@ -278,7 +278,11 @@ export function AgentPanelWithRag({
                               <Database className="size-3.5 text-blue-500 shrink-0" />
                               <span className="font-medium text-xs">{t('record.chat.input.agent.observation')}</span>
                             </div>
-                            <KnowledgeSourceLink source={detail} articleWorkspace={workspaceFingerprint ?? (chat || agentHistoryJson ? null : undefined)} />
+                            <KnowledgeSourceLink
+                              source={detail}
+                              articleWorkspace={workspaceFingerprint ?? (chat || agentHistoryJson ? null : undefined)}
+                              revealInFileTree
+                            />
                           </div>
                           <KnowledgeSourceEvidence detail={detail} />
                         </div>

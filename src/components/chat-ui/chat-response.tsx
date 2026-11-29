@@ -21,7 +21,7 @@ import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { EMPTY_ARTIFACT_LINKS } from '@/components/markdown/artifact-link'
-import { ChatResponseContext } from './response-context'
+import { ChatResponseContext, type ChatWorkspaceNotes } from './response-context'
 import { ResponseIcon } from './response-icon'
 import { ResponseAccordion, ResponseCodeBlock, ResponseMarkdown, ResponseMath, ResponseSteps, ResponseTabs, ResponseTimeline, ResponseTypography } from './response-content'
 import { ResponseActionGroup, ResponseArtifactLink, ResponseImage, ResponseNoteLink, ResponseQuote, ResponseSources } from './response-controls'
@@ -104,10 +104,11 @@ export interface ChatResponseProps {
   text: string
   streaming?: boolean
   artifacts?: AgentArtifactPaths
+  workspaceNotes?: ChatWorkspaceNotes
 }
 
 /** The final reply chooses one format; tool progress and forms stay in the timeline. */
-export function ChatResponse({ chat, text, streaming = false, artifacts }: ChatResponseProps) {
+export function ChatResponse({ chat, text, streaming = false, artifacts, workspaceNotes }: ChatResponseProps) {
   const t = useTranslations('record.chat.input.agent.ui')
   const responseT = useTranslations('record.chat.response')
   const contentTextScale = useSettingStore(state => state.contentTextScale)
@@ -133,12 +134,15 @@ export function ChatResponse({ chat, text, streaming = false, artifacts }: ChatR
   )), [chat.uiBlocks, completion?.runId, completion?.toolCallId])
   const isPreview = !response && Boolean(preview)
   const spec = response?.spec ?? preview?.spec
+  const workspaceFingerprint = response?.workspaceFingerprint ?? getChatResponseWorkspaceFingerprint(chat.agentHistory)
   const context = useMemo(() => ({
     artifacts: artifacts ?? EMPTY_ARTIFACT_LINKS,
     sources: getChatResponseCitedSources(chat.agentHistory, chat.ragSourceDetails, live?.ragSourceDetails),
-    workspaceFingerprint: response?.workspaceFingerprint ?? getChatResponseWorkspaceFingerprint(chat.agentHistory),
+    workspaceFingerprint,
+    workspaceNotes: workspaceFingerprint && workspaceNotes?.fingerprint === workspaceFingerprint.toLowerCase()
+      ? workspaceNotes : undefined,
     isPreview,
-  }), [artifacts, chat.agentHistory, chat.ragSourceDetails, live?.ragSourceDetails, response?.workspaceFingerprint, isPreview])
+  }), [artifacts, chat.agentHistory, chat.ragSourceDetails, live?.ragSourceDetails, workspaceFingerprint, workspaceNotes, isPreview])
 
   if (!spec) return text || streaming ? <ChatResponseContext.Provider value={context}>
     <ChatPreview text={text} streaming={streaming} artifacts={artifacts} />

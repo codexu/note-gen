@@ -12,8 +12,9 @@ import { getCanvasProject } from '@/db/canvases'
 import { getMarkById, getRecordLocatorBySourceId } from '@/db/marks'
 import { getFilePathOptions, isAbsoluteFsPath, toWorkspaceRelativePath } from '@/lib/workspace'
 import { assertResponseWorkspace, verifyResponseNote } from '@/lib/chat-ui/response-host'
+import { revealChatNote } from '@/lib/chat-ui/reveal-chat-note'
 import { captureWikiWorkspaceGuard } from '@/lib/wiki/context'
-import useArticleStore from '@/stores/article'
+import useArticleStore, { type FileTabOpenMode } from '@/stores/article'
 import useCanvasStore from '@/stores/canvas'
 import useMarkStore from '@/stores/mark'
 import useSettingStore from '@/stores/setting'
@@ -97,7 +98,10 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
     return () => { active = false }
   }, [source, workspace, fingerprint, structured])
 
-  const open = async () => {
+  const open = async ({ tabOpenMode = 'preview', revealInFileTree = false }: {
+    tabOpenMode?: FileTabOpenMode
+    revealInFileTree?: boolean
+  } = {}) => {
     if (!source) return false
     const current = captureWikiWorkspaceGuard()
     const target = await resolveTarget(source, fingerprint, structured).catch(() => null)
@@ -138,11 +142,14 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
       }
     } else {
       await useArticleStore.getState().setActiveFilePath(target.path, true, {
-        createIfMissing: false, tabOpenMode: mobile ? undefined : 'preview',
+        createIfMissing: false, tabOpenMode: mobile ? undefined : tabOpenMode,
       })
       if (!current() || useArticleStore.getState().activeFilePath !== target.path) return false
       if (mobile) router.push('/mobile/writing')
-      else await useSidebarStore.getState().showCenterPanel()
+      else {
+        await useSidebarStore.getState().showCenterPanel()
+        if (revealInFileTree && current()) await revealChatNote(target.path)
+      }
     }
     return true
   }
@@ -151,10 +158,11 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
   return { available, open }
 }
 
-export function KnowledgeSourceLink({ source, onOpened, articleWorkspace }: {
+export function KnowledgeSourceLink({ source, onOpened, articleWorkspace, revealInFileTree }: {
   source: Source
   onOpened?: () => void
   articleWorkspace?: string | null
+  revealInFileTree?: boolean
 }) {
   const t = useTranslations('record.chat.ragSources')
   const fingerprint = source.sourceType === 'record' || source.sourceType === 'canvas' ? undefined : articleWorkspace
@@ -164,7 +172,7 @@ export function KnowledgeSourceLink({ source, onOpened, articleWorkspace }: {
   const label = source.sourceType === 'record' ? 'openRecord' : source.sourceType === 'canvas' ? 'openCanvas'
     : source.sourceType === 'article' ? 'openArticle' : 'openSource'
   return <Button type="button" size="xs" variant="link" onClick={() => {
-    void open().then(opened => {
+    void open({ tabOpenMode: revealInFileTree ? 'regular' : 'preview', revealInFileTree }).then(opened => {
       if (opened) onOpened?.()
       else toast.error(t('sourceUnavailable'))
     }, () => toast.error(t('sourceUnavailable')))

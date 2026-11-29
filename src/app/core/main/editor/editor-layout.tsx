@@ -874,6 +874,8 @@ export function EditorLayout({
     if (existing) {
       if (openRequest?.mode === 'pinned' && !existing.pinned) {
         void setTabDisposition(existing.id, 'pinned')
+      } else if (openRequest?.mode === 'regular' && existing.preview) {
+        void setTabDisposition(existing.id, 'regular')
       }
       if (activeTabId !== existing.id) {
         const activeGroup = layoutRef.current.groups[layoutRef.current.activeGroupId]
@@ -930,6 +932,8 @@ export function EditorLayout({
       if (existingAfterOwnershipCheck) {
         if (openRequest?.mode === 'pinned' && !existingAfterOwnershipCheck.pinned) {
           void setTabDisposition(existingAfterOwnershipCheck.id, 'pinned')
+        } else if (openRequest?.mode === 'regular' && existingAfterOwnershipCheck.preview) {
+          void setTabDisposition(existingAfterOwnershipCheck.id, 'regular')
         }
         const currentLayout = layoutRef.current
         const targetGroup = Object.values(currentLayout.groups).find(group => (

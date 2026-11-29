@@ -1,4 +1,5 @@
 import { db, executeRecordTransaction, type RecordStatement } from './index'
+import { isExpectedRowsMismatch } from './record-errors'
 import type {
   WikiJob, WikiPage, WikiSegmentCache, WikiSourceRevision,
   WikiSourceState, WikiUsage,
@@ -202,8 +203,7 @@ export async function commitWikiSourceRevision(
     emitWikiUpdated()
     return true
   } catch (error) {
-    // The existing native transaction command reports optimistic conflicts with this legacy text.
-    if (error instanceof Error ? /changed|expected.*rows/i.test(error.message) : /changed|expected.*rows/i.test(String(error))) return false
+    if (isExpectedRowsMismatch(error)) return false
     throw error
   }
 }

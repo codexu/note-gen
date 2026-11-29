@@ -3,6 +3,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import { isRegistered, register, unregister } from '@tauri-apps/plugin-global-shortcut'
 import { globalShortcutIdentity, normalizeGlobalShortcut } from '@/lib/global-shortcut'
 import emitter from '@/lib/emitter'
+import { readAppBuild } from '@/lib/research-map/poc-isolation'
 
 interface Shortcut {
   key: string
@@ -64,6 +65,8 @@ const useShortcutStore = create<SettingState>((set, get) => ({
 
   initShortcut: () => serializeUpdate(async () => {
     if (get().initialized) return
+    // Fork（almanac ALMNC-96.4／R6）：取得實際 identifier 之前不碰任何全域快捷鍵 API；PoC 只載入設定、不註冊。
+    const canRegister = await readAppBuild() === 'standard'
     const store = await Store.load('store.json')
     const storedShortcuts = await store.get<Shortcut[]>('shortcuts')
     const shortcuts = defaultShortcuts.map((shortcut) => (
@@ -72,7 +75,7 @@ const useShortcutStore = create<SettingState>((set, get) => ({
     const activeShortcuts: Shortcut[] = []
     const registrationErrors: Record<string, ShortcutErrorCode> = {}
 
-    for (const shortcut of shortcuts) {
+    for (const shortcut of canRegister ? shortcuts : []) {
       if (!shortcut.value) continue
       const value = normalizeGlobalShortcut(shortcut.value)
       if (!value) {
@@ -117,6 +120,7 @@ const useShortcutStore = create<SettingState>((set, get) => ({
 
     const nextShortcuts = shortcuts.map((item) => item.key === key ? { ...item, value } : item)
     if (value && changedRegistration) {
+      if (await readAppBuild() !== 'standard') throw new ShortcutUpdateError('registrationFailed')
       try {
         // Keep the old binding active until the replacement is accepted by the OS.
         await registerShortcut({ key, value })

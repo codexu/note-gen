@@ -9,6 +9,7 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/componen
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { getMarkById, updateRecordTags, type Mark } from '@/db/marks'
+import { stripRecordErrorCode } from '@/db/record-errors'
 import { recordTagIds } from '@/lib/record-tags'
 import useTagStore from '@/stores/tag'
 import useMarkStore from '@/stores/mark'
@@ -87,7 +88,7 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
         console.error('Record tags saved but refresh failed:', error)
       }
     } catch (error) {
-      toast({ title: common('error'), description: String(error), variant: 'destructive' })
+      toast({ title: common('error'), description: stripRecordErrorCode(error), variant: 'destructive' })
     } finally { saving.current = false; setIsSaving(false) }
   }
 

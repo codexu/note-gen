@@ -4,6 +4,8 @@
 // 和 Scott 的偏好。設定頁上的操作都是 Scott 本人，所以寫入時 actor 一律是 'scott'。只在 V3 顯示（由 AgentSettings 控制）。
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
+import { researchPublicationNotice } from '@/lib/research-map/publication-errors'
 import {
   getAgentMemory, getScottPreferences, getSharedContext, listActivity, listActivityActors, saveScottPreferences, saveSharedContext,
   writeAgentMemory, type AgentMemoryView,
@@ -68,6 +70,7 @@ export function AgentMemorySettings({ agents, onAgentsChanged }: { agents: Saved
   const t = useTranslations('agents.memory')
   const tDomainUndo = useTranslations('ops.domainUndo')
   const tRoles = useTranslations('agents.roles')
+  const tResearch = useTranslations('researchMap.proposal')
   const [selectedId, setSelectedId] = useState(agents[0]?.id ?? '')
   const [memory, setMemory] = useState<AgentMemoryView | null>(null)
   const [drafts, setDrafts] = useState<Record<MemoryKind, string>>({ soul: '', rules: '', work_notes: '' })
@@ -194,7 +197,10 @@ export function AgentMemorySettings({ agents, onAgentsChanged }: { agents: Saved
       await reloadActivity()
     } catch (err) {
       console.error('[agents] undo failed', err)
-      setNotice({ section: 'activity', key: 'undoFailed' })
+      // Fork（almanac ALMNC-96.9）：研究發表的復原被拒絕時說明原因（後續編輯、收錄還在、分頁開著…）。
+      const research = researchPublicationNotice(err)
+      if (research) toast.error(tResearch(research))
+      else setNotice({ section: 'activity', key: 'undoFailed' })
     } finally {
       setUndoing(null)
     }

@@ -2,6 +2,7 @@ use crate::file_open;
 use crate::deep_link;
 use crate::local_mcp;
 use crate::plugins;
+use crate::research_poc;
 use crate::screenshot::cleanup_temp_screenshot_dir;
 use crate::tray::create_tray;
 use crate::web_clipper;
@@ -46,7 +47,10 @@ pub fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     deep_link::listen(&app_handle);
     deep_link::handle_initial_urls(&app_handle);
 
-    web_clipper::start_server(&app_handle);
+    // Fork（almanac ALMNC-96.4）：研究 PoC 不啟動 web clipper server。
+    research_poc::start_web_clipper(&app_handle.config().identifier, || {
+        web_clipper::start_server(&app_handle)
+    });
     local_mcp::start_server(&app_handle);
 
     Ok(())

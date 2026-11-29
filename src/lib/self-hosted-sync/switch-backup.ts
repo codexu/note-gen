@@ -4,7 +4,7 @@ import { appDataDir, dirname, join } from '@tauri-apps/api/path'
 import { BaseDirectory, exists, mkdir, readDir, readFile, writeFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
-import { shouldExcludeFromSync, shouldExcludeSelfHostedWorkspaceEntry } from '@/config/sync-exclusions'
+import { deleteSyncedSetting, shouldExcludeFromSync, shouldExcludeSelfHostedWorkspaceEntry, writeSyncedSetting } from '@/config/sync-exclusions'
 import { RECORD_INLINE_IMAGE_DIRECTORY } from '@/lib/record-inline-images'
 import type { SwitchOperationProgress } from '@/lib/sync/platform-switch-plan'
 import { bytesToBase64Url, hashBytes } from './blob'
@@ -316,21 +316,21 @@ export async function restoreSelfHostedSwitchBackup(
     throw error
   }
   const store = await Store.load('store.json')
+  const excludeSensitiveConfig = manifest.excludeSensitiveConfig !== false
+    || (await store.get<boolean>('excludeSensitiveConfig')) !== false
   if (isOfficialSyncOrigin(manifest.serverUrl)) {
     const settings = filterOfficialSyncSettings(personal.settings)
     const current = filterOfficialSyncSettings(Object.fromEntries(await store.entries()))
     for (const key of Object.keys(current)) {
-      if (!Object.hasOwn(settings, key)) await store.delete(key)
+      if (!Object.hasOwn(settings, key)) await deleteSyncedSetting(store, key)
     }
-    for (const [key, value] of Object.entries(settings)) await store.set(key, value)
+    for (const [key, value] of Object.entries(settings)) await writeSyncedSetting(store, key, value)
   } else {
-    const excludeSensitiveConfig = manifest.excludeSensitiveConfig !== false
-      || (await store.get<boolean>('excludeSensitiveConfig')) !== false
     for (const [key] of await store.entries()) {
-      if (!shouldExcludeFromSync(key, { excludeSensitiveConfig }) && !(key in personal.settings)) await store.delete(key)
+      if (!shouldExcludeFromSync(key, { excludeSensitiveConfig }) && !(key in personal.settings)) await deleteSyncedSetting(store, key)
     }
     for (const [key, value] of Object.entries(personal.settings)) {
-      if (!shouldExcludeFromSync(key, { excludeSensitiveConfig })) await store.set(key, value)
+      if (!shouldExcludeFromSync(key, { excludeSensitiveConfig })) await writeSyncedSetting(store, key, value)
     }
   }
   await store.set('selfHostedConnectionReviewProfileId', manifest.profileId)

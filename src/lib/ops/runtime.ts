@@ -8,6 +8,8 @@ import type { OpsFs, OpsWriter } from './execute'
 import { describeOp, targetPathOf } from './inverse'
 import { createOpsService, newBatchId, undoState, type OpsService, type RecordInput } from './service'
 import type { OpContext, OpRecord, OpSpec, UndoResult, UndoState } from './types'
+import { isResearchOp } from '@/lib/research-map/op-ref'
+import { ResearchUndoUnavailable } from '@/lib/research-map/publication-errors'
 
 export { newBatchId, idOfContent, titleOfPath }
 
@@ -30,7 +32,7 @@ function folderOf(path: string): string {
   return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
 }
 
-function createAppFs(): OpsFs {
+export function createAppFs(): OpsFs {
   return {
     read: async path => (await import('@/lib/daily/note-io')).readNote(path),
     resolveId: async id => (await (await import('@/db/id-index')).getIdEntry(id))?.path ?? null,
@@ -229,12 +231,31 @@ export async function applyOps(specs: readonly OpSpec[], context: LoggedContext,
   }
 }
 
+/**
+ * Fork（almanac ALMNC-96.9）：研究發表寫下的 op 只能經研究 journal 復原（驗筆記庫、編輯器與後續編輯），
+ * 不吃 force。研究功能不能用時拒絕復原，避免繞過 journal。回 null＝不是研究 op。
+ */
+async function undoResearchAware(records: readonly OpRecord[]): Promise<UndoResult | null> {
+  if (!records.some(isResearchOp)) return null
+  const { undoResearchRecords } = await import('@/lib/research-map/publication-runtime')
+  const result = await undoResearchRecords(records)
+  if (result === null) throw new ResearchUndoUnavailable()
+  return result
+}
+
 export async function undoOp(id: string, options: { force?: boolean } = {}): Promise<UndoResult> {
-  return (await opsService()).undoOp(id, options)
+  const service = await opsService()
+  const { opsStore } = await import('@/db/ops')
+  const record = await opsStore.get(id)
+  return await undoResearchAware(record ? [record] : [])
+    ?? service.undoOp(id, options)
 }
 
 export async function undoBatch(batchId: string, options: { force?: boolean } = {}): Promise<UndoResult> {
-  return (await opsService()).undoBatch(batchId, options)
+  const service = await opsService()
+  const { opsStore } = await import('@/db/ops')
+  return await undoResearchAware(await opsStore.listBatch(batchId))
+    ?? service.undoBatch(batchId, options)
 }
 
 /** 立即復原用的閉包：復原這些紀錄（同一批就整批）；有後續變更時丟 OpsUndoConflict，不覆蓋。 */
@@ -246,6 +267,11 @@ export function undoRecords(records: readonly OpRecord[]): (() => Promise<boolea
     let result: UndoResult
     if (sameBatch) result = await undoBatch(batchId)
     else {
+      // Fork（almanac ALMNC-96.9）：下面是一筆一筆復原；裡面有研究 op 而研究不能用時，要在動任何一筆之前整批拒絕。
+      if (records.some(isResearchOp)) {
+        const { researchUndoAvailable } = await import('@/lib/research-map/publication-runtime')
+        if (!await researchUndoAvailable()) throw new ResearchUndoUnavailable()
+      }
       result = { status: 'already-undone' }
       for (const record of [...records].reverse()) {
         result = await undoOp(record.id)

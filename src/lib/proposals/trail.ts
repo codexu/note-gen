@@ -56,9 +56,11 @@ export function supersede(trail: ProposalTrail, oldKey: string, newKey: string):
 }
 
 /** 從已保存的修訂版找舊提案，包含已接受或放棄的修訂版。 */
-export function replacedProposalKeys(items: readonly { proposals: readonly { previousProposalId?: string }[] }[]): Set<string> {
+export function replacedProposalKeys(items: readonly { held?: boolean, proposals: readonly { previousProposalId?: string }[] }[]): Set<string> {
   const keys = new Set<string>()
   for (const item of items) {
+    // Fork（almanac ALMNC-96.8）：還沒確定存好的研究新版本不能讓舊版消失。
+    if (item.held) continue
     for (const proposal of item.proposals) if (proposal.previousProposalId) keys.add(proposal.previousProposalId)
   }
   return keys

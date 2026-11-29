@@ -12,6 +12,7 @@ import { ORGANIZE_TOOL } from '@/lib/organize/drafts'
 import type { Proposal, ProposalCardHint } from '@/lib/collect/types'
 import { threadKey } from '@/lib/threads/projects'
 import { replacedProposalKeys, statusOf, type ProposalDiscussion, type ProposalStatus, type ProposalTrail } from '@/lib/proposals/trail'
+import { isResearchCardVisible, isResearchProposal, type ResearchProjectionContext } from '@/lib/research-map/proposal-adapter'
 import type { ContentChange } from '@/lib/workbench/risk'
 
 export type DecideSource = 'collect' | 'draft' | 'job'
@@ -78,6 +79,9 @@ export interface DecideItem {
   sourceIds?: string[]
   /** Fork（almanac ALMNC-65.2）：新增筆記的筆記類型（只有知識筆記合批）。 */
   noteType?: Proposal['noteType']
+  /** Fork（almanac ALMNC-96.8）：研究提案。一般的決策流程不能處理它；接受在 P09 開放。 */
+  research?: Proposal['research']
+  researchReview?: Proposal['researchReview']
 }
 
 export type DecideRef =
@@ -90,6 +94,8 @@ export interface CollectItemLike {
   id: string
   createdAt: number
   state: 'reading' | 'ready'
+  /** Fork（almanac ALMNC-96.8）：研究卡還沒確定存好（或撤回沒完成）：不投影，也不能讓它取代舊版。 */
+  held?: boolean
   input: { name?: string, text: string }
   proposals: Array<Proposal & { status: 'wait' | 'ok' | 'no' }>
 }
@@ -129,7 +135,7 @@ export interface JournalSnapshot {
   workspace?: string
 }
 
-export interface ProjectInput {
+export interface ProjectInput extends ResearchProjectionContext {
   items: CollectItemLike[]
   tasks: TaskLike[]
   journal: JournalSnapshot | null
@@ -174,6 +180,11 @@ export function journalInsertPreview(snapshot: JournalSnapshot, proposal: Propos
 
 /** 同一件事的比對鍵：種類、標題、日期、時間（標題不分大小寫與前後空白）。 */
 export function sameThingKey(proposal: Proposal): string {
+  // Fork（almanac ALMNC-96.8）：研究卡的每一步、每一版都是自己的一件事，永遠不和一般提案或別的研究卡合併。
+  if (isResearchProposal(proposal)) {
+    const ref = proposal.research
+    return JSON.stringify(ref ? ['research', ref.scope.vaultIdentity, ref.publicationId, ref.stepId, ref.publicationRevision] : ['research', proposal.id])
+  }
   // Fork（almanac ALMNC-54.7）：檔案變更以「哪個檔案、怎麼改、改成什麼」為準。
   if (proposal.change) return JSON.stringify(['change', proposal.change.kind, proposal.change.path, proposal.change.targetPath ?? '', proposal.change.content ?? ''])
   if (proposal.slot) return JSON.stringify(['scheduler', proposal.slot.path, proposal.slot.line, proposal.due, proposal.time])
@@ -223,14 +234,16 @@ function whenOf(proposal: Proposal): string {
   return [m ? `${Number(m[1])}/${Number(m[2])}` : proposal.due, time].filter(Boolean).join(' ')
 }
 
-function projectCollect(items: CollectItemLike[], journal: JournalSnapshot | null, workspace: string | undefined, trail: ProposalTrail, isReplaced: (key: string) => boolean): DecideItem[] {
+function projectCollect(items: CollectItemLike[], journal: JournalSnapshot | null, workspace: string | undefined, trail: ProposalTrail, isReplaced: (key: string) => boolean, research: ResearchProjectionContext): DecideItem[] {
   const out: DecideItem[] = []
   const seen = new Map<string, DecideItem>()
   for (const item of items) {
-    if (item.state !== 'ready') continue
+    if (item.state !== 'ready' || item.held) continue
     for (const proposal of item.proposals) {
       const key = `collect:${item.id}:${proposal.id}`
       if (proposal.status !== 'wait' || isReplaced(key)) continue
+      const isResearch = isResearchProposal(proposal, item.id)
+      if (isResearch && !isResearchCardVisible(proposal, item.id, research)) continue
       const slot = proposal.slot
       if (slot && (!journal || proposal.due !== journal.today || slot.path !== journal.path
         || slot.workspace !== journal.workspace || slot.workspace !== workspace)) continue
@@ -240,13 +253,19 @@ function projectCollect(items: CollectItemLike[], journal: JournalSnapshot | nul
       // 去重二：兩個來源各提了同一件事，只列一次。
       const identity = proposal.mocReview || statusOf(trail, key) === 'discussing' ? key : sameThingKey(proposal)
       const same = seen.get(identity)
-      if (same) { same.duplicates.push(ref); continue }
+      // 研究卡不進 duplicates：放棄或接受一張不能順手處理另一張。
+      if (same) { if (!isResearch) same.duplicates.push(ref); continue }
 
       let preview: DecidePreview
       const change = proposal.change
       const edit = proposal.edits?.[0]
       const rules = proposal.memoryEdits?.find(item => item.target === 'rules')
-      if (rules?.target === 'rules') {
+      const review = isResearch ? proposal.researchReview : undefined
+      if (review) {
+        // Fork（almanac ALMNC-96.8）：研究卡的差異來自審核快照；完整差異在研究預覽裡看。
+        const diff = previewDiff(review.before ?? '', review.after)
+        preview = review.mocPath ? { type: 'file', path: review.mocPath, diff } : review.notePath ? { type: 'file', path: review.notePath, diff } : { type: 'newNote', diff }
+      } else if (rules?.target === 'rules') {
         preview = { type: 'file', path: `${rules.agent.name}/rules.md`, diff: previewDiff(rules.baseContent, rules.content) }
       } else if (edit) {
         // Fork（almanac ALMNC-54.12）：清理提案預覽第一則筆記的修改前後。
@@ -297,6 +316,7 @@ function projectCollect(items: CollectItemLike[], journal: JournalSnapshot | nul
         ...(proposal.noteType ? { noteType: proposal.noteType } : {}),
         ...(proposal.edits?.length ? { notePaths: Array.from(new Set(proposal.edits.map(item => item.path))) } : {}),
         ...(changes.length ? { changes } : {}),
+        ...(review ? { research: proposal.research, researchReview: review } : {}),
       }
       seen.set(identity, entry)
       out.push(entry)
@@ -351,7 +371,7 @@ export function projectProposals(input: ProjectInput): DecideItem[] {
   const byKey = new Map((input.conversations ?? []).map(conversation => [threadKey(conversation), conversation.id]))
   const replaced = replacedProposalKeys(input.items)
   const isReplaced = (key: string) => replaced.has(key) || Boolean(trail[key]?.supersededBy)
-  const all = [...projectCollect(input.items, input.journal, input.workspace, trail, isReplaced), ...projectDrafts(input.tasks, input.workspace), ...projectJobDecisions(input.jobs ?? [])]
+  const all = [...projectCollect(input.items, input.journal, input.workspace, trail, isReplaced, input), ...projectDrafts(input.tasks, input.workspace), ...projectJobDecisions(input.jobs ?? [])]
   return all
     .filter(item => !isReplaced(item.key))
     .map(item => withTrail(item, trail, byKey))

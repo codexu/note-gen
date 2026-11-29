@@ -10,6 +10,8 @@ import { OrganizeConflict } from '@/lib/organize/transaction'
 import { SlotUnavailable } from '@/lib/timeslots/apply'
 import { useAgentTaskStore } from '@/lib/agent-tasks'
 import { discussProposal, openConversation } from '@/lib/proposals/actions'
+import { researchRefusalOf } from '@/lib/research-map/proposal-refusal'
+import { researchPublicationNotice } from '@/lib/research-map/publication-errors'
 import { dateKey } from '@/lib/today/today-model'
 import type { CardAction, WorkbenchCard } from '@/lib/workbench/cards'
 import { memberCard, nextCursor } from '@/lib/workbench/cards'
@@ -36,6 +38,7 @@ export function deskMaterialsOf(card: WorkbenchCard): DeskMaterial[] {
 export function useUndo() {
   const t = useTranslations('workbench.toast')
   const opsT = useTranslations('ops.domainUndo')
+  const researchT = useTranslations('researchMap.proposal')
   return useCallback(async () => {
     const store = useWorkbenchStore.getState()
     const entry = store.popUndo()
@@ -49,6 +52,10 @@ export function useUndo() {
     }
     try {
       const result = await entry.undo()
+      if (result === false) {
+        toast.error(t('cannotUndo'))
+        return
+      }
       if (entry.cardKey) {
         if (store.filter !== 'all') store.setFilter('all')
         useWorkbenchStore.getState().setCursor(entry.cardKey)
@@ -68,9 +75,10 @@ export function useUndo() {
         return
       }
       console.error('[workbench] undo failed:', error)
-      toast.error(t('cannotUndo'))
+      const research = researchPublicationNotice(error)
+      toast.error(research ? researchT(research) : t('cannotUndo'))
     }
-  }, [opsT, t])
+  }, [opsT, researchT, t])
 }
 
 export function useCardActions({ visible, commanderName }: { visible: readonly WorkbenchCard[], commanderName: string }) {
@@ -78,6 +86,7 @@ export function useCardActions({ visible, commanderName }: { visible: readonly W
   const decideT = useTranslations('decide')
   const week = useTranslations('week')
   const organize = useTranslations('organize')
+  const researchT = useTranslations('researchMap.proposal')
   const undo = useUndo()
 
   const record = useCallback((message: string, undoFn: Undo, cardKey: string) => {
@@ -86,7 +95,15 @@ export function useCardActions({ visible, commanderName }: { visible: readonly W
   }, [t, undo])
 
   const fail = useCallback((error: unknown) => {
-    if (error instanceof DraftNotApplied) {
+    // Fork（almanac ALMNC-96.8）：研究提案改版被拒絕時說明原因。
+    const research = researchRefusalOf(error)
+    const publication = researchPublicationNotice(error)
+    if (research) {
+      toast.error(researchT(`refused.${research}`))
+    } else if (publication) {
+      console.warn('[workbench] research publication refused:', error)
+      toast.error(researchT(publication))
+    } else if (error instanceof DraftNotApplied) {
       const taskId = error.taskId
       toast.error(error.conflict ? decideT('conflict') : decideT('failed'), { action: { label: decideT('openReview'), onClick: () => useAgentTaskStore.getState().openSheet(taskId) } })
     } else if (error instanceof OrganizeConflict) {
@@ -100,7 +117,7 @@ export function useCardActions({ visible, commanderName }: { visible: readonly W
       console.error('[workbench] action failed:', error)
       toast.error(t('toast.failed'))
     }
-  }, [decideT, organize, t, week])
+  }, [decideT, organize, researchT, t, week])
 
   /** 收起、做動作、記復原。失敗就把卡片放回來。 */
   const settle = useCallback(async (card: WorkbenchCard, run: () => Promise<Undo>, message: string | (() => string)) => {
@@ -168,6 +185,8 @@ export function useCardActions({ visible, commanderName }: { visible: readonly W
   }, [])
 
   const run = useCallback(async (card: WorkbenchCard, action: CardAction, payload?: { note?: string, time?: string, choice?: string, itemKey?: string }): Promise<unknown> => {
+    // Fork（almanac ALMNC-96.8）：看得到但現在不能做的動作（研究卡的接受）。
+    if (card.disabledActions?.includes(action)) return
     // Fork（almanac ALMNC-65.2）：批次卡裡逐則接受／退回：組回那一則的單卡，走原本的動作（toast、復原都一樣）。
     if (card.kind === 'batch' && payload?.itemKey) {
       const member = memberCard(card, payload.itemKey, Date.now())

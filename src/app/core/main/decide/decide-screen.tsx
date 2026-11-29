@@ -38,6 +38,7 @@ import { Desk } from './desk'
 import { currentOf, ReviewTab } from './review-tab'
 import { materialOf, SourcesTab } from './sources-tab'
 import { useCardActions } from './use-card-actions'
+import { CollectLoadNotice } from './collect-load-notice'
 
 function anyDialogOpen(): boolean {
   return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]'))
@@ -213,6 +214,8 @@ function WorkbenchPage() {
               )}
             />
           </div>
+          {/* Fork（almanac ALMNC-96.8）：收集或研究提案暫停時的說明與重試。 */}
+          <CollectLoadNotice />
           {/* Fork（almanac ALMNC-85.3，第 8 節 3A）：V3 同步的確認卡（Scott 的偏好、soul、rules 兩台改到同一段），沒有就不佔位置。 */}
           <SyncConflictCards />
           {tab === 'review'

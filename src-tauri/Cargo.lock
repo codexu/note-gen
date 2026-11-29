@@ -4147,6 +4147,7 @@ dependencies = [
  "block2 0.6.1",
  "chacha20poly1305",
  "core-graphics 0.23.2",
+ "dirs 6.0.0",
  "font-kit",
  "futures-util",
  "fuzzy-matcher",

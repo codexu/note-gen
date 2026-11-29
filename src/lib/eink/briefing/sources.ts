@@ -272,6 +272,7 @@ export function defaultWorkbenchSource(): Source<WorkbenchData> {
         import('@/stores/decide'),
         import('@/stores/setting'),
       ])
+      // Fork（almanac ALMNC-96.8）：這裡刻意不給研究範圍，研究卡不上電子紙。
       return projectDecisions({
         items: collect.default.getState().items,
         tasks: useAgentTaskStore.getState().tasks,

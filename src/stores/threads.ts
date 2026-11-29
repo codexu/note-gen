@@ -12,6 +12,7 @@ import { threadKey as keyOf } from '@/lib/threads/projects'
 import { archiveProject, findArchivedProject, restoreProject, type ArchivedProjectMap } from '@/lib/projects/archive'
 import { createProjectArchiveDeps, loadArchivedProjects, saveArchivedProjects } from '@/lib/projects/archive-io'
 import type { Conversation } from '@/db/conversations'
+import { isResearchThreadCard, openResearchInWorkbench } from '@/lib/research-map/open-workbench'
 import emitter from '@/lib/emitter'
 import useCollectStore from './collect'
 import useHomeStore from './home'
@@ -203,6 +204,12 @@ const useThreadsStore = create<ThreadsState>((set, get) => {
         undoers.delete(card.id)
         const next: DirectEditCardData = { ...card, status: ok ? 'undone' : 'stale' }
         set(state => ({ cards: { ...state.cards, [chatId]: (state.cards[chatId] ?? []).map(entry => entry.id === cardId ? next : entry) } }))
+        return
+      }
+      // Fork（almanac ALMNC-96.8）：研究卡（含找不到對應提案的研究參照）只導向工作台：接受、放棄、復原都不在這裡做，也不改本地卡。
+      if (card.type === 'proposal' && isResearchThreadCard(card, useCollectStore.getState().items)) {
+        get().hide()
+        openResearchInWorkbench(threadProposalKey(card))
         return
       }
       // 提案卡連著收集頁的提案時，接受／放棄走收集頁的流程（會寫筆記檔或今日日誌）。

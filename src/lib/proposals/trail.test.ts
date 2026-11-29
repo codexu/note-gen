@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   DAY_MS, loadTrail, MAX_DISCUSSION_NOTE, normalizeDiscussionNote, pendingCountByConversation, PROPOSAL_STALE_DAYS, PROPOSAL_TRAIL_KEY,
-  sanitizeTrail, saveTrail, staleProposals, startDiscussion, statusOf, supersede, waitingDays, type PendingProposalLike,
+  replacedProposalKeys, sanitizeTrail, saveTrail, staleProposals, startDiscussion, statusOf, supersede, waitingDays, type PendingProposalLike,
 } from './trail'
 
 describe('ALMNC-54.5 AC#2: 再次討論附說明', () => {
@@ -54,6 +54,14 @@ describe('ALMNC-54.5 AC#2: 再次討論附說明', () => {
 })
 
 const p = (key: string, at: number, conversationId?: number, status: PendingProposalLike['status'] = 'wait'): PendingProposalLike => ({ key, at, conversationId, status })
+
+describe('ALMNC-96.8: 還沒確定存好的研究新版本', () => {
+  it('held 的項目不能讓舊版算成被取代', () => {
+    const next = { proposals: [{ previousProposalId: 'collect:old:p' }] }
+    expect([...replacedProposalKeys([next])]).toEqual(['collect:old:p'])
+    expect([...replacedProposalKeys([{ ...next, held: true }])]).toEqual([])
+  })
+})
 
 describe('ALMNC-54.5 AC#3: 還有 N 則提案待決定', () => {
   it('counts waiting and discussing proposals per conversation; proposals without one are skipped', () => {

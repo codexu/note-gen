@@ -1,3 +1,4 @@
+import { stripRecordErrorCode } from '@/db/record-errors'
 import { redactSensitiveText } from '@/lib/diagnostics/runtime-log-buffer'
 import { isSyncStaleError, readSyncStaleDetails, syncStaleError, type SyncStaleVersion } from './sync-stale-error'
 
@@ -229,7 +230,7 @@ const platformSwitchErrorKeys: Record<string, string> = {
 }
 
 export function formatSyncDataError(message: string, translate: (key: string, values: { path: string }) => string): string {
-  message = sanitizeSyncErrorMessage(message)
+  message = stripRecordErrorCode(sanitizeSyncErrorMessage(message))
   if (message.includes('\n')) return message.split('\n').map(line => formatSyncDataError(line, translate)).join('\n')
   const switchErrorKey = platformSwitchErrorKeys[message]
   if (switchErrorKey) return translate(switchErrorKey, { path: '' })

@@ -13,6 +13,7 @@ import { writeV3NoteFields } from '@/lib/v3-model/note'
 import { newId, type IdExists } from '@/lib/v3-model/identity'
 import type { RecordIdInput } from '@/lib/v3-model/id-index'
 import type { FileChange, Proposal } from './types'
+import { isResearchProposal, ResearchDecisionUnavailable } from '@/lib/research-map/proposal-adapter'
 import { snapshotInputs } from '@/lib/ops/refs'
 import type { RecordInput } from '@/lib/ops/service'
 import type { FileSnapshot } from '@/lib/ops/version'
@@ -112,6 +113,8 @@ const defaultRecordOps: RecordOps = async (inputs, ops) => {
 }
 
 export async function acceptProposal(proposal: Proposal, options: { noteFolder: string, now?: Date, applyChange?: ApplyChange, applyEdits?: ApplyEdits, ids?: IdStore, assignDomains?: AssignDomains, transferMemberships?: TransferMemberships, ops?: OpContext, recordOps?: RecordOps }): Promise<AcceptResult> {
+  // Fork（almanac ALMNC-96.8）：研究提案不能經一般寫入路徑落到筆記庫（任何研究記號都算）。
+  if (isResearchProposal(proposal)) throw new ResearchDecisionUnavailable()
   const now = options.now ?? new Date()
   const ops = options.ops
   const record = async (inputs: RecordInput[]) => {

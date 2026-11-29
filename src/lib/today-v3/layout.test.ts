@@ -150,6 +150,16 @@ describe('rails', () => {
       ['b', 'https://x.test', '10:15', false],
     ])
   })
+
+  // ALMNC-96.8（P08）：研究提案不是使用者收進來的東西，也可能屬於別的筆記庫：這一欄一律不列。
+  it('never lists research proposal items', () => {
+    const rail = buildCaptureRail([
+      { id: 'research:pub:s1:r0', createdAt: at(9), state: 'ready', input: { kind: 'text', text: '', name: 'Mia · 研究提案' } },
+      { id: 'mine', createdAt: at(8), state: 'ready', input: { kind: 'text', text: '內容' } },
+    ], NOW, 5)
+    expect(rail.total).toBe(1)
+    expect(rail.items.map(item => item.key)).toEqual(['mine'])
+  })
 })
 
 describe('buildTodayLayout', () => {

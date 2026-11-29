@@ -44,6 +44,8 @@ describe('sidebar v3 nav', () => {
       expect(rows.filter(row => row.active).map(row => row.key)).toEqual([key])
     }
     expect(activeNavKey(closed)).toBeNull()
+    // Fork（almanac ALMNC-96.3）：研究圖是從領域頁開的，導覽仍亮「整理」。
+    expect(activeNavKey({ ...closed, researchMap: true })).toBe('knowledge')
   })
 
   it('gives every legacy entry a home and every nav item at least one', () => {

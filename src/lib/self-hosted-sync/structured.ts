@@ -1,5 +1,5 @@
 import { Store } from '@tauri-apps/plugin-store'
-import { mergeSyncData, shouldExcludeFromSync } from '@/config/sync-exclusions'
+import { mergeSyncData, shouldExcludeFromSync, writeSyncedSetting } from '@/config/sync-exclusions'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
 import { recordTagIds } from '@/lib/record-tags'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
@@ -304,7 +304,7 @@ async function applySettings(value: unknown, official: boolean) {
   if (official && Object.keys(merged).length === 0) return
   for (const [key, nextValue] of Object.entries(merged)) {
     if (!official && shouldExcludeFromSync(key, { excludeSensitiveConfig })) continue
-    if (local[key] !== nextValue) await store.set(key, nextValue)
+    if (local[key] !== nextValue) await writeSyncedSetting(store, key, nextValue)
   }
   await store.save()
   const { default: useSettingStore } = await import('@/stores/setting')

@@ -7,9 +7,36 @@ import { isoWeekKey } from '@/lib/review/settings'
 import { toDateKey } from '@/lib/daily/format'
 import { isSlotTarget } from '@/lib/timeslots/model'
 import { NOTE_TYPES } from '@/lib/v3-model/note'
+import { hashText } from '@/lib/ops/version'
+import { isResearchId, isResearchProposal, parseResearchItemId, researchProposalProblem, stableStringify } from '@/lib/research-map/proposal-adapter'
 import type { CollectInput, FileChange, Proposal, SplitSource } from './types'
 
 export const COLLECT_ITEMS_KEY = 'collectItems'
+/** Fork（almanac ALMNC-96.8）：讀不懂的研究資料原封不動收在這裡（清掉之前一定先存好）。 */
+export const RESEARCH_QUARANTINE_KEY = 'researchQuarantineV1'
+
+export interface ResearchQuarantineEntry {
+  /** raw 的指紋；同一份壞資料只收一次。 */
+  hash: string
+  reason: string
+  quarantinedAt: number
+  itemId: string
+  /** 看得出是哪個 journal 步驟時才有（用來把步驟標成待維修）。 */
+  publicationId?: string
+  stepId?: string
+  /** 原始的收集項目（只含被隔離的提案）。 */
+  raw: unknown
+}
+
+/**
+ * 隔離資料沒有存成功。這時不能發布清掉壞資料的清單，也不能覆寫 collectItems：呼叫端要讓整個收集保持未就緒（可重試）。
+ */
+export class CollectQuarantineError extends Error {
+  constructor(cause?: unknown) {
+    super('COLLECT_QUARANTINE_NOT_SAVED', { cause })
+    this.name = 'CollectQuarantineError'
+  }
+}
 /** 全部處理完的項目保留多久（毫秒）；沒處理完的一直留著。 */
 export const DECIDED_KEEP_MS = 3 * 86_400_000
 
@@ -61,6 +88,8 @@ export function serializeItems(items: readonly ItemLike[]): PersistedItem[] {
       ...(proposal.folder !== undefined ? { folder: proposal.folder } : {}),
       ...(proposal.suggested ? { suggested: { ...proposal.suggested } } : {}),
       ...commanderFields(proposal),
+      // Fork（almanac ALMNC-90／96.9）：萃取提案連回紀錄筆記的 related。
+      ...(proposal.related?.length ? { related: [...proposal.related] } : {}),
       ...(proposal.change ? { change: { ...proposal.change, args: { ...proposal.change.args } } } : {}),
       ...(proposal.edits ? { edits: proposal.edits } : {}),
       ...(proposal.domainEdits ? { domainEdits: proposal.domainEdits } : {}),
@@ -71,6 +100,9 @@ export function serializeItems(items: readonly ItemLike[]): PersistedItem[] {
       ...(proposal.mocBranch ? { mocBranch: proposal.mocBranch } : {}),
       ...(proposal.mocReview ? { mocReview: proposal.mocReview } : {}),
       ...(proposal.review ? { review: proposal.review } : {}),
+      // Fork（almanac ALMNC-96.8）：研究記號原樣寫出（有哪個寫哪個）；少寫任何一個，讀回時整則會被隔離。
+      ...(proposal.research !== undefined ? { research: structuredClone(proposal.research) } : {}),
+      ...(proposal.researchReview !== undefined ? { researchReview: structuredClone(proposal.researchReview) } : {}),
       status: proposal.status,
       result: proposal.result ? { path: proposal.result.path } : undefined,
     })),
@@ -186,18 +218,68 @@ function suggestedField(value: unknown): Pick<Proposal, 'suggested'> {
   return { suggested: { title, ...(typeof folder === 'string' ? { folder } : {}) } }
 }
 
-/** 讀檔後：丟掉壞資料與太舊且已處理完的項目。 */
-export function parseItems(value: unknown, now: number): PersistedItem[] {
-  if (!Array.isArray(value)) return []
+/** 研究項目：命名空間 id、剛好一則完整且自我一致的研究提案、項目和提案 id 對得上。回傳讀不懂的原因。 */
+function researchItemProblem(item: Record<string, unknown>): string | null {
+  if (typeof item.id !== 'string' || !isResearchId(item.id)) return 'item-id'
+  if (!Array.isArray(item.proposals) || item.proposals.length !== 1) return 'item-shape'
+  const proposal = item.proposals[0] as unknown
+  if (!isProposal(proposal)) return 'proposal-shape'
+  const problem = researchProposalProblem(proposal)
+  if (problem) return problem
+  return proposal.id === `${item.id}:proposal` ? null : 'id-mismatch'
+}
+
+const hasResearchMark = (proposal: unknown) =>
+  Boolean(proposal) && typeof proposal === 'object' && isResearchProposal(proposal as Record<string, unknown>)
+
+function quarantineEntry(raw: Record<string, unknown>, reason: string, now: number): ResearchQuarantineEntry {
+  const itemId = typeof raw.id === 'string' ? raw.id : ''
+  const proposals = Array.isArray(raw.proposals) ? raw.proposals as Array<Record<string, unknown> | null> : []
+  const ref = proposals.map(proposal => proposal?.research as Record<string, unknown> | undefined).find(Boolean)
+  const target = parseResearchItemId(itemId)
+    ?? (typeof ref?.publicationId === 'string' && typeof ref.stepId === 'string' ? { publicationId: ref.publicationId, stepId: ref.stepId } : null)
+  return {
+    hash: hashText(stableStringify(raw)), reason, quarantinedAt: now, itemId,
+    ...(target ? { publicationId: target.publicationId, stepId: target.stepId } : {}),
+    raw: structuredClone(raw),
+  }
+}
+
+/**
+ * 讀檔後分成可用的項目和要隔離的研究資料。壞掉的一般資料照舊丟掉；
+ * 帶研究記號卻讀不懂的整則進 quarantined——絕不剝掉記號留成一般提案。
+ */
+export function parseCollectItemsWithQuarantine(value: unknown, now: number): { items: PersistedItem[], quarantined: ResearchQuarantineEntry[] } {
+  const quarantined: ResearchQuarantineEntry[] = []
+  if (!Array.isArray(value)) return { items: [], quarantined }
   const out: PersistedItem[] = []
   const today = toDateKey(new Date(now))
   for (const raw of value) {
     if (!raw || typeof raw !== 'object') continue
-    const item = raw as Record<string, unknown>
+    let item = raw as Record<string, unknown>
+    const rawProposals: unknown[] = Array.isArray(item.proposals) ? item.proposals : []
+    const researchItem = isResearchId(item.id) || (rawProposals.length === 1 && hasResearchMark(rawProposals[0]))
+    if (researchItem) {
+      const problem = researchItemProblem(item)
+      if (problem) {
+        quarantined.push(quarantineEntry(item, problem, now))
+        continue
+      }
+    } else if (rawProposals.some(hasResearchMark)) {
+      // 一般項目裡混進研究記號：研究提案只能自己一個項目，這一則整則隔離。
+      for (const proposal of rawProposals.filter(hasResearchMark)) {
+        quarantined.push(quarantineEntry({ ...item, proposals: [proposal] }, 'mixed-item', now))
+      }
+      const rest = rawProposals.filter(proposal => !hasResearchMark(proposal))
+      if (!rest.length) continue
+      item = { ...item, proposals: rest }
+    }
     const input = item.input as Record<string, unknown> | undefined
     if (typeof item.id !== 'string' || typeof item.createdAt !== 'number' || !input || typeof input.text !== 'string') continue
     if (input.kind !== 'text' && input.kind !== 'link' && input.kind !== 'image' && input.kind !== 'file') continue
-    const proposals = Array.isArray(item.proposals) ? item.proposals.filter(isProposal).filter(changeReadable).map(cleanLinks) : []
+    // 研究提案上面已經整則驗過，原樣保留（不做逐欄清理）。
+    const proposals = researchItem ? structuredClone(item.proposals as PersistedProposal[])
+      : Array.isArray(item.proposals) ? item.proposals.filter(isProposal).filter(changeReadable).map(cleanLinks) : []
     const waiting = proposals.some(proposal => proposal.status === 'wait')
     if (proposals.length && proposals.every(proposal => proposal.slot && proposal.due < today)) continue
     const currentMocWeek = item.id.startsWith('cleanup:moc:') && item.id.endsWith(':' + isoWeekKey(new Date(now)))
@@ -212,7 +294,12 @@ export function parseItems(value: unknown, now: number): PersistedItem[] {
       proposals,
     })
   }
-  return out
+  return { items: out, quarantined }
+}
+
+/** 讀檔後：丟掉壞資料與太舊且已處理完的項目。要保住隔離資料的呼叫端用 parseCollectItemsWithQuarantine（loadItems）。 */
+export function parseItems(value: unknown, now: number): PersistedItem[] {
+  return parseCollectItemsWithQuarantine(value, now).items
 }
 
 /** 新舊合併：以 id 為準，記憶體裡的（本次啟動才送進來的）優先，順序是新的在前。 */
@@ -232,9 +319,37 @@ async function defaultStorage(): Promise<CollectStorage> {
   return Store.load('store.json')
 }
 
+/** 併進隔離區（同一份只收一次）。既有的值看不懂也留著，不覆蓋。 */
+async function preserveQuarantine(store: CollectStorage, entries: ResearchQuarantineEntry[], now: number): Promise<void> {
+  const stored = await store.get(RESEARCH_QUARANTINE_KEY)
+  const kept = Array.isArray(stored) ? stored as ResearchQuarantineEntry[]
+    : stored === undefined || stored === null ? []
+      : [{ hash: hashText(stableStringify(stored)), reason: 'unreadable-quarantine', quarantinedAt: now, itemId: '', raw: stored }]
+  const seen = new Set(kept.map(entry => entry.hash))
+  const added = entries.filter(entry => !seen.has(entry.hash) && Boolean(seen.add(entry.hash)))
+  // 沒有新的也要再存一次：上次可能只寫進記憶體、沒落到磁碟。
+  await store.set(RESEARCH_QUARANTINE_KEY, [...kept, ...added])
+  await store.save()
+}
+
+export async function loadQuarantine(storage?: CollectStorage): Promise<ResearchQuarantineEntry[]> {
+  const store = storage ?? await defaultStorage()
+  const stored = await store.get(RESEARCH_QUARANTINE_KEY)
+  return Array.isArray(stored) ? stored as ResearchQuarantineEntry[] : []
+}
+
+/** 有壞掉的研究資料時，先把它存進隔離區才回傳清單；存不進去就丟 CollectQuarantineError，原本的 collectItems 不動。 */
 export async function loadItems(now: number, storage?: CollectStorage): Promise<PersistedItem[]> {
   const store = storage ?? await defaultStorage()
-  return parseItems(await store.get(COLLECT_ITEMS_KEY), now)
+  const { items, quarantined } = parseCollectItemsWithQuarantine(await store.get(COLLECT_ITEMS_KEY), now)
+  if (quarantined.length) {
+    try {
+      await preserveQuarantine(store, quarantined, now)
+    } catch (error) {
+      throw new CollectQuarantineError(error)
+    }
+  }
+  return items
 }
 
 export async function saveItems(items: readonly ItemLike[], storage?: CollectStorage): Promise<void> {

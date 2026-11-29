@@ -1,7 +1,7 @@
 // Fork（#30）：Agent 任務中心的資料型別。術語見 GLOSSARY.md「Agent 任務」，架構見 docs/adr/0001。
 
 export type AgentRunnerKind = `agent:${string}`
-export type AgentTaskKind = 'chat' | 'report' | 'suggestion' | 'signal' | 'organize' | AgentRunnerKind
+export type AgentTaskKind = 'chat' | 'report' | 'suggestion' | 'signal' | 'organize' | 'research' | AgentRunnerKind
 
 export function isAgentRunnerKind(kind: AgentTaskKind): kind is AgentRunnerKind {
   return kind.startsWith('agent:')
@@ -43,6 +43,12 @@ export interface DraftChange {
   error?: string
 }
 
+/** Fork（almanac ALMNC-96.6）：research 任務指向的研究 run。輸入、狀態、結果都在研究庫，任務只是排程殼。 */
+export interface ResearchTaskRef {
+  vaultIdentity: string
+  runId: string
+}
+
 export interface AgentTask {
   id: string
   kind: AgentTaskKind
@@ -58,4 +64,6 @@ export interface AgentTask {
   finishedAt?: number
   /** Fork（almanac ALMNC-54.5）：從哪段對話派出的任務；它的草稿就是來自那段對話的提案。 */
   conversationId?: number
+  /** kind＝'research' 一定有；research 任務永遠沒有草稿。 */
+  research?: ResearchTaskRef
 }

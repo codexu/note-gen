@@ -9,6 +9,7 @@ import type { DailyNote } from '@/lib/daily/daily-note'
 import type { DecideItem } from '@/lib/decide/project'
 import { buildAgenda, dateKey, daysBetween, groupTasks, type AgendaItem, type CalendarEvent } from '@/lib/today/today-model'
 import type { TaskRef } from '@/lib/vault-index/index-core'
+import { isResearchId } from '@/lib/research-map/proposal-adapter'
 
 export const TIMELINE_START_HOUR = 6
 export const TIMELINE_END_HOUR = 24
@@ -304,7 +305,8 @@ function captureTitle(input: CaptureLike['input']): string {
 export function buildCaptureRail(items: readonly CaptureLike[], now: Date, limit = CAPTURE_RAIL_LIMIT): CaptureRailView {
   const today = dateKey(now)
   const mine = items
-    .filter(item => dateKey(new Date(item.createdAt)) === today)
+    // Fork（almanac ALMNC-96.8）：研究提案不是使用者收進來的東西，也可能屬於別的筆記庫；只在工作台依研究範圍顯示。
+    .filter(item => !isResearchId(item.id) && dateKey(new Date(item.createdAt)) === today)
     .sort((a, b) => b.createdAt - a.createdAt)
   return {
     total: mine.length,

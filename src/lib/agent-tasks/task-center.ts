@@ -6,14 +6,16 @@ import type { AgentRuntimeCallbacks, AgentRuntimeInput, AgentRuntimeResult, Agen
 import { buildBackgroundTools, type DraftSink } from './draft-tools'
 import {
   DRAFT_TOOL_KINDS,
+  RESEARCH_DRAFT_REJECTED,
   buildResumeNote,
   markInterrupted,
   mergeDraft,
   pickRunnable,
+  quarantineResearchTask,
   statusAfterReview,
   statusAfterRun,
 } from './draft'
-import { isAgentRunnerKind, type AgentTask, type AgentTaskKind, type DraftChange } from './types'
+import { isAgentRunnerKind, type AgentTask, type AgentTaskKind, type DraftChange, type ResearchTaskRef } from './types'
 
 export interface RuntimeLike {
   run: (input: AgentRuntimeInput, callbacks?: AgentRuntimeCallbacks) => Promise<AgentRuntimeResult>
@@ -45,13 +47,20 @@ export interface TaskCenterDeps {
   reviewWorkspace?: () => string | undefined
   autoAcceptDrafts?: (task: AgentTask, workspace: string) => Promise<DraftChange[]>
   buildTools?: (tools: AgentTool[], sink: DraftSink) => AgentTool[]
+  /** Fork（almanac ALMNC-96.6）：research 任務被取消（或排隊中被移除）時，讓研究層取消它的 run。 */
+  onResearchCancel?: (task: AgentTask) => Promise<void>
 }
 
 export const DEFAULT_CONCURRENCY = 2
 
 /** 只能用固定流程執行的任務類型。 */
 function needsRunner(kind: AgentTaskKind): boolean {
-  return kind === 'report' || isAgentRunnerKind(kind)
+  return kind === 'report' || kind === 'research' || isAgentRunnerKind(kind)
+}
+
+/** 草稿的寫入口：research 一律拒絕。 */
+function assertDraftsAllowed(kind: AgentTaskKind) {
+  if (kind === 'research') throw new Error(RESEARCH_DRAFT_REJECTED)
 }
 
 const BACKGROUND_SYSTEM_NOTE = [
@@ -106,14 +115,23 @@ export class AgentTaskCenter {
     const loaded = await this.deps.load()
     const now = this.deps.now()
     for (const task of loaded) {
-      const next = markInterrupted(task, now)
+      const safe = quarantineResearchTask(task)
+      const next = markInterrupted(safe, now)
       this.tasks.set(next.id, next)
-      if (next !== task) await this.deps.persist(next)
+      // 只因隔離而改的列不寫回：資料庫原樣留著，每次載入都再隔離一次。
+      if (next !== safe) await this.deps.persist(next)
     }
     this.emit()
   }
 
-  async enqueue(input: { prompt: string; kind?: AgentTaskKind; title?: string; id?: string; conversationId?: number }): Promise<AgentTask> {
+  async enqueue(input: { prompt: string; kind?: AgentTaskKind; title?: string; id?: string; conversationId?: number; research?: ResearchTaskRef }): Promise<AgentTask> {
+    const research = input.kind === 'research' ? input.research : undefined
+    if (input.kind === 'research') {
+      if (!research?.runId || !research.vaultIdentity || !input.id) throw new Error('RESEARCH_TASK_INVALID')
+      // 同一個啟動鍵只有一個任務；既有的不覆蓋、不重新排隊。
+      const existing = this.tasks.get(input.id)
+      if (existing) return existing
+    }
     const now = this.deps.now()
     const task: AgentTask = {
       id: input.id ?? createTaskId(),
@@ -126,14 +144,17 @@ export class AgentTaskCenter {
       createdAt: now,
       updatedAt: now,
       ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+      ...(research ? { research: { ...research } } : {}),
     }
-    await this.save(task, isJobTaskId(task.id))
+    // research 先存檔才公開：存檔失敗就不能留一個排隊中的任務被撿去跑。
+    await this.save(task, isJobTaskId(task.id) || task.kind === 'research')
     void this.pump()
     return task
   }
 
   /** Persist deterministic drafts directly for review without launching a model. */
   async submitDrafts(input: { kind: 'organize'; title: string; drafts: DraftChange[] }): Promise<void> {
+    assertDraftsAllowed(input.kind)
     if (!input.drafts.length) return
     const now = this.deps.now()
     const task: AgentTask = {
@@ -154,21 +175,29 @@ export class AgentTaskCenter {
     const task = this.tasks.get(id)
     if (!task) return
     if (task.status === 'queued') {
-      await this.save({ ...task, status: 'cancelled', updatedAt: this.deps.now(), finishedAt: this.deps.now() })
+      const saved = this.save({ ...task, status: 'cancelled', updatedAt: this.deps.now(), finishedAt: this.deps.now() })
+      await Promise.all([saved, this.notifyResearchCancel(task)])
       return
     }
     if (task.status === 'running') {
+      // 標記與 abort 都是同步的：呼叫 cancel 之後，晚到的結果一定看得到。
       this.cancelled.add(id)
       this.runtimes.get(id)?.stop()
       this.aborts.get(id)?.abort()
+      await this.notifyResearchCancel(task)
     }
+  }
+
+  private async notifyResearchCancel(task: AgentTask) {
+    if (task.kind === 'research') await this.deps.onResearchCancel?.(task)
   }
 
   /** 「繼續」：沒做完或失敗的任務帶著既有草稿重新排隊。 */
   async resume(id: string) {
     if (isJobTaskId(id)) return
     const task = this.tasks.get(id)
-    if (!task || (task.status !== 'interrupted' && task.status !== 'failed')) return
+    // research 不能「繼續」：重跑是新的 run、新的 requestId、重新預留次數，只能從研究頁發起。
+    if (!task || task.kind === 'research' || (task.status !== 'interrupted' && task.status !== 'failed')) return
     await this.save({ ...task, status: 'queued', error: undefined, updatedAt: this.deps.now() })
     void this.pump()
   }
@@ -177,6 +206,7 @@ export class AgentTaskCenter {
     if (isJobTaskId(id)) return
     const task = this.tasks.get(id)
     if (!task || task.status === 'running') return
+    if (task.status === 'queued') await this.notifyResearchCancel(task)
     this.tasks.delete(id)
     await this.deps.remove(id)
     this.emit()
@@ -186,6 +216,7 @@ export class AgentTaskCenter {
   async updateDrafts(id: string, drafts: DraftChange[]) {
     const task = this.tasks.get(id)
     if (!task) return
+    assertDraftsAllowed(task.kind)
     const next = { ...task, drafts, updatedAt: this.deps.now() }
     const status = statusAfterReview(next)
     await this.save({ ...next, status, finishedAt: status === 'completed' ? this.deps.now() : task.finishedAt })
@@ -260,8 +291,9 @@ export class AgentTaskCenter {
       result = (await runner(initial, {
         signal: controller.signal,
         draftSink: {
-          drafts: () => this.tasks.get(id)?.drafts ?? initial.drafts,
+          drafts: () => initial.kind === 'research' ? [] : this.tasks.get(id)?.drafts ?? initial.drafts,
           add: async draft => {
+            assertDraftsAllowed(initial.kind)
             controller.signal.throwIfAborted()
             const current = this.tasks.get(id)
             if (current) await this.save({ ...current, drafts: mergeDraft(current.drafts, draft), updatedAt: this.deps.now() })
@@ -284,6 +316,7 @@ export class AgentTaskCenter {
     const now = this.deps.now()
     let next: AgentTask
     const cancelled = this.cancelled.delete(id)
+    if (current.kind === 'research') return this.finishResearch(current, { cancelled, result, error })
     const runStatus = statusAfterRun(current.drafts)
     if (runStatus === 'awaiting_review') next = { ...current, status: runStatus, result, error, updatedAt: now, finishedAt: now }
     else if (cancelled) next = { ...current, status: 'cancelled', updatedAt: now, finishedAt: now }
@@ -298,12 +331,27 @@ export class AgentTaskCenter {
     void this.pump()
   }
 
+  /** research 的結尾：先看有沒有取消，和草稿無關；永遠不等審、不自動收草稿。結果本身在研究庫。 */
+  private async finishResearch(current: AgentTask, outcome: { cancelled: boolean; result?: string; error?: string }) {
+    const now = this.deps.now()
+    const status = outcome.cancelled ? 'cancelled' : outcome.error !== undefined ? 'failed' : 'completed'
+    const next: AgentTask = {
+      ...current, drafts: [], status, updatedAt: now, finishedAt: now,
+      ...(status === 'completed' ? { result: outcome.result } : {}),
+      ...(status === 'failed' ? { error: outcome.error } : {}),
+    }
+    await this.save(next)
+    if (status !== 'cancelled') this.deps.notify(status, next)
+    void this.pump()
+  }
+
   private async run(id: string) {
     const initial = this.tasks.get(id)
     if (!initial) return
     const runner = this.runners.get(initial.kind)
     if (runner) return this.runFixed(id, runner)
-    if (isAgentRunnerKind(initial.kind)) {
+    // 執行器在挑到任務之後、開跑之前被拿掉：回去排隊等它，絕不退回一般對話。
+    if (needsRunner(initial.kind)) {
       await this.save({ ...initial, status: 'queued', updatedAt: this.deps.now() })
       void this.pump()
       return

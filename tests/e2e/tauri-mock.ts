@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { expect, type Page } from '@playwright/test'
+import { RECORD_EXPECTED_ROWS_MISMATCH } from '../../src/db/record-errors'
+import { assertResearchFixtureLocation, assertResearchFixtureRoot, researchFixtureTarget } from '../research-map-fixture'
 
 export interface AiRequestInput {
   config: unknown
@@ -58,6 +60,8 @@ export interface TauriMockController {
   fileExists: (relPath: string, base?: 'vault' | 'appData') => boolean
   readVaultFile: (relPath: string) => string
   writeVaultFile: (relPath: string, content: string) => void
+  /** 下一次系統檔案對話框（open／save）要回傳的路徑；沒排就當使用者按取消。 */
+  queueDialogResult: (kind: 'open' | 'save', value: string | null) => void
   /**
    * 模擬 App 外（Obsidian、iCloud 同步）改了筆記庫檔案：寫入後送檔案監看事件（需要 fsWatch: true），
    * 讓筆記庫索引與 MOC 比對像正式版一樣跟著跑。
@@ -406,7 +410,9 @@ export interface TauriMockOptions {
 }
 
 export async function setupTauriMock(page: Page, options: TauriMockOptions = {}): Promise<TauriMockController> {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'almanac-e2e-'))
+  // 任何寫入之前先確認暫存區不是真資料（例如 TMPDIR 被指到筆記庫）。
+  assertResearchFixtureLocation(os.tmpdir())
+  const tempRoot = assertResearchFixtureRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'almanac-e2e-')))
   const appDataDir = path.join(tempRoot, 'appData')
   const vaultDir = path.join(appDataDir, 'article')
   fs.mkdirSync(vaultDir, { recursive: true })
@@ -428,6 +434,7 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
   const httpResponses = new Map<number, Uint8Array>()
   let nextHttpRid = 9000
   const unhandledCommands = new Set<string>()
+  const dialogResults: Record<'open' | 'save', Array<string | null>> = { open: [], save: [] }
   const pendingMcpRequests = new Map<string, PendingMcpResolver>()
 
   const getStoreMap = (storePath = 'store.json') => {
@@ -626,7 +633,8 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
         for (const item of statements) {
           const [changes] = bindAndRun(db, 'execute', item.sql, item.values || []) as [number, number]
           if (typeof item.expectedRows === 'number' && changes !== item.expectedRows) {
-            throw new Error(`Expected ${item.expectedRows} rows for ${item.sql}, got ${changes}`)
+            // 與 src-tauri/src/record_transaction.rs 的訊息一致。
+            throw new Error(`${RECORD_EXPECTED_ROWS_MISMATCH}: Record tags changed. Reopen the tag editor and try again.`)
           }
         }
         db.exec('COMMIT')
@@ -924,6 +932,11 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
       return { url: 'http://127.0.0.1:43210/mcp', token: 'e2e-mcp-token', port: 43210 }
     }
 
+    // 研究圖的筆記庫根目錄檢查（src-tauri/src/research_scope.rs）。
+    if (cmd === 'inspect_research_root') {
+      return { canonicalPath: String(payload.path || ''), isSymlinkAlias: false }
+    }
+
     // Boot & platform stubs
     if (
       cmd === 'drain_pending_open_files' ||
@@ -971,6 +984,8 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
       return false
     }
     if (cmd === 'plugin:dialog|ask' || cmd === 'plugin:dialog|confirm') return true
+    if (cmd === 'plugin:dialog|open') return dialogResults.open.shift() ?? null
+    if (cmd === 'plugin:dialog|save') return dialogResults.save.shift() ?? null
     if (cmd === 'plugin:updater|check') return null
     if (
       cmd === 'update_tray_record_toolbar_config' ||
@@ -1247,12 +1262,12 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
       return fs.readFileSync(path.resolve(vaultDir, relPath), 'utf8')
     },
     writeVaultFile(relPath: string, content: string): void {
-      const full = path.resolve(vaultDir, relPath)
+      const full = researchFixtureTarget(vaultDir, relPath)
       fs.mkdirSync(path.dirname(full), { recursive: true })
       fs.writeFileSync(full, content, 'utf8')
     },
     writeVaultFileExternally(relPath: string, content: string): void {
-      const full = path.resolve(vaultDir, relPath)
+      const full = researchFixtureTarget(vaultDir, relPath)
       const existed = fs.existsSync(full)
       fs.mkdirSync(path.dirname(full), { recursive: true })
       fs.writeFileSync(full, content, 'utf8')
@@ -1276,6 +1291,9 @@ export async function setupTauriMock(page: Page, options: TauriMockOptions = {})
       }
       walk(vaultDir, '')
       return results
+    },
+    queueDialogResult(kind: 'open' | 'save', value: string | null) {
+      dialogResults[kind].push(value)
     },
     setStoreKey(key: string, value: unknown, storePath = 'store.json') {
       getStoreMap(storePath).set(key, structuredClone(value))

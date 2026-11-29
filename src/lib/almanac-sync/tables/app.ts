@@ -46,7 +46,7 @@ export const appFeedsAccess: FeedsAccess = {
 
 export const appProposalsAccess: ProposalsAccess = {
   async load() {
-    const [{ default: useCollectStore }, { default: useProposalTrailStore }, { serializeItems }, { sanitizeQueued, queuedKey, CLEANUP_QUEUE_KEY }] = await Promise.all([
+    const [{ default: useCollectStore, readyCollect }, { default: useProposalTrailStore }, { serializeItems }, { sanitizeQueued, queuedKey, CLEANUP_QUEUE_KEY }] = await Promise.all([
       import('@/stores/collect'),
       import('@/stores/proposals'),
       import('@/lib/collect/persist'),
@@ -57,7 +57,8 @@ export const appProposalsAccess: ProposalsAccess = {
       import('@/stores/awaiting-replies'),
     ])
     await Promise.all([
-      useCollectStore.getState().hydrate(),
+      // 收集沒讀回來（含研究隔離區存不進去）時清單是空的，照讀會被當成「這台刪光了」，墓碑傳到別台：整輪停在這裡。
+      readyCollect(),
       useProposalTrailStore.getState().hydrate(),
       useWorkbenchStore.getState().hydrateAside(),
       useAwaitingRepliesStore.getState().hydrate(),

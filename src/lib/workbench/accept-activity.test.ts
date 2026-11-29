@@ -4,7 +4,7 @@ import type { DecideItem } from '@/lib/decide/project'
 import type { WorkbenchCard } from './cards'
 
 const fake = vi.hoisted(() => ({
-  accept: vi.fn(async () => ({ path: '00 Inbox/2026-11-23 0900 會議紀錄.md' })),
+  accept: vi.fn(async (): Promise<{ path: string; undo?: () => Promise<boolean> }> => ({ path: '00 Inbox/2026-11-23 0900 會議紀錄.md' })),
   append: vi.fn(async () => 1),
   domain: vi.fn(async () => {}),
   blueprint: vi.fn(async () => ({ path: '20 領域/睡眠.md' })),
@@ -47,6 +47,8 @@ function card(over: Partial<WorkbenchCard> = {}): WorkbenchCard {
 
 beforeEach(() => {
   fake.accept.mockClear()
+  fake.listBatch.mockReset()
+  fake.listBatch.mockResolvedValue([])
   fake.append.mockReset()
   fake.append.mockResolvedValue(1)
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -66,6 +68,18 @@ it('still accepts when the activity log cannot be written', async () => {
   fake.append.mockRejectedValueOnce(new Error('no db'))
   await expect(acceptCard(card())).resolves.toBeUndefined()
   expect(fake.accept).toHaveBeenCalled()
+})
+
+it('accept_card_preserves_research_undo_instead_of_generic_batch', async () => {
+  const research = { ...decide, research: { version: 1 as const, scope: { vaultIdentity: 'vault' }, publicationId: 'pub', stepId: 'step', publicationRevision: 0, evidenceIds: [] } }
+  fake.listBatch.mockResolvedValueOnce([{ id: 'op-research', batchId: 'batch-x' }])
+  const researchUndo = vi.fn(async () => true)
+  fake.accept.mockResolvedValueOnce({ path: 'notes/research.md', undo: researchUndo })
+  const undo = await acceptCard(card({ decide: research }))
+  expect(fake.accept).toHaveBeenCalledWith(research, { surface: 'workbench', ops: { actor: 'commander', proposalId: research.key, batchId: 'batch-x' } })
+  expect(undo).toBe(researchUndo)
+  expect(fake.append).not.toHaveBeenCalled()
+  expect(fake.listBatch).not.toHaveBeenCalled()
 })
 
 it('logs accepted domain proposals too', async () => {

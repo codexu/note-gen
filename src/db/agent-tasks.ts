@@ -17,6 +17,7 @@ interface AgentTaskRow {
   updatedAt: number
   finishedAt: number | null
   conversationId: number | null
+  research: string | null
 }
 
 let initialized: Promise<void> | null = null
@@ -48,6 +49,12 @@ export function initAgentTaskDb(): Promise<void> {
       } catch {
         // 欄位已存在
       }
+      // Fork（almanac ALMNC-96.6）：research 任務指向的研究 run。只加欄位，舊資料為 null。
+      try {
+        await db.execute('alter table agent_tasks add column research text default null')
+      } catch {
+        // 欄位已存在
+      }
     })().catch(error => {
       initialized = null
       throw error
@@ -62,6 +69,19 @@ function parseDrafts(raw: string): DraftChange[] {
     return Array.isArray(value) ? value : []
   } catch {
     return []
+  }
+}
+
+/** 形狀不對就當沒有：這種 research 任務執行器會拒絕，不會猜是哪個 run。 */
+function parseResearchRef(raw: string | null): AgentTask['research'] {
+  if (!raw) return undefined
+  try {
+    const value = JSON.parse(raw)
+    return typeof value?.vaultIdentity === 'string' && typeof value?.runId === 'string'
+      ? { vaultIdentity: value.vaultIdentity, runId: value.runId }
+      : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -80,6 +100,7 @@ function fromRow(row: AgentTaskRow): AgentTask {
     updatedAt: row.updatedAt,
     finishedAt: row.finishedAt ?? undefined,
     ...(typeof row.conversationId === 'number' ? { conversationId: row.conversationId } : {}),
+    ...(parseResearchRef(row.research) ? { research: parseResearchRef(row.research) } : {}),
   }
 }
 
@@ -92,7 +113,7 @@ export async function listAgentTasks(limit = 100): Promise<AgentTask[]> {
      )
      select id, kind, title, prompt, status, drafts, result, error, tokens,
             created_at as createdAt, updated_at as updatedAt, finished_at as finishedAt,
-            conversation_id as conversationId
+            conversation_id as conversationId, research
      from agent_tasks
      where id glob $1 or (kind = 'organize' and status = 'awaiting_review') or id in (select id from recent)
      order by created_at desc`,
@@ -106,8 +127,8 @@ export async function saveAgentTask(task: AgentTask): Promise<void> {
   const db = await getDb()
   await db.execute(
     `insert into agent_tasks
-       (id, kind, title, prompt, status, drafts, result, error, tokens, created_at, updated_at, finished_at, conversation_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       (id, kind, title, prompt, status, drafts, result, error, tokens, created_at, updated_at, finished_at, conversation_id, research)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      on conflict(id) do update set
        title = excluded.title,
        status = excluded.status,
@@ -131,6 +152,7 @@ export async function saveAgentTask(task: AgentTask): Promise<void> {
       task.updatedAt,
       task.finishedAt ?? null,
       task.conversationId ?? null,
+      task.research ? JSON.stringify(task.research) : null,
     ]
   )
 }

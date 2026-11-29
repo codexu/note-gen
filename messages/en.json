@@ -529,7 +529,8 @@
         "autostart": {
           "title": "Launch at startup",
           "desc": "Start Almanac Notes automatically after you sign in",
-          "error": "Could not update the startup setting"
+          "error": "Could not update the startup setting",
+          "pocUnavailable": "The research PoC build does not offer launch at login"
         },
         "autostartMinimized": {
           "title": "Hide window after startup launch",
@@ -767,6 +768,7 @@
       "stopped": "Stopped",
       "enableTitle": "Enable browser clipping",
       "enableDesc": "Allow the local browser extension to connect automatically, read tags, and save records.",
+      "pocUnavailable": "The research PoC build does not start the web clipper service, so it cannot take over the extension connection of the main app.",
       "installTitle": "Install browser extension",
       "installDesc": "Open the NoteGen download page to get the browser clipper for Chrome or Edge.",
       "installAction": "Open official download",
@@ -8154,7 +8156,8 @@
       "handoff": "Hand off",
       "unsummarized": "Not summarized",
       "summarize": "Summarize",
-      "messages": "{count} messages"
+      "messages": "{count} messages",
+      "view": "View"
     },
     "handoff": {
       "title": "Hand off to Agent",
@@ -10161,6 +10164,449 @@
     "repaired": "{count} broken links in “{moc}” were repaired by ID",
     "batch": "Your Obsidian edits touch {mocs} MOCs with {changes} changes ({removals} removals). They are on hold — confirm them on the “Batch check” card in the workbench",
     "applied": "Applied {count} MOC changes made in Obsidian. You can undo them from the activity log for 30 days"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "Research map (experimental)",
+      "description": "Shows the “Research map” entry on domain pages. Desktop only, in the new interface; this setting applies to this device only."
+    },
+    "actions": {
+      "label": "Domain actions",
+      "open": "Research map"
+    },
+    "page": {
+      "title": "Research map",
+      "back": "Back to domain"
+    },
+    "loading": "Loading research map…",
+    "retry": "Retry",
+    "empty": "This domain has no chapters, entries or questions yet.",
+    "status": {
+      "summary": "Chapters {chapters} · Notes {notes} · Questions {questions} · To review {problems}",
+      "conflict": "This research draft no longer matches the current note versions, so it is view-only.",
+      "noWorkspace": "No research draft yet; showing the MOC. A draft is created on the first edit."
+    },
+    "kind": {
+      "moc": "Domain",
+      "chapter": "Chapter",
+      "note": "Note",
+      "question": "Question"
+    },
+    "outline": {
+      "title": "Text outline",
+      "label": "Research outline",
+      "children": "Under “{name}”",
+      "unplaced": "Items whose parent cannot be placed",
+      "collapse": "Collapse “{name}”",
+      "expand": "Expand “{name}”"
+    },
+    "problems": {
+      "title": "Problems",
+      "missing-note": "Note “{name}” was not found",
+      "invalid-parent": "“{name}” has no parent",
+      "cycle": "“{name}” has parents that loop back on themselves",
+      "invalid-moc": "Chapter “{name}” has no chapter ID, so renaming it may lose positions"
+    },
+    "open": {
+      "not-found": "Could not locate this note. It may be deleted, or the index is not up to date.",
+      "failed": "Could not open this note."
+    },
+    "errors": {
+      "settings-not-ready": "Settings are still loading.",
+      "index-not-ready": "The note index is not ready yet.",
+      "mocs-not-ready": "Domain data is still loading.",
+      "root-alias": "The vault path is an alias or symbolic link, which the research map does not support. Use the real folder path.",
+      "root-unsupported": "This platform cannot check the vault path, so the research map is unavailable.",
+      "root-unavailable": "The vault folder cannot be read.",
+      "index-mismatch": "The note index does not match the current vault. Wait for the index to update.",
+      "moc-unavailable": "This domain's MOC cannot be read. It may have failed to parse, moved or been deleted.",
+      "notes-unresolved": "None of the notes listed in this domain could be located.",
+      "db-error": "Research drafts could not be read (local database error).",
+      "schema-unsupported": "This research draft was created by a newer version. Update the app.",
+      "scope-changed": "The vault changed while loading.",
+      "unknown": "The research map failed to load."
+    },
+    "toolbar": {
+      "label": "Research editing",
+      "add": "Add sub-question",
+      "rename": "Rename",
+      "move": "Move",
+      "remove": "Delete branch",
+      "sources": "Choose sources",
+      "export": "Export backup",
+      "import": "Import backup",
+      "readonly": "This draft is read-only. You can view and export it.",
+      "draftLabel": "Research draft"
+    },
+    "form": {
+      "addLabel": "Sub-question",
+      "addSubmit": "Add",
+      "renameLabel": "Question text",
+      "renameSubmit": "Save name",
+      "moveLabel": "New parent",
+      "moveSubmit": "Confirm move",
+      "cancel": "Cancel",
+      "parentOption": "{kind} {name}",
+      "blank": "The question can’t be blank."
+    },
+    "remove": {
+      "title": "Delete this question branch?",
+      "description": "This removes “{name}” and its {count} sub-questions from the draft. Notes, sources and MOC entries are not affected.",
+      "cancel": "Cancel",
+      "confirm": "Delete"
+    },
+    "save": {
+      "saving": "Saving…",
+      "unsaved": "Not saved: {reason}",
+      "reasons": {
+        "conflict": "The stored version has changed. To keep your edits, export a backup first, then discard and reload.",
+        "frozen": "This draft is now read-only. To keep your edits, export a backup first.",
+        "db": "Writing to the local database failed. Your draft is still here; retry or export a backup.",
+        "unknown": "Saving failed. Your draft is still here; retry or export a backup."
+      },
+      "retry": "Retry save",
+      "discard": "Discard changes and reload",
+      "discardTitle": "Discard unsaved changes?",
+      "discardDescription": "Edits that are not in the database will be lost. Export a backup first to keep them.",
+      "discardConfirm": "Discard",
+      "keep": "Keep editing"
+    },
+    "workspaces": {
+      "label": "Draft version",
+      "local": "Local draft ({time})",
+      "imported": "Imported draft ({time})",
+      "readonly": "Read-only draft (version mismatch, {time})",
+      "new": "New draft from the MOC (not saved yet)"
+    },
+    "sources": {
+      "title": "Choose research sources",
+      "description": "Only the content listed below is sent. Confirming does not send it: use “Start research” or “Suggest sub-questions” in the “Ready to research” panel.",
+      "question": "Research question: {name}",
+      "loading": "Reading notes…",
+      "empty": "This domain has no notes to choose from.",
+      "unavailable": "{count} collected notes could not be read and cannot be selected.",
+      "size": "{length} characters",
+      "total": "{total} / {limit} characters",
+      "oversize": "{over} characters over the limit. Deselect some notes or use an excerpt; nothing is shortened automatically.",
+      "useExcerpt": "Use an excerpt: {name}",
+      "excerptLength": "Excerpt length: {name}",
+      "excerptPreview": "Excerpt preview: {name}",
+      "confirmExcerpt": "Confirm excerpt: {name}",
+      "excerpted": "Using an excerpt",
+      "cancelExcerpt": "Remove excerpt: {name}",
+      "preview": "Full content to be sent",
+      "close": "Close",
+      "confirm": "Confirm what is sent",
+      "confirmed": "Scope confirmed: {count} notes, {total} characters. Nothing sent yet; close this and use the “Ready to research” panel.",
+      "errors": {
+        "changed": "A note changed just now. The list was refreshed; select and review again.",
+        "stale": "The vault or draft changed, so nothing was saved. Close this and select again.",
+        "unsaved": "The selection was not saved to the draft, so nothing was confirmed.",
+        "load": "Could not read the notes.",
+        "failed": "Could not confirm the selection."
+      }
+    },
+    "backup": {
+      "exported": "Backup exported: {path}",
+      "draftOnly": "This backup contains only the draft; research records could not be read.",
+      "exportFailed": "Export failed.",
+      "rescue": "Export unsaved draft",
+      "importTitle": "Import research backup",
+      "file": "File: {name}",
+      "rejected": {
+        "unsupported-version": "This backup version is not supported. A newer version of the app may have exported it.",
+        "invalid": "This is not a readable research backup.",
+        "unreadable": "Could not read this file."
+      },
+      "untouched": "The original file was not modified and nothing was imported.",
+      "counts": "Questions {questions} · Runs {runs} · Evidence {evidence} · Publications {publications}",
+      "sameDomain": "This backup belongs to the current domain.",
+      "otherDomain": "This backup belongs to another domain, “{name}”.",
+      "unknownDomain": "The domain this backup belongs to is not in this vault.",
+      "foreign": "This backup comes from another vault: {source}",
+      "rebind": "I confirm rebinding this backup to the current vault",
+      "references": "Missing or changed references",
+      "reference": {
+        "noteMissing": "Note {id}: not found in this vault",
+        "noteChanged": "Note {id}: differs from the backup",
+        "mocMissing": "Domain MOC: not found in this vault",
+        "mocChanged": "Domain MOC: differs from the backup",
+        "noteUnreadable": "Note {id}: cannot be read right now",
+        "mocUnreadable": "Domain MOC: cannot be read right now"
+      },
+      "willBeReadonly": "References do not match the backup, so the imported draft is read-only.",
+      "unbound": "Unbound questions",
+      "inert": "Importing creates a new draft and overwrites nothing. Research records are read-only history: nothing runs again and no notes are written.",
+      "cancel": "Cancel",
+      "close": "Close",
+      "confirm": "Import as a new draft",
+      "failed": "Import failed. Nothing was imported.",
+      "imported": "Imported as a new draft.",
+      "importedElsewhere": "Imported into the domain “{name}”. Open its research map to see it.",
+      "importedUnknown": "Imported, but its domain is not in this vault.",
+      "willRecheck": "These references cannot be read right now. The import stays editable and is checked again at the next start; it becomes read-only if they do not match."
+    },
+    "side": "Node and outline",
+    "graph": {
+      "title": "Questions and materials",
+      "canvas": "Research graph",
+      "caption": "Solid lines link questions and chapters · dashed cards are cited material · click a node to see it in the panel; with a keyboard, use the text outline",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fitAll": "Fit all",
+      "fitSelected": "Locate selection",
+      "material": "Note · cited material",
+      "hidden": "{count} collapsed"
+    },
+    "inspector": {
+      "title": "Selected node",
+      "empty": "Select a node in the graph or the outline.",
+      "openNote": "Open note",
+      "resetPosition": "Reset position"
+    },
+    "runs": {
+      "title": "Research runs",
+      "status": {
+        "queued": "Queued",
+        "running": "Researching",
+        "ready": "Finished",
+        "insufficient": "Not enough evidence",
+        "unavailable": "Sources unavailable",
+        "failed": "Failed",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted",
+        "stale": "Outdated (question changed)"
+      },
+      "cancel": "Cancel research",
+      "cancelNamed": "Cancel research: {name}",
+      "retry": "Run again",
+      "retryNamed": "Run again: {name}",
+      "loadFailed": "Could not read research runs.",
+      "refused": {
+        "feature-disabled": "Research is currently turned off.",
+        "scope-changed": "The vault changed, so no research was started.",
+        "role-disabled": "The researcher role is disabled. Enable it to run research.",
+        "stale-input": "The draft just changed. Try again.",
+        "public-web-disabled": "Public web research is not available yet.",
+        "model-unavailable": "No editor model is set. No run was used.",
+        "active-run": "This draft already has research in progress.",
+        "budget-exhausted": "Today’s manual research limit is used up.",
+        "input-changed": "The question changed. Choose sources again before researching.",
+        "materials-changed": "The selected notes changed. Choose sources again before researching.",
+        "run-active": "This research is still in progress.",
+        "frozen": "This draft is read-only.",
+        "not-found": "This research or draft no longer exists.",
+        "other": "That did not work. Try again.",
+        "input-too-large": "The content is too long for the editor model. Choose sources again with fewer notes or excerpts. No run was used.",
+        "no-search-capability": "The primary model cannot search the web (unavailable). No run was used.",
+        "question-too-long": "The question is over 500 characters and cannot be searched. No run was used."
+      },
+      "view": "View result",
+      "viewNamed": "View result: {name}",
+      "notLatest": "The result above is not the latest run. Latest status: {status}.",
+      "retryModels": "Models used by “Run again”"
+    },
+    "start": {
+      "title": "Ready to research",
+      "question": "Research question: {name}",
+      "materials": "Materials: {count} notes, {total} characters to send",
+      "materialList": "Materials",
+      "noMaterials": "No notes selected: the model can only use its own knowledge.",
+      "modeLabel": "Research mode",
+      "modeSelected": "Selected materials and model knowledge only",
+      "modePublic": "Search public sources",
+      "publicDisabled": "Public web research is not available yet.",
+      "loading": "Checking model settings…",
+      "checkFailed": "Could not read the model settings.",
+      "answerModel": "Answer model (editor model)",
+      "searchModel": "Search (primary model)",
+      "model": "{provider} / {model}",
+      "noAnswerModel": "No editor model is set, so research cannot start. Choose one in model settings.",
+      "noSearchModel": "No primary model set",
+      "roleNote": "The researcher role only provides instructions and the on/off switch. Answers always use the editor model.",
+      "searchUnavailable": "The primary model cannot search the web (unavailable). It will not switch to no-search on its own: change the primary model or web search settings, or choose “Selected materials and model knowledge only”.",
+      "layers": "Search methods that may be used",
+      "layer": {
+        "native": "Native web search of the primary model ({model})",
+        "third-party": "Third-party search (may try in order: {providers})",
+        "basic": "Basic search (may query several engines at once)"
+      },
+      "fallback": "Each research run makes one logical search, but the search service may switch methods or providers internally, so this is not necessarily one request or one charge. The provider that actually answered is recorded on the result.",
+      "publicSends": "Only the question goes to the search service. Up to 3 pages are fetched; their excerpts go to the answer model with the materials above.",
+      "size": "About {estimated} tokens to the answer model (limit about {budget}).",
+      "tooLarge": "This is longer than the editor model can take (about {estimated} tokens, limit about {budget}). Discard this confirmation and choose sources again: remove some notes or use excerpts. Nothing is truncated automatically. If the model really accepts more, set its context window in model settings.",
+      "budget": "“Start research” and “Suggest sub-questions” each use one of today’s manual research runs (10 per day). Failed or cancelled runs still count.",
+      "unsaved": "Save the draft before starting.",
+      "start": "Start research",
+      "suggest": "Suggest sub-questions",
+      "discard": "Discard this confirmation",
+      "modelLine": "{label}: {name}"
+    },
+    "expansion": {
+      "title": "Suggested sub-questions",
+      "question": "For the question: {name}",
+      "running": "Asking the answer model for sub-questions…",
+      "cancel": "Cancel suggestions",
+      "notice": "These are only suggestions. They appear on the research map after you choose “Add to draft”.",
+      "list": "Suggested sub-questions list",
+      "model": "Answer model: {provider} / {model}",
+      "add": "Add to draft",
+      "dismiss": "Discard suggestions",
+      "close": "Close",
+      "empty": "The model suggested no sub-questions.",
+      "outdated": "The original question was changed or removed, so these suggestions cannot be added.",
+      "addFailed": "Nothing was added: the vault or the draft has changed.",
+      "state": {
+        "model-unavailable": "Unavailable: no editor model is set.",
+        "model-error": "Model error: the answer model call failed. It was not retried.",
+        "invalid-output": "Model error: the reply was not an acceptable list of sub-questions. It was discarded without repair or retry.",
+        "input-too-large": "The content is too long for the editor model, so the model was not called.",
+        "timeout": "No suggestions within the 120-second limit.",
+        "cancelled": "Cancelled. No suggestions were received.",
+        "stale": "Out of date: the draft changed while waiting, so the suggestions were discarded."
+      },
+      "charged": "This used one of today’s manual research runs."
+    },
+    "result": {
+      "title": "Research result",
+      "question": "Question: {name}",
+      "state": {
+        "queued": "Queued. No result yet.",
+        "running": "Researching. No result yet.",
+        "ready": "Research finished. This is the model’s reading and has not been checked by a person.",
+        "insufficient": "Insufficient evidence: the model says the material cannot answer this question.",
+        "unavailable": "Sources unavailable: there was nothing to research.",
+        "failed": "Research failed.",
+        "cancelled": "Cancelled: this run has no result.",
+        "interrupted": "Interrupted: the app closed before this run finished. It will not rerun on its own.",
+        "stale": "Out of date: the question or materials changed during the run, so no result was kept."
+      },
+      "reason": {
+        "no-search-capability": "Unavailable: the primary model cannot search the web.",
+        "search-failed": "Unavailable: the search service did not respond.",
+        "no-results": "Unavailable: the search found no usable results.",
+        "no-usable-sources": "Unavailable: none of the pages found could be read.",
+        "model-unavailable": "Unavailable: no editor model was set when the run executed.",
+        "model-error": "Model error: the answer model call failed. It was not retried.",
+        "invalid-output": "Model error: the reply was not acceptable research data (wrong shape, extra fields, or unknown evidence). It was discarded without repair or retry.",
+        "timeout": "Research failed: it exceeded the 120-second limit.",
+        "input-too-large": "Research failed: the content is too long for the editor model, so the model was not called.",
+        "start:budget-exhausted": "Research did not start: today’s manual runs are used up.",
+        "start": "Research did not start. The model was not called."
+      },
+      "outdated": "Note: the question or materials changed after this run. This result is about the older version.",
+      "summary": "Summary",
+      "stance": {
+        "supports": "Supports",
+        "contradicts": "Contradicts",
+        "uncertain": "Unknown"
+      },
+      "noClaims": "No claims of this kind.",
+      "gaps": "What is still missing",
+      "noGaps": "The model listed no gaps.",
+      "citations": "Cited evidence",
+      "noCitation": "No evidence cited (the model’s own judgement only).",
+      "missingEvidence": "This cited evidence could not be read.",
+      "check": {
+        "selected_note": "From a note you selected",
+        "page_match": "Quote found on the fetched page (does not make the claim true)",
+        "metadata_only": "Search snippet only; the page was not retrieved",
+        "unverified": "Quote does not match the fetched page"
+      },
+      "evidence": "Collected evidence",
+      "partialEvidence": "Partial evidence collected",
+      "noEvidence": "There is no evidence for this run; the content is only the model’s reading.",
+      "failures": "{count} sources could not be read.",
+      "failureList": "Sources that could not be read",
+      "answerModel": "Answer model: {provider} / {model}",
+      "searchProvider": "Search provider that answered: {provider}",
+      "diagnostic": {
+        "show": "View raw model output (local diagnostics)",
+        "label": "Raw model output (local diagnostics, not a research result)",
+        "note": "Stored on this device only. It is never exported.",
+        "none": "No raw output was saved.",
+        "failed": "Could not read the diagnostics."
+      }
+    },
+    "proposal": {
+      "origin": "{name} · Research proposal",
+      "handover": "Hand to commander",
+      "handoverNote": "Uses one of today’s manual research runs and asks the commander (editor model) to turn the result into proposals for review. No note is written.",
+      "running": "The commander is drafting…",
+      "cancel": "Stop drafting",
+      "sent": "The commander’s proposal is on the workbench.",
+      "already": "This research was already handed to the commander.",
+      "openWorkbench": "Go to workbench",
+      "workbenchOnly": "Research proposals can only be handled on the workbench.",
+      "acceptLater": "Acceptance publishes one step at a time. To change the content, use Discuss to propose a new version.",
+      "preview": {
+        "title": "Research proposal preview",
+        "proposer": "Proposed by commander {name}",
+        "researcher": "Researcher: {name}",
+        "question": "Research question: {name}",
+        "model": "Answer model: {provider} / {model}",
+        "search": "Search provider: {provider}",
+        "insufficient": "This research concluded the material is insufficient.",
+        "affected": "Affected notes",
+        "create": "New note “{title}”",
+        "supplement": "Append to “{path}”",
+        "chapter": "After accepting, a separate proposal adds it to chapter “{chapter}” of “{moc}”: {relation}",
+        "diff": "Full changes",
+        "sources": "Cited sources",
+        "noSources": "The commander cited no source.",
+        "unchecked": "Some sources were not checked (search snippet only, or the quote did not match). Do not treat them as facts.",
+        "membership": "Add “{path}” to chapter “{chapter}” in “{moc}”: {relation}",
+        "membershipNote": "You can only accept or dismiss this entry. If you dismiss it, the note stays and is not added to this domain."
+      },
+      "notice": {
+        "quarantine": "Unreadable research proposals could not be saved to quarantine, so Collect is paused: nothing new is added and your saved data is unchanged.",
+        "reconcile": "Research proposal records could not be reconciled, so research proposals are hidden for now.",
+        "retry": "Retry"
+      },
+      "refused": {
+        "not-found": "Research not found. No run was charged.",
+        "not-finished": "This research did not finish, so it cannot be handed to the commander.",
+        "feature-disabled": "Research is turned off.",
+        "scope-changed": "The vault changed; no proposal was sent.",
+        "stale-input": "The question or materials changed after this research. Run it again.",
+        "commander-disabled": "The commander is disabled. Enable it to get proposals.",
+        "answer-changed": "The result just changed. Check it again.",
+        "already-proposed": "This research already has an undecided proposal.",
+        "invalid-targets": "The notes or chapters that can be changed no longer match the research.",
+        "moc-unavailable": "The chapters of this domain MOC cannot be read.",
+        "materials-changed": "A note used in this research has changed. Run the research again.",
+        "model-unavailable": "No editor model is set up. No run was charged.",
+        "input-too-large": "The content is longer than the editor model can take. No run was charged.",
+        "budget-exhausted": "Today’s manual research runs are used up.",
+        "duplicate-request": "This request was already sent; the model was not called again.",
+        "frozen": "This draft is read-only.",
+        "cancelled": "Cancelled; no proposal was sent.",
+        "timeout": "The commander did not reply within 120 seconds; no proposal was sent.",
+        "model-error": "The model call failed and was not retried.",
+        "invalid-output": "The commander’s reply is not an acceptable proposal (only adding or appending is allowed), so all of it was discarded.",
+        "submit-failed": "The proposal could not be saved, and no card that can be accepted was left behind.",
+        "start-failed": "That did not finish. Try again.",
+        "stale-card": "This card is no longer the latest version.",
+        "needs-repair": "The record of this proposal needs repair; it cannot be changed.",
+        "decided": "This proposal already has a decision; it cannot be changed.",
+        "readonly": "Imported history is read-only.",
+        "membership-no-revise": "Domain entry proposals cannot be discussed. Accept or dismiss them."
+      },
+      "publish": {
+        "editorBusy": "Save and close the target note's tab or separate editor window, then try again.",
+        "readonly": "The target note is read-only. Nothing was written.",
+        "conflict": "The target changed after this proposal. Nothing was written; you can dismiss this card.",
+        "interrupted": "The last write was interrupted and could not be confirmed. Accept again, or dismiss.",
+        "partial": "The write has not finished. Accept again to complete it.",
+        "stale": "This card has changed. Nothing was written.",
+        "frozen": "This research draft is read-only (unverified import or version conflict), so it cannot be accepted.",
+        "undoConflict": "The file changed afterwards. Nothing was undone.",
+        "undoExpired": "The undo window has passed. Nothing was undone.",
+        "undoDependent": "Undo this note's domain entry first, then undo the note.",
+        "undoMissing": "No recorded write was found to undo.",
+        "undoUnavailable": "This change came from a research publication. Enable Research and wait for it to finish loading before undoing."
+      }
+    }
   },
   "initialSetup": {
     "back": "Back",

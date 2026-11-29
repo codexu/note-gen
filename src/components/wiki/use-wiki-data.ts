@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getWikiContext } from '@/lib/wiki/context'
 import { initAllDatabases } from '@/db'
+import { stripRecordErrorCode } from '@/db/record-errors'
 import { getWikiSettings } from '@/lib/wiki/settings'
 import { getWikiMeta, getWikiSettingsProgress, listWikiJobs, listWikiPageEntries, listWikiSourceStates, type WikiPageListEntry } from '@/db/wiki'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
@@ -105,7 +106,7 @@ export function useWikiData(settingsFailureLimit?: number) {
         if (isCurrent()) setState({ scope, data: { context, settings, ...progress, syncStatus }, error: null, loading: false })
       } catch (cause) {
         if (isCurrent()) setState(previous => ({ ...(previous.scope === scope ? previous : emptyState(scope)),
-          error: cause instanceof Error ? cause.message : String(cause), loading: false }))
+          error: stripRecordErrorCode(cause instanceof Error ? cause.message : cause), loading: false }))
       }
     }
     const request = (): Promise<void> => {

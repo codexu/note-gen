@@ -529,7 +529,8 @@
         "autostart": {
           "title": "开机启动",
           "desc": "登录系统后自动启动 Almanac Notes",
-          "error": "无法更新开机启动设置"
+          "error": "无法更新开机启动设置",
+          "pocUnavailable": "研究 PoC 版本不提供开机自启动"
         },
         "autostartMinimized": {
           "title": "自启后隐藏主窗口",
@@ -767,6 +768,7 @@
       "stopped": "未运行",
       "enableTitle": "启用浏览器剪藏",
       "enableDesc": "允许本机浏览器扩展自动连接、读取标签并保存记录。",
+      "pocUnavailable": "研究 PoC 版本不启动浏览器剪藏服务，避免抢走正式版的扩展连接。",
       "installTitle": "安装浏览器插件",
       "installDesc": "前往 NoteGen 官网下载页，获取 Chrome 或 Edge 浏览器剪藏插件。",
       "installAction": "前往官网下载",
@@ -8154,7 +8156,8 @@
       "handoff": "交给 Agent",
       "unsummarized": "未摘要对话",
       "summarize": "摘要",
-      "messages": "{count} 条消息"
+      "messages": "{count} 条消息",
+      "view": "查看"
     },
     "handoff": {
       "title": "交给 Agent",
@@ -10161,6 +10164,449 @@
     "repaired": "“{moc}”有 {count} 条断掉的链接已按编号修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 个 MOC、共 {changes} 处（移除 {removals} 条），先不生效，请到工作台的“整批检查”卡确认",
     "applied": "已应用在 Obsidian 对 MOC 的 {count} 处修改，30 天内可在活动记录撤销"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究图（实验）",
+      "description": "在领域页显示“研究图”入口。仅限桌面版新界面，此设置仅在当前设备生效。"
+    },
+    "actions": {
+      "label": "领域操作",
+      "open": "研究图"
+    },
+    "page": {
+      "title": "研究图",
+      "back": "返回领域"
+    },
+    "loading": "正在读取研究图…",
+    "retry": "重试",
+    "empty": "这个领域还没有章节、收录或问题。",
+    "status": {
+      "summary": "章节 {chapters} · 笔记 {notes} · 问题 {questions} · 待处理 {problems}",
+      "conflict": "这份研究工作稿和当前的笔记版本对不上，只能只读查看。",
+      "noWorkspace": "还没有研究工作稿，目前按 MOC 显示；第一次编辑才会建立。"
+    },
+    "kind": {
+      "moc": "领域",
+      "chapter": "章节",
+      "note": "笔记",
+      "question": "问题"
+    },
+    "outline": {
+      "title": "文字大纲",
+      "label": "研究大纲",
+      "children": "“{name}”的下层",
+      "unplaced": "上层对不上的项目",
+      "collapse": "收起“{name}”",
+      "expand": "展开“{name}”"
+    },
+    "problems": {
+      "title": "问题清单",
+      "missing-note": "找不到笔记“{name}”",
+      "invalid-parent": "“{name}”找不到上层",
+      "cycle": "“{name}”的上层绕成一圈",
+      "invalid-moc": "章节“{name}”没有章节编号，改名后位置可能对不上"
+    },
+    "open": {
+      "not-found": "无法定位这则笔记，可能已删除或索引还没更新。",
+      "failed": "打不开这则笔记。"
+    },
+    "errors": {
+      "settings-not-ready": "设置还没加载完成。",
+      "index-not-ready": "笔记索引还没准备好。",
+      "mocs-not-ready": "领域数据还没读完。",
+      "root-alias": "笔记库路径是替身或符号链接，研究图不支持。请改用实际的文件夹路径。",
+      "root-unsupported": "这个平台无法检查笔记库路径，研究图暂时不能使用。",
+      "root-unavailable": "读不到笔记库文件夹。",
+      "index-mismatch": "笔记索引和当前的笔记库对不上，请等索引更新。",
+      "moc-unavailable": "读不到这个领域的 MOC，可能解析失败、已移动或删除。",
+      "notes-unresolved": "这个领域收录的笔记一则都定位不到。",
+      "db-error": "读不到研究工作稿（本机数据库错误）。",
+      "schema-unsupported": "研究工作稿是较新版本创建的，请更新 App。",
+      "scope-changed": "读取途中笔记库换了。",
+      "unknown": "研究图读取失败。"
+    },
+    "toolbar": {
+      "label": "研究编辑",
+      "add": "新增子问题",
+      "rename": "重命名",
+      "move": "移动",
+      "remove": "删除分支",
+      "sources": "选择来源",
+      "export": "导出备份",
+      "import": "导入备份",
+      "readonly": "这份工作稿是只读的，只能查看和导出。",
+      "draftLabel": "研究工作稿"
+    },
+    "form": {
+      "addLabel": "子问题内容",
+      "addSubmit": "新增",
+      "renameLabel": "问题内容",
+      "renameSubmit": "保存名称",
+      "moveLabel": "新的上级",
+      "moveSubmit": "确认移动",
+      "cancel": "取消",
+      "parentOption": "{kind} {name}",
+      "blank": "问题内容不能为空"
+    },
+    "remove": {
+      "title": "删除研究问题分支？",
+      "description": "将删除工作稿中的“{name}”及其下 {count} 个子问题。正式笔记、来源与 MOC 收录不受影响。",
+      "cancel": "取消",
+      "confirm": "确定删除"
+    },
+    "save": {
+      "saving": "保存中…",
+      "unsaved": "未保存：{reason}",
+      "reasons": {
+        "conflict": "数据库中的版本已经变化。如需保留这些修改，请先导出备份，再放弃更改并重新载入。",
+        "frozen": "这份工作稿已变为只读。如需保留这些修改，请先导出备份。",
+        "db": "本机数据库写入失败。草稿仍保留在界面上，可以重试或导出备份。",
+        "unknown": "保存失败。草稿仍保留在界面上，可以重试或导出备份。"
+      },
+      "retry": "重试保存",
+      "discard": "放弃更改并重新载入",
+      "discardTitle": "放弃未保存的更改？",
+      "discardDescription": "尚未存入数据库的修改会消失。如需保留请先导出备份。",
+      "discardConfirm": "放弃更改",
+      "keep": "继续编辑"
+    },
+    "workspaces": {
+      "label": "工作稿版本",
+      "local": "本机工作稿（{time}）",
+      "imported": "导入的工作稿（{time}）",
+      "readonly": "只读工作稿（版本不一致，{time}）",
+      "new": "按 MOC 新建的工作稿（尚未保存）"
+    },
+    "sources": {
+      "title": "选择研究来源",
+      "description": "只会发送下面列出的内容。确认后还不会发送：要在研究图的“准备研究”面板中按“开始研究”或“建议子问题”。",
+      "question": "研究问题：{name}",
+      "loading": "正在读取笔记…",
+      "empty": "这个领域没有可选的笔记。",
+      "unavailable": "有 {count} 则收录笔记无法读取，不能选择。",
+      "size": "{length} 字",
+      "total": "共 {total}／{limit} 字",
+      "oversize": "超过上限 {over} 字。请取消勾选部分笔记，或改用节选；内容不会自动截断。",
+      "useExcerpt": "改用节选：{name}",
+      "excerptLength": "节选字数：{name}",
+      "excerptPreview": "节选预览：{name}",
+      "confirmExcerpt": "确认节选：{name}",
+      "excerpted": "已改用节选",
+      "cancelExcerpt": "取消节选：{name}",
+      "preview": "将发送的完整内容",
+      "close": "关闭",
+      "confirm": "确认发送范围",
+      "confirmed": "已确认发送范围：{count} 则笔记，共 {total} 字。尚未发送；关闭后在“准备研究”面板发送。",
+      "errors": {
+        "changed": "笔记内容刚刚有变化。列表已更新，请重新勾选并查看。",
+        "stale": "笔记库或工作稿已经变化，这次没有保存任何内容。请关闭后重新选择。",
+        "unsaved": "所选内容没有存入工作稿，因此没有确认发送范围。",
+        "load": "无法读取笔记内容。",
+        "failed": "无法确认发送范围。"
+      }
+    },
+    "backup": {
+      "exported": "备份已导出：{path}",
+      "draftOnly": "这份备份只包含工作稿，无法读取研究记录。",
+      "exportFailed": "导出失败。",
+      "rescue": "导出未保存的草稿",
+      "importTitle": "导入研究备份",
+      "file": "文件：{name}",
+      "rejected": {
+        "unsupported-version": "无法识别这个版本的备份，可能是较新版本的 App 导出的。",
+        "invalid": "这不是可读取的研究备份。",
+        "unreadable": "无法读取这个文件。"
+      },
+      "untouched": "原文件没有被修改，也没有导入任何数据。",
+      "counts": "问题 {questions} · 研究记录 {runs} · 证据 {evidence} · 发布记录 {publications}",
+      "sameDomain": "这份备份属于当前领域。",
+      "otherDomain": "这份备份属于另一个领域“{name}”。",
+      "unknownDomain": "这个笔记库找不到这份备份所属的领域。",
+      "foreign": "这份备份来自另一个笔记库：{source}",
+      "rebind": "我确认把这份备份改绑到当前笔记库",
+      "references": "找不到或版本不同的引用",
+      "reference": {
+        "noteMissing": "笔记 {id}：这个笔记库找不到",
+        "noteChanged": "笔记 {id}：版本与备份不同",
+        "mocMissing": "领域 MOC：这个笔记库找不到",
+        "mocChanged": "领域 MOC：版本与备份不同",
+        "noteUnreadable": "笔记 {id}：现在读不到",
+        "mocUnreadable": "领域 MOC：现在读不到"
+      },
+      "willBeReadonly": "引用与备份不一致，导入后只能只读查看。",
+      "unbound": "未绑定的问题",
+      "inert": "导入会建立新的工作稿，不覆盖现有数据。研究记录是只读历史，不会重新执行，也不写入笔记。",
+      "cancel": "取消",
+      "close": "关闭",
+      "confirm": "导入为新的工作稿",
+      "failed": "导入失败，没有导入任何数据。",
+      "imported": "已导入为新的工作稿。",
+      "importedElsewhere": "已导入到领域“{name}”，请到该领域的研究图查看。",
+      "importedUnknown": "已导入，但这个笔记库找不到它所属的领域。",
+      "willRecheck": "这些引用现在读不到。导入后仍可编辑，下次启动时再比对；比对不符就会变成只读。"
+    },
+    "side": "节点与大纲",
+    "graph": {
+      "title": "问题与材料",
+      "canvas": "研究图形",
+      "caption": "实线是问题与章节的关系 · 虚线卡片是引用材料 · 点击节点在面板查看，键盘请用文字大纲",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fitAll": "显示全部",
+      "fitSelected": "定位所选",
+      "material": "笔记 · 引用材料",
+      "hidden": "已收起 {count} 项"
+    },
+    "inspector": {
+      "title": "所选节点",
+      "empty": "在图上或大纲中选择一个节点。",
+      "openNote": "打开原笔记",
+      "resetPosition": "重置位置"
+    },
+    "runs": {
+      "title": "研究记录",
+      "status": {
+        "queued": "排队中",
+        "running": "研究中",
+        "ready": "研究完成",
+        "insufficient": "资料不足",
+        "unavailable": "来源不可用",
+        "failed": "研究失败",
+        "cancelled": "已取消",
+        "interrupted": "已中断",
+        "stale": "已过期（问题改版）"
+      },
+      "cancel": "取消研究",
+      "cancelNamed": "取消研究：{name}",
+      "retry": "重新执行",
+      "retryNamed": "重新执行：{name}",
+      "loadFailed": "读不到研究记录。",
+      "refused": {
+        "feature-disabled": "研究功能目前关闭。",
+        "scope-changed": "笔记库已经切换，没有发起研究。",
+        "role-disabled": "研究员角色已停用。启用后才能研究。",
+        "stale-input": "工作稿刚刚改过，请再试一次。",
+        "public-web-disabled": "公开网络研究尚未开放。",
+        "model-unavailable": "尚未设置编辑器模型。没有扣次数。",
+        "active-run": "这份工作稿已经有一个进行中的研究。",
+        "budget-exhausted": "今天的手动研究次数已用完。",
+        "input-changed": "问题已经改过。请重新选择来源后再研究。",
+        "materials-changed": "选取的笔记内容已经改变。请重新选择来源后再研究。",
+        "run-active": "这个研究还在进行中。",
+        "frozen": "这份工作稿是只读的。",
+        "not-found": "找不到这个研究或工作稿。",
+        "other": "没有完成这个操作，请再试一次。",
+        "input-too-large": "内容超过编辑器模型可处理的长度。请重新选择来源、缩小范围或改用节选。没有扣次数。",
+        "no-search-capability": "当前主模型不能联网搜索（unavailable）。没有扣次数。",
+        "question-too-long": "问题超过 500 字，不能用来搜索。没有扣次数。"
+      },
+      "view": "查看结果",
+      "viewNamed": "查看结果：{name}",
+      "notLatest": "上面不是最新一次研究。最新一次的状态：{status}。",
+      "retryModels": "重新运行使用的模型"
+    },
+    "start": {
+      "title": "准备研究",
+      "question": "研究问题：{name}",
+      "materials": "材料：{count} 则笔记，发送内容共 {total} 字",
+      "materialList": "材料清单",
+      "noMaterials": "没有选任何笔记：只用模型自身的知识。",
+      "modeLabel": "研究方式",
+      "modeSelected": "只用已选资料与模型知识",
+      "modePublic": "搜索公开资料",
+      "publicDisabled": "公开网络研究尚未开放。",
+      "loading": "正在检查模型设置…",
+      "checkFailed": "读不到模型设置。",
+      "answerModel": "回答模型（编辑器模型）",
+      "searchModel": "搜索（主模型）",
+      "model": "{provider}／{model}",
+      "noAnswerModel": "尚未设置编辑器模型，不能研究。请到模型设置中选择。",
+      "noSearchModel": "尚未设置主模型",
+      "roleNote": "研究员角色只提供工作指示与启用状态；回答一律使用编辑器模型。",
+      "searchUnavailable": "当前主模型不能联网搜索（unavailable）。不会自动改成不搜索；请调整主模型或联网搜索设置，或改选“只用已选资料与模型知识”。",
+      "layers": "可能使用的搜索方式",
+      "layer": {
+        "native": "主模型原生联网搜索（{model}）",
+        "third-party": "第三方搜索服务（可能依次使用：{providers}）",
+        "basic": "基本搜索（可能同时查询多个搜索引擎）"
+      },
+      "fallback": "一次研究只做一次逻辑搜索，但搜索服务内部可能更换方式或供应商，不代表只有一次请求或一次计费；实际响应的供应商会记在结果上。",
+      "publicSends": "只把研究问题发给搜索服务；最多抓取 3 个网页，网页节选和上面的材料一起交给回答模型。",
+      "size": "估计发给回答模型约 {estimated} tokens（上限约 {budget}）。",
+      "tooLarge": "内容超过当前编辑器模型可处理的长度（估计约 {estimated} tokens，上限约 {budget}）。请放弃这次确认，重新选择来源：取消部分笔记或改用节选。内容不会自动截断；如果模型实际支持更长的内容，可以在模型设置中填写 context window。",
+      "budget": "“开始研究”和“建议子问题”每按一次都使用 1 次今天的手动研究次数（每日上限 10 次），失败或取消也计次。",
+      "unsaved": "工作稿还没保存好，保存后才能开始。",
+      "start": "开始研究",
+      "suggest": "建议子问题",
+      "discard": "放弃这次确认",
+      "modelLine": "{label}：{name}"
+    },
+    "expansion": {
+      "title": "子问题建议",
+      "question": "针对问题：{name}",
+      "running": "正在请回答模型建议子问题…",
+      "cancel": "取消建议",
+      "notice": "这些只是建议。按“加入工作稿”之后才会出现在研究图上。",
+      "list": "建议的子问题",
+      "model": "回答模型：{provider}／{model}",
+      "add": "加入工作稿",
+      "dismiss": "舍弃建议",
+      "close": "关闭",
+      "empty": "模型没有建议任何子问题。",
+      "outdated": "原来的问题已经修改或删除，这批建议不能加入。",
+      "addFailed": "没有加入任何子问题：笔记库或工作稿已经变了。",
+      "state": {
+        "model-unavailable": "不可用：没有设置编辑器模型。",
+        "model-error": "模型错误：调用回答模型失败，没有自动重试。",
+        "invalid-output": "模型错误：回复不是可接受的子问题列表，整条丢弃，没有自动修复或重试。",
+        "input-too-large": "内容超过编辑器模型可处理的长度，没有调用模型。",
+        "timeout": "超过 120 秒期限，没有取得建议。",
+        "cancelled": "已取消，没有取得建议。",
+        "stale": "已过期：等回复时工作稿改过了，建议已丢弃。"
+      },
+      "charged": "这次已经使用 1 次今天的手动研究次数。"
+    },
+    "result": {
+      "title": "研究结果",
+      "question": "问题：{name}",
+      "state": {
+        "queued": "排队中，还没有结果。",
+        "running": "研究中，还没有结果。",
+        "ready": "研究完成。以下是模型的判断，没有经过人工核查。",
+        "insufficient": "资料不足：模型认为现有资料不足以回答这个问题。",
+        "unavailable": "来源不可用：没有拿到可以研究的资料。",
+        "failed": "研究失败。",
+        "cancelled": "已取消：这次研究没有结果。",
+        "interrupted": "已中断：App 关闭时研究还没完成，不会自动重新运行。",
+        "stale": "已过期：研究途中问题或材料改过，没有保存结果。"
+      },
+      "reason": {
+        "no-search-capability": "不可用：当前主模型不能联网搜索。",
+        "search-failed": "不可用：搜索服务没有响应。",
+        "no-results": "不可用：搜索没有找到任何可用结果。",
+        "no-usable-sources": "不可用：找到的网页都没有拿到内容。",
+        "model-unavailable": "不可用：运行时没有设置编辑器模型。",
+        "model-error": "模型错误：调用回答模型失败，没有自动重试。",
+        "invalid-output": "模型错误：回复不是可接受的研究资料（格式不符、多了字段或引用了不存在的证据），整条丢弃，没有自动修复或重试。",
+        "timeout": "研究失败：超过 120 秒期限。",
+        "input-too-large": "研究失败：内容超过编辑器模型可处理的长度，没有调用模型。",
+        "start:budget-exhausted": "研究没有开始：今天的手动研究次数已用完。",
+        "start": "研究没有开始，没有调用模型。"
+      },
+      "outdated": "注意：研究之后问题或材料改过，这份结果针对的是旧版本。",
+      "summary": "结论摘要",
+      "stance": {
+        "supports": "支持",
+        "contradicts": "反对",
+        "uncertain": "未知"
+      },
+      "noClaims": "没有这一类的主张。",
+      "gaps": "还缺什么",
+      "noGaps": "模型没有列出缺口。",
+      "citations": "引用证据",
+      "noCitation": "没有引用任何证据（只是模型自身的判断）。",
+      "missingEvidence": "读不到这条引用的证据。",
+      "check": {
+        "selected_note": "你选的笔记内容",
+        "page_match": "引文出现在抓取到的页面中（不代表主张成立）",
+        "metadata_only": "只有搜索摘要，没有取得页面内容",
+        "unverified": "引文与抓取到的页面对不上"
+      },
+      "evidence": "收集到的证据",
+      "partialEvidence": "收集到的部分证据",
+      "noEvidence": "这次没有任何证据，内容只是模型的判断。",
+      "failures": "有 {count} 个来源没有取得内容。",
+      "failureList": "没取得内容的来源",
+      "answerModel": "回答模型：{provider}／{model}",
+      "searchProvider": "实际响应的搜索供应商：{provider}",
+      "diagnostic": {
+        "show": "查看模型原始输出（本机诊断）",
+        "label": "模型原始输出（本机诊断，不是研究结果）",
+        "note": "只保存在这台设备上，不会导出。",
+        "none": "没有保存原始输出。",
+        "failed": "读不到本机诊断。"
+      }
+    },
+    "proposal": {
+      "origin": "{name} · 研究提案",
+      "handover": "交给指挥官",
+      "handoverNote": "点击后扣一次今天的手动研究次数，用编辑器模型请指挥官整理成待审提案；不会写入任何笔记。",
+      "running": "指挥官整理中…",
+      "cancel": "取消整理",
+      "sent": "指挥官的提案已送到工作台。",
+      "already": "这份研究已经交给指挥官。",
+      "openWorkbench": "前往工作台",
+      "workbenchOnly": "研究提案只能在工作台处理。",
+      "acceptLater": "接受后会逐步发表；要改内容请用「再次讨论」提出新版。",
+      "preview": {
+        "title": "研究提案预览",
+        "proposer": "提出者：指挥官 {name}",
+        "researcher": "研究员：{name}",
+        "question": "研究问题：{name}",
+        "model": "回答模型：{provider}／{model}",
+        "search": "搜索供应者：{provider}",
+        "insufficient": "这份研究的结论是资料不足。",
+        "affected": "影响笔记",
+        "create": "新增笔记「{title}」",
+        "supplement": "在「{path}」后面补充",
+        "chapter": "接受后另外提出收录到「{moc}」的章节「{chapter}」：{relation}",
+        "diff": "完整差异",
+        "sources": "引用来源",
+        "noSources": "指挥官没有引用任何来源。",
+        "unchecked": "有些来源没有核对过（只有搜索摘要，或引文对不上），不能当成事实。",
+        "membership": "把“{path}”收录到“{moc}”的章节“{chapter}”：{relation}",
+        "membershipNote": "收录只能接受或放弃。放弃后笔记保留，不会收进这个领域。"
+      },
+      "notice": {
+        "quarantine": "读不懂的研究提案没有存进隔离区，收集先暂停：不会送出新的收集，原本的资料没有改动。",
+        "reconcile": "研究提案的送出记录没有对完，研究提案暂时不显示。",
+        "retry": "重试"
+      },
+      "refused": {
+        "not-found": "找不到这份研究。没有扣次数。",
+        "not-finished": "这次研究没有完成，不能交给指挥官。",
+        "feature-disabled": "研究功能目前关闭。",
+        "scope-changed": "笔记库已经换了，没有送出提案。",
+        "stale-input": "研究之后问题或材料改过。请重新研究。",
+        "commander-disabled": "指挥官已停用。启用后才能提案。",
+        "answer-changed": "研究结果刚刚变了，请再看一次。",
+        "already-proposed": "这份研究已经有一份还没决定的提案。",
+        "invalid-targets": "可以补充的笔记或章节和研究时不一样了。",
+        "moc-unavailable": "读不到这个领域的 MOC 章节。",
+        "materials-changed": "研究用过的笔记内容已经改变。请重新研究。",
+        "model-unavailable": "尚未设置编辑器模型。没有扣次数。",
+        "input-too-large": "内容超过编辑器模型可处理的长度。没有扣次数。",
+        "budget-exhausted": "今天的手动研究次数已用完。",
+        "duplicate-request": "这次请求已经送过，没有再调用模型。",
+        "frozen": "这份工作稿是只读的。",
+        "cancelled": "已取消，没有送出提案。",
+        "timeout": "指挥官超过 120 秒没有回复，没有送出提案。",
+        "model-error": "调用模型失败，没有自动重跑。",
+        "invalid-output": "指挥官的回复不是可接受的提案（只能新增或补充），整份丢弃。",
+        "submit-failed": "提案没有存进收集，没有留下可接受的卡片。",
+        "start-failed": "没有完成这个操作，请再试一次。",
+        "stale-card": "这张卡已经不是最新版本。",
+        "needs-repair": "这份提案的记录需要维修，不能再改。",
+        "decided": "这份提案已经有决定，不能再改。",
+        "readonly": "导入的历史记录只能查看。",
+        "membership-no-revise": "收录提案不能再次讨论，只能接受或放弃。"
+      },
+      "publish": {
+        "editorBusy": "请先保存并关闭目标笔记的标签页或独立编辑窗口，再按一次。",
+        "readonly": "目标笔记设为只读，没有写入。",
+        "conflict": "目标在提案后改过，没有写入。可以放弃这张卡。",
+        "interrupted": "上次写入中断，没有确认写进去。请再按一次接受，或放弃。",
+        "partial": "写入还没收尾，请再按一次接受补完。",
+        "stale": "这张卡的状态已经改变，没有写入。",
+        "frozen": "这份研究的工作稿是只读的（导入未验证或版本冲突），不能接受。",
+        "undoConflict": "之后又改过，没有撤销。",
+        "undoExpired": "超过可以撤销的期限，没有撤销。",
+        "undoDependent": "请先撤销这则笔记的收录，再撤销笔记。",
+        "undoMissing": "找不到可以撤销的写入记录。",
+        "undoUnavailable": "这项变更来自研究发表。请开启研究功能并等待加载完成后再撤销。"
+      }
+    }
   },
   "initialSetup": {
     "back": "返回",

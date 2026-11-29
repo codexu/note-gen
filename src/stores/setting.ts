@@ -170,6 +170,10 @@ interface SettingState {
   developerMode: boolean
   setDeveloperMode: (enabled: boolean) => Promise<void>
 
+  /** Fork（almanac ALMNC-96.3）：研究圖實驗開關，只在這台裝置生效。 */
+  almanacResearchMapV1: boolean
+  setAlmanacResearchMapV1: (enabled: boolean) => Promise<void>
+
   developerPerformanceInfo: boolean
   setDeveloperPerformanceInfo: (enabled: boolean) => void
 
@@ -1122,6 +1126,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     await emit(DEVELOPER_MODE_CHANGED_EVENT, developerMode).catch(() => undefined)
   },
 
+  almanacResearchMapV1: false,
+  setAlmanacResearchMapV1: async (almanacResearchMapV1) => {
+    set({ almanacResearchMapV1 })
+    const store = await Store.load('store.json')
+    await store.set('almanacResearchMapV1', almanacResearchMapV1)
+    await store.save()
+  },
+
   developerPerformanceInfo: false,
   setDeveloperPerformanceInfo: (developerPerformanceInfo) => set({ developerPerformanceInfo }),
 
@@ -1410,6 +1422,9 @@ const useSettingStore = create<SettingState>((set, get) => ({
 
   workspacePath: '',
   setWorkspacePath: async (path: string) => {
+    // Fork（almanac ALMNC-96.4）：研究 PoC 不能把工作區指到正式版資料；在任何狀態變更前擋下。
+    const { assertWorkspaceAllowedForBuild } = await import('@/lib/research-map/poc-isolation')
+    await assertWorkspaceAllowedForBuild(path)
     const { getSyncPushQueue } = await import('@/lib/sync/sync-push-queue')
     const syncPushQueue = getSyncPushQueue()
     await syncPushQueue.prepareForWorkspaceSwitch()

@@ -1,7 +1,7 @@
 import type { RemoteWriteCondition } from '@/lib/sync/write-condition'
 import { Store } from '@tauri-apps/plugin-store'
 import { create } from 'zustand'
-import { filterSyncData, mergeSyncData, shouldExcludeFromSync } from '@/config/sync-exclusions'
+import { filterSyncData, mergeSyncData, shouldExcludeFromSync, writeSyncedSetting } from '@/config/sync-exclusions'
 import { uploadFile as uploadGithubFile, getFiles as githubGetFiles, decodeBase64ToString } from '@/lib/sync/github'
 import { uploadFile as uploadGiteeFile, getFiles as giteeGetFiles } from '@/lib/sync/gitee'
 import { uploadFile as uploadGitlabFile, getFiles as gitlabGetFiles, getFileContent as gitlabGetFileContent } from '@/lib/sync/gitlab'
@@ -356,7 +356,7 @@ const useSettingsSyncStore = create<SettingsSyncState>((set) => ({
           // Device/session fields may have changed since this download began.
           // Preserve the live value rather than rewriting our stale local copy.
           if (shouldExcludeFromSync(key, { excludeSensitiveConfig })) continue
-          await store.set(key, value)
+          await writeSyncedSetting(store, key, value)
         }
         await store.save()
       } finally {

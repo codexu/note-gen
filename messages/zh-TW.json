@@ -529,7 +529,8 @@
         "autostart": {
           "title": "開機啟動",
           "desc": "登入系統後自動啟動 Almanac Notes",
-          "error": "無法更新開機啟動設定"
+          "error": "無法更新開機啟動設定",
+          "pocUnavailable": "研究 PoC 版本不提供開機自動啟動"
         },
         "autostartMinimized": {
           "title": "自動啟動後隱藏主視窗",
@@ -767,6 +768,7 @@
       "stopped": "未執行",
       "enableTitle": "啟用瀏覽器剪藏",
       "enableDesc": "允許本機瀏覽器擴充功能自動連線、讀取標籤並儲存記錄。",
+      "pocUnavailable": "研究 PoC 版本不啟動瀏覽器剪藏服務，避免搶走正式版的擴充功能連線。",
       "installTitle": "安裝瀏覽器擴充功能",
       "installDesc": "前往 NoteGen 官網下載頁，取得 Chrome 或 Edge 瀏覽器剪藏擴充功能。",
       "installAction": "前往官網下載",
@@ -2658,8 +2660,7 @@
           "viewer": "檢視者",
           "editor": "編輯者",
           "manager": "管理員"
-        },
-        "connectedToast": "授權成功，確認資料後開始同步"
+        }
       },
       "connectionTab": "連線設定",
       "syncOptionsTab": "同步選項",
@@ -6814,14 +6815,7 @@
         "agentPrompt": {
           "intro": "請將我剛剛整理出的這篇筆記直接修改為中英雙語版本。",
           "unavailable": "請從新手引導重新開啟練習筆記。",
-          "retry": "Agent 未完成筆記修改，可以再次傳送示例。",
-          "label": "示例提示詞",
-          "use": "使用這條提示詞",
-          "requirement1": "",
-          "requirement2": "",
-          "requirement3": "",
-          "requirement4": "",
-          "outro": ""
+          "retry": "Agent 未完成筆記修改，可以再次傳送示例。"
         },
         "steps": {
           "createRecord": {
@@ -6852,24 +6846,6 @@
           "ai-polish": {
             "title": "這裡可以用 Agent 處理剛生成的筆記",
             "desc": "將示例提示詞填入對話框後送出，Agent 會基於當前筆記生成雙語版本。"
-          }
-        },
-        "subtitle": "跟著這三步體驗 Almanac Notes 的核心工作流。",
-        "viewHint": "查看提示",
-        "stepLabel": "任務 ({current}/{total})",
-        "stepCompletedLabel": "已完成任務 ({current}/{total})",
-        "completedStates": {
-          "create-record": {
-            "title": "你已經建立了第一則記錄",
-            "desc": "現在你已經知道如何快速記錄內容了。"
-          },
-          "organize-note": {
-            "title": "你已經把記錄整理成筆記",
-            "desc": "下一步可以體驗 AI 如何繼續修改這篇筆記。"
-          },
-          "ai-polish": {
-            "title": "你已經用 Agent 處理了筆記",
-            "desc": "你已經體驗了從記錄到整理，再到 Agent 處理內容的完整流程。"
           }
         }
       }
@@ -8246,7 +8222,8 @@
       "handoff": "交給 Agent",
       "unsummarized": "未摘要對話",
       "summarize": "摘要",
-      "messages": "{count} 則訊息"
+      "messages": "{count} 則訊息",
+      "view": "查看"
     },
     "handoff": {
       "title": "交給 Agent",
@@ -10253,6 +10230,449 @@
     "repaired": "「{moc}」有 {count} 條斷掉的連結已依編號修回",
     "batch": "在 Obsidian 的修改改到 {mocs} 個 MOC、共 {changes} 處（移除 {removals} 條），先不生效，請到工作台的「整批檢查」卡確認",
     "applied": "已套用在 Obsidian 對 MOC 的 {count} 處修改，30 天內可在活動紀錄復原"
+  },
+  "researchMap": {
+    "settings": {
+      "title": "研究圖（實驗）",
+      "description": "在領域頁顯示「研究圖」入口。僅限桌面版新介面，此設定只在目前裝置生效。"
+    },
+    "actions": {
+      "label": "領域操作",
+      "open": "研究圖"
+    },
+    "page": {
+      "title": "研究圖",
+      "back": "回到領域"
+    },
+    "loading": "正在讀取研究圖…",
+    "retry": "重試",
+    "empty": "這個領域還沒有章節、收錄或問題。",
+    "status": {
+      "summary": "章節 {chapters} · 筆記 {notes} · 問題 {questions} · 待處理 {problems}",
+      "conflict": "這份研究工作稿和目前的筆記版本對不上，只能唯讀檢視。",
+      "noWorkspace": "還沒有研究工作稿，目前依 MOC 顯示；第一次編輯才會建立。"
+    },
+    "kind": {
+      "moc": "領域",
+      "chapter": "章節",
+      "note": "筆記",
+      "question": "問題"
+    },
+    "outline": {
+      "title": "文字大綱",
+      "label": "研究大綱",
+      "children": "「{name}」的下層",
+      "unplaced": "上層對不上的項目",
+      "collapse": "收合「{name}」",
+      "expand": "展開「{name}」"
+    },
+    "problems": {
+      "title": "問題清單",
+      "missing-note": "找不到筆記「{name}」",
+      "invalid-parent": "「{name}」找不到上層",
+      "cycle": "「{name}」的上層繞成一圈",
+      "invalid-moc": "章節「{name}」沒有章節編號，改名後位置可能對不上"
+    },
+    "open": {
+      "not-found": "無法定位這則筆記，可能已刪除或索引還沒更新。",
+      "failed": "打不開這則筆記。"
+    },
+    "errors": {
+      "settings-not-ready": "設定還沒載入完成。",
+      "index-not-ready": "筆記索引還沒準備好。",
+      "mocs-not-ready": "領域資料還沒讀完。",
+      "root-alias": "筆記庫路徑是替身或符號連結，研究圖不支援。請改用實際的資料夾路徑。",
+      "root-unsupported": "這個平台無法檢查筆記庫路徑，研究圖暫時不能使用。",
+      "root-unavailable": "讀不到筆記庫資料夾。",
+      "index-mismatch": "筆記索引和目前的筆記庫對不上，請等索引更新。",
+      "moc-unavailable": "讀不到這個領域的 MOC，可能解析失敗、已移動或刪除。",
+      "notes-unresolved": "這個領域收錄的筆記一則都定位不到。",
+      "db-error": "讀不到研究工作稿（本機資料庫錯誤）。",
+      "schema-unsupported": "研究工作稿是較新版本建立的，請更新 App。",
+      "scope-changed": "讀取途中筆記庫換了。",
+      "unknown": "研究圖讀取失敗。"
+    },
+    "toolbar": {
+      "label": "研究編輯",
+      "add": "新增子問題",
+      "rename": "改名",
+      "move": "移動",
+      "remove": "刪除分支",
+      "sources": "選擇來源",
+      "export": "匯出備份",
+      "import": "匯入備份",
+      "readonly": "這份工作稿是唯讀的，只能檢視和匯出。",
+      "draftLabel": "研究工作稿"
+    },
+    "form": {
+      "addLabel": "子問題內容",
+      "addSubmit": "新增",
+      "renameLabel": "問題內容",
+      "renameSubmit": "儲存名稱",
+      "moveLabel": "新的上層",
+      "moveSubmit": "確認移動",
+      "cancel": "取消",
+      "parentOption": "{kind} {name}",
+      "blank": "問題內容不能空白"
+    },
+    "remove": {
+      "title": "刪除研究問題分支？",
+      "description": "會刪除工作稿裡的「{name}」和底下 {count} 個子問題。正式筆記、來源與 MOC 收錄不受影響。",
+      "cancel": "取消",
+      "confirm": "確定刪除"
+    },
+    "save": {
+      "saving": "儲存中…",
+      "unsaved": "未儲存：{reason}",
+      "reasons": {
+        "conflict": "資料庫裡的版本已經變了。要保留這些修改請先匯出備份，再放棄變更並重新載入。",
+        "frozen": "這份工作稿已經變成唯讀。要保留這些修改請先匯出備份。",
+        "db": "本機資料庫寫入失敗。草稿還留在畫面上，可以重試或匯出備份。",
+        "unknown": "儲存失敗。草稿還留在畫面上，可以重試或匯出備份。"
+      },
+      "retry": "重試儲存",
+      "discard": "放棄變更並重新載入",
+      "discardTitle": "放棄未儲存的變更？",
+      "discardDescription": "還沒存進資料庫的修改會消失。要保留請先匯出備份。",
+      "discardConfirm": "放棄變更",
+      "keep": "繼續編輯"
+    },
+    "workspaces": {
+      "label": "工作稿版本",
+      "local": "本機工作稿（{time}）",
+      "imported": "匯入的工作稿（{time}）",
+      "readonly": "唯讀工作稿（版本對不上，{time}）",
+      "new": "依 MOC 的新工作稿（尚未儲存）"
+    },
+    "sources": {
+      "title": "選擇研究來源",
+      "description": "只會傳送下面列出的內容。確認後還不會送出：要在研究圖的「準備研究」面板按「開始研究」或「建議子問題」。",
+      "question": "研究問題：{name}",
+      "loading": "正在讀取筆記…",
+      "empty": "這個領域沒有可選的筆記。",
+      "unavailable": "有 {count} 則收錄筆記讀不到，不能選。",
+      "size": "{length} 字",
+      "total": "共 {total}／{limit} 字",
+      "oversize": "超過上限 {over} 字。請取消勾選一些筆記，或改用節錄；內容不會自動截短。",
+      "useExcerpt": "改用節錄：{name}",
+      "excerptLength": "節錄字數：{name}",
+      "excerptPreview": "節錄預覽：{name}",
+      "confirmExcerpt": "確認節錄：{name}",
+      "excerpted": "已改用節錄",
+      "cancelExcerpt": "取消節錄：{name}",
+      "preview": "將傳送的完整內容",
+      "close": "關閉",
+      "confirm": "確認傳送範圍",
+      "confirmed": "已確認傳送範圍：{count} 則筆記，共 {total} 字。尚未傳送；關閉後在「準備研究」面板送出。",
+      "errors": {
+        "changed": "筆記內容剛剛有變。清單已更新，請重新勾選並檢視。",
+        "stale": "筆記庫或工作稿已經變了，這次沒有儲存任何東西。請關閉後重新選取。",
+        "unsaved": "選取沒有存進工作稿，所以沒有確認傳送範圍。",
+        "load": "讀不到筆記內容。",
+        "failed": "無法確認傳送範圍。"
+      }
+    },
+    "backup": {
+      "exported": "備份已匯出：{path}",
+      "draftOnly": "這份備份只含工作稿，讀不到研究紀錄。",
+      "exportFailed": "匯出失敗。",
+      "rescue": "匯出未儲存的草稿",
+      "importTitle": "匯入研究備份",
+      "file": "檔案：{name}",
+      "rejected": {
+        "unsupported-version": "看不懂這個版本的備份，可能是較新版本的 App 匯出的。",
+        "invalid": "這不是可以讀的研究備份。",
+        "unreadable": "讀不到這個檔案。"
+      },
+      "untouched": "原檔沒有被修改，也沒有匯入任何資料。",
+      "counts": "問題 {questions} · 研究紀錄 {runs} · 證據 {evidence} · 出版紀錄 {publications}",
+      "sameDomain": "這份備份屬於目前的領域。",
+      "otherDomain": "這份備份屬於另一個領域「{name}」。",
+      "unknownDomain": "這個筆記庫找不到這份備份所屬的領域。",
+      "foreign": "這份備份來自另一個筆記庫：{source}",
+      "rebind": "我確認把這份備份改綁到目前的筆記庫",
+      "references": "找不到或版本不同的引用",
+      "reference": {
+        "noteMissing": "筆記 {id}：這個筆記庫找不到",
+        "noteChanged": "筆記 {id}：版本和備份不同",
+        "mocMissing": "領域 MOC：這個筆記庫找不到",
+        "mocChanged": "領域 MOC：版本和備份不同",
+        "noteUnreadable": "筆記 {id}：現在讀不到",
+        "mocUnreadable": "領域 MOC：現在讀不到"
+      },
+      "willBeReadonly": "引用和備份對不上，匯入後只能唯讀檢視。",
+      "unbound": "未綁定的問題",
+      "inert": "匯入會建立新的工作稿，不覆蓋既有資料。研究紀錄是唯讀歷史，不會重新執行，也不寫入筆記。",
+      "cancel": "取消",
+      "close": "關閉",
+      "confirm": "匯入為新的工作稿",
+      "failed": "匯入失敗，沒有匯入任何資料。",
+      "imported": "已匯入為新的工作稿。",
+      "importedElsewhere": "已匯入到領域「{name}」，請到那個領域的研究圖查看。",
+      "importedUnknown": "已匯入，但這個筆記庫找不到它所屬的領域。",
+      "willRecheck": "這些引用現在讀不到。匯入後仍可編輯，下次啟動時再比對；比對不符就會變成唯讀。"
+    },
+    "side": "節點與大綱",
+    "graph": {
+      "title": "問題與材料",
+      "canvas": "研究圖形",
+      "caption": "實線是問題與章節的關係 · 虛線卡是引用材料 · 點節點在面板查看，鍵盤請用文字大綱",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fitAll": "顯示全部",
+      "fitSelected": "定位選取",
+      "material": "筆記 · 引用材料",
+      "hidden": "已折疊 {count} 項"
+    },
+    "inspector": {
+      "title": "選定節點",
+      "empty": "在圖上或大綱選一個節點。",
+      "openNote": "開原筆記",
+      "resetPosition": "重設位置"
+    },
+    "runs": {
+      "title": "研究紀錄",
+      "status": {
+        "queued": "排隊中",
+        "running": "研究中",
+        "ready": "研究完成",
+        "insufficient": "資料不足",
+        "unavailable": "來源不可用",
+        "failed": "研究失敗",
+        "cancelled": "已取消",
+        "interrupted": "已中斷",
+        "stale": "已過期（問題改版）"
+      },
+      "cancel": "取消研究",
+      "cancelNamed": "取消研究：{name}",
+      "retry": "重新執行",
+      "retryNamed": "重新執行：{name}",
+      "loadFailed": "讀不到研究紀錄。",
+      "refused": {
+        "feature-disabled": "研究功能目前關閉。",
+        "scope-changed": "筆記庫已經換了，沒有發起研究。",
+        "role-disabled": "研究員角色已停用。啟用後才能研究。",
+        "stale-input": "工作稿剛剛改過，請再試一次。",
+        "public-web-disabled": "公開網路研究尚未開放。",
+        "model-unavailable": "尚未設定編輯器模型。沒有扣次數。",
+        "active-run": "這份工作稿已經有一個進行中的研究。",
+        "budget-exhausted": "今天的手動研究次數已用完。",
+        "input-changed": "問題已經改過。請重新選擇來源後再研究。",
+        "materials-changed": "選取的筆記內容已經改變。請重新選擇來源後再研究。",
+        "run-active": "這個研究還在進行中。",
+        "frozen": "這份工作稿是唯讀的。",
+        "not-found": "找不到這個研究或工作稿。",
+        "other": "沒有完成這個動作，請再試一次。",
+        "input-too-large": "內容超過編輯器模型可處理的長度。請重新選擇來源、縮小範圍或改用節錄。沒有扣次數。",
+        "no-search-capability": "目前主模型不能網搜（unavailable）。沒有扣次數。",
+        "question-too-long": "問題超過 500 字，不能拿去搜尋。沒有扣次數。"
+      },
+      "view": "查看結果",
+      "viewNamed": "查看結果：{name}",
+      "notLatest": "上面不是最新一次研究。最新一次的狀態：{status}。",
+      "retryModels": "重新執行使用的模型"
+    },
+    "start": {
+      "title": "準備研究",
+      "question": "研究問題：{name}",
+      "materials": "材料：{count} 則筆記，傳送內容共 {total} 字",
+      "materialList": "材料清單",
+      "noMaterials": "沒有選任何筆記：只用模型自己的知識。",
+      "modeLabel": "研究方式",
+      "modeSelected": "只用已選資料與模型知識",
+      "modePublic": "搜尋公開資料",
+      "publicDisabled": "公開網路研究尚未開放。",
+      "loading": "正在檢查模型設定…",
+      "checkFailed": "讀不到模型設定。",
+      "answerModel": "回答模型（編輯器模型）",
+      "searchModel": "搜尋（主模型）",
+      "model": "{provider}／{model}",
+      "noAnswerModel": "尚未設定編輯器模型，不能研究。請到模型設定選擇。",
+      "noSearchModel": "尚未設定主模型",
+      "roleNote": "研究員角色只提供工作指示與啟用狀態；回答一律使用編輯器模型。",
+      "searchUnavailable": "目前主模型不能網搜（unavailable）。不會自動改成不搜尋；請調整主模型或網搜設定，或改選「只用已選資料與模型知識」。",
+      "layers": "可能使用的搜尋方式",
+      "layer": {
+        "native": "主模型原生網搜（{model}）",
+        "third-party": "第三方搜尋服務（可能依序使用：{providers}）",
+        "basic": "基本搜尋（可能同時查多個搜尋引擎）"
+      },
+      "fallback": "一次研究只做一次邏輯搜尋，但搜尋服務內部可能換方式或換供應者，不代表只有一次請求或一次計費；實際回應的供應者會記在結果上。",
+      "publicSends": "只把研究問題送給搜尋服務；最多擷取 3 個網頁，網頁節錄和上面的材料一起交給回答模型。",
+      "size": "估計送給回答模型約 {estimated} tokens（上限約 {budget}）。",
+      "tooLarge": "內容超過目前編輯器模型可處理的長度（估計約 {estimated} tokens，上限約 {budget}）。請放棄這次確認，重新選擇來源：取消部分筆記或改用節錄。內容不會自動截短；如果模型實際支援更長的內容，可以在模型設定填寫 context window。",
+      "budget": "「開始研究」和「建議子問題」每按一次都使用 1 次今天的手動研究次數（每日上限 10 次），失敗或取消也計次。",
+      "unsaved": "工作稿還沒存好，存好才能開始。",
+      "start": "開始研究",
+      "suggest": "建議子問題",
+      "discard": "放棄這次確認",
+      "modelLine": "{label}：{name}"
+    },
+    "expansion": {
+      "title": "子問題建議",
+      "question": "針對問題：{name}",
+      "running": "正在請回答模型建議子問題…",
+      "cancel": "取消建議",
+      "notice": "這些只是建議。按「加入工作稿」之後才會出現在研究圖上。",
+      "list": "建議的子問題",
+      "model": "回答模型：{provider}／{model}",
+      "add": "加入工作稿",
+      "dismiss": "捨棄建議",
+      "close": "關閉",
+      "empty": "模型沒有建議任何子問題。",
+      "outdated": "原本的問題已經改過或刪除，這批建議不能加入。",
+      "addFailed": "沒有加入任何子問題：筆記庫或工作稿已經換了。",
+      "state": {
+        "model-unavailable": "不可用：沒有設定編輯器模型。",
+        "model-error": "模型錯誤：呼叫回答模型失敗，沒有自動重跑。",
+        "invalid-output": "模型錯誤：回覆不是可接受的子問題清單，整則丟棄，沒有自動修復或重跑。",
+        "input-too-large": "內容超過編輯器模型可處理的長度，沒有呼叫模型。",
+        "timeout": "超過 120 秒期限，沒有取得建議。",
+        "cancelled": "已取消，沒有取得建議。",
+        "stale": "已過期：等回覆時工作稿改過了，建議已丟棄。"
+      },
+      "charged": "這次已經使用 1 次今天的手動研究次數。"
+    },
+    "result": {
+      "title": "研究結果",
+      "question": "問題：{name}",
+      "state": {
+        "queued": "排隊中，還沒有結果。",
+        "running": "研究中，還沒有結果。",
+        "ready": "研究完成。以下是模型的判讀，沒有經過人工查核。",
+        "insufficient": "資料不足：模型認為現有資料不足以回答這個問題。",
+        "unavailable": "來源不可用：沒有拿到可以研究的資料。",
+        "failed": "研究失敗。",
+        "cancelled": "已取消：這次研究沒有結果。",
+        "interrupted": "已中斷：App 關閉時研究還沒完成，不會自動重跑。",
+        "stale": "已過期：研究途中問題或材料改過，沒有保存結果。"
+      },
+      "reason": {
+        "no-search-capability": "不可用：目前主模型不能網搜。",
+        "search-failed": "不可用：搜尋服務沒有回應。",
+        "no-results": "不可用：搜尋沒有找到任何可用結果。",
+        "no-usable-sources": "不可用：找到的網頁都沒有拿到內容。",
+        "model-unavailable": "不可用：執行時沒有設定編輯器模型。",
+        "model-error": "模型錯誤：呼叫回答模型失敗，沒有自動重跑。",
+        "invalid-output": "模型錯誤：回覆不是可接受的研究資料（格式不符、多了欄位或引用不存在的證據），整則丟棄，沒有自動修復或重跑。",
+        "timeout": "研究失敗：超過 120 秒期限。",
+        "input-too-large": "研究失敗：內容超過編輯器模型可處理的長度，沒有呼叫模型。",
+        "start:budget-exhausted": "研究沒有開始：今天的手動研究次數已用完。",
+        "start": "研究沒有開始，沒有呼叫模型。"
+      },
+      "outdated": "注意：研究之後問題或材料改過，這份結果針對的是舊版本。",
+      "summary": "結論摘要",
+      "stance": {
+        "supports": "支持",
+        "contradicts": "反對",
+        "uncertain": "未知"
+      },
+      "noClaims": "沒有這一類的主張。",
+      "gaps": "仍缺什麼",
+      "noGaps": "模型沒有列出缺口。",
+      "citations": "引用證據",
+      "noCitation": "沒有引用任何證據（只是模型自身的判斷）。",
+      "missingEvidence": "讀不到這則引用的證據。",
+      "check": {
+        "selected_note": "你選的筆記內容",
+        "page_match": "引文出現在擷取到的頁面（不代表主張成立）",
+        "metadata_only": "只有搜尋摘要，沒有取得頁面內容",
+        "unverified": "引文和擷取到的頁面對不上"
+      },
+      "evidence": "收集到的證據",
+      "partialEvidence": "收集到的部分證據",
+      "noEvidence": "這次沒有任何證據，內容只是模型的判讀。",
+      "failures": "有 {count} 個來源沒有取得內容。",
+      "failureList": "沒取得內容的來源",
+      "answerModel": "回答模型：{provider}／{model}",
+      "searchProvider": "實際回應的搜尋供應者：{provider}",
+      "diagnostic": {
+        "show": "查看模型原始輸出（本機診斷）",
+        "label": "模型原始輸出（本機診斷，不是研究結果）",
+        "note": "只存在這台裝置，不會匯出。",
+        "none": "沒有保存原始輸出。",
+        "failed": "讀不到本機診斷。"
+      }
+    },
+    "proposal": {
+      "origin": "{name} · 研究提案",
+      "handover": "交給指揮官",
+      "handoverNote": "按下後扣一次今天的手動研究次數，用編輯器模型請指揮官整理成待審提案；不會寫入任何筆記。",
+      "running": "指揮官整理中…",
+      "cancel": "取消整理",
+      "sent": "指揮官的提案已送到工作台。",
+      "already": "這份研究已經交給指揮官。",
+      "openWorkbench": "前往工作台",
+      "workbenchOnly": "研究提案只能在工作台處理。",
+      "acceptLater": "接受後會逐步發表；要改內容請用「再次討論」提出新版。",
+      "preview": {
+        "title": "研究提案預覽",
+        "proposer": "提出者：指揮官 {name}",
+        "researcher": "研究員：{name}",
+        "question": "研究問題：{name}",
+        "model": "回答模型：{provider}／{model}",
+        "search": "搜尋供應者：{provider}",
+        "insufficient": "這份研究的結論是資料不足。",
+        "affected": "影響筆記",
+        "create": "新增筆記「{title}」",
+        "supplement": "在「{path}」後面補充",
+        "chapter": "接受後另外提出收錄到「{moc}」的章節「{chapter}」：{relation}",
+        "diff": "完整差異",
+        "sources": "引用來源",
+        "noSources": "指揮官沒有引用任何來源。",
+        "unchecked": "有些來源沒有核對過（只有搜尋摘要，或引文對不上），不能當成事實。",
+        "membership": "把「{path}」收錄到「{moc}」的章節「{chapter}」：{relation}",
+        "membershipNote": "收錄只能接受或放棄。放棄後筆記保留，不會收進這個領域。"
+      },
+      "notice": {
+        "quarantine": "讀不懂的研究提案沒有存進隔離區，收集先暫停：不會送出新的收集，原本的資料沒有改動。",
+        "reconcile": "研究提案的送出紀錄沒有對完，研究提案暫時不顯示。",
+        "retry": "重試"
+      },
+      "refused": {
+        "not-found": "找不到這份研究。沒有扣次數。",
+        "not-finished": "這次研究沒有完成，不能交給指揮官。",
+        "feature-disabled": "研究功能目前關閉。",
+        "scope-changed": "筆記庫已經換了，沒有送出提案。",
+        "stale-input": "研究之後問題或材料改過。請重新研究。",
+        "commander-disabled": "指揮官已停用。啟用後才能提案。",
+        "answer-changed": "研究結果剛剛變了，請再看一次。",
+        "already-proposed": "這份研究已經有一份還沒決定的提案。",
+        "invalid-targets": "可以補充的筆記或章節和研究時不一樣了。",
+        "moc-unavailable": "讀不到這個領域的 MOC 章節。",
+        "materials-changed": "研究用過的筆記內容已經改變。請重新研究。",
+        "model-unavailable": "尚未設定編輯器模型。沒有扣次數。",
+        "input-too-large": "內容超過編輯器模型可處理的長度。沒有扣次數。",
+        "budget-exhausted": "今天的手動研究次數已用完。",
+        "duplicate-request": "這次要求已經送過，沒有再呼叫模型。",
+        "frozen": "這份工作稿是唯讀的。",
+        "cancelled": "已取消，沒有送出提案。",
+        "timeout": "指揮官超過 120 秒沒有回覆，沒有送出提案。",
+        "model-error": "呼叫模型失敗，沒有自動重跑。",
+        "invalid-output": "指揮官的回覆不是可接受的提案（只能新增或補充），整份丟棄。",
+        "submit-failed": "提案沒有存進收集，沒有留下可接受的卡片。",
+        "start-failed": "沒有完成這個動作，請再試一次。",
+        "stale-card": "這張卡已經不是最新版本。",
+        "needs-repair": "這份提案的紀錄需要維修，不能再改。",
+        "decided": "這份提案已經有決定，不能再改。",
+        "readonly": "匯入的歷史紀錄只能查看。",
+        "membership-no-revise": "收錄提案不能再次討論，只能接受或放棄。"
+      },
+      "publish": {
+        "editorBusy": "請先保存並關閉目標筆記的分頁或獨立編輯視窗，再按一次。",
+        "readonly": "目標筆記設成唯讀，沒有寫入。",
+        "conflict": "目標在提案後改過，沒有寫入。可以放棄這張卡。",
+        "interrupted": "上次寫入中斷，沒有確認寫進去。請再按一次接受，或放棄。",
+        "partial": "寫入還沒收尾，請再按一次接受補完。",
+        "stale": "這張卡的狀態已經改變，沒有寫入。",
+        "frozen": "這份研究的工作稿是唯讀的（匯入未驗證或版本衝突），不能接受。",
+        "undoConflict": "之後又改過，沒有復原。",
+        "undoExpired": "超過可以復原的期限，沒有復原。",
+        "undoDependent": "請先復原這則筆記的收錄，再復原筆記。",
+        "undoMissing": "找不到可以復原的寫入紀錄。",
+        "undoUnavailable": "這筆變更來自研究發表，請開啟研究功能並等待載入完成後再復原。"
+      }
+    }
   },
   "initialSetup": {
     "back": "返回",

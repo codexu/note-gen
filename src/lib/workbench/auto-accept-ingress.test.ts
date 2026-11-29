@@ -8,7 +8,9 @@ import { createMemoryOpsIo, createMemoryOpsStore } from '@/lib/ops/testing'
 import useCollectStore from '@/stores/collect'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import type { Proposal } from '@/lib/collect/types'
+import { commanderPublication, noteStep, researchCollectItem } from '@/lib/research-map/proposal.test-data'
 import { autoAcceptTaskDrafts, autoAcceptWorkspace } from './auto-accept-runtime'
+import { collectLinkCandidate } from './auto-accept-sources'
 import { useAutoAcceptSettings } from './auto-accept-settings'
 
 const fake = vi.hoisted(() => ({ applyOps: vi.fn(), get: vi.fn(), set: vi.fn(), save: vi.fn() }))
@@ -57,6 +59,25 @@ describe('自動接受送審入口', () => {
     expect(fake.applyOps).toHaveBeenCalledTimes(1)
     expect(store.rows[0]).toMatchObject({ proposalId: 'collect:batch:link', actor: 'expert', actorId: 'alex' })
     expect(workbench().map(item => item.key)).toEqual(['collect:batch:new'])
+  })
+
+  it('research_links_never_auto_accept', async () => {
+    const card = researchCollectItem(
+      commanderPublication({ vaultIdentity: '/fixture' }, 'pub', 'run-1', { steps: [noteStep('pub', 's1', 'note.edit', { body: '[[注意力殘留]]' })] }), 's1')
+    expect(collectLinkCandidate(card.id, card.proposals[0])).toBeUndefined()
+    // 就算帶著看起來完全是「補一則連結」的變更，有任何研究記號就不當候選。
+    const disguised = { ...proposal, id: card.proposals[0].id }
+    expect(collectLinkCandidate(card.id, disguised)).toBeUndefined()
+    expect(collectLinkCandidate('batch', { ...proposal, research: card.proposals[0].research })).toBeUndefined()
+    expect(collectLinkCandidate('batch', { ...proposal, researchReview: card.proposals[0].researchReview })).toBeUndefined()
+    expect(collectLinkCandidate('batch', proposal)).toBeDefined()
+
+    const io = createMemoryOpsIo({ [path]: before })
+    fake.applyOps.mockImplementation(createOpsService({ ...io, store: createMemoryOpsStore() }).applyOps)
+    await expect(useCollectStore.getState().addProposals(card.id, '指揮官', [{ ...disguised, research: card.proposals[0].research }]))
+      .rejects.toThrow('RESEARCH_CHANNEL_REQUIRED')
+    expect(fake.applyOps).not.toHaveBeenCalled()
+    expect(io.files[path]).toBe(before)
   })
 
   it('儲存關閉設定並重新載入後，低風險提案與其他提案逐張待審', async () => {

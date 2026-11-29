@@ -6836,6 +6836,7 @@
     "localOnlyDescription": "当前只保存在本机，不会同步到远端。",
     "enableSync": "设置同步",
     "title": "同步状态",
+    "details": "同步详情",
     "target": "同步目标",
     "lastSuccess": "最近同步成功",
     "openSettings": "同步设置",

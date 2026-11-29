@@ -305,6 +305,7 @@ export class SelfHostedSyncRuntime {
     this.#running = true
     const completion = this.#runWake(reason)
     this.#wakeCompletion = completion
+    useSyncStore.setState({ selfHostedSyncRunning: true })
     return completion
   }
 
@@ -378,12 +379,13 @@ export class SelfHostedSyncRuntime {
         console.warn('[self-hosted-sync] Synchronization paused until the next retry', { reason, error })
       }
     } finally {
-      emitter.emit('sync-engine-completed', { provider: 'selfHosted', errors: [...errors] })
       this.#running = false
       this.#wakeCompletion = null
       if (!this.#stopped) {
         this.#timer = setTimeout(() => void this.wake('network'), 30_000)
       }
+      useSyncStore.setState({ selfHostedSyncRunning: false })
+      emitter.emit('sync-engine-completed', { provider: 'selfHosted', errors: [...errors] })
     }
   }
 

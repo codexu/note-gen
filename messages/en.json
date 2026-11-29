@@ -6836,6 +6836,7 @@
     "localOnlyDescription": "Data stays on this device and will not sync remotely.",
     "enableSync": "Set up sync",
     "title": "Sync status",
+    "details": "Sync details",
     "target": "Sync destination",
     "lastSuccess": "Last successful sync",
     "openSettings": "Sync settings",

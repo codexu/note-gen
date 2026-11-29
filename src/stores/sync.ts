@@ -69,6 +69,7 @@ interface SyncState {
   setSelfHostedServiceAvailable: (available: boolean, issue?: Exclude<SyncState['selfHostedServiceIssue'], null>) => void
   selfHostedRuntimeReady: boolean
   setSelfHostedRuntimeReady: (ready: boolean) => void
+  selfHostedSyncRunning: boolean
   selfHostedRealtimeFallback: boolean
   setSelfHostedRealtimeFallback: (fallback: boolean) => void
 
@@ -210,6 +211,7 @@ const useSyncStore = create<SyncState>((set) => ({
   setSelfHostedRuntimeReady: (ready) => {
     set({ selfHostedRuntimeReady: ready })
   },
+  selfHostedSyncRunning: false,
   selfHostedRealtimeFallback: false,
   setSelfHostedRealtimeFallback: selfHostedRealtimeFallback => set({ selfHostedRealtimeFallback }),
 

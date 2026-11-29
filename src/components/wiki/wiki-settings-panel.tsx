@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { usePathname } from 'next/navigation'
-import { BookOpen, ChevronDown, Pause, Play } from 'lucide-react'
+import { BookOpen, ChevronDown, Pause, Play, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { ModelSelect } from '@/app/core/setting/components/model-select'
 import { updateWikiSettings } from '@/lib/wiki/settings'
 import { assertWikiContextCurrent } from '@/lib/wiki/context'
-import { pauseWikiQueue, resumeWikiQueue, retryWikiJob } from '@/lib/wiki/queue'
+import { pauseWikiQueue, resumeWikiQueue, retryAllFailedWikiJobs, retryWikiJob } from '@/lib/wiki/queue'
 import { getPluginLanguages } from '@/i18n/config'
 import { cn } from '@/lib/utils'
 import { getWikiUsage } from '@/db/wiki'
@@ -113,7 +113,13 @@ export function WikiSettingsPanel({ state, onShowMore }: { state: ReturnType<typ
           <p className="text-xs text-muted-foreground">{t('foregroundNotice')}</p>
         </> : null}
         {failedJobs.length > 0 && <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-medium">{t('failedTasks', { count: failedCount })}</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-medium">{t('failedTasks', { count: failedCount })}</h3>
+            {data.retryableFailedCount > 0 && <Button size="sm" variant="outline" disabled={busy}
+              onClick={() => void run(() => retryAllFailedWikiJobs(context.id))}>
+              <RefreshCw data-icon="inline-start" />{t('retryAll')}
+            </Button>}
+          </div>
           <WikiTaskList jobs={failedJobs} data={data} busy={busy} onRetry={retry} onRebuild={rebuild} />
           {failedCount > failedJobs.length && <Button variant="ghost" size="sm" onClick={onShowMore}>{t('folder.showMore')}</Button>}
         </section>}

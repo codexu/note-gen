@@ -3,11 +3,11 @@ import { getAllMarkdownFiles } from '@/lib/files'
 import { getKnowledgeArticleImportRevision } from '@/lib/knowledge-article-import'
 import { estimateTokens } from '@/lib/ai/token-counter'
 import {
-  commitWikiSourceRevision, getWikiJob, getWikiMeta, getWikiPage, getWikiRevision, getWikiRevisionInput, getWikiSourceState,
-  hasReadyWikiSourcePage, listWikiJobs, listWikiSourceStates,
-  removeWikiJob, setWikiMeta, upsertWikiJob, upsertWikiPage, upsertWikiSourceState,
+  commitWikiSourceRevision, failWikiJob, getWikiJob, getWikiMeta, getWikiPage, getWikiRevision, getWikiRevisionInput, getWikiSourceState,
+  hasReadyWikiSourcePage, isWikiPageDeletionCurrent, listWikiJobs, listWikiSourceStates,
+  removeWikiJob, requeueFailedWikiJobs, setWikiMeta, upsertWikiJob, upsertWikiPage, upsertWikiSourceState,
 } from '@/db/wiki'
-import { canOrganizeWikiPage, canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceReference, type WikiSourceState, type WikiSourceStatus } from '@/types/wiki'
+import { canOrganizeWikiPage, canRunWikiJob, wikiJobNeedsBackup, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceReference, type WikiSourceState, type WikiSourceStatus } from '@/types/wiki'
 import { assertWikiContextCurrent, captureWikiSelectionGuard, captureWikiWorkspaceGuard, getWikiContext } from './context'
 import { addWikiScope, getWikiSettings, isWikiArticlePathSelected, isWikiSourceSelected, normalizeWikiScopeId, removeWikiScope, updateWikiSettings } from './settings'
 import {
@@ -25,6 +25,7 @@ import { beginWikiActivity, endWikiActivity, updateWikiActivityPaths } from '@/s
 
 const WIKI_SAVE_DELAY = 30_000
 let running: Promise<void> | null = null
+let resumeAfterDrain = false
 let mutations: Promise<void> = Promise.resolve()
 let timer: ReturnType<typeof setTimeout> | null = null
 let controller: AbortController | null = null
@@ -168,10 +169,7 @@ async function enqueueDocument(
     await setWikiMeta(context.id, `source-generation:${stableId}`, generation)
   }
   const inputHash = buildWikiSourceInputHash(document, settings, generation)
-  const deletedPages = await getWikiMeta<Record<string, string>>(context.id, 'markdown-deleted') ?? {}
-  const deletedSourceHash = await getWikiMeta<string>(context.id, `markdown-deleted-source:${document.source.stableId}`)
-  if (!options.force && (deletedPages[pageId] === inputHash
-    || deletedSourceHash === document.source.contentHash)) return
+  if (!options.force && await isWikiPageDeletionCurrent(context.id, pageId, inputHash, document.source)) return
   const previousJob = await getWikiJob(context.id, `source:${document.source.stableId}`)
   await assertOperationCurrent(context, isCurrent)
   if (!options.force && !options.retry && existing?.contentHash === document.source.contentHash
@@ -599,7 +597,7 @@ async function drainWikiQueue() {
             updatedAt: Date.now(), error: null }, claimed)
         } else if (error instanceof WikiTopicSourcesPendingError && isCurrent()) {
           await upsertWikiJob({ ...job, status: 'pending', readyAt: error.readyAt, updatedAt: Date.now(), error: null }, claimed)
-        } else if (!isCurrent() || isWikiContextChanged(error) || isWikiAbort(error) || error instanceof WikiSourceChangedError) {
+        } else if (jobController.signal.aborted || !isCurrent() || isWikiContextChanged(error) || isWikiAbort(error) || error instanceof WikiSourceChangedError) {
           const deferred: WikiJob = { ...job, status: 'pending', readyAt: Date.now() + 1000, updatedAt: Date.now(), error: null }
           if (!await upsertWikiJob(deferred, claimed)) continue
           if (isCurrent() && error instanceof WikiSourceChangedError && (await getWikiContext()).id === context.id) {
@@ -614,15 +612,16 @@ async function drainWikiQueue() {
           }
         } else {
           const message = error instanceof Error ? error.message : String(error)
-          if (!await upsertWikiJob({ ...job, status: 'failed', attempts: job.attempts + 1, updatedAt: Date.now(), error: message }, claimed)) continue
+          let failedSource: WikiSourceState | undefined
           if (job.kind === 'source') {
             const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
-            const original = state ? await resolveWikiSourceReference(state.source) : null
+            const original = state ? await resolveWikiSourceReference(state.source).catch(() => null) : null
             if (state && !['deleted', 'excluded', 'unavailable'].includes(state.status)
               && (!original || state.contentHash === original.source.contentHash)) {
-              await upsertWikiSourceState({ ...state, status: 'failed', version: state.version + 1, updatedAt: Date.now(), error: message })
+              failedSource = state
             }
           }
+          if (!await failWikiJob(claimed, message, failedSource)) continue
           if (isWikiConfigurationError(error)) { await updateWikiSettings({ paused: true }, context.id); break }
         }
       } finally {
@@ -633,7 +632,14 @@ async function drainWikiQueue() {
         }
       }
     }
-  })().finally(() => { running = null; runningWorkspaceCurrent = null })
+  })().finally(() => {
+    running = null
+    runningWorkspaceCurrent = null
+    if (resumeAfterDrain) {
+      resumeAfterDrain = false
+      wakeWikiQueue()
+    }
+  })
   return running
 }
 
@@ -652,9 +658,15 @@ export async function resumeWikiQueue(options: { unpause?: boolean; expectedCont
     await running.catch(error => { if (!isWikiContextChanged(error)) throw error })
     await assertOperationCurrent(context, isCurrent)
   }
-  if (options.unpause) await updateWikiSettings({ paused: false }, context.id)
-  const settings = await getWikiSettings(context.id)
+  let settings = await getWikiSettings(context.id)
   await assertOperationCurrent(context, isCurrent)
+  if (controlRevision !== revision) return
+  if (options.unpause && settings.paused) {
+    await updateWikiSettings({ paused: false }, context.id)
+    settings = await getWikiSettings(context.id)
+    await assertOperationCurrent(context, isCurrent)
+    if (controlRevision !== revision) return
+  }
   if (!settings.enabled || !settings.started || settings.paused) {
     stopWikiQueue()
     return
@@ -683,10 +695,13 @@ export async function resumeWikiQueue(options: { unpause?: boolean; expectedCont
     window.addEventListener('wiki-settings-changed', abortActiveWikiJob)
     attached = true
   }
-  wakeWikiQueue()
+  // The active worker may already have read its last batch before a retry was queued.
+  if (running) resumeAfterDrain = true
+  else wakeWikiQueue()
 }
 
 export function stopWikiQueue() {
+  resumeAfterDrain = false
   scanCache = null
   controlRevision++
   stopped = true
@@ -739,33 +754,45 @@ export async function estimateWikiScope(expectedContextId?: string) {
   return { sourceCount, estimatedTokens }
 }
 
-export async function retryWikiJob(id: string, options: { overwriteEdited?: boolean; expectedContextId?: string } = {}) {
+async function retryFailedWikiJobs(expectedContextId?: string, jobId?: string) {
   const isCurrent = captureWikiWorkspaceGuard()
+  const revision = controlRevision
+  const context = await operationContext(isCurrent, expectedContextId)
+  if (!await requeueFailedWikiJobs(context.id, jobId)) return
+  await assertOperationCurrent(context, isCurrent)
+  if (revision === controlRevision) await resumeWikiQueue({ unpause: true, expectedContextId: context.id })
+}
+
+export function retryAllFailedWikiJobs(expectedContextId: string) {
+  return retryFailedWikiJobs(expectedContextId)
+}
+
+export async function retryWikiJob(id: string, options: { overwriteEdited?: boolean; expectedContextId?: string } = {}) {
+  if (!options.overwriteEdited) return retryFailedWikiJobs(options.expectedContextId, id)
+  const isCurrent = captureWikiWorkspaceGuard()
+  const revision = controlRevision
   const context = await operationContext(isCurrent, options.expectedContextId)
   const job = await getWikiJob(context.id, id)
   await assertOperationCurrent(context, isCurrent)
-  if (!job || !canRunWikiJob(job, job.kind === 'topic' ? await getWikiPage(context.id, job.id) : null)) return
+  if (job?.status !== 'failed' || !wikiJobNeedsBackup(job)) return
+  const page = job.kind === 'topic' ? await getWikiPage(context.id, job.id) : null
+  if (!canRunWikiJob(job, page)) return
   if (job.kind === 'source') {
     const state = await getWikiSourceState(context.id, job.id.slice('source:'.length))
     if (!state) throw new Error('WIKI_SOURCE_NOT_FOUND')
-    await enqueueWikiSource(job.sourceKey, { immediate: true, retry: true, force: options.overwriteEdited,
+    await enqueueWikiSource(job.sourceKey, { immediate: true, force: true,
       reference: state.source, expectedContextId: context.id })
   } else {
-    if (options.overwriteEdited) {
-      await setWikiMeta(context.id, `markdown-overwrite:${job.id}`, true)
-      const page = await getWikiPage(context.id, job.id)
-      const settings = await getWikiSettings(context.id)
-      const generation = Math.max(settings.generation, page?.generation ?? 0,
-        await getWikiMeta<number>(context.id, `topic-generation:${job.sourceKey}`) ?? 0) + 1
-      await assertOperationCurrent(context, isCurrent)
-      await setWikiMeta(context.id, `topic-generation:${job.sourceKey}`, generation)
-    }
+    const settings = await getWikiSettings(context.id)
+    const generation = Math.max(settings.generation, page?.generation ?? 0,
+      await getWikiMeta<number>(context.id, `topic-generation:${job.sourceKey}`) ?? 0) + 1
     await assertOperationCurrent(context, isCurrent)
-    await upsertWikiJob({ ...job, status: 'pending', error: null, readyAt: Date.now(), updatedAt: Date.now() })
+    await setWikiMeta(context.id, `markdown-overwrite:${job.id}`, true)
+    await setWikiMeta(context.id, `topic-generation:${job.sourceKey}`, generation)
+    if (!await upsertWikiJob({ ...job, status: 'pending', error: null, readyAt: Date.now(), updatedAt: Date.now() }, job)) return
   }
   await assertOperationCurrent(context, isCurrent)
-  await updateWikiSettings({ paused: false }, context.id)
-  await resumeWikiQueue({ expectedContextId: context.id })
+  if (revision === controlRevision) await resumeWikiQueue({ unpause: true, expectedContextId: context.id })
 }
 
 export async function rebuildWikiPage(id: string, expectedContextId?: string) {

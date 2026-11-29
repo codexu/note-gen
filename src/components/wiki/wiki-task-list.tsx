@@ -5,7 +5,7 @@ import { useTranslations } from 'next-intl'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
-import type { WikiJob, WikiSourceState } from '@/types/wiki'
+import { canRetryWikiJob, wikiJobNeedsBackup, type WikiJob, type WikiSourceState } from '@/types/wiki'
 import type { WikiPageListEntry } from '@/db/wiki'
 import { captureWikiWorkspaceGuard } from '@/lib/wiki/context'
 import { getWikiArticleFileSignature } from '@/lib/wiki/files'
@@ -50,7 +50,7 @@ export function WikiTaskList({ jobs, data, busy, onRetry, onRebuild }: {
   const { openPage, openConflictFile } = useWikiNavigation()
   return <ItemGroup>{jobs.map(job => {
     const dependency = job.stage === 'waiting-source' ? data.sources.find(source => source.stableId === job.waitingSourceId) : undefined
-    const edited = job.error === 'WIKI_FILE_EDITED' || job.error === 'WIKI_INVALID_MARKDOWN_METADATA'
+    const edited = wikiJobNeedsBackup(job)
     const previous = job.stage === 'waiting-source' && job.kind === 'topic'
       ? data.pages.find(item => item.id === job.id && item.status !== 'archived') : undefined
     const page = !edited ? undefined : job.kind === 'topic' ? data.pages.find(item => item.id === job.id)
@@ -65,7 +65,7 @@ export function WikiTaskList({ jobs, data, busy, onRetry, onRebuild }: {
       <ItemActions>
         {page ? <Button size="sm" variant="outline" onClick={() => void (page.filePath
           ? openConflictFile(page.filePath, data.context.id) : openPage(page.id, data.context.id))}>{t('viewPage')}</Button> : null}
-        {data.settings.enabled && job.status === 'failed' && job.error !== 'WIKI_FILE_DELETED' && (!edited || onRebuild) ?
+        {data.settings.enabled && (canRetryWikiJob(job) || (job.status === 'failed' && edited && onRebuild)) ?
           <Button size="sm" variant="outline" disabled={busy} onClick={() => edited ? onRebuild?.(job) : onRetry(job)}>
             <RefreshCw data-icon="inline-start" />{t(edited ? 'backupAndRebuild' : 'retry')}
           </Button> : null}

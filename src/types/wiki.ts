@@ -173,6 +173,17 @@ export interface WikiJob {
   error: string | null
 }
 
+const WIKI_BACKUP_ERRORS: readonly string[] = ['WIKI_FILE_EDITED', 'WIKI_INVALID_MARKDOWN_METADATA']
+export const WIKI_MANUAL_RECOVERY_ERRORS: readonly string[] = [...WIKI_BACKUP_ERRORS, 'WIKI_FILE_DELETED']
+
+export function wikiJobNeedsBackup(job: Pick<WikiJob, 'error'>) {
+  return WIKI_BACKUP_ERRORS.includes(job.error ?? '')
+}
+
+export function canRetryWikiJob(job: Pick<WikiJob, 'status' | 'error'>) {
+  return job.status === 'failed' && !WIKI_MANUAL_RECOVERY_ERRORS.includes(job.error ?? '')
+}
+
 /** Manual actions check the published page. Automatic topic jobs check current note contributions. */
 export function canRunWikiJob(job: Pick<WikiJob, 'kind' | 'sourceKey'>, page?: Pick<WikiPage, 'kind' | 'sourceRefs'> | null) {
   return job.kind === 'source' ? job.sourceKey.startsWith('article:') : !page || canOrganizeWikiPage(page)

@@ -2,7 +2,7 @@ import { invalidateKnowledgeLexicalCache } from '@/lib/knowledge-lexical-cache'
 import { exists, mkdir, readTextFile, remove, stat, writeTextFile } from '@tauri-apps/plugin-fs'
 import {
   cacheWikiMarkdownConflict, cacheWikiMarkdownDocument, findWikiRevision, getWikiMeta, getWikiPage, getWikiRevision, getWikiSyncDirty, listWikiPages,
-  getActiveWikiRevisions, listWikiFilePageEntries, listWikiJobs, listWikiPageEntries, listWikiSourceStates, removeWikiJob, removeWikiMarkdownCache,
+  getActiveWikiRevisions, isWikiPageDeletionCurrent, listWikiFilePageEntries, listWikiJobs, listWikiPageEntries, listWikiSourceStates, removeWikiJob, removeWikiMarkdownCache,
   recoverWikiMarkdownJob, setWikiMeta, upsertWikiJob, WIKI_METADATA_CONFLICT,
 } from '@/db/wiki'
 import emitter from '@/lib/emitter'
@@ -307,8 +307,10 @@ async function writePage(page: WikiPage, revision?: WikiSourceRevision, isCurren
   const { default: articleStore } = await import('@/stores/article')
   await articleStore.getState().flushPendingArticleSave(path)
   let previousText = await readFile(path)
-  if (previousText === null && catalogued && (!force || catalogued.conflicted)) {
-    throw new Error('WIKI_FILE_DELETED')
+  if (previousText === null) {
+    if (catalogued && (!force || catalogued.conflicted)) throw new Error('WIKI_FILE_DELETED')
+    const source = page.kind === 'source' ? page.sourceRefs[0] : undefined
+    if (!force && await isWikiPageDeletionCurrent(page.contextId, page.id, page.inputHash, source)) throw new Error('WIKI_FILE_DELETED')
   }
   let previous = previousText ? parseWikiMarkdown(previousText, page.contextId) : null
   const knownPath = catalogued?.path === path || reservedPaths[page.id] === path

@@ -1,6 +1,7 @@
 import { db, executeRecordTransaction, type RecordStatement } from './index'
+import { wikiJobNeedsBackup, WIKI_MANUAL_RECOVERY_ERRORS } from '@/types/wiki'
 import type {
-  WikiJob, WikiPage, WikiSegmentCache, WikiSourceRevision,
+  WikiJob, WikiPage, WikiSegmentCache, WikiSourceReference, WikiSourceRevision,
   WikiSourceState, WikiUsage,
 } from '@/types/wiki'
 
@@ -46,6 +47,14 @@ export async function getWikiMeta<T>(contextId: string, key: string): Promise<T 
   const rows = await db.select<Array<{ value: string }>>(
     'select value from wiki_meta where context_id = $1 and key = $2', [contextId, key])
   try { return rows[0] ? JSON.parse(rows[0].value) as T : null } catch { return null }
+}
+
+export async function isWikiPageDeletionCurrent(contextId: string, pageId: string, inputHash: string, source?: WikiSourceReference) {
+  const [deletedPages, deletedSourceHash] = await Promise.all([
+    getWikiMeta<Record<string, string>>(contextId, 'markdown-deleted'),
+    source ? getWikiMeta<string>(contextId, `markdown-deleted-source:${source.stableId}`) : null,
+  ])
+  return deletedPages?.[pageId] === inputHash || (source !== undefined && deletedSourceHash === source.contentHash)
 }
 
 export async function setWikiMeta<T>(contextId: string, key: string, value: T) {
@@ -253,11 +262,9 @@ export async function getWikiJob(contextId: string, id: string) {
   return (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2', [contextId, id]))[0] ?? null
 }
 
-export async function getWikiSettingsProgress(contextId: string, failureLimit: number) {
-  await initWikiDb()
-  // Apply the same article-only eligibility as canRunWikiJob before paging.
-  const rows = await db.select<Array<{ payload: string; groupSize: number }>>(`with visible as (
-    select j.id, j.status, j.ready_at, json_extract(j.payload,'$.updatedAt') as updated_at
+// Match canRunWikiJob before paging the settings list or retrying failed jobs.
+const visibleWikiJobsQuery = `select j.id, j.status, j.ready_at, json_extract(j.payload,'$.updatedAt') as updated_at,
+      json_extract(j.payload,'$.kind') as kind, json_extract(j.payload,'$.error') as error
     from wiki_jobs j left join wiki_pages p on p.context_id=j.context_id and p.id=j.id and json_valid(p.payload)
     where j.context_id=$1 and json_valid(j.payload) and json_extract(j.payload,'$.id')=j.id and (
       case when json_extract(j.payload,'$.kind')='source'
@@ -268,32 +275,43 @@ export async function getWikiSettingsProgress(contextId: string, failureLimit: n
         else json_array_length(p.payload,'$.sourceRefs')=0 or exists (
           select 1 from json_each(p.payload,'$.sourceRefs') ref
           where case when ref.type='object' then json_extract(ref.value,'$.sourceType') end='article')
-      end)
-  ), ranked as (
+      end)`
+
+const retryableWikiFailure = `status='failed' and coalesce(error,'') not in (select value from json_each($2))`
+
+export async function getWikiSettingsProgress(contextId: string, failureLimit: number) {
+  await initWikiDb()
+  const rows = await db.select<Array<{ payload: string; groupSize: number; retryableFailedCount: number }>>(`with
+    visible as (${visibleWikiJobsQuery}), ranked as (
     select id, status, count(*) over (partition by status='failed') as groupSize,
+      sum(case when ${retryableWikiFailure} then 1 else 0 end) over (partition by status='failed') as retryableFailedCount,
       row_number() over (partition by status='failed' order by
         case status when 'running' then 0 when 'pending' then 1 when 'paused' then 2 else 3 end,
         updated_at desc, ready_at, id) as position
     from visible
   )
-  select j.payload, ranked.groupSize from ranked join wiki_jobs j on j.context_id=$1 and j.id=ranked.id
-  where position <= case when ranked.status='failed' then $2 else 10 end
-  order by ranked.position`, [contextId, failureLimit])
+  select j.payload, ranked.groupSize, ranked.retryableFailedCount from ranked join wiki_jobs j on j.context_id=$1 and j.id=ranked.id
+  where position <= case when ranked.status='failed' then $3 else 10 end
+  order by ranked.position`, [contextId, JSON.stringify(WIKI_MANUAL_RECOVERY_ERRORS), failureLimit])
   const jobs: WikiJob[] = []
   let failedCount = 0
+  let retryableFailedCount = 0
   const sourceIds = new Set<string>()
   const topicIds: string[] = []
   const conflictedSources: string[] = []
   for (const row of rows) {
     const job: WikiJob = JSON.parse(row.payload)
     jobs.push(job)
-    if (job.status === 'failed') failedCount = row.groupSize
+    if (job.status === 'failed') {
+      failedCount = row.groupSize
+      retryableFailedCount = row.retryableFailedCount
+    }
     if (job.waitingSourceId) sourceIds.add(job.waitingSourceId)
     if (job.kind === 'topic') topicIds.push(job.id)
     else {
       const sourceId = job.id.slice('source:'.length)
       sourceIds.add(sourceId)
-      if (job.error === 'WIKI_FILE_EDITED' || job.error === 'WIKI_INVALID_MARKDOWN_METADATA') conflictedSources.push(sourceId)
+      if (wikiJobNeedsBackup(job)) conflictedSources.push(sourceId)
     }
   }
   const [sources, pages] = await Promise.all([
@@ -308,17 +326,69 @@ export async function getWikiSettingsProgress(contextId: string, failureLimit: n
             in (select value from json_each($3))))`,
     [contextId, JSON.stringify(topicIds), JSON.stringify(conflictedSources)]) : [],
   ])
-  return { jobs, failedCount, sources, pages }
+  return { jobs, failedCount, retryableFailedCount, sources, pages }
+}
+
+export async function requeueFailedWikiJobs(contextId: string, jobId?: string): Promise<boolean> {
+  await initWikiDb()
+  const retryableJobs = `with visible as (${visibleWikiJobsQuery}), retryable as (
+    select id, kind from visible where ${retryableWikiFailure} and ($3 is null or id=$3)
+  )`
+  const selection = [contextId, JSON.stringify(WIKI_MANUAL_RECOVERY_ERRORS), jobId ?? null]
+  const matches = await db.select<Array<{ id: string }>>(`${retryableJobs} select id from retryable limit 1`, selection)
+  if (!matches.length) return false
+
+  const values = [...selection, Date.now()]
+  await executeRecordTransaction([
+    { sql: `${retryableJobs} update wiki_sources set status='pending', version=version+1,
+        payload=json_set(payload,'$.status','pending','$.version',version+1,'$.error',null,'$.updatedAt',$4)
+      where context_id=$1 and status='failed' and json_valid(payload)
+        and stable_id in (select substr(id,8) from retryable where kind='source')`, values },
+    { sql: `${retryableJobs} update wiki_jobs set status='pending', ready_at=$4,
+        payload=json_set(json_remove(payload,'$.waitingSourceId'),'$.status','pending','$.stage',json_extract(payload,'$.kind'),
+          '$.attempts',0,'$.error',null,'$.readyAt',$4,'$.updatedAt',$4)
+      where context_id=$1 and status='failed' and id in (select id from retryable)`, values },
+  ])
+  emitWikiUpdated()
+  return true
+}
+
+function updateWikiJobStatement(job: WikiJob, previous: WikiJob): RecordStatement {
+  return { sql: 'update wiki_jobs set status=$3,ready_at=$4,payload=$5 where context_id=$1 and id=$2 and payload=$6',
+    values: [job.contextId, job.id, job.status, job.readyAt, JSON.stringify(job), JSON.stringify(previous)] }
+}
+
+export async function failWikiJob(claimed: WikiJob, message: string, source?: WikiSourceState): Promise<boolean> {
+  const now = Date.now()
+  const failedJob: WikiJob = { ...claimed, status: 'failed', attempts: claimed.attempts + 1, updatedAt: now, error: message }
+  if (!source) return upsertWikiJob(failedJob, claimed)
+  await initWikiDb()
+  const failedSource: WikiSourceState = { ...source, status: 'failed', version: source.version + 1, updatedAt: now, error: message }
+  try {
+    await executeRecordTransaction([
+      { ...updateWikiJobStatement(failedJob, claimed), expectedRows: 1 },
+      { sql: `update wiki_sources set status='failed',version=$3,payload=$4
+          where context_id=$1 and stable_id=$2 and payload=$5 and status not in ('deleted','excluded','unavailable')`,
+        values: [claimed.contextId, claimed.id.slice('source:'.length), failedSource.version, JSON.stringify(failedSource),
+          JSON.stringify(source)], expectedRows: 1 },
+      dirtyStatement(claimed.contextId),
+    ])
+  } catch (error) {
+    if (!String(error).includes('Record tags changed.')) throw error
+    // A newer source is authoritative. If the worker still owns the job, record its failure alone.
+    return upsertWikiJob(failedJob, claimed)
+  }
+  emitWikiUpdated()
+  return true
 }
 
 export async function upsertWikiJob(job: WikiJob, previous?: WikiJob): Promise<boolean> {
   await initWikiDb()
-  const values = [job.contextId, job.id, job.status, job.readyAt, JSON.stringify(job)]
-  const result = previous
-    ? await db.execute('update wiki_jobs set status=$3,ready_at=$4,payload=$5 where context_id=$1 and id=$2 and payload=$6',
-      [...values, JSON.stringify(previous)])
-    : await db.execute(`insert into wiki_jobs(context_id,id,status,ready_at,payload) values($1,$2,$3,$4,$5)
-      on conflict(context_id,id) do update set status=excluded.status,ready_at=excluded.ready_at,payload=excluded.payload`, values)
+  const statement = previous ? updateWikiJobStatement(job, previous)
+    : { sql: `insert into wiki_jobs(context_id,id,status,ready_at,payload) values($1,$2,$3,$4,$5)
+      on conflict(context_id,id) do update set status=excluded.status,ready_at=excluded.ready_at,payload=excluded.payload`,
+    values: [job.contextId, job.id, job.status, job.readyAt, JSON.stringify(job)] }
+  const result = await db.execute(statement.sql, statement.values)
   if (!result.rowsAffected) return false
   emitWikiUpdated()
   return true

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createWikiTopicCatalog } from './topic-catalog'
 import {
   commitWikiSourceRevision, findWikiRevision, getActiveWikiRevisions, getWikiMeta,
-  getWikiPage, getWikiRevision, getWikiSegmentCache,
+  getWikiPage, getWikiRevision, getWikiSegmentCache, isWikiPageDeletionCurrent,
   recordWikiUsage, saveWikiSegmentCache, upsertWikiJob, upsertWikiPage,
 } from '@/db/wiki'
 import {
@@ -262,6 +262,10 @@ export async function compileWikiSource(
   const previous = state.revisionId ? await getWikiRevision(context.id, state.revisionId) : null
   const generation = await getWikiSourceGeneration(context.id, document.source.stableId, settings, previous?.generation)
   const inputHash = buildWikiSourceInputHash(document, settings, generation)
+  const pageId = `source:${wikiHash(document.source.stableId)}`
+  if (await isWikiPageDeletionCurrent(context.id, pageId, inputHash, document.source)
+    && !await getWikiMeta<boolean>(context.id, `markdown-overwrite:${pageId}`)) throw new Error('WIKI_FILE_DELETED')
+  if (state.contentHash !== document.source.contentHash) throw new WikiSourceChangedError()
   let revision = await findWikiRevision(context.id, inputHash)
   if (!revision) {
     const session = await createWikiAiSession(settings.modelId, settings.language)
@@ -342,8 +346,7 @@ export async function compileWikiTopic(
     }
     return
   }
-  const deletedPages = await getWikiMeta<Record<string, string>>(context.id, 'markdown-deleted') ?? {}
-  if (deletedPages[`topic:${topicKey}`] === inputHash) return
+  if (await isWikiPageDeletionCurrent(context.id, `topic:${topicKey}`, inputHash)) return
   if (existing?.inputHash === inputHash && existing.status !== 'archived') {
     if (existing.status !== 'ready') {
       await checkDependencies()

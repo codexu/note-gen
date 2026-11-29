@@ -6955,6 +6955,7 @@
     "pause": "暂停整理",
     "resume": "继续整理",
     "retry": "重试",
+    "retryAll": "全部重试",
     "rebuild": "重新整理",
     "sourceCount": "{count} 个来源",
     "noTasks": "没有待处理任务",

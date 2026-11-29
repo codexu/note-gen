@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { BookOpen, FileText, Pause, Play, Settings2, X } from 'lucide-react'
+import { BookOpen, FileText, Pause, Play, RefreshCw, Settings2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -19,7 +19,7 @@ import { WikiSyncNotice } from '@/components/wiki/wiki-sync-notice'
 import { getWikiTaskTitle, WikiTaskList } from '@/components/wiki/wiki-task-list'
 import { assertWikiContextCurrent } from '@/lib/wiki/context'
 import { isWikiRootFolder } from '@/lib/wiki/path'
-import { estimateWikiScope, pauseWikiQueue, resumeWikiQueue, retryWikiJob, startWikiCompilation } from '@/lib/wiki/queue'
+import { estimateWikiScope, pauseWikiQueue, resumeWikiQueue, retryAllFailedWikiJobs, retryWikiJob, startWikiCompilation } from '@/lib/wiki/queue'
 import { removeWikiScope, updateWikiSettings } from '@/lib/wiki/settings'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import { isWikiNoteScope, WIKI_ROOT_FOLDER } from '@/types/wiki'
@@ -120,7 +120,13 @@ function WikiOverview({ data, refresh }: { data: WikiData; refresh: () => Promis
     </KnowledgeSettingCard>
 
     {issues.length ? <section aria-label={t('folder.issues')} className="flex flex-col gap-3">
-      <h3 className="text-base font-medium">{t('folder.issues')}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-medium">{t('folder.issues')}</h3>
+        {settings.enabled && data.retryableFailedCount > 0 && <Button size="sm" variant="outline" disabled={busy}
+          onClick={() => void run(() => retryAllFailedWikiJobs(context.id))}>
+          <RefreshCw data-icon="inline-start" />{t('retryAll')}
+        </Button>}
+      </div>
       <WikiTaskList jobs={issues.slice(0, issueLimit)} data={data} busy={busy}
         onRetry={job => void run(() => retryWikiJob(job.id, { expectedContextId: context.id }))}
         onRebuild={job => void run(() => retryWikiJob(job.id, { overwriteEdited: true, expectedContextId: context.id }))} />

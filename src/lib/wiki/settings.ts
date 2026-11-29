@@ -94,6 +94,8 @@ async function writeSettings(patch: Partial<WikiSettings>, contextId: string, sy
   await assertCurrent()
   const store = await Store.load('store.json')
   const contexts = await store.get<Record<string, Partial<WikiSettings>>>(SETTINGS_KEY) || {}
+  // A retry in an active queue must not emit a settings change and cancel the worker.
+  if (patch.paused === false && Object.keys(patch).length === 1 && !contexts[contextId]?.paused) return
   if (patch.language !== undefined && patch.languageClock === undefined) {
     const device = await getWikiDeviceId()
     const clock = contexts[contextId]?.languageClock ?? {}

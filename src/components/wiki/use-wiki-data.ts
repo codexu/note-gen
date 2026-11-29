@@ -6,7 +6,7 @@ import { initAllDatabases } from '@/db'
 import { getWikiSettings } from '@/lib/wiki/settings'
 import { getWikiMeta, getWikiSettingsProgress, listWikiJobs, listWikiPageEntries, listWikiSourceStates, type WikiPageListEntry } from '@/db/wiki'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
-import { canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceState, type WikiSyncStatus } from '@/types/wiki'
+import { canRetryWikiJob, canRunWikiJob, type WikiContext, type WikiJob, type WikiSettings, type WikiSourceState, type WikiSyncStatus } from '@/types/wiki'
 
 interface WikiData {
   context: WikiContext
@@ -15,6 +15,7 @@ interface WikiData {
   jobs: WikiJob[]
   sources: WikiSourceState[]
   failedCount: number
+  retryableFailedCount: number
   syncStatus: WikiSyncStatus | null
 }
 
@@ -40,7 +41,8 @@ async function getFolderWikiProgress(contextId: string) {
   ])
   const pagesById = new Map(pages.map(page => [page.id, page]))
   const visibleJobs = jobs.filter(job => canRunWikiJob(job, pagesById.get(job.id)))
-  return { pages, sources, jobs: visibleJobs, failedCount: visibleJobs.filter(job => job.status === 'failed').length }
+  const failures = visibleJobs.filter(job => job.status === 'failed')
+  return { pages, sources, jobs: visibleJobs, failedCount: failures.length, retryableFailedCount: failures.filter(canRetryWikiJob).length }
 }
 
 export function useWikiData(settingsFailureLimit?: number) {

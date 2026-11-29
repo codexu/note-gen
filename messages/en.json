@@ -6955,6 +6955,7 @@
     "pause": "Pause organization",
     "resume": "Resume organization",
     "retry": "Retry",
+    "retryAll": "Retry all",
     "rebuild": "Reorganize",
     "sourceCount": "{count} sources",
     "noTasks": "No pending tasks",

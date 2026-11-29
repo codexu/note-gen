@@ -30,6 +30,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 tauri-utils = "2"
 
+[dev-dependencies]
+glob = "=0.3.2"
+
 [dependencies]
 tauri = { version = "=2.11.6", features = [ "macos-private-api", "protocol-asset", "image-png", "devtools", "tray-icon", "unstable" ] }
 tauri-plugin-shell = "2"

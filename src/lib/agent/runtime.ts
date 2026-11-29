@@ -1186,6 +1186,11 @@ export class AgentRuntime {
     }
 
     const prepareFinalResponse = (reason: string) => {
+      agentDebugLog('final_response_mode_entered', {
+        runId,
+        consecutiveNoProgressRounds,
+        knowledgeSearchCount,
+      })
       callbacks.onCandidateAnswerClear?.()
       forceFinalResponseReason = reason
       consecutiveNoProgressRounds = 0
@@ -1206,14 +1211,22 @@ export class AgentRuntime {
       responsePreviewDisplayed = false
     }
 
-    // Both Markdown and rendered replies must pass the same evidence checks before publication.
+    // Markdown and rendered replies share the evidence checks for the tools offered this round.
     const getFinalResponseReview = (draft: string, offeredToolNames: ReadonlySet<string>): string | undefined => {
       if (
-        knowledgeSearchCount > 0
+        offeredToolNames.has('knowledge_cite_sources')
+        && knowledgeSearchCount > 0
         && !knowledgeCitationChecked
         && !toolCalls.some(call => call.toolName === 'knowledge_cite_sources' && call.status === 'success')
       ) {
         knowledgeCitationChecked = true
+        agentDebugLog('final_response_citation_review_requested', {
+          runId,
+          forcedFinalResponse: Boolean(forceFinalResponseReason),
+          citationToolOffered: offeredToolNames.has('knowledge_cite_sources'),
+          knowledgeSearchCount,
+          draftLength: draft.length,
+        })
         return [
           '## App Context',
           'A knowledge search occurred, but the draft did not identify which retrieved sources were actually used.',
@@ -1501,6 +1514,8 @@ export class AgentRuntime {
           messageCount: requestMessages.length,
           messageTextTokens,
           offeredToolCount: offeredTools.length,
+          forcedFinalResponse: Boolean(forceFinalResponseReason),
+          citationToolOffered: offeredToolNames.has('knowledge_cite_sources'),
           toolSchemaTokens,
           estimatedTextAndToolTokens: messageTextTokens + toolSchemaTokens,
           imageCount: input.imageUrls?.length || 0,
@@ -1526,6 +1541,11 @@ export class AgentRuntime {
         )
         let assistantContent = ''
         let finishReason: string | null | undefined
+        let streamChunkCount = 0
+        let choiceChunkCount = 0
+        let deltaChunkCount = 0
+        let refusalLength = 0
+        let streamUsage: OpenAI.Chat.ChatCompletionChunk['usage']
         let toolCallsStarted = false
         let candidateAnswerRendered = false
         let lastCandidateAnswerRenderAt: number | null = null
@@ -1584,16 +1604,21 @@ export class AgentRuntime {
           if (this.stopped) {
             throw new Error('USER_STOPPED')
           }
+          streamChunkCount += 1
+          if (chunk.usage) streamUsage = chunk.usage
           const choice = chunk.choices?.[0]
           if (!choice) {
             continue
           }
+          choiceChunkCount += 1
 
           finishReason = choice.finish_reason ?? finishReason
           const delta = choice.delta
           if (!delta) {
             continue
           }
+          deltaChunkCount += 1
+          if (typeof delta.refusal === 'string') refusalLength += delta.refusal.length
           const extendedDelta = delta as typeof delta & {
             reasoning?: string
             reasoning_content?: string
@@ -1682,6 +1707,7 @@ export class AgentRuntime {
         renderResponsePreview(true)
         streamedTokenCount = estimateTokens(streamedText)
         activeModelStreamedTokenCount = streamedTokenCount
+        const rawContentLength = assistantContent.length
         assistantContent = assistantContent.trim() ? assistantContent : ''
         const rawToolUses = toToolCallList(streamedToolCalls)
         const toolUses = rawToolUses.map((toolCall) => {
@@ -1702,7 +1728,16 @@ export class AgentRuntime {
           runId,
           iteration,
           finishReason,
+          streamChunkCount,
+          choiceChunkCount,
+          deltaChunkCount,
+          rawContentLength,
           assistantContentLength: assistantContent.length,
+          reasoningLength: assistantReasoning.length,
+          reasoningDetailCount: assistantReasoningDetails.length,
+          refusalLength,
+          completionTokens: streamUsage?.completion_tokens,
+          reasoningTokens: streamUsage?.completion_tokens_details?.reasoning_tokens,
           assistantPreview: previewText(assistantContent),
           toolCalls: toolUses.map((toolCall) => ({
             id: toolCall.id,
@@ -1757,6 +1792,12 @@ export class AgentRuntime {
             continue
           }
           if (!resolvedContent) {
+            agentDebugLog('model_empty_response', {
+              runId,
+              iteration,
+              forcedFinalResponse: Boolean(forceFinalResponseReason),
+              knowledgeCitationChecked,
+            })
             throw new Error('AI response did not include a message')
           }
           const review = getFinalResponseReview(resolvedContent, offeredToolNames)

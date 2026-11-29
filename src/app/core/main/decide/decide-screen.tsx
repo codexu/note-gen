@@ -27,6 +27,7 @@ import { useCommanderName, useReviewData, useSourceRows, type ReviewData } from 
 import { cn } from '@/lib/utils'
 import useCollectStore from '@/stores/collect'
 import useDecideStore from '@/stores/decide'
+import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
 import useInboxStore from '@/stores/inbox'
 import useProposalTrailStore from '@/stores/proposals'
 import useSettingStore from '@/stores/setting'
@@ -279,14 +280,19 @@ export function DecideScreen() {
       useCollectStore.getState().hide()
       toSources()
     })
-    const offInbox = useInboxStore.subscribe((state, previous) => {
-      if (!state.visible || previous.visible) return
-      const focus = state.focusedMarkId
+    const redirectInbox = ({ visible, focusedMarkId }: ReturnType<typeof useInboxStore.getState>) => {
+      if (!visible) return
+      const practice = useDesktopOnboardingStore.getState().attempt
+      // The practice dialog works with one sample record. Ordinary Inbox links still open the Workbench.
+      if (practice?.step === 'organize-note' && practice.recordId === focusedMarkId) return
       useInboxStore.getState().hide()
-      toSources(focus !== null ? `rec:${focus}` : undefined)
+      toSources(focusedMarkId !== null ? `rec:${focusedMarkId}` : undefined)
+    }
+    const offInbox = useInboxStore.subscribe((state, previous) => {
+      if (!previous.visible) redirectInbox(state)
     })
     if (useCollectStore.getState().visible) { useCollectStore.getState().hide(); toSources() }
-    if (useInboxStore.getState().visible) { useInboxStore.getState().hide(); toSources() }
+    redirectInbox(useInboxStore.getState())
     return () => { offCollect(); offInbox() }
   }, [isV3])
   // 開發預覽用：瀏覽器沒有 Tauri，截圖時要從頁面塞示範資料進 store。

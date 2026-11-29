@@ -20,8 +20,25 @@ export const DEFAULT_SYNC_EXCLUDE_PATTERNS: SyncExcludePattern[] = [
   { pattern: '*.lock', description: '锁定文件' },
 ]
 
+const PRIVATE_SYNC_CREDENTIALS_DIRECTORY = '.notegen-sync-credentials'
+
+export function isBM25CacheFile(path: string): boolean {
+  return /(?:^|[/\\])bm25\.db(?:-(?:wal|shm|journal))?$/i.test(path)
+}
+
+export function assertSyncableWorkspaceFile(path: string): void {
+  if (isBM25CacheFile(path)) throw new Error('The local BM25 cache is excluded from synchronization')
+}
+
+export function shouldExcludeSelfHostedWorkspaceEntry(name: string, isDirectory = false): boolean {
+  return name === '.notegen' || name === '.almanac-trash' || name === '.almanac' || name === '.DS_Store' || name.endsWith('.tmp')
+    || name.toLowerCase() === PRIVATE_SYNC_CREDENTIALS_DIRECTORY
+    || (!isDirectory && isBM25CacheFile(name))
+}
+
 // 检查路径是否应该排除在同步之外
 export function shouldExclude(path: string): boolean {
+  if (isBM25CacheFile(path)) return true
   const excludePatterns = getExcludePatterns()
 
   for (const pattern of excludePatterns) {
@@ -178,6 +195,7 @@ export interface SyncExclusionOptions {
 export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   // 运行时、设备和页面会话状态
   'version',
+  'initialSetupDismissed',
   'agentCorePromptVersion',
   'activeFilePath',
   'activeTabId',
@@ -340,14 +358,23 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'workspaceHistory',
   'selfHostedDeferredWorkspacePaths',
   'selfHostedServerUrlDraft',
+  'selfHostedServiceSource',
   'selfHostedConnectionReviewProfileId',
+  'selfHostedInitialLibraryChoice',
   'selfHostedExperimentalAcknowledged',
+  'selfHostedExperimentalNoticeDismissed',
   'assetsPath',
   'workspaceSyncRepos',
   'githubCustomSyncRepo',
   'giteeCustomSyncRepo',
   'gitlabCustomSyncRepo',
   'giteaCustomSyncRepo',
+  // Keep the Gitea token and its instance on the device that configured them.
+  'giteaConnection',
+  'giteaInstanceType',
+  'giteaCustomUrl',
+  'giteaAccessToken',
+  'giteaBranch',
   // Refreshed from this device's credentials; not portable user preferences.
   'githubUsername',
   'giteeUsername',

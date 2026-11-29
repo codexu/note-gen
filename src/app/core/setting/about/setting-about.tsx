@@ -7,9 +7,11 @@ import { BriefcaseBusiness, Bug, ExternalLink, GitFork, HandHeart, HomeIcon, Mes
 import { open } from "@tauri-apps/plugin-shell";
 import { Button } from "@/components/ui/button";
 import { ShineBorder } from '@/components/ui/shine-border'
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { cn } from '@/lib/utils'
 import { checkIsTauri } from "@/lib/check";
+
+const FORK_REPOSITORY_URL = "https://github.com/ShiGaChenTW/note-gen"
 
 interface AboutResource {
   url: string
@@ -99,15 +101,44 @@ export function SettingAbout({id, icon}: {id: string, icon?: React.ReactNode}) {
       <div className="flex w-full flex-col gap-6">
         <SettingSection title={t('sections.appInfo.title')} desc={t('sections.appInfo.desc')}>
           <Updater />
+          <div className="space-y-1 text-sm text-muted-foreground">
+            <p>{t('forkAttribution')}</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                {t('licenseLabel')}{' '}
+                <AboutLink href={`${FORK_REPOSITORY_URL}/blob/dev/LICENSE`}>GPL-3.0</AboutLink>
+              </span>
+              <AboutLink href={FORK_REPOSITORY_URL}>{t('sourceCode')}</AboutLink>
+            </div>
+          </div>
         </SettingSection>
 
         {sections.map(section => (
           <ResourceSection key={section.id} section={section} />
         ))}
-
-        <p className="text-xs text-muted-foreground">{t('licenseText')}</p>
       </div>
     </SettingType>
+  )
+}
+
+function AboutLink({ href, children }: { href: string, children: ReactNode }) {
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (checkIsTauri()) {
+      event.preventDefault()
+      void open(href)
+    }
+  }
+
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-primary underline underline-offset-4"
+      onClick={handleClick}
+    >
+      {children}
+    </a>
   )
 }
 

@@ -1,4 +1,5 @@
-import { exists, stat } from '@tauri-apps/plugin-fs'
+import { join } from '@tauri-apps/api/path'
+import { exists, readFile, stat } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 
 import { getDb } from '@/db'
@@ -12,7 +13,18 @@ import {
   type PendingSyncDeletion,
 } from '@/db/sync-deletions'
 import emitter from '@/lib/emitter'
-import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
+import {
+  editorPathIsSameOrDescendant,
+  editorPathsCouldReferToSameFile,
+  getCurrentEditorWorkspaceRoot,
+  getEditorPathMutationRevision,
+  markEditorPathTreeMutation,
+  prepareActiveEditorDeactivation,
+  workspaceRootsReferToSameLocation,
+} from '@/lib/editor-deactivation'
+import { hashBytes } from '@/lib/self-hosted-sync/blob'
+import { validateTrashRelativePath } from '@/lib/trash/service'
+import { getDefaultArticleAbsolutePath, getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { decodeSyncText } from './file-content'
 import { getCurrentSyncContext } from './sync-context'
 import type { SyncPlatform } from '@/types/sync'
@@ -435,39 +447,94 @@ function parseSelfHostedRemoteRef(
 }
 
 /**
- * Scott 確認套用遠端刪除：關閉相關分頁、將本機檔案或資料夾移入 App「最近刪除」（30 天可還原）、
- * 更新同步狀態並從待確認清單移除。
+ * 確認時先存下本機編輯，再確認要移入最近刪除的檔案版本。
+ * 移動期間若有新編輯，先還原檔案再放行後續寫入。
  */
 export async function confirmPendingSyncDeletion(id: string): Promise<boolean> {
   const item = await getPendingSyncDeletion(id)
   if (!item || item.status !== 'pending') return false
 
-  try {
-    const { default: useArticleStore } = await import('@/stores/article')
-    const article = useArticleStore.getState()
-    if (item.kind === 'folder') {
-      await article.cleanTabsByDeletedFolder(item.path, item.workspaceRoot || undefined)
-    } else {
-      await article.cleanTabsByDeletedFile(item.path, item.workspaceRoot || undefined)
-      emitter.emit('editor-file-close', { path: item.path })
-    }
-  } catch (error) {
-    console.warn('[deletion-tombstones] Failed closing tabs before confirming delete:', error)
+  const path = validateTrashRelativePath(item.path)
+  const { default: useArticleStore } = await import('@/stores/article')
+  const article = useArticleStore.getState()
+  const currentRoot = await getCurrentEditorWorkspaceRoot()
+  // Legacy non-self-hosted tombstones use the logical default-vault name.
+  const workspaceRoot = item.workspaceRoot === 'article'
+    ? await getDefaultArticleAbsolutePath('')
+    : item.workspaceRoot || currentRoot
+  const isCurrentWorkspace = workspaceRootsReferToSameLocation(currentRoot, workspaceRoot)
+  const isDirectory = item.kind === 'folder'
+  const prepareEditor = () => {
+    if (!isCurrentWorkspace) return true
+    const activePath = useArticleStore.getState().activeFilePath
+    const affected = isDirectory
+      ? editorPathIsSameOrDescendant(activePath, path, workspaceRoot)
+      : editorPathsCouldReferToSameFile(activePath, path, workspaceRoot)
+    return !affected || prepareActiveEditorDeactivation()
   }
 
-  const { moveToAppTrash } = await import('@/lib/trash/runtime')
-  await moveToAppTrash(item.path, {
-    workspaceRoot: item.workspaceRoot || undefined,
-    isDirectory: item.kind === 'folder',
-    deletedBy: 'sync',
-    actorRole: 'sync',
-    source: 'sync',
-  })
+  if (!prepareEditor()) return false
+  if (isCurrentWorkspace) {
+    try {
+      await article.flushPendingArticleSavesForPaths([path], workspaceRoot)
+    } catch (error) {
+      console.warn('[deletion-tombstones] Unable to save local edits before deletion:', error)
+      return false
+    }
+  }
+
+  const readSnapshot = async (relativePath: string): Promise<string | null> => {
+    const path = await join(workspaceRoot, relativePath)
+    if (!await exists(path)) return null
+    if (!isDirectory) return hashBytes(await readFile(path))
+    const info = await stat(path)
+    return String(info.mtime?.getTime() ?? 0)
+  }
+  const revision = getEditorPathMutationRevision(path, workspaceRoot)
+  const confirmedSnapshot = await readSnapshot(path)
+  const { moveToAppTrash, restoreTrashItem } = await import('@/lib/trash/runtime')
+
+  const accepted = await article.runPathWriteTransaction(path, async ({ hasQueuedSave }) => {
+    const pending = await getPendingSyncDeletion(id)
+    if (pending?.status !== 'pending' || pending.deletedAt !== item.deletedAt) return false
+    const isStable = () => prepareEditor()
+      && !hasQueuedSave()
+      && getEditorPathMutationRevision(path, workspaceRoot) === revision
+    if (await readSnapshot(path) !== confirmedSnapshot || !isStable()) return false
+
+    const trashItem = await moveToAppTrash(path, {
+      workspaceRoot,
+      isDirectory,
+      deletedBy: 'sync',
+      actorRole: 'sync',
+      source: 'sync',
+    })
+    const localActivity = new Error('remote_delete_local_activity')
+    try {
+      // Check the moved bytes as well, in case an external write raced the rename.
+      const movedSnapshot = trashItem?.trashPath ? await readSnapshot(trashItem.trashPath) : null
+      if (movedSnapshot !== confirmedSnapshot || !isStable()) throw localActivity
+      const beforeClose = () => {
+        if (!isStable()) throw localActivity
+      }
+      if (isDirectory) {
+        await article.cleanTabsByDeletedFolder(path, workspaceRoot, { beforeClose })
+      } else {
+        await article.cleanTabsByDeletedFile(path, workspaceRoot, { beforeClose })
+        if (isCurrentWorkspace) emitter.emit('editor-file-close', { path })
+      }
+    } catch (error) {
+      if (trashItem) await restoreTrashItem(trashItem.id, { workspaceRoot })
+      if (error === localActivity) return false
+      throw error
+    }
+    markEditorPathTreeMutation(path, workspaceRoot)
+    return true
+  }, workspaceRoot, isDirectory)
+  if (!accepted) return false
 
   try {
-    const { default: useArticleStore } = await import('@/stores/article')
-    const article = useArticleStore.getState()
-    if (!article.removeLocalEntry(item.path)) {
+    if (isCurrentWorkspace && !article.removeLocalEntry(path)) {
       await article.loadFileTree()
     }
   } catch (error) {
@@ -477,15 +544,15 @@ export async function confirmPendingSyncDeletion(id: string): Promise<boolean> {
   try {
     const { deleteVectorDocumentsByFilename, deleteVectorDocumentsByPrefix } = await import('@/db/vector')
     if (item.kind === 'folder') {
-      await deleteVectorDocumentsByPrefix(item.path)
+      await deleteVectorDocumentsByPrefix(path)
     } else {
-      await deleteVectorDocumentsByFilename(item.path)
+      await deleteVectorDocumentsByFilename(path)
     }
   } catch {
     // Best-effort vector cleanup
   }
 
-  await clearSyncedPathMetadata(item.path, item.platform, item.kind === 'folder')
+  await clearSyncedPathMetadata(path, item.platform, item.kind === 'folder')
 
   if (item.platform === 'selfHosted') {
     const ref = parseSelfHostedRemoteRef(item)

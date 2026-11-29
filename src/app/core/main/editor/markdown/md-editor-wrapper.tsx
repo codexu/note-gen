@@ -5,20 +5,14 @@ import { memo, useEffect, useState, useCallback, useRef, RefObject } from 'react
 import { TipTapEditor } from './tiptap-editor'
 import { Outline } from './outline'
 import { PromptVersionBanner } from './prompt-version-banner'
+import { useActiveNoteEditorStore } from '@/stores/active-note-editor'
+import { useDesktopEditorOutline } from './use-desktop-editor-outline'
 import { Loader2, Download } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
 import emitter, { type Events } from '@/lib/emitter'
-import {
-  DEFAULT_OUTLINE_WIDTH,
-  getFileOutlineOpenStoreKey,
-  normalizeOutlineWidth,
-  OUTLINE_WIDTH_STORE_KEY,
-} from '@/lib/outline-preferences'
-import { Store } from '@tauri-apps/plugin-store'
 import { useShallow } from 'zustand/react/shallow'
-import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
-import { useSidebarStore } from '@/stores/sidebar'
-import { useActiveNoteEditorStore } from '@/stores/active-note-editor'
+import useSettingStore from '@/stores/setting'
 import {
   editorPathsReferToSameFile,
   getCurrentEditorWorkspaceRoot,
@@ -27,6 +21,7 @@ import {
 } from '@/lib/editor-deactivation'
 import { writeSelfHostedWorkspaceText } from '@/lib/self-hosted-sync/files'
 import { DocTitleField, focusEditorBodyStart } from './doc-title-field'
+import type { EditorTextSaveState } from '@/lib/editor-text-save'
 
 interface MdEditorProps {
   tabContentsRef: RefObject<Record<string, string>>
@@ -54,18 +49,10 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
     articleLoading: state.loading,
     setTabDisposition: state.setTabDisposition,
   })))
+  const workspacePath = useSettingStore(state => state.workspacePath)
   const {
-    enableOutline,
-    outlinePosition,
-    outlinePlacement,
-    workspacePath,
-  } = useSettingStore(useShallow((state) => ({
-    enableOutline: state.enableOutline,
-    outlinePosition: state.outlinePosition,
-    outlinePlacement: state.outlinePlacement,
-    workspacePath: state.workspacePath,
-  })))
-  const settingsReady = useSettingsHydrationStore(state => state.status === 'ready')
+    outlineOpen, showPanel, outlinePosition, outlineWidth, toggleOutline, changeOutlineWidth, commitOutlineWidth,
+  } = useDesktopEditorOutline(filePath, isActive)
 
   const t = useTranslations('article.file.sync')
   const tEditor = useTranslations('editor')
@@ -77,16 +64,57 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
   const contentInitializedRef = useRef(false)
   // Bug fix: Track expected content to detect if editor is behind
   const expectedContentRef = useRef<string | null>(null)
-  // Outline panel state
-  const [outlineOpen, setOutlineOpen] = useState(enableOutline)
-  const [outlineWidth, setOutlineWidth] = useState(DEFAULT_OUTLINE_WIDTH)
+  const diskStateRef = useRef<EditorTextSaveState | null>(null)
+  const savePathRef = useRef(filePath)
   // State for editor instance (to trigger re-render when ready)
   const [editorInstance, setEditorInstance] = useState<any>(null)
   // Track if editor has called onEditorReady (meaning it's fully initialized)
   const [editorReady, setEditorReady] = useState(false)
+  useEffect(() => {
+    if (!isActive || !filePath || !editorReady || !editorInstance) return
+    return useActiveNoteEditorStore.getState().register({
+      editor: editorInstance,
+      path: filePath,
+      outlineOpen,
+      toggleOutline,
+    })
+  }, [editorInstance, editorReady, filePath, isActive, outlineOpen, toggleOutline])
   // AI streaming state
   const [aiStreaming, setAiStreaming] = useState(false)
   const terminateRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    savePathRef.current = filePath
+    const handlePathMoved = ({ oldPath, newPath }: Events['editor-navigation-path-moved']) => {
+      const path = savePathRef.current
+      if (path === oldPath || path.startsWith(`${oldPath}/`)) {
+        savePathRef.current = `${newPath}${path.slice(oldPath.length)}`
+      }
+    }
+    emitter.on('editor-navigation-path-moved', handlePathMoved)
+    return () => emitter.off('editor-navigation-path-moved', handlePathMoved)
+  }, [filePath])
+
+  useEffect(() => {
+    const notify = ({ path, fileName }: Events['editor-external-change-preserved']) => {
+      if (path === savePathRef.current) {
+        toast.warning(tEditor('externalSave.title'), {
+          description: tEditor('externalSave.description', { fileName }),
+          duration: 12000,
+          id: `editor-external-save:${path}`,
+        })
+      }
+    }
+    const notifyFailed = ({ path }: Events['editor-save-failed']) => {
+      if (path === savePathRef.current) toast.error(tEditor('externalSave.failed'), { id: `editor-save-failed:${path}` })
+    }
+    emitter.on('editor-external-change-preserved', notify)
+    emitter.on('editor-save-failed', notifyFailed)
+    return () => {
+      emitter.off('editor-external-change-preserved', notify)
+      emitter.off('editor-save-failed', notifyFailed)
+    }
+  }, [tEditor])
 
   // Bug fix: Listen for file close events to clean up loaded state
   useEffect(() => {
@@ -140,6 +168,7 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
       }
 
       expectedContentRef.current = event.content
+      diskStateRef.current = { content: event.content }
       contentInitializedRef.current = true
       const targetIsActive = editorPathsReferToSameFile(
         useArticleStore.getState().activeFilePath,
@@ -194,76 +223,6 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
     }
   }, [filePath])
 
-  const loadOutlineWidth = useCallback(async () => {
-    const store = await Store.load('store.json')
-    setOutlineWidth(normalizeOutlineWidth(await store.get(OUTLINE_WIDTH_STORE_KEY)))
-  }, [])
-
-  useEffect(() => {
-    loadOutlineWidth()
-  }, [loadOutlineWidth])
-
-  useEffect(() => {
-    if (!isActive) return
-
-    loadOutlineWidth()
-  }, [isActive, loadOutlineWidth])
-
-  useEffect(() => {
-    let disposed = false
-    const loadOutlineOpen = async () => {
-      const store = await Store.load('store.json')
-      const storedValue = await store.get<boolean>(getFileOutlineOpenStoreKey(workspacePath, filePath))
-      if (!disposed) setOutlineOpen(typeof storedValue === 'boolean' ? storedValue : enableOutline)
-    }
-    void loadOutlineOpen()
-    return () => { disposed = true }
-  }, [enableOutline, filePath, workspacePath])
-
-  const sidebarOutlineOpen = useSidebarStore(state => state.leftSidebarVisible && state.leftSidebarTab === 'outline')
-  const handleToggleOutline = useCallback(() => {
-    if (!settingsReady) return
-
-    if (outlinePlacement === 'sidebar') {
-      const sidebar = useSidebarStore.getState()
-      void sidebar.setLeftSidebarTab(sidebarOutlineOpen ? 'files' : 'outline')
-      if (!sidebar.leftSidebarVisible) void sidebar.toggleLeftSidebar()
-      return
-    }
-    setOutlineOpen(current => {
-      const next = !current
-      void Store.load('store.json').then(async store => {
-        await store.set(getFileOutlineOpenStoreKey(workspacePath, filePath), next)
-        await store.save()
-      })
-      return next
-    })
-  }, [filePath, workspacePath, outlinePlacement, settingsReady, sidebarOutlineOpen])
-
-  // Fork（almanac）：V3 編輯區右上角的筆記工具列在編輯器外面，使用中的這篇把編輯器實例與大綱開關登記給它
-  // （標籤、筆記資訊讀寫這個編輯器；大綱按鈕走跟狀態列「大綱」同一個 handleToggleOutline）。
-  const effectiveOutlineOpen = settingsReady && (outlinePlacement === 'sidebar' ? sidebarOutlineOpen : outlineOpen)
-  useEffect(() => {
-    if (!isActive || !filePath || !editorReady || !editorInstance) return
-    return useActiveNoteEditorStore.getState().register({
-      editor: editorInstance,
-      path: filePath,
-      outlineOpen: effectiveOutlineOpen,
-      toggleOutline: handleToggleOutline,
-    })
-  }, [editorInstance, editorReady, effectiveOutlineOpen, filePath, handleToggleOutline, isActive])
-
-  const handleOutlineWidthChange = useCallback((width: number) => {
-    setOutlineWidth(normalizeOutlineWidth(width))
-  }, [])
-
-  const handleOutlineWidthCommit = useCallback(async (width: number) => {
-    const normalizedWidth = normalizeOutlineWidth(width)
-    setOutlineWidth(normalizedWidth)
-    const store = await Store.load('store.json')
-    await store.set(OUTLINE_WIDTH_STORE_KEY, normalizedWidth)
-  }, [])
-
   // Resolve initial content from the shared tab cache, the store's active file,
   // or the file itself. Split groups can restore several files at once, while
   // the article store intentionally has only one globally active document.
@@ -273,7 +232,9 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
 
     // Bug fix: Check cache first
     if (tabContentsRef.current && tabContentsRef.current[filePath] !== undefined) {
-      setInitialContent(tabContentsRef.current[filePath])
+      const content = tabContentsRef.current[filePath]
+      diskStateRef.current = { content }
+      setInitialContent(content)
       loadedPathsRef.current.add(filePath)
       contentInitializedRef.current = true
       return
@@ -283,6 +244,7 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
     // can change the live store before this effect runs.
     if (activeFilePath === filePath) {
       if (articleLoading) return
+      diskStateRef.current = { content: currentArticle }
       setInitialContent(currentArticle)
       if (tabContentsRef.current) {
         tabContentsRef.current[filePath] = currentArticle
@@ -301,6 +263,7 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
         const pathOptions = await getFilePathOptions(filePath)
         const content = await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
         if (disposed || loadedPathsRef.current.has(filePath)) return
+        diskStateRef.current = { content }
         if (tabContentsRef.current) tabContentsRef.current[filePath] = content
         loadedPathsRef.current.add(filePath)
         contentInitializedRef.current = true
@@ -335,6 +298,7 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
       // Fix cursor jump: Only trigger remote content update if this is a remote pull
       // This prevents unnecessary setContent during local saves
       if (justPulledFile) {
+        diskStateRef.current = { content: currentArticle }
         emitter.emit('editor-content-from-remote', { content: currentArticle })
       }
     } else if (currentArticle === '' && initialContent === '') {
@@ -371,25 +335,23 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
     if (!contentInitializedRef.current) {
       contentInitializedRef.current = true
     }
-    // Update cache
-    if (filePath && tabContentsRef.current) {
-      tabContentsRef.current[filePath] = content
-    }
-
-    if (filePath) {
+    // TipTap can flush an edit as the old tab unmounts after a rename.
+    const savePath = savePathRef.current
+    if (savePath) {
+      if (tabContentsRef.current) tabContentsRef.current[savePath] = content
       const previewTab = useArticleStore.getState().openTabs.find(tab => (
-        tab.path === filePath && tab.preview
+        tab.path === savePath && tab.preview
       ))
       if (previewTab) void setTabDisposition(previewTab.id, 'regular')
-      saveCurrentArticle(content, filePath)
-    } else if (!filePath && !isCreatingFileRef.current) {
+      void saveCurrentArticle(content, savePath, diskStateRef.current ?? undefined)
+    } else if (!isCreatingFileRef.current) {
       // Auto-create untitled file
       isCreatingFileRef.current = true
       void createUntitledFile(content).finally(() => {
         isCreatingFileRef.current = false
       })
     }
-  }, [saveCurrentArticle, setTabDisposition, filePath, tabContentsRef])
+  }, [saveCurrentArticle, setTabDisposition, tabContentsRef])
 
   // Handle editor ready - store editor instance
   const handleEditorReady = useCallback((editor: any) => {
@@ -495,7 +457,7 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
     )
   }
 
-  const showOutline = settingsReady && outlinePlacement === 'editor' && outlineOpen && !isThisEditorPulling && editorReady && editorInstance
+  const showOutline = showPanel && !isThisEditorPulling && editorReady && editorInstance
   const renderOutline = () => editorInstance ? (
     <Outline
       editor={editorInstance}
@@ -503,8 +465,8 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
       position={outlinePosition}
       documentKey={filePath}
       width={outlineWidth}
-      onWidthChange={handleOutlineWidthChange}
-      onWidthCommit={handleOutlineWidthCommit}
+      onWidthChange={changeOutlineWidth}
+      onWidthCommit={commitOutlineWidth}
     />
   ) : null
 
@@ -539,11 +501,11 @@ export const MdEditor = memo(function MdEditor({ tabContentsRef, filePath, isAct
         placeholder={tEditor('placeholder')}
         activeFilePath={filePath}
         onEditorReady={handleEditorReady}
-        outlineOpen={effectiveOutlineOpen}
+        outlineOpen={outlineOpen}
         outlinePosition={outlinePosition}
         outlineWidth={outlineWidth}
         outlineInLayout
-        onToggleOutline={handleToggleOutline}
+        onToggleOutline={toggleOutline}
         applyLayoutPreferences
         isActive={isActive}
         editable={!disabled && !isThisEditorPulling && !aiStreaming}

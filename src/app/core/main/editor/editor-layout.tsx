@@ -1,8 +1,7 @@
 'use client'
 
-import useInboxStore from '@/stores/inbox'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
-import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import {
   DndContext,
@@ -31,21 +30,28 @@ import emitter, { type Events } from '@/lib/emitter'
 import useArticleStore, { findFolderInTree, type DirTree } from '@/stores/article'
 import useMarkStore from '@/stores/mark'
 import useCanvasStore from '@/stores/canvas'
-import useChatStore from '@/stores/chat'
 import useSettingStore from '@/stores/setting'
+import { useInitialSetupStore } from '@/stores/initial-setup'
 import { useSidebarStore } from '@/stores/sidebar'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { OnboardingSpotlight } from '@/components/onboarding-spotlight'
 import { TabContentErrorBoundary } from '@/components/tab-content-error-boundary'
 import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { MdEditor } from './markdown/md-editor-wrapper'
+import { Spinner } from '@/components/ui/spinner'
 import { TabBar, type TabInfo } from './tab-bar'
 import { useUiV3 } from '@/lib/fork-ui'
 import { EditorNoteToolbar } from './editor-note-toolbar'
-import { collapseToSingleDocument } from './single-document'
+import { collapseToSingleGroup } from './single-document'
+import { pickFallbackAfterClose, pickMountedTabIds } from './doc-switcher/recency'
+import { useDocSwitcherStore } from '@/stores/doc-switcher'
+import { DocSwitcher } from './doc-switcher/doc-switcher'
 import { BrowserPanel } from './browser-panel'
 import { ImageEditor } from './image/image-editor'
 import { EmptyState } from './empty-state'
@@ -57,8 +63,8 @@ import { parsePluginEditorTabPath } from '@/lib/plugins/editor-tab'
 import { UnsupportedFile } from './unsupported-file'
 import BasesPage from '@/app/core/main/bases/bases-page' // Fork (2-3b)
 import ObsidianCanvasPage from '@/app/core/main/obsidian-canvas/obsidian-canvas-page' // Fork (2-3b)
-import { MarkDetailPanel } from '../mark/mark-detail-panel'
 import { getRecordIdFromTabPath, isRecordTabPath } from '../mark/mark-record-tab'
+import { getRecordTabCloseGuards, useRetainedRecordTabs, type RecordTabCloseGuard } from '../mark/record-detail-tab-guard'
 import { createCanvasTab, getCanvasIdFromTabPath, isCanvasTabPath } from '../canvas/canvas-tab'
 import { canOpenInEditorWindow, focusEditorWindowForPath, openEditorWindow } from '@/lib/editor-windows'
 import {
@@ -99,21 +105,8 @@ import {
   type EditorSplitDirection,
   type EditorWorkspaceLayout,
 } from './editor-group-layout'
-import {
-  createDefaultOnboardingProgress,
-  getCompletionFeedbackMode,
-  getActiveOnboardingStep,
-  markOnboardingStepDone,
-  normalizeOnboardingProgress,
-  type OnboardingProgress,
-  type OnboardingStepId,
-} from './onboarding-state'
-import {
-  findRecentOnboardingFile,
-  getOnboardingAgentPrompt,
-  getOnboardingSpotlightTarget,
-  ONBOARDING_SAMPLE_RECORD,
-} from './empty-state-actions'
+import { useDesktopOnboarding } from './use-desktop-onboarding'
+import type { OnboardingStepId } from './onboarding-state'
 
 const MARKDOWN_EXTENSIONS = new Set([
   'md', 'txt', 'markdown', 'py', 'js', 'ts', 'jsx', 'tsx', 'css', 'scss', 'less',
@@ -122,8 +115,12 @@ const MARKDOWN_EXTENSIONS = new Set([
   'gitignore', 'env', 'example', 'template',
 ])
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'])
-const ONBOARDING_PROGRESS_STORE_KEY = 'desktopOnboardingProgress'
 const EDITOR_LAYOUT_STORE_KEY = 'editorWorkspaceLayout:main'
+const ONBOARDING_TARGETS: Record<OnboardingStepId, string> = {
+  'create-record': 'onboarding-target-record-text',
+  'organize-note': 'onboarding-target-organize-notes',
+  'ai-polish': 'onboarding-chat-composer',
+}
 type PendingEditorNavigationMutation =
   | { type: 'move'; oldPath: string; newPath: string }
   | { type: 'delete'; path: string; isFolder: boolean; workspaceRoot?: string }
@@ -135,10 +132,27 @@ type PendingEditorNavigation = {
   activeFilePath: string
 }
 type BrowserNewWindow = { sourceTabId: string; url: string }
+const MdEditor = dynamic(
+  () => import('./markdown/md-editor-wrapper').then(module => module.MdEditor),
+  { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
+)
+const MarkDetailPanel = dynamic(
+  () => import('../mark/mark-detail-panel').then(module => module.MarkDetailPanel),
+  { ssr: false, loading: () => <Spinner className="m-auto text-muted-foreground" /> },
+)
 const CanvasEditor = dynamic(
   () => import('../canvas/canvas-editor').then(module => module.CanvasEditor),
   { ssr: false },
 )
+
+// Restored background tabs can wait. Once visible, keep their drafts and editor state mounted.
+function EditorTabContent({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  const [visited, setVisited] = useState(visible)
+  useEffect(() => {
+    if (visible) setVisited(true)
+  }, [visible])
+  return visible || visited ? children : null
+}
 
 function getEditorWorkspaceKey(workspace: { path: string; isCustom: boolean }) {
   return workspace.isCustom
@@ -255,77 +269,118 @@ function EditorGroupPane({
     .filter((tab): tab is TabInfo => Boolean(tab))
   const activeTab = groupTabs.find(tab => tab.id === group.activeTabId)
   const isActiveGroup = activeLayout.activeGroupId === group.id
-  // Fork（almanac ALMNC-54.17）：V3 一次只開一篇，不顯示分頁列；編輯區右上角改放筆記工具列（返回／前進、筆記操作、復原／重做）。
+  // Fork（almanac ALMNC-54.17）：V3 不顯示上游分頁列；編輯區右上角改放筆記工具列（返回／前進、筆記操作、復原／重做）。
   const isV3 = useUiV3()
+  // Fork（almanac ALMNC-97.1）：V3 可同時開多篇，只掛載最近使用的幾張（MOUNTED_TAB_LIMIT），其餘保留分頁但先卸載內容，
+  // 再切回來時重新讀檔，捲動位置照 editorViewStates 還原。
+  const recency = useDocSwitcherStore(state => state.recency)
+  const retainedRecordTabs = useRetainedRecordTabs(group.id)
+  const mountedTabIds = useMemo(
+    () => isV3 ? pickMountedTabIds(
+      groupTabs.map(tab => retainedRecordTabs.has(tab.id) ? { id: tab.id, pinned: true } : tab),
+      recency,
+      activeTab?.id,
+    ) : null,
+    [activeTab?.id, groupTabs, isV3, recency, retainedRecordTabs],
+  )
+
+  const content = (
+    <div className="relative flex min-h-0 flex-1" onPointerDownCapture={() => onActivateGroup(group.id, group.activeTabId)}>
+      {groupTabs.map(tab => (
+        <div
+          key={`${tab.id}:${tab.path}`}
+          className="min-h-0 min-w-0 w-full flex-1 overflow-hidden"
+          style={{ display: tab.id === activeTab?.id ? 'flex' : 'none' }}
+        >
+          {tab.kind !== 'blank'
+            && (!mountedTabIds || mountedTabIds.has(tab.id))
+            && renderActiveContent(tab, isActiveGroup && tab.id === activeTab?.id, group.id)}
+          {tab.kind === 'blank' && tab.id === activeTab?.id
+            && (isTodayTab(tab) ? <TodayMovedNotice /> : renderEmpty('new-tab', isActiveGroup))}
+        </div>
+      ))}
+      {!activeTab && renderEmpty(groupTabs.length > 0 ? 'new-tab' : 'empty-group', isActiveGroup)}
+      <EditorDropZone groupId={group.id} direction="left" visible={dragging} className="inset-y-0 left-0 z-20 w-1/4" />
+      <EditorDropZone groupId={group.id} direction="right" visible={dragging} className="inset-y-0 right-0 z-20 w-1/4" />
+      <EditorDropZone groupId={group.id} direction="up" visible={dragging} className="inset-x-1/4 top-0 z-20 h-1/4" />
+      <EditorDropZone groupId={group.id} direction="down" visible={dragging} className="inset-x-1/4 bottom-0 z-20 h-1/4" />
+      <EditorDropZone groupId={group.id} direction="center" visible={dragging} className="inset-1/4 z-10" />
+    </div>
+  )
 
   return (
     <section
       className={cn('relative flex h-full w-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background', isActiveGroup && 'editor-group-active')}
     >
-      {isV3 ? <EditorNoteToolbar
-        activeTab={activeTab}
-        isActiveGroup={isActiveGroup}
-        canGoBack={Boolean(getEditorBackNavigationTarget(activeLayout))}
-        canGoForward={Boolean(getEditorForwardNavigationTarget(activeLayout))}
-        onNavigate={onNavigateHistory}
-      /> : <TabBar
-        groupId={group.id}
-        tabs={groupTabs}
-        activeTabId={group.activeTabId}
-        isActiveGroup={isActiveGroup}
-        isMaximized={activeLayout.maximizedGroupId === group.id}
-        onTabSwitch={tabId => onActivateGroup(group.id, tabId)}
-        onNewTab={() => onNewTab(group.id)}
-        onNewBrowser={() => onNewBrowser(group.id)}
-        onNewNote={() => { void setLeftSidebarTab('files').then(() => newFile()) }}
-        onNewRecord={() => emitter.emit('quickRecordTextHandler')}
-        onNewCanvas={() => { void createProject('blank', tCanvas('templates.blank')).then(project => { if (project) void addTab(createCanvasTab(project)) }) }}
-        onCloseTab={tabId => onCloseTab(group.id, tabId)}
-        onCloseOtherTabs={tabId => onKeepTabs(group.id, [tabId])}
-        onCloseAllTabs={() => onKeepTabs(group.id, [])}
-        onCloseLeftTabs={tabId => {
-          const index = group.tabIds.indexOf(tabId)
-          onKeepTabs(group.id, group.tabIds.slice(index))
-        }}
-        onCloseRightTabs={tabId => {
-          const index = group.tabIds.indexOf(tabId)
-          onKeepTabs(group.id, group.tabIds.slice(0, index + 1))
-        }}
-        onSplitTab={(tabId, direction) => onSplitTab(group.id, tabId, direction)}
-        onMoveToNewWindow={tabId => onMoveToNewWindow(group.id, tabId)}
-        onPinTab={onPinTab}
-        onUnpinTab={onUnpinTab}
-        onRestartPluginTab={onRestartPluginTab}
-        onToggleMaximize={() => onToggleMaximize(group.id)}
-        canCloseGroup={!groupTabs.some(tab => tab.pinned)}
-        onCloseGroup={() => onCloseGroup(group.id)}
-      />}
-      <div className="relative flex min-h-0 flex-1" onPointerDownCapture={() => onActivateGroup(group.id, group.activeTabId)}>
-        {groupTabs.map(tab => (
-          <div
-            key={`${tab.id}:${tab.path}`}
-            className="min-h-0 min-w-0 w-full flex-1 overflow-hidden"
-            style={{ display: tab.id === activeTab?.id ? 'flex' : 'none' }}
-          >
-            {tab.kind !== 'blank'
-              && renderActiveContent(tab, isActiveGroup && tab.id === activeTab?.id, group.id)}
-            {tab.kind === 'blank' && tab.id === activeTab?.id
-              && (isTodayTab(tab) ? <TodayMovedNotice /> : renderEmpty('new-tab', isActiveGroup))}
-          </div>
-        ))}
-        {!activeTab && renderEmpty(groupTabs.length > 0 ? 'new-tab' : 'empty-group', isActiveGroup)}
-        <EditorDropZone groupId={group.id} direction="left" visible={dragging} className="inset-y-0 left-0 z-20 w-1/4" />
-        <EditorDropZone groupId={group.id} direction="right" visible={dragging} className="inset-y-0 right-0 z-20 w-1/4" />
-        <EditorDropZone groupId={group.id} direction="up" visible={dragging} className="inset-x-1/4 top-0 z-20 h-1/4" />
-        <EditorDropZone groupId={group.id} direction="down" visible={dragging} className="inset-x-1/4 bottom-0 z-20 h-1/4" />
-        <EditorDropZone groupId={group.id} direction="center" visible={dragging} className="inset-1/4 z-10" />
-      </div>
+      {isV3 ? (
+        <DocSwitcher
+          tabs={groupTabs}
+          activeTabId={activeTab?.id ?? ''}
+          onSwitch={tabId => onActivateGroup(group.id, tabId)}
+          onClose={tabId => onCloseTab(group.id, tabId)}
+          onPin={onPinTab}
+          onUnpin={onUnpinTab}
+          onCloseOthers={tabId => onKeepTabs(group.id, [tabId])}
+          onCloseAll={() => onKeepTabs(group.id, [])}
+          onMoveToNewWindow={tabId => onMoveToNewWindow(group.id, tabId)}
+        >
+          <EditorNoteToolbar
+            activeTab={activeTab}
+            isActiveGroup={isActiveGroup}
+            canGoBack={Boolean(getEditorBackNavigationTarget(activeLayout))}
+            canGoForward={Boolean(getEditorForwardNavigationTarget(activeLayout))}
+            onNavigate={onNavigateHistory}
+          />
+          {content}
+        </DocSwitcher>
+      ) : (
+        <>
+          <TabBar
+            groupId={group.id}
+            tabs={groupTabs}
+            activeTabId={group.activeTabId}
+            isActiveGroup={isActiveGroup}
+            isMaximized={activeLayout.maximizedGroupId === group.id}
+            onTabSwitch={tabId => onActivateGroup(group.id, tabId)}
+            onNewTab={() => onNewTab(group.id)}
+            onNewBrowser={() => onNewBrowser(group.id)}
+            onNewNote={() => { void setLeftSidebarTab('files').then(() => newFile()) }}
+            onNewRecord={() => emitter.emit('quickRecordTextHandler')}
+            onNewCanvas={() => { void createProject('blank', tCanvas('templates.blank')).then(project => { if (project) void addTab(createCanvasTab(project)) }) }}
+            onCloseTab={tabId => onCloseTab(group.id, tabId)}
+            onCloseOtherTabs={tabId => onKeepTabs(group.id, [tabId])}
+            onCloseAllTabs={() => onKeepTabs(group.id, [])}
+            onCloseLeftTabs={tabId => {
+              const index = group.tabIds.indexOf(tabId)
+              onKeepTabs(group.id, group.tabIds.slice(index))
+            }}
+            onCloseRightTabs={tabId => {
+              const index = group.tabIds.indexOf(tabId)
+              onKeepTabs(group.id, group.tabIds.slice(0, index + 1))
+            }}
+            onSplitTab={(tabId, direction) => onSplitTab(group.id, tabId, direction)}
+            onMoveToNewWindow={tabId => onMoveToNewWindow(group.id, tabId)}
+            onPinTab={onPinTab}
+            onUnpinTab={onUnpinTab}
+            onRestartPluginTab={onRestartPluginTab}
+            onToggleMaximize={() => onToggleMaximize(group.id)}
+            canCloseGroup={!groupTabs.some(tab => tab.pinned)}
+            onCloseGroup={() => onCloseGroup(group.id)}
+          />
+          {content}
+        </>
+      )}
     </section>
   )
 }
 
-// Fork（almanac ALMNC-56.3 P02）：memo——拖分隔線、縮放視窗時外層 ResizableWrapper 重繪，編輯區不必跟著重繪。
-export const EditorLayout = memo(function EditorLayout() {
+export const EditorLayout = memo(function EditorLayout({
+  revealEditorPanel,
+  revealAgentPanel,
+}: {
+  revealEditorPanel: () => Promise<void>
+  revealAgentPanel: () => Promise<void>
+}) {
   const {
     activeFilePath, fileTree, fileTreeInitialized, fileTreeWorkspaceKey,
     setActiveFilePath, openTabs, activeTabId,
@@ -354,19 +409,14 @@ export const EditorLayout = memo(function EditorLayout() {
     initOpenTabs: state.initOpenTabs,
     initShowCloudFiles: state.initShowCloudFiles,
   })))
-  // Fork（almanac ALMNC-56.3 P01）：只取用到的欄位。取整個 store 時，AI 回覆串流每段都會讓整個編輯區重繪。
-  const { setLeftSidebarTab, rightSidebarVisible, toggleRightSidebar } = useSidebarStore(useShallow(state => ({
-    setLeftSidebarTab: state.setLeftSidebarTab,
-    rightSidebarVisible: state.rightSidebarVisible,
-    toggleRightSidebar: state.toggleRightSidebar,
-  })))
   const workspacePath = useSettingStore(state => state.workspacePath)
-  const setOnboardingPromptDraft = useChatStore(state => state.setOnboardingPromptDraft)
   const setActiveMarkId = useMarkStore(state => state.setActiveMarkId)
   const clearActiveMark = useMarkStore(state => state.clearActiveMark)
   const setActiveCanvasId = useCanvasStore(state => state.setActiveCanvasId)
   const tOnboarding = useTranslations('article.emptyState.onboarding')
   const tGroups = useTranslations('tabContext')
+  const tRecordDetail = useTranslations('record.mark.detail')
+  const tCommon = useTranslations('common')
 
   const tabContentsRef = useRef<Record<string, string>>({})
   const tabContentsWorkspacePathRef = useRef(workspacePath)
@@ -387,20 +437,17 @@ export const EditorLayout = memo(function EditorLayout() {
     status: 'idle' | 'running' | 'done'
   }>({ sequence: 0, status: 'idle' })
   const initializedRef = useRef(false)
-  const currentOnboardingTaskRef = useRef<OnboardingStepId | null>(null)
   const [layoutReady, setLayoutReady] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [detachingTabId, setDetachingTabId] = useState('')
+  const [confirmRecordTabClose, setConfirmRecordTabClose] = useState<(() => void) | null>(null)
+  const recordCloseFocusRef = useRef<HTMLElement | null>(null)
   const [pluginTabRevisions, setPluginTabRevisions] = useState<Record<string, number>>({})
   const handleRestartPluginTab = useCallback((tabId: string) => {
     setPluginTabRevisions(current => ({ ...current, [tabId]: (current[tabId] ?? 0) + 1 }))
   }, [])
-  const [onboardingProgress, setOnboardingProgress] = useState<OnboardingProgress>(createDefaultOnboardingProgress())
-  const [currentOnboardingTask, setCurrentOnboardingTask] = useState<OnboardingStepId | null>(null)
-  const [activeOnboardingStep, setActiveOnboardingStep] = useState<OnboardingStepId | null>(null)
-  const [completedOnboardingStep, setCompletedOnboardingStep] = useState<OnboardingStepId | null>(null)
-  const [showOrganizeNextStepDialog, setShowOrganizeNextStepDialog] = useState(false)
-  const [onboardingResumeFilePath, setOnboardingResumeFilePath] = useState('')
+  const [onboardingReveal, setOnboardingReveal] = useState<{ tabId: string } | null>(null)
+  const dismissOnboardingReveal = useCallback(() => setOnboardingReveal(null), [])
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -425,6 +472,30 @@ export const EditorLayout = memo(function EditorLayout() {
     })
     return canDeactivate
   }, [])
+
+  const canCloseRecordTabs = useCallback((
+    groupId: string,
+    tabIds: readonly string[],
+    confirmed: readonly RecordTabCloseGuard[],
+    resume: (guards: readonly RecordTabCloseGuard[]) => void,
+  ) => {
+    const dirty: RecordTabCloseGuard[] = []
+    for (const guard of getRecordTabCloseGuards(groupId, tabIds)) {
+      const status = guard()
+      if (status === 'saving') {
+        toast.info(tCommon('saving'))
+        return false
+      }
+      if (status === 'dirty' && !confirmed.includes(guard)) dirty.push(guard)
+    }
+    if (!dirty.length) return true
+
+    if (!recordCloseFocusRef.current && document.activeElement instanceof HTMLElement) {
+      recordCloseFocusRef.current = document.activeElement
+    }
+    setConfirmRecordTabClose(current => current ?? (() => resume([...confirmed, ...dirty])))
+    return false
+  }, [tCommon])
 
   useEffect(() => {
     if (initializedRef.current) return
@@ -593,48 +664,6 @@ export const EditorLayout = memo(function EditorLayout() {
       emitter.off('editor-navigation-path-deleted', handleNavigationPathDeleted)
     }
   }, [setLayout])
-
-  useEffect(() => {
-    currentOnboardingTaskRef.current = currentOnboardingTask
-  }, [currentOnboardingTask])
-
-  const persistOnboardingProgress = useCallback(async (progress: OnboardingProgress) => {
-    const store = await Store.load('store.json')
-    await store.set(ONBOARDING_PROGRESS_STORE_KEY, progress)
-    await store.save()
-  }, [])
-
-  useEffect(() => {
-    void Store.load('store.json').then(async store => {
-      const saved = await store.get<OnboardingProgress>(ONBOARDING_PROGRESS_STORE_KEY)
-      setOnboardingProgress(normalizeOnboardingProgress(saved))
-    })
-  }, [])
-
-  useEffect(() => {
-    const handleComplete = ({ step, filePath }: Events['onboarding-step-complete']) => {
-      setOnboardingProgress(current => {
-        if (current.steps[step]) return current
-        const next = markOnboardingStepDone(current, step)
-        const feedbackMode = getCompletionFeedbackMode(step, currentOnboardingTaskRef.current)
-        if (feedbackMode === 'dialog') {
-          setOnboardingResumeFilePath(filePath || activeFilePath)
-          setCurrentOnboardingTask(null)
-          setActiveOnboardingStep(null)
-          setCompletedOnboardingStep(null)
-          setShowOrganizeNextStepDialog(true)
-        } else if (currentOnboardingTaskRef.current) {
-          setCurrentOnboardingTask(null)
-          setActiveOnboardingStep(null)
-          setCompletedOnboardingStep(step)
-        }
-        void persistOnboardingProgress(next)
-        return next
-      })
-    }
-    emitter.on('onboarding-step-complete', handleComplete)
-    return () => emitter.off('onboarding-step-complete', handleComplete)
-  }, [activeFilePath, persistOnboardingProgress])
 
   const isRecordEditorTab = useCallback((tab: TabInfo) => tab.kind === 'record' || isRecordTabPath(tab.path), [])
   const isCanvasEditorTab = useCallback((tab: TabInfo) => tab.kind === 'canvas' || isCanvasTabPath(tab.path), [])
@@ -1089,77 +1118,81 @@ export const EditorLayout = memo(function EditorLayout() {
 
   const removeGlobalTabIfUnused = useCallback((nextLayout: EditorWorkspaceLayout, tabId: string) => {
     if (!tabIsReferenced(nextLayout, tabId)) {
-      const tab = openTabs.find(item => item.id === tabId)
+      const tab = useArticleStore.getState().openTabs.find(item => item.id === tabId)
       if (tab) {
         emitter.emit('editor-file-close', { path: tab.path })
         delete tabContentsRef.current[tab.path]
       }
       void removeTab(tabId, { deactivationAlreadyPrepared: true })
     }
-  }, [openTabs, removeTab])
+  }, [removeTab])
 
-  // Fork（almanac ALMNC-54.17）：V3 一次只開一篇。開新檔仍走原本「加一頁」的流程，這裡再把其他分頁收掉，
-  // 等於取代目前這篇；剛切到 V3 時留下的舊分頁、分割窗格也一併收成一個。被收掉的都是背景分頁——
-  // 切走時已經過 prepareActiveEditorDeactivation 存檔，保險起見再把它們還沒寫完的存檔推出去（存檔佇列與分頁無關，關分頁不會丟）。
+  // Fork（almanac ALMNC-97.1，取代 ALMNC-54.17 的單篇模式）：V3 可以同時開多篇，用文件切換器切換，
+  // 但仍然只有一個編輯群組：剛切到 V3 時留下的分割窗格收成一個，分頁全部留下。
   const isV3 = useUiV3()
-  const singleDocumentActivationRef = useRef('')
+  const isV3Ref = useRef(isV3)
+  isV3Ref.current = isV3
+  const v3ActivationAttemptRef = useRef('')
   useEffect(() => {
     if (!isV3 || !layoutReady) return
     const current = layoutRef.current
-    const { layout: next, removedTabIds } = collapseToSingleDocument(current, activeTabId)
-    if (next === current) return
-    // 先等 activeFilePath 跟留下的那頁一致再收：
-    // - 剛開檔、新分頁還沒加進來（activeFilePath 沒有對應分頁）→ 等開檔流程加完。
-    // - 直接 addTab 的記錄／畫布分頁不會改 activeFilePath，它還指著舊檔 → 先切到留下的那頁，
-    //   否則舊檔分頁一收，開檔流程會因為 activeFilePath 沒分頁而把它加回來，反把新分頁擠掉。
-    const keptGroup = next.groups[next.activeGroupId]
-    const keptTab = openTabs.find(tab => tab.id === keptGroup?.activeTabId)
-    if (keptTab) {
-      const keptPath = isBlankEditorTab(keptTab) || isRecordEditorTab(keptTab) || isCanvasEditorTab(keptTab) || isPluginEditorTab(keptTab) || isBrowserEditorTab(keptTab)
-        ? ''
-        : keptTab.path
-      if (activeFilePath !== keptPath) {
-        if (activeFilePath && !openTabs.some(tab => tab.path === activeFilePath)) return
-        // 同一個狀態只試一次，切換被擋下（路徑鎖定、換工作區中）時不會一直重試。
-        const attempt = `${keptTab.id}\n${activeFilePath}`
-        if (singleDocumentActivationRef.current === attempt) return
-        singleDocumentActivationRef.current = attempt
-        void activateTab(next.activeGroupId, keptTab, { deactivationAlreadyPrepared: true })
-        return
-      }
+    const next = collapseToSingleGroup(current, activeTabId)
+    if (next !== current) {
+      setLayout(next)
+      return
     }
-    setLayout(next)
-    if (removedTabIds.length === 0) return
-    const removed = new Set(removedTabIds)
-    const paths = openTabs.filter(tab => removed.has(tab.id) && tab.path).map(tab => tab.path)
-    if (paths.length) void useArticleStore.getState().flushPendingArticleSavesForPaths(paths).catch(() => undefined)
-    removedTabIds.forEach(tabId => removeGlobalTabIfUnused(next, tabId))
-  }, [activateTab, activeFilePath, activeTabId, isBlankEditorTab, isBrowserEditorTab, isCanvasEditorTab, isPluginEditorTab, isRecordEditorTab, isV3, layout, layoutReady, openTabs, removeGlobalTabIfUnused, setLayout])
+    // 直接 addTab 的記錄／畫布／外掛／瀏覽器分頁不會改 activeFilePath（還指著舊檔），
+    // 上面同步版面的 effect 因此略過它們；這裡補切過去（沿用 ALMNC-54.17 的做法，但不再收掉其他分頁）。
+    // 同一個狀態只試一次，切換被擋下（路徑鎖定、換工作區中）時不會一直重試。
+    const group = next.groups[next.activeGroupId]
+    const storeTab = openTabs.find(tab => tab.id === activeTabId)
+    if (!group || !storeTab || !activeFilePath || group.activeTabId === activeTabId || !group.tabIds.includes(activeTabId)) return
+    const usesEmptyPath = isBlankEditorTab(storeTab) || isRecordEditorTab(storeTab) || isCanvasEditorTab(storeTab) || isPluginEditorTab(storeTab) || isBrowserEditorTab(storeTab)
+    if (!usesEmptyPath) return
+    const attempt = `${activeTabId}\n${activeFilePath}`
+    if (v3ActivationAttemptRef.current === attempt) return
+    v3ActivationAttemptRef.current = attempt
+    void activateTab(group.id, storeTab, { deactivationAlreadyPrepared: true })
+  }, [activateTab, activeFilePath, activeTabId, isBlankEditorTab, isBrowserEditorTab, isCanvasEditorTab, isPluginEditorTab, isRecordEditorTab, isV3, layout, layoutReady, openTabs, setLayout])
 
-  const handleCloseTab = useCallback((groupId: string, tabId: string) => {
+  const handleCloseTab = useCallback((
+    groupId: string,
+    tabId: string,
+    confirmed: readonly RecordTabCloseGuard[] = [],
+  ): void => {
     const group = layoutRef.current.groups[groupId]
-    if (!group) return
-    const tab = openTabs.find(item => item.id === tabId)
+    if (!group?.tabIds.includes(tabId)) return
+    const { openTabs: currentTabs, activeTabId: currentActiveTabId } = useArticleStore.getState()
+    const tab = currentTabs.find(item => item.id === tabId)
     if (
       group.tabIds.length === 1
       && tab?.kind === 'blank'
       && tab.autoCreated
       && getEditorGroupIds(layoutRef.current.root).length === 1
     ) return
+    if (!canCloseRecordTabs(groupId, [tabId], confirmed, guards => handleCloseTab(groupId, tabId, guards))) return
     const wasActiveGroup = layoutRef.current.activeGroupId === groupId
     if (group.activeTabId === tabId && layoutRef.current.activeGroupId === groupId && !canDeactivateActiveEditor()) return
     let next = removeTabFromEditorGroup(layoutRef.current, groupId, tabId)
+    // Fork（almanac ALMNC-97.1）：V3 關掉目前這張時，切到最近使用的上一張，而不是旁邊那張。
+    const remainingGroup = next.groups[groupId]
+    if (isV3 && remainingGroup && group.activeTabId === tabId) {
+      const fallback = pickFallbackAfterClose(useDocSwitcherStore.getState().recency, tabId, remainingGroup.tabIds)
+      if (fallback && fallback !== remainingGroup.activeTabId) {
+        next = { ...next, groups: { ...next.groups, [groupId]: { ...remainingGroup, activeTabId: fallback } } }
+      }
+    }
     if (next.groups[groupId]?.tabIds.length === 0 && getEditorGroupIds(next.root).length > 1) {
       next = closeEditorGroup(next, groupId)
     }
     setLayout(next)
     removeGlobalTabIfUnused(next, tabId)
     const nextGroup = next.groups[next.activeGroupId]
-    const nextTab = openTabs.find(tab => tab.id === nextGroup?.activeTabId)
-    if (wasActiveGroup || activeTabId === tabId) {
+    const nextTab = currentTabs.find(tab => tab.id === nextGroup?.activeTabId)
+    if (wasActiveGroup || currentActiveTabId === tabId) {
       void activateTab(next.activeGroupId, nextTab)
     }
-  }, [activateTab, activeTabId, canDeactivateActiveEditor, openTabs, removeGlobalTabIfUnused, setLayout])
+  }, [activateTab, canCloseRecordTabs, canDeactivateActiveEditor, activeTabId, isV3, openTabs, removeGlobalTabIfUnused, setLayout])
 
   const handleCloseTabRef = useRef(handleCloseTab)
   handleCloseTabRef.current = handleCloseTab
@@ -1191,14 +1224,20 @@ export const EditorLayout = memo(function EditorLayout() {
     }
   }, [])
 
-  const handleKeepTabs = useCallback((groupId: string, keptTabIds: string[]) => {
+  const handleKeepTabs = useCallback((
+    groupId: string,
+    keptTabIds: string[],
+    confirmed: readonly RecordTabCloseGuard[] = [],
+  ): void => {
     const group = layoutRef.current.groups[groupId]
     if (!group) return
+    const { openTabs: currentTabs } = useArticleStore.getState()
     const protectedTabIds = group.tabIds.filter(tabId => (
-      openTabs.find(tab => tab.id === tabId)?.pinned
+      currentTabs.find(tab => tab.id === tabId)?.pinned
     ))
     const effectiveKeptTabIds = new Set([...keptTabIds, ...protectedTabIds])
     const removedIds = group.tabIds.filter(id => !effectiveKeptTabIds.has(id))
+    if (!canCloseRecordTabs(groupId, removedIds, confirmed, guards => handleKeepTabs(groupId, keptTabIds, guards))) return
     if (removedIds.includes(group.activeTabId) && layoutRef.current.activeGroupId === groupId && !canDeactivateActiveEditor()) return
     let next = layoutRef.current
     for (const tabId of removedIds) next = removeTabFromEditorGroup(next, groupId, tabId)
@@ -1206,8 +1245,8 @@ export const EditorLayout = memo(function EditorLayout() {
     setLayout(next)
     removedIds.forEach(tabId => removeGlobalTabIfUnused(next, tabId))
     const nextGroup = next.groups[next.activeGroupId]
-    void activateTab(next.activeGroupId, openTabs.find(tab => tab.id === nextGroup?.activeTabId))
-  }, [activateTab, canDeactivateActiveEditor, openTabs, removeGlobalTabIfUnused, setLayout])
+    void activateTab(next.activeGroupId, currentTabs.find(tab => tab.id === nextGroup?.activeTabId))
+  }, [activateTab, canCloseRecordTabs, canDeactivateActiveEditor, removeGlobalTabIfUnused, setLayout])
 
   const handlePinTab = useCallback((tabId: string) => {
     void setTabDisposition(tabId, 'pinned')
@@ -1217,23 +1256,25 @@ export const EditorLayout = memo(function EditorLayout() {
     void setTabDisposition(tabId, 'regular')
   }, [setTabDisposition])
 
-  const handleCloseGroup = useCallback((groupId: string) => {
+  const handleCloseGroup = useCallback((groupId: string, confirmed: readonly RecordTabCloseGuard[] = []): void => {
     const group = layoutRef.current.groups[groupId]
     if (!group) return
+    const { openTabs: currentTabs } = useArticleStore.getState()
     const pinnedTabIds = group.tabIds.filter(tabId => (
-      openTabs.find(tab => tab.id === tabId)?.pinned
+      currentTabs.find(tab => tab.id === tabId)?.pinned
     ))
     if (pinnedTabIds.length) {
-      handleKeepTabs(groupId, pinnedTabIds)
+      handleKeepTabs(groupId, pinnedTabIds, confirmed)
       return
     }
+    if (!canCloseRecordTabs(groupId, group.tabIds, confirmed, guards => handleCloseGroup(groupId, guards))) return
     if (!canDeactivateActiveEditor()) return
     const next = closeEditorGroup(layoutRef.current, groupId)
     setLayout(next)
     group.tabIds.forEach(tabId => removeGlobalTabIfUnused(next, tabId))
     const activeGroup = next.groups[next.activeGroupId]
-    void activateTab(next.activeGroupId, openTabs.find(tab => tab.id === activeGroup?.activeTabId))
-  }, [activateTab, canDeactivateActiveEditor, handleKeepTabs, openTabs, removeGlobalTabIfUnused, setLayout])
+    void activateTab(next.activeGroupId, currentTabs.find(tab => tab.id === activeGroup?.activeTabId))
+  }, [activateTab, canCloseRecordTabs, canDeactivateActiveEditor, handleKeepTabs, removeGlobalTabIfUnused, setLayout])
 
   const handleSplitTab = useCallback((groupId: string, tabId: string, direction: EditorSplitDirection) => {
     const group = layoutRef.current.groups[groupId]
@@ -1249,9 +1290,14 @@ export const EditorLayout = memo(function EditorLayout() {
     void activateTab(next.activeGroupId, openTabs.find(tab => tab.id === tabId))
   }, [activateTab, canDeactivateActiveEditor, openTabs, setLayout, setTabDisposition])
 
-  const handleMoveToNewWindow = useCallback(async (_groupId: string, tabId: string) => {
+  const handleMoveToNewWindow = useCallback(async (
+    groupId: string,
+    tabId: string,
+    confirmed: readonly RecordTabCloseGuard[] = [],
+  ): Promise<void> => {
     const tab = openTabs.find(item => item.id === tabId)
-    if (!tab) return
+    if (!tab || !canOpenInEditorWindow(tab)) return
+    if (!canCloseRecordTabs(groupId, [tabId], confirmed, guards => void handleMoveToNewWindow(groupId, tabId, guards))) return
     setDetachingTabId(tabId)
     try {
       const currentActivePath = useArticleStore.getState().activeFilePath
@@ -1289,7 +1335,7 @@ export const EditorLayout = memo(function EditorLayout() {
     } finally {
       setDetachingTabId('')
     }
-  }, [activateTab, openTabs, setLayout, setOpenTabs, setTabDisposition, tGroups])
+  }, [activateTab, canCloseRecordTabs, openTabs, setLayout, setOpenTabs, setTabDisposition, tGroups])
 
   const handleToggleMaximize = useCallback((groupId: string) => {
     suppressPanelLayoutUntilRef.current = Date.now() + 200
@@ -1330,6 +1376,7 @@ export const EditorLayout = memo(function EditorLayout() {
       }
     })
     void activateTab(groupId, tab)
+    return id
   }, [activateTab, addTab, canDeactivateActiveEditor, setLayout, tGroups])
 
   const handleNewBrowser = useCallback((groupId: string, initialUrl?: string) => {
@@ -1774,6 +1821,7 @@ export const EditorLayout = memo(function EditorLayout() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (useInitialSetupStore.getState().visible) return
       if (event.defaultPrevented || event.isComposing) return
       let currentPlatform = ''
       try { currentPlatform = platform() } catch { currentPlatform = '' }
@@ -1802,7 +1850,8 @@ export const EditorLayout = memo(function EditorLayout() {
         void handleNavigateHistory(navigationDirection)
         return
       }
-      if (event.ctrlKey && event.key === 'Tab') {
+      // Fork（almanac ALMNC-97.5）：V3 的 ⌃Tab 交給文件切換器（按住 ⌃ 選卡、依最近使用），這裡不處理。
+      if (event.ctrlKey && event.key === 'Tab' && !isV3Ref.current) {
         const group = layoutRef.current.groups[layoutRef.current.activeGroupId]
         if (!group || group.tabIds.length < 2) return
         const currentIndex = group.tabIds.indexOf(group.activeTabId)
@@ -1814,7 +1863,8 @@ export const EditorLayout = memo(function EditorLayout() {
       }
       const modifier = event.metaKey || event.ctrlKey
       if (!modifier) return
-      if (event.key === '\\') {
+      // Fork（almanac ALMNC-97.7）：V3 只有一個編輯群組，不提供分割（decision-1）。
+      if (event.key === '\\' && !isV3Ref.current) {
         const group = layoutRef.current.groups[layoutRef.current.activeGroupId]
         if (!group?.activeTabId) return
         event.preventDefault()
@@ -1843,11 +1893,10 @@ export const EditorLayout = memo(function EditorLayout() {
   }, [handleNavigateHistory])
 
   const renderContentPanel = useCallback((tab: TabInfo, active: boolean, groupId: string) => {
+    const visible = layout.groups[groupId]?.activeTabId === tab.id
+      && (!layout.maximizedGroupId || layout.maximizedGroupId === groupId)
     if (isBrowserEditorTab(tab)) {
-      const visible = layout.groups[groupId]?.activeTabId === tab.id
-        && (!layout.maximizedGroupId || layout.maximizedGroupId === groupId)
-        && !dragging
-      return <BrowserPanel tabId={tab.id} url={tab.url} visible={visible} />
+      return <BrowserPanel tabId={tab.id} url={tab.url} visible={visible && !dragging} />
     }
     if (isPluginEditorTab(tab)) {
       const view = parsePluginEditorTabPath(tab.path)
@@ -1855,7 +1904,15 @@ export const EditorLayout = memo(function EditorLayout() {
     }
     if (isRecordEditorTab(tab)) {
       const markId = getRecordIdForTab(tab)
-      return <div className="flex min-h-0 flex-1 overflow-hidden">{markId !== null ? <MarkDetailPanel markId={markId} onClose={() => handleCloseTab(groupId, tab.id)} isActive={active} /> : <UnsupportedFile filePath={tab.path} />}</div>
+      return (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {markId !== null ? (
+            <EditorTabContent visible={visible}>
+              <MarkDetailPanel markId={markId} groupId={groupId} tabId={tab.id} onClose={() => handleCloseTab(groupId, tab.id)} isActive={active} />
+            </EditorTabContent>
+          ) : <UnsupportedFile filePath={tab.path} />}
+        </div>
+      )
     }
     if (isCanvasEditorTab(tab)) {
       const canvasId = tab.canvasId || getCanvasIdFromTabPath(tab.path)
@@ -1870,7 +1927,11 @@ export const EditorLayout = memo(function EditorLayout() {
           <div className="flex min-h-0 flex-1 overflow-hidden">
             {itemType === 'folder' && <FolderView folderPath={tab.path} />}
             {itemType === 'image' && <ImageEditor filePath={tab.path} isActive={active} />}
-            {itemType === 'markdown' && <MdEditor tabContentsRef={tabContentsRef} filePath={tab.path} isActive={active} disabled={detachingTabId === tab.id} />}
+            {itemType === 'markdown' && (
+              <EditorTabContent visible={visible}>
+                <MdEditor tabContentsRef={tabContentsRef} filePath={tab.path} isActive={active} disabled={detachingTabId === tab.id} />
+              </EditorTabContent>
+            )}
             {itemType === 'unknown' && <PluginDocumentPreview path={tab.path} isActive={active} />}
             {itemType === 'base' && <BasesPage filePath={tab.path} isActive={active} />}
             {itemType === 'canvas' && <ObsidianCanvasPage filePath={tab.path} isActive={active} />}
@@ -1881,56 +1942,42 @@ export const EditorLayout = memo(function EditorLayout() {
     )
   }, [layout.activeGroupId, layout.groups, layout.maximizedGroupId, dragging, detachingTabId, getItemType, getRecordIdForTab, handleCloseTab, isCanvasEditorTab, isRecordEditorTab, isPluginEditorTab, isBrowserEditorTab, pluginTabRevisions, workspacePath])
 
-  const onboardingAgentPrompt = getOnboardingAgentPrompt({
-    intro: tOnboarding('agentPrompt.intro'),
-    requirements: [1, 2, 3, 4].map(index => tOnboarding(`agentPrompt.requirement${index}`)),
-    outro: tOnboarding('agentPrompt.outro'),
+  const revealOnboardingChecklist = useCallback(async () => {
+    await revealEditorPanel()
+    const { activeGroupId, groups } = layoutRef.current
+    const groupTabs = groups[activeGroupId]?.tabIds ?? []
+    const existing = useArticleStore.getState().openTabs.find(tab =>
+      isBlankEditorTab(tab) && !tab.autoCreated && groupTabs.includes(tab.id),
+    )
+    if (existing) {
+      if (!await activateTab(activeGroupId, existing)) return false
+      setOnboardingReveal({ tabId: existing.id })
+      return true
+    }
+    const tabId = handleNewTab(activeGroupId)
+    if (!tabId) return false
+    setOnboardingReveal({ tabId })
+    return true
+  }, [activateTab, handleNewTab, isBlankEditorTab, revealEditorPanel])
+
+  const onboarding = useDesktopOnboarding({
+    ready: layoutReady,
+    revealChecklist: revealOnboardingChecklist,
+    revealAgentPanel,
   })
 
-  const handleStartOnboardingStep = useCallback(async (step: OnboardingStepId) => {
-    setCurrentOnboardingTask(step)
-    setActiveOnboardingStep(step)
-    setCompletedOnboardingStep(null)
-    setShowOrganizeNextStepDialog(false)
-    if (step === 'create-record') {
-      emitter.emit('onboarding-record-prefill-changed', { prefillText: ONBOARDING_SAMPLE_RECORD })
-      await setLeftSidebarTab('notes')
-      return
-    }
-    if (step === 'organize-note') {
-      // Fork（#46）：記錄改在 Inbox 頁整理
-      useInboxStore.getState().show()
-      return
-    }
-    const candidate = findRecentOnboardingFile({
-      preferredPath: onboardingResumeFilePath,
-      activeFilePath,
-      openTabPaths: openTabs.filter(tab => !isRecordEditorTab(tab) && !isBlankEditorTab(tab) && !isBrowserEditorTab(tab)).map(tab => tab.path),
-      fileTree,
+  useEffect(() => {
+    if (!onboardingReveal) return
+    const frame = window.requestAnimationFrame(() => {
+      const heading = document.querySelector<HTMLElement>('.editor-group-active [data-onboarding-checklist]')
+      const focused = document.activeElement
+      if (focused === document.body || focused?.closest('[aria-hidden="true"]')) {
+        heading?.scrollIntoView({ block: 'nearest' })
+        heading?.focus({ preventScroll: true })
+      }
     })
-    if (!rightSidebarVisible) await toggleRightSidebar()
-    if (candidate) await setActiveFilePath(candidate)
-    await new Promise(resolve => window.setTimeout(resolve, 120))
-    setOnboardingPromptDraft(onboardingAgentPrompt)
-  }, [activeFilePath, fileTree, isBlankEditorTab, isRecordEditorTab, isBrowserEditorTab, onboardingAgentPrompt, onboardingResumeFilePath, openTabs, rightSidebarVisible, setActiveFilePath, setLeftSidebarTab, setOnboardingPromptDraft, toggleRightSidebar])
-
-  const handleContinueToNextStep = useCallback(() => {
-    const step = getActiveOnboardingStep(onboardingProgress)
-    setCompletedOnboardingStep(null)
-    if (step) void handleStartOnboardingStep(step)
-  }, [handleStartOnboardingStep, onboardingProgress])
-
-  const handleResetOnboarding = useCallback(async () => {
-    const next = createDefaultOnboardingProgress()
-    setOnboardingProgress(next)
-    setCurrentOnboardingTask(null)
-    setActiveOnboardingStep(null)
-    setCompletedOnboardingStep(null)
-    setOnboardingResumeFilePath('')
-    setShowOrganizeNextStepDialog(false)
-    setOnboardingPromptDraft(null)
-    await persistOnboardingProgress(next)
-  }, [persistOnboardingProgress, setOnboardingPromptDraft])
+    return () => window.cancelAnimationFrame(frame)
+  }, [onboardingReveal])
 
   const renderEmpty = useCallback((mode: 'new-tab' | 'empty-group', enableShortcuts = true) => {
     const isOnlyGroup = getEditorGroupIds(layout.root).length === 1
@@ -1941,16 +1988,22 @@ export const EditorLayout = memo(function EditorLayout() {
       <EmptyState
         enableShortcuts={enableShortcuts}
         contextKey={`${layout.activeGroupId}:${layout.groups[layout.activeGroupId]?.activeTabId ?? 'empty'}`}
-        onboardingProgress={onboardingProgress}
-        activeOnboardingStep={currentOnboardingTask}
-        visibleOnboardingStep={activeOnboardingStep}
-        completedOnboardingStep={completedOnboardingStep}
-        onStartOnboardingStep={handleStartOnboardingStep}
-        onContinueToNextStep={handleContinueToNextStep}
-        onResetOnboarding={handleResetOnboarding}
+        onboardingProgress={onboarding.progress}
+        onboardingActionLabel={onboarding.actionLabel}
+        onboardingNotice={onboarding.notice}
+        onboardingBusy={onboarding.busy}
+        revealOnboarding={enableShortcuts && onboardingReveal !== null
+          && layout.groups[layout.activeGroupId]?.activeTabId === onboardingReveal.tabId}
+        onDismissOnboardingReveal={dismissOnboardingReveal}
+        onStartOnboardingStep={onboarding.startCurrentStep}
+        onResetOnboarding={onboarding.reset}
       />
     )
-  }, [activeOnboardingStep, completedOnboardingStep, currentOnboardingTask, handleContinueToNextStep, handleResetOnboarding, handleStartOnboardingStep, layout.root, layout.activeGroupId, layout.groups, onboardingProgress, tGroups])
+  }, [
+    dismissOnboardingReveal, layout.root, layout.activeGroupId, layout.groups, onboarding.actionLabel, onboarding.busy,
+    onboarding.notice, onboarding.progress, onboarding.reset, onboarding.startCurrentStep,
+    onboardingReveal, tGroups,
+  ])
 
   const renderLayoutNode = useCallback((node: EditorLayoutNode): React.ReactNode => {
     if (node.type === 'group') {
@@ -2014,8 +2067,6 @@ export const EditorLayout = memo(function EditorLayout() {
   }, [dragging, handleActivateGroup, handleCloseGroup, handleCloseTab, handleKeepTabs, handleMoveToNewWindow, handleNewTab, handleNewBrowser, handlePinTab, handleRestartPluginTab, handleSplitTab, handleToggleMaximize, handleUnpinTab, handleNavigateToolbarHistory, layout, openTabs, renderContentPanel, renderEmpty, setLayout])
 
   if (!layoutReady) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{tGroups('loadingLayout')}</div>
-  const spotlightTitle = activeOnboardingStep ? tOnboarding(`spotlight.${activeOnboardingStep}.title`) : ''
-  const spotlightDescription = activeOnboardingStep ? tOnboarding(`spotlight.${activeOnboardingStep}.desc`) : ''
 
   return (
     <DndContext
@@ -2028,25 +2079,55 @@ export const EditorLayout = memo(function EditorLayout() {
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
         {renderLayoutNode(layout.root)}
       </div>
-      <OnboardingSpotlight
-        targetId={activeOnboardingStep ? getOnboardingSpotlightTarget(activeOnboardingStep) : null}
-        title={spotlightTitle}
-        description={spotlightDescription}
-        onDismiss={() => setActiveOnboardingStep(null)}
-      />
-      <Dialog open={showOrganizeNextStepDialog} onOpenChange={setShowOrganizeNextStepDialog}>
+      <AlertDialog open={confirmRecordTabClose !== null} onOpenChange={open => {
+        if (!open) setConfirmRecordTabClose(null)
+      }}>
+        <AlertDialogContent onCloseAutoFocus={event => {
+          event.preventDefault()
+          const target = recordCloseFocusRef.current
+          recordCloseFocusRef.current = null
+          if (target?.isConnected) target.focus({ preventScroll: true })
+        }}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tRecordDetail('discardTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{tRecordDetail('discardDescription')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{tCommon('cancel')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={event => {
+              event.preventDefault()
+              setConfirmRecordTabClose(null)
+              confirmRecordTabClose?.()
+            }}>
+              {tRecordDetail('discard')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {onboarding.hintedStep && (
+        <OnboardingSpotlight
+          targetId={ONBOARDING_TARGETS[onboarding.hintedStep]}
+          title={tOnboarding(`spotlight.${onboarding.hintedStep}.title`)}
+          description={tOnboarding(`spotlight.${onboarding.hintedStep}.desc`)}
+          dismissLabel={tOnboarding('dismissHint')}
+          onDismiss={onboarding.dismissHint}
+        />
+      )}
+      <Dialog open={onboarding.showOrganizeCompletion} onOpenChange={open => {
+        if (!open) onboarding.dismissOrganizeCompletion()
+      }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{tOnboarding('afterOrganizeDialog.title')}</DialogTitle>
             <DialogDescription>{tOnboarding('afterOrganizeDialog.description')}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowOrganizeNextStepDialog(false)}>{tOnboarding('afterOrganizeDialog.cancel')}</Button>
-            <Button onClick={() => {
-              setShowOrganizeNextStepDialog(false)
-              setCompletedOnboardingStep('organize-note')
-              void activateTab(layout.activeGroupId, null)
-            }}>{tOnboarding('afterOrganizeDialog.confirm')}</Button>
+            <Button variant="outline" onClick={onboarding.dismissOrganizeCompletion}>
+              {tOnboarding('afterOrganizeDialog.cancel')}
+            </Button>
+            <Button onClick={() => void onboarding.startCurrentStep()}>
+              {tOnboarding('afterOrganizeDialog.confirm')}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

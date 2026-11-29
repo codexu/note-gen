@@ -719,6 +719,15 @@
         "uiMode": {
           "title": "新界面（V3）",
           "desc": "开启时使用 almanac V3 的单色外观与新页面；关闭则回到原本的外观，新页面隐藏。"
+        },
+        "docSwitcher": {
+          "title": "文档切换样式",
+          "desc": "同时打开多篇文档时，用哪种方式切换。",
+          "options": {
+            "folder": "文件夹标签",
+            "stack": "上方叠列",
+            "fan": "斜向错开"
+          }
         }
       },
       "tools": {
@@ -2204,7 +2213,9 @@
       "desc": "先记录，再整理。",
       "resourcesTitle": "资源与支持",
       "resourcesDesc": "查看文档、版本记录，或进入社区反馈问题。",
-      "licenseText": "开源项目 · GitHub · GPL-3.0",
+      "forkAttribution": "Almanac Notes 改自 codexu/note-gen。© 2025 codexu。本软件不提供担保。",
+      "licenseLabel": "许可证",
+      "sourceCode": "源代码",
       "version": "Almanac Notes v{version}",
       "checkReleases": "查询历史版本",
       "language": "语言",
@@ -2350,12 +2361,70 @@
         "description": "笔记、记录和设置仅保存在当前设备，不连接远端同步服务。已有远端配置会保留，可随时切回。"
       },
       "selfHosted": {
-        "title": "自托管",
-        "experimentalWarningTitle": "自托管同步仍处于实验阶段",
+        "title": "NoteGen 同步",
+        "accountUnavailable": "账号信息暂不可用",
+        "currentSyncAccount": "当前同步账号 · {login}",
+        "currentLinkedAccount": "当前关联账号 · {login}",
+        "pendingAccount": "待切换账号 · {login}",
+        "signInAgain": "重新登录",
+        "reauthenticationAccountHint": "请重新登录 {login} 以继续。浏览器若已登录其他账号，请先在浏览器里切换账号。",
+        "reauthenticationAccountMismatch": "刚才授权的是其他账号。请在浏览器中切换到此处显示的账号，再重新发起授权。",
+        "initializeServer": "打开页面初始化服务器",
+        "serverCheckFailedHint": "检查网络和服务器地址，然后重新检测。",
+        "serverNotReadyHint": "服务器可以连接，但暂时无法提供同步。请检查部署状态或联系管理员，再重新检测。",
+        "serverProtocolMismatchHint": "更新 NoteGen 或自建服务器到兼容版本，再重新检测。",
+        "serviceUnavailableHint": "确认服务器已启动且本设备能访问它，然后重试。已保存的改动会在连接恢复后继续同步。",
+        "editServerAddress": "修改服务器地址",
+        "cancelSetup": "放弃待配置连接",
+        "cancelSetupDescription": "这会结束本次配置。已绑定的账号和本地资料可以继续使用。",
+        "cancelSetupConfirm": "放弃配置",
+        "setupCancelledToast": "已放弃本次同步配置",
+        "keepConnection": "保留连接",
+        "initialLibraryChoose": "选择云端工作区",
+        "initialLibraryRequired": "无法自动确定目标，请选择一个云端工作区。",
+        "initialLibraryAutomaticExisting": "自动使用 {name}",
+        "initialLibraryAutomaticNew": "确认后新建云端工作区",
+        "initialLibraryBoundToOtherAccount": "{name}（已关联本机另一个同步账号）",
+        "personalDataLoading": "正在读取个人数据选项…",
+        "personalDataLoadFailed": "暂时无法读取个人数据选项。请重试。",
+        "personalDataEnabledCount": "已开启 {enabled}/{total} 项",
+        "officialSource": "官方同步（测试版）",
+        "customSource": "自建服务器",
+        "serviceSource": "选择同步服务",
+        "changeConnection": "切换服务或账号",
+        "officialDescription": "使用 NoteGen 官方测试服务，在多台设备间同步资料库和个人数据。",
+        "officialServiceDetails": "查看测试服务说明",
+        "checkServer": "检测服务器",
+        "serverCheckPassed": "服务器可用",
+        "serverCheckFailed": "服务器检测失败",
+        "serverNotReady": "服务器未就绪",
+        "serverProtocolMismatch": "同步协议不兼容",
+        "serverSetupRequired": "服务器待初始化",
+        "openAccountPage": "打开账号页面",
+        "registerInBrowser": "注册",
+        "invitationRegistrationHint": "在浏览器打开管理员发来的邀请链接。注册后回到 NoteGen 登录。",
+        "closedRegistrationHint": "服务器已关闭新账号注册。已有账号可登录。",
+        "associatedAccount": "已关联账号 {login}",
+        "manageDevices": "管理设备",
+        "waitingForBrowser": "在浏览器中确认设备关联",
+        "deviceCode": "验证码 {code}，剩余 {seconds} 秒",
+        "reopenBrowser": "重新打开浏览器",
+        "copyDeviceCode": "复制验证码",
+        "copyRequestId": "复制请求 ID {id}",
+        "copied": "已复制",
+        "authorizationDenied": "浏览器已拒绝此设备授权。",
+        "authorizationExpired": "设备授权已过期，请重新发起浏览器连接。",
+        "authorizationInProgress": "已有一次登录正在等待完成。",
+        "credentialsInvalid": "用户名或密码有误。",
+        "totpRequired": "请输入验证器中的六位验证码。",
+        "officialOriginMismatch": "官方同步服务返回了异常地址，连接已停止。",
+        "browserUnavailable": "服务器未开启浏览器授权，请使用账号密码连接。",
+        "experimentalWarningTitle": "NoteGen 同步仍处于实验阶段",
         "experimentalWarningDescription": "该功能可能存在未知缺陷，目前无法保证同步过程和远端存储中的数据安全。",
         "experimentalBackupTitle": "使用前请先备份",
-        "experimentalBackupDescription": "启用前请完整备份现有工作区，并在使用期间定期保留可恢复的副本。请勿将自托管同步作为重要数据的唯一备份。",
+        "experimentalBackupDescription": "启用前请为工作区创建独立备份，并在使用期间定期保留可恢复的副本。",
         "experimentalAcknowledge": "我已了解风险并继续",
+        "dismissExperimentalNotice": "关闭实验阶段提醒",
         "deploymentGuide": "查看服务端部署指南",
         "transferTarget": "选择自己的可写工作区",
         "transferToLibrary": "转存到工作区",
@@ -2367,7 +2436,6 @@
         "instanceChangeDescription": "服务器 {server} 的实例身份已变化。确认是你重置或替换了服务器后，可以继续重新登录。成功登录后会停用旧同步绑定并清理旧凭据与同步密钥，本地笔记保留；开始同步前仍需核对数据差异。",
         "instanceChangeConfirm": "确认并重新连接",
         "instanceChangeCancel": "取消",
-        "connectedToast": "授权成功，确认数据后开始同步",
         "connectionFailed": "连接失败",
         "disconnectedToast": "已断开自托管同步",
         "connectionTitle": "连接自托管服务",
@@ -2378,13 +2446,14 @@
         "insecureDescription": "这是非本机 HTTP 地址。登录信息和同步流量可能被网络中的其他人看到。",
         "login": "账号",
         "password": "密码",
-        "totp": "两步验证码（可选）",
+        "totp": "两步验证码",
         "connected": "已连接",
-        "browserAuthorization": "浏览器授权",
-        "passwordLogin": "密码登录",
-        "usePassword": "使用密码或 TOTP",
+        "browserAuthorization": "使用浏览器登录",
+        "passwordLogin": "登录",
+        "recentAccounts": "最近登录的账号",
+        "usePassword": "使用账号密码登录",
         "reauthenticationTitle": "登录授权已失效",
-        "reauthenticationDescription": "请重新进行浏览器授权。现有本地数据和工作区关联不会被删除。",
+        "reauthenticationDescription": "请重新登录当前账号以继续同步。",
         "disconnectTitle": "断开服务器",
         "disconnectDescription": "登录凭据和工作区密钥会从安全存储中清除；已下载的本地资料不会删除。",
         "disconnect": "断开连接",
@@ -2421,6 +2490,15 @@
           }
         },
         "librariesTitle": "工作区同步",
+        "initialLibraryTitle": "首次同步的云端工作区",
+        "initialLibraryDescription": "选择一个你拥有的云端工作区，与当前本机目录关联。确认同步前仅保存选择。",
+        "initialLibraryLocalRoot": "本机目录",
+        "initialLibraryAutomatic": "自动选择",
+        "initialLibraryLoading": "正在读取云端工作区…",
+        "initialLibraryUnavailable": "已选工作区不可用",
+        "initialLibraryLoadFailed": "暂时无法读取云端工作区。",
+        "initialLibrarySaveFailed": "暂时无法保存工作区选择，请重试。",
+        "initialLibraryRetry": "重新读取",
         "librariesDescription": "云端工作区与本地工作区一一对应。选择其他工作区时会打开其独立的本地副本。",
         "currentWorkspaceLibrary": "当前云端工作区",
         "currentWorkspacePath": "当前本地工作区：{path}",
@@ -2492,6 +2570,8 @@
         },
         "personalDomainDependencyHint": "关闭标签会暂停依赖标签的记录、关联笔记、画布与消息，关闭会话会暂停消息。重新启用后会补齐远端内容。附件传输覆盖 Almanac Notes 管理的本地资源，外部文件仍需单独备份。",
         "setupReview": "确认同步内容",
+        "setupDialogTitle": "完成同步配置",
+        "setupLater": "稍后配置",
         "serverUrlHint": "填写服务器地址，例如 https://sync.example.com 或 http://192.168.1.10:3789。",
         "syncNeedsAttention": "部分变更尚未同步，请打开同步状态重试或处理冲突。",
         "technicalDetails": "技术详情",
@@ -2762,6 +2842,10 @@
         "workspaceSetupFailed": "无法创建或切换 OneDrive 工作区",
         "statusDisconnectedTitle": "尚未连接 OneDrive",
         "statusDisconnectedDescription": "点击连接后，Almanac Notes 会引导你完成 Microsoft 登录。",
+        "statusSignInRequiredTitle": "请重新登录 OneDrive",
+        "statusSignInRequiredDescription": "请使用原 Microsoft 账号登录，继续同步已有工作区。",
+        "credentialStorageUnavailable": "暂时无法访问此设备保存的 OneDrive 凭据。请解锁设备后重试。",
+        "signInAgain": "重新登录",
         "statusRequestingCodeTitle": "正在获取登录代码",
         "statusRequestingCodeDescription": "正在向 Microsoft 请求一次性登录代码。",
         "statusCodeCopiedTitle": "登录代码已复制",
@@ -2886,6 +2970,16 @@
         "autoSync": "上传/下载时会自动同步配置（排除工作区路径等设备特定配置）"
       },
       "switchPlan": {
+        "targetAccount": "目标账号",
+        "targetService": "目标服务",
+        "editSyncScope": "修改同步范围",
+        "returnToSetup": "返回同步配置",
+        "returnToConnection": "检查连接设置",
+        "signInToContinue": "重新登录后继续",
+        "searchDifferences": "搜索差异",
+        "noMatchingDifferences": "没有匹配的差异",
+        "showMoreDifferences": "显示更多差异",
+        "differenceSearchCount": "显示 {shown} / {matched} 个匹配项（共 {total} 项差异）",
         "incrementalReads": "已复用 {cached} 个文件 · 本次下载 {downloaded} 个文件",
         "moduleProgress": "本组已处理 {current} / {total} 个模块",
         "itemProgress": "已处理 {current} / {total} 项",
@@ -2936,6 +3030,29 @@
         "linkedModules": "关联模块会联动选择；未选模块将暂停自动同步。",
         "nativeEngine": "先选择本次切换的数据处理方式，再核对差异并确认。合并沿用对象同步协议；保留本地或使用远端会按所选方向替换参与同步的数据。",
         "nativeMode": "双向同步，保留双方独有内容",
+        "officialFirstSync": {
+          "upload": {
+            "action": "上传本机内容并启用同步",
+            "description": "服务器暂无笔记等内容。确认后将本机参与同步的内容上传到服务器。"
+          },
+          "download": {
+            "action": "下载到本机并启用同步",
+            "description": "本机暂无笔记等内容。确认后将服务器上的内容同步到本机。"
+          },
+          "merge": {
+            "action": "合并两端内容并启用同步",
+            "description": "两端都有内容。确认后会同步各自独有的内容，并按版本处理同一项及删除记录。"
+          },
+          "enable": {
+            "action": "启用双向同步",
+            "description": "两端暂无笔记等内容。启用后，新内容会自动同步，偏好按现有同步设置处理。"
+          }
+        },
+        "officialMergeRequired": "NoteGen 官方同步使用双向合并。请重新检查数据并确认同步。",
+        "localLibraryFolder": "本机目录",
+        "remoteLibrary": "目标云端工作区",
+        "newRemoteLibrary": "确认后新建云端工作区",
+        "initialLibraryInvalid": "选定的云端工作区已不可用于当前目录。请回到官方同步设置，重新选择工作区后再检查。",
         "nativeDescriptions": {
           "merge": "双向同步双方独有内容，同名笔记尝试合并；同一对象和删除记录按同步版本处理。",
           "local": "以本地参与同步的数据为准，替换远端同项并删除远端独有内容；保留本地内容。",
@@ -2963,6 +3080,13 @@
         "nativeBackupLocation": "应用数据目录：{path}。包含原始文件、个人数据和同步映射；恢复时会另存当前数据。",
         "nativeConnectionRequired": "请先连接自托管服务器，再重新扫描差异。",
         "nativeInstanceChanged": "服务器实例身份已变化，请确认服务器是否已重置或替换后重新连接。",
+        "nativeEpochReviewRequired": "官方服务的同步版本已变化，当前工作区已暂停同步。本机文件和待同步改动已保留，请联系 NoteGen 支持确认恢复方案。",
+        "nativeWorkspaceProfileMismatch": "这个云端资料库已关联另一个同步账号。请选择其他资料库。",
+        "nativeRateLimited": "请求过于频繁，稍后再试。",
+        "nativeMaintenance": "服务器正在维护。本机更改已保留，服务恢复后可继续同步。",
+        "nativeAccountQuota": "账号同步空间已满。请在账号页面释放空间后重试。",
+        "nativeServerQuota": "服务器同步空间不足。请联系维护者或稍后重试。",
+        "nativeAttachmentTooLarge": "附件超过服务器允许的单文件大小。请减小附件后重试。",
         "nativeLibraryRequired": "无法确定目标工作区，请先在自托管设置中确认工作区绑定，再重新扫描。",
         "nativeContinueWithoutSettings": "保留本地配置，继续检查",
         "nativeSkipSettingsHint": "可以先暂停这个连接的配置同步，保留两端原配置，继续检查和迁移笔记等数据。此操作不会删除或重置服务器配置，也不会恢复无法解密的历史配置。",
@@ -3103,7 +3227,8 @@
         "invalidJsonFile": "远端数据“{path}”不是完整有效的 JSON，已停止本次同步。请检查文件是否损坏或被截断，修复后点击重试；不会将损坏内容当作空数据覆盖本地。",
         "selfHostedInvalidResponse": "自托管接口响应为空或格式异常（{path}）。请确认服务端正常运行、地址指向 API 服务后重试。",
         "selfHostedAuthenticationRequired": "自托管登录已失效（{path}），请在自托管设置中重新授权后重试。",
-        "selfHostedSecureStorageUnavailable": "系统凭据存储访问失败，自动同步已暂停。请点击“重试”重新授权。",
+        "selfHostedSecureStorageUnavailable": "无法访问本机同步凭据，自动同步已暂停。请重试当前操作。",
+        "selfHostedSessionRequired": "请登录同步账号后继续。",
         "emptyJsonFile": "远端数据“{path}”返回了空内容，已停止本次同步。请检查文件内容或网络响应后点击重试。",
         "invalidSchemaFile": "远端数据“{path}”的结构不符合要求，已停止本次同步。请修复文件后点击重试，本地数据不会因此被清空。",
         "conditionalUnsupported": "当前平台或文件版本不支持可靠的条件写入，已停止操作。可选择“使用远端”只读取数据，或改用支持版本条件的平台。",
@@ -3201,6 +3326,7 @@
       "almanacV3": {
         "title": "V3 跨设备同步",
         "desc": "数据源、伙伴、MOC 状态等新界面数据也一起同步（测试中）。第一次开启前会先做一次备份；每台设备都要先升级到同一版本再开启。",
+        "officialServiceUnavailable": "NoteGen 官方服务不支持 V3 跨设备同步。请使用自行部署的服务器或其他支持的同步方式。",
         "primary": "主力设备：{name}",
         "primarySelf": "主力设备：{name}（这台）",
         "primaryUnknown": "主力设备：同步完成后显示",
@@ -4319,6 +4445,7 @@
         "later": "稍后决定",
         "confirmedToast": "已将“{path}”移至最近删除",
         "rejectedToast": "已保留本地项目“{path}”",
+        "confirmationDeferred": "有些项目已保留在本地，因为文件或编辑器有变动，或仍在等待保存。请在保存完成后重试。",
         "actionFailed": "处理远程删除失败，请稍后再试",
         "recordGroup": "设置与伙伴",
         "rssFeedBadge": "RSS 订阅",
@@ -4544,7 +4671,7 @@
   },
   "record": {
     "tagging": {
-      "manage": "管理标签",
+      "manage": "编辑标签",
       "help": "可选择多个标签，用 / 创建层级，例如 灵感/音乐。主标签保留为保存归属，可通过“转移标签”更改。保存后生效。",
       "primary": "主标签",
       "search": "搜索或创建标签",
@@ -4687,9 +4814,39 @@
       "detail": {
         "notFound": "记录不存在或已被删除",
         "moreActions": "更多操作",
+        "bodyTools": "正文工具",
+        "copyBody": "复制正文",
+        "exportBody": "导出正文",
+        "openOriginalPage": "打开原网页",
+        "recognizeText": "识别文字",
+        "recognitionChanged": "识别期间记录已更新，请确认当前内容后重新识别。",
+        "regeneratingDescription": "正在重新生成描述…",
+        "imageBody": "正文",
+        "imageView": "图片",
+        "imageViewMode": "记录视图",
+        "showImageDescription": "显示图片描述",
+        "hideImageDescription": "隐藏图片描述",
+        "editImageConflict": "图片已更新，请重新打开这条记录。",
+        "editImageProcessing": "图片正在处理，请稍后保存。",
+        "editDescription": "编辑描述",
+        "descriptionHelp": "描述用于记录列表和标签页的预览。",
+        "descriptionLoadFailed": "无法读取记录描述。",
+        "descriptionChanged": "记录描述可能已更新，请重新打开编辑窗口。",
+        "backToTop": "返回顶部",
         "tag": "所属标签",
+        "classification": "标签",
+        "copySource": "复制路径",
+        "todoTitle": "标题",
+        "todoNotes": "备注",
+        "todoNotesPlaceholder": "添加备注…",
+        "linkUrl": "链接地址",
+        "readOnly": "只读",
+        "emptyContent": "暂无内容",
+        "saveFailed": "保存失败",
+        "retrySave": "重试保存",
+        "previewImage": "预览图片",
         "discardTitle": "放弃未保存的修改？",
-        "discardDescription": "返回后，本次修改将不会保留。",
+        "discardDescription": "你可以继续编辑，或放弃这次修改。",
         "discard": "放弃修改"
       },
       "type": {
@@ -4771,6 +4928,7 @@
         "priorityLow": "低",
         "priorityMedium": "中",
         "priorityHigh": "高",
+        "status": "状态",
         "dateRange": "日期范围",
         "dateRangePlaceholder": "选择日期范围",
         "dueDate": "截止日期",
@@ -4782,7 +4940,9 @@
         "cancel": "取消",
         "selectTag": "选择标签",
         "completed": "已完成",
-        "uncompleted": "未完成"
+        "uncompleted": "未完成",
+        "markCompleted": "标为完成",
+        "markUncompleted": "标为未完成"
       },
       "clipboard": {
         "detectedImage": "检测到剪贴板图片",
@@ -5829,6 +5989,8 @@
         "openRecord": "打开记录",
         "openCanvas": "打开画布",
         "openSource": "打开来源",
+        "recordUnavailable": "原记录在本机不可用",
+        "sourceUnavailable": "原文在本机不可用",
         "typeArticle": "文章",
         "typeRecord": "记录",
         "typeCanvas": "画布",
@@ -6063,7 +6225,12 @@
       "fileType": "画布文件",
       "defaultTitle": "导入的画布",
       "success": "画布导入成功",
-      "error": "无法导入这个文件"
+      "error": "无法导入这个文件",
+      "mermaid": {
+        "header": "请以 flowchart 或 graph 开头并指定方向，例如 flowchart TD。",
+        "syntax": "第 {line} 行包含不支持或无效的 Mermaid 语法。",
+        "empty": "Mermaid 流程图中没有节点。"
+      }
     },
     "untitled": "未命名画布",
     "more": "更多操作",
@@ -6525,7 +6692,7 @@
         "menuLabel": "显示与排序",
         "dragHandle": "拖动排序：{section}",
         "reset": "恢复默认",
-        "resetOnboarding": "重置新手引导",
+        "resetOnboarding": "重新开始引导",
         "sections": {
           "actions": "快捷入口",
           "onboarding": "新手引导",
@@ -6554,70 +6721,65 @@
       },
       "onboarding": {
         "title": "新手引导",
-        "subtitle": "跟着这三步体验 Almanac Notes 的核心工作流。",
-        "start": "开始引导",
-        "viewHint": "查看提示",
-        "continue": "继续下一步",
+        "progress": "已完成 {completed}/{total} 步",
+        "start": "查看记录入口",
+        "continue": "继续",
         "completed": "已完成",
-        "allDone": "新手任务已全部完成，你已经体验了 Almanac Notes 的基础工作流。",
-        "stepLabel": "任务 ({current}/{total})",
-        "stepCompletedLabel": "已完成任务 ({current}/{total})",
+        "allDone": "引导完成。你已试过记录、整理和用 Agent 改写笔记。",
+        "status": {
+          "current": "下一步",
+          "pending": "待完成"
+        },
+        "configureModel": "选择对话模型",
+        "modelRequired": "先选择一个对话模型，再继续整理或翻译。",
+        "recreateRecord": "重新记录",
+        "recreateNote": "重新整理",
+        "artifactMissing": "原来的练习内容已不可用，请重新完成这一步。",
+        "workspaceMismatch": "练习内容在另一个工作区。可以切回去继续，也可以在这里重新开始。",
+        "restartInWorkspace": "在这里重新开始",
+        "openPracticeFailed": "没能打开这一步，请重试。",
+        "dismissHint": "关闭提示",
+        "sampleRecord": "这周想试试先记后写。想到什么就先记一句，有空再回头整理。\n\n周五花十分钟翻一遍这周的记录，把相关的想法放在一起，挑一个写成短笔记。",
         "afterOrganizeDialog": {
-          "title": "已完成任务 (2/3)",
-          "description": "你已经把记录整理成了一篇笔记。要继续体验下一步，用 AI Agent 把这篇笔记翻译成双语版本吗？",
-          "confirm": "继续下一步",
-          "cancel": "暂时不用"
+          "title": "练习笔记已保存",
+          "description": "接下来用 Agent 把这篇笔记改成中英双语。",
+          "confirm": "体验双语翻译",
+          "cancel": "稍后继续"
         },
         "agentPrompt": {
-          "label": "示例提示词",
-          "use": "使用这条提示词",
-          "intro": "请将我刚刚整理出的这篇笔记直接修改为中英双语版本。",
-          "requirement1": "",
-          "requirement2": "",
-          "requirement3": "",
-          "requirement4": "",
-          "outro": ""
+          "intro": "请把练习笔记「{path}」改成中英双语版本。保留原文，在各段后补上对应的译文。只修改这篇笔记。",
+          "unavailable": "请从新手引导重新打开练习笔记。",
+          "retry": "Agent 未完成笔记修改，可以再次发送示例。"
         },
         "steps": {
           "createRecord": {
-            "title": "创建第一条记录",
-            "desc": "先记录一段示例内容，熟悉记录入口。"
+            "shortTitle": "记录",
+            "title": "保存一条文本记录",
+            "desc": "用示例试一次，也可以换成自己的内容。"
           },
           "organizeNote": {
-            "title": "整理成笔记",
-            "desc": "把刚才的记录整理成一篇正式笔记。"
+            "shortTitle": "整理",
+            "title": "把记录整理成笔记",
+            "desc": "让 AI 用刚保存的记录生成一篇 Markdown 笔记。"
           },
           "aiPolish": {
-            "title": "用 Agent 翻译成双语",
-            "desc": "用 AI Agent 将刚整理好的笔记翻译成双语版本。"
-          }
-        },
-        "completedStates": {
-          "create-record": {
-            "title": "你已经创建了第一条记录",
-            "desc": "现在你已经知道如何快速记录内容了。"
-          },
-          "organize-note": {
-            "title": "你已经把记录整理成笔记",
-            "desc": "下一步可以体验 AI 如何继续修改这篇笔记。"
-          },
-          "ai-polish": {
-            "title": "你已经用 Agent 处理了笔记",
-            "desc": "你已经体验了从记录到整理，再到 Agent 处理内容的完整流程。"
+            "shortTitle": "翻译",
+            "title": "把笔记改成中英双语",
+            "desc": "发送聊天框里的示例，让 Agent 修改刚生成的笔记。"
           }
         },
         "spotlight": {
           "create-record": {
-            "title": "这里可以快速记录内容",
-            "desc": "点击这个文本记录入口，系统会自动带入一段示例内容，你也可以自己改。"
+            "title": "打开文本记录",
+            "desc": "点击标题栏的「文本」，编辑示例内容后保存。"
           },
           "organize-note": {
-            "title": "这里可以整理记录",
-            "desc": "点击这个按钮，把刚才的记录整理成一篇正式笔记。"
+            "title": "用 AI 整理记录",
+            "desc": "点击左侧的「整理笔记」。刚保存的练习记录会自动选中。"
           },
           "ai-polish": {
-            "title": "这里可以用 Agent 处理刚生成的笔记",
-            "desc": "把示例提示词填进对话框后发送，Agent 会基于当前笔记生成双语版本。"
+            "title": "在聊天框发送示例",
+            "desc": "输入框没有草稿、附件或引用时会填入示例。确认后点击「发送」。"
           }
         }
       }
@@ -7185,6 +7347,20 @@
     "pendingTranscription": "原音频已保存，待重新识别",
     "pendingModelConfiguration": "原音频已保存，配置语音识别后可转写",
     "doubleClickToSelectFile": "双击选择音频文件",
+    "playback": {
+      "label": "录音播放",
+      "play": "播放录音",
+      "pause": "暂停录音",
+      "progress": "播放进度",
+      "elapsed": "已播放 {time}",
+      "skipBackward": "后退 {seconds} 秒",
+      "skipForward": "前进 {seconds} 秒",
+      "options": "播放选项，{rate}×",
+      "currentSpeed": "播放倍速，{rate}×",
+      "loading": "正在加载录音…",
+      "unavailable": "无法播放这段录音",
+      "retry": "重新加载录音"
+    },
     "mode": {
       "builtin": "浏览器识别",
       "builtinDesc": "免费，实时识别",
@@ -7266,6 +7442,11 @@
       "collapse": "折叠此标题内容"
     },
     "tableHorizontalScrollbar": "表格横向滚动条",
+    "externalSave": {
+      "title": "此笔记已在磁盘上发生变化",
+      "description": "你的编辑已另存为 {fileName}。",
+      "failed": "无法保存笔记。编辑内容仍在，请检查写入权限后重试。"
+    },
     "tableToolbar": {
       "row": "行",
       "column": "列",
@@ -7660,6 +7841,18 @@
       "focusBlurMedium": "中",
       "focusBlurStrong": "重",
       "focusHint": "按 Esc 或 {shortcut} 退出"
+    },
+    "docSwitcher": {
+      "label": "已打开的文档",
+      "close": "关闭“{name}”",
+      "pinned": "已固定",
+      "more": "更多 {count}",
+      "moreHeading": "较久没看的标签页",
+      "allTabs": "全部 {count}",
+      "allTabsHeading": "已打开的标签页",
+      "expand": "展开叠卡",
+      "collapse": "收起叠卡",
+      "position": "第 {index} 张，共 {total} 张"
     }
   },
   "editorWindow": {
@@ -7769,6 +7962,7 @@
     },
     "localOnly": "仅本地存储",
     "localOnlyDescription": "当前只保存在本机，不会同步到远端。",
+    "enableSync": "设置同步",
     "title": "同步状态",
     "target": "同步目标",
     "lastSuccess": "最近同步成功",
@@ -7817,11 +8011,15 @@
     "failedCount": "同步失败（{count} 项）",
     "selfHostedStatus": {
       "sessionExpired": "登录已过期",
+      "serverInstanceChanged": "服务器实例已变化",
+      "serverInstanceChangedHint": "打开同步设置，确认服务器是否被重置或替换，然后重新连接。",
+      "protocolMismatch": "同步协议不兼容",
+      "protocolMismatchHint": "更新 NoteGen 或自建服务器到兼容版本，再重新检测。",
       "sessionExpiredHint": "自动同步已暂停。重新登录后会继续处理本地已保存的改动。",
       "confirmationRequired": "等待确认同步设置",
       "confirmationHint": "请先确认服务器与工作区关联，再开始同步。",
-      "offline": "等待连接服务器",
-      "offlineHint": "暂时连不上服务器。已保存的本地改动会在恢复连接后继续同步。",
+      "offline": "设备离线",
+      "offlineHint": "本设备当前未联网。已保存的改动会在恢复连接后继续同步。",
       "statusUnavailable": "暂时无法读取同步状态",
       "statusUnavailableHint": "无法确认是否全部同步完成。请重试，或在同步设置中检查连接。",
       "attentionRequired": "有同步项目需要处理",
@@ -7829,6 +8027,7 @@
       "failedHint": "本轮同步未完成。可以重试；详细原因可在下方展开查看。",
       "attachmentsPaused": "附件等待同步",
       "attachmentsPausedHint": "附件同步已暂停。可在同步设置中调整附件选项。",
+      "realtimeFallback": "实时连接地址异常，正在通过定期检查继续同步。",
       "pendingHint": "本地已保存的改动正在等待同步，请保持应用运行。",
       "syncedHint": "已启用同步的内容中，已保存的改动已同步，后续改动会自动同步。",
       "pendingCount": "待上传：{count} 项",
@@ -8352,25 +8551,35 @@
     "kindUnknown": "其他版本"
   },
   "editorImage": {
+    "crop": "裁剪",
+    "applyCrop": "应用裁剪",
+    "moreTools": "更多图片工具",
+    "rotate": "旋转",
+    "flipHorizontal": "水平翻转",
+    "flipVertical": "垂直翻转",
+    "reset": "重置",
+    "preview": "图片预览",
+    "loadError": "无法加载图片",
+    "saveError": "保存图片失败",
     "changedOnDisk": "图片已被同步或其他操作更新。请重新打开图片后再编辑保存。"
   },
   "wiki": {
     "title": "知识库",
-    "description": "用 LLM Wiki 将资料整理成 Markdown 文件；资料量较大时，可另行启用 RAG 语义检索。",
+    "description": "用 LLM Wiki 将笔记整理成 Markdown 文件。资料量较大时，可另行启用 RAG 语义检索。",
     "open": "打开 Wiki 文件夹",
     "enabled": "启用 LLM Wiki",
     "model": "整理模型",
     "modelDescription": "默认沿用主模型，也可以单独选择整理模型。",
     "inheritModel": "沿用主模型",
     "scopeTitle": "资料范围",
-    "scopeDescription": "选择需要 AI 整理的资料。开始后，新增和修改的内容会自动更新到 Wiki。",
+    "scopeDescription": "选择需要整理的笔记或文件夹。开始后，新增和修改的笔记会自动更新到 Wiki。",
     "scopeKind": "资料类型",
     "scopeItem": "选择资料",
     "scopeSearch": "筛选资料",
     "addScope": "加入范围",
     "removeScope": "移出范围",
     "scopeEmpty": "尚未选择资料",
-    "scopeEmptyDescription": "添加文件夹、笔记、记录标签或画布，然后开始整理。",
+    "scopeEmptyDescription": "添加笔记或文件夹，然后开始整理。",
     "start": "开始整理",
     "refreshEstimate": "更新估算",
     "estimate": "待整理 {count} 份来源，估算输入 {tokens} Token",
@@ -8422,6 +8631,9 @@
       "excluded": "已移出范围",
       "unavailable": "待下载"
     },
+    "originalEvidence": "原文摘录",
+    "compiledAt": "Wiki 更新于 {date}",
+    "sourceUpdatedAt": "原文更新于 {date}",
     "evidence": "来自 Wiki 整理",
     "viewPage": "打开 Wiki 文件",
     "errors": {
@@ -8439,6 +8651,7 @@
       "WIKI_SUMMARY_TOO_LARGE": "来源摘要过长，请调整整理模型后重试。",
       "WIKI_TOPIC_TOO_LARGE": "主题内容超过模型处理范围，请调整模型后重试。",
       "WIKI_SOURCE_NOT_FOUND": "原始资料尚未下载或已不存在。",
+      "WIKI_UNSUPPORTED_SCOPE": "请选择笔记或文件夹作为 Wiki 整理来源。",
       "WIKI_SYNC_CONTEXT_CHANGED": "保存 Wiki 文件时工作区已变化，将在当前工作区重试。",
       "WIKI_FILE_EDITED": "此 Wiki 文件已手动修改，自动整理已保留你的内容。如需重新生成，可在 Wiki 文件上右键选择“重新整理”，现有文件会先备份。",
       "WIKI_FILE_DELETED": "此 Wiki 文件已被删除，本次整理已停止。可重新选择来源或使用“重新整理”生成。",
@@ -8451,23 +8664,50 @@
     "defaultMode": "默认方案",
     "optionalMode": "可选增强",
     "sharedMode": "通用设置",
-    "wikiDescription": "使用聊天模型将资料整理成 Markdown 摘要和主题笔记，并随资料变化更新。无需配置 Embedding 模型。",
+    "wikiDescription": "使用聊天模型将笔记整理成 Markdown 摘要和主题笔记，并随原笔记更新。无需配置 Embedding 模型。",
+    "includeAndOrganize": "加入并开始整理",
+    "showingLastResult": "目前显示上次整理的结果。",
+    "backupAndRebuild": "备份后重新整理",
+    "folderManagementMobileHint": "在写作页打开来源文件夹，点搜索框旁的“LLM Wiki”即可选择来源并开始整理。",
+    "relatedEmpty": "这份资料还没有关联的 Wiki 文件。",
+    "relatedPending": "这份资料已在整理队列中，生成的 Wiki 文件会显示在这里。",
+    "relatedFailed": "这份资料整理失败。可在知识库设置中查看原因并重试。",
+    "citation": {
+      "title": "引用 [{number}]",
+      "excerpts": "该来源关于此主题的原文摘录",
+      "unavailable": "暂无可核对的原文摘录。",
+      "openSummary": "打开来源摘要"
+    },
     "folderManagementHint": "在文件树中打开文件夹，在详情中管理 Wiki 整理。",
     "wikiAdvanced": "Wiki 高级设置与任务",
     "outputLanguage": "Wiki 语言",
     "outputLanguageDescription": "默认沿用首次整理时的界面语言。更改后，所选资料会重新整理。",
     "failedTasks": "有 {count} 项任务失败，可展开高级设置查看原因。",
     "chatSettingsTitle": "资料使用与聊天",
-    "chatSettingsDescription": "资料类型和排除项同时影响 Wiki 整理与 RAG 检索。聊天中是否自动引用资料可单独控制。",
+    "chatSettingsDescription": "笔记开关和路径排除规则适用于 Wiki 整理。RAG 检索可使用已启用的笔记、记录和画布。聊天中是否自动引用资料可单独控制。",
     "chatAdvanced": "检索策略与排除项",
     "topicTask": "主题整理",
+    "waitingForSource": "等待来源“{source}”整理完成。",
     "sourceTask": "来源整理",
     "folder": {
       "title": "Wiki 知识空间",
-      "description": "AI 将选定资料整理为相互关联的 Markdown 笔记。整理范围在来源文件夹中管理。",
+      "description": "按来源或主题浏览整理结果，选择资料并查看整理进度。",
       "outputLabel": "AI 整理结果",
       "overviewTitle": "Wiki 空间概览",
       "overviewDescription": "以下统计覆盖整个 Wiki。来源摘要保留资料要点，主题笔记汇总跨资料知识，均为普通 Markdown 文件。",
+      "openIndex": "打开索引",
+      "selectSources": "选择整理来源",
+      "noMatchingSources": "没有匹配的来源",
+      "emptySelection": "选定范围内暂时没有可整理的资料。",
+      "files": "目录内容",
+      "backups": "备份",
+      "upFolder": "上一级目录",
+      "emptyFolder": "此目录中尚无文件",
+      "emptyResults": "暂无可显示的项目",
+      "progress": "已整理 {ready} 个来源 · 待处理 {pending} 项 · 失败 {failed} 项",
+      "workingOn": "正在整理 {title}",
+      "issues": "需要处理",
+      "showMore": "显示更多",
       "summaries": "来源摘要",
       "topics": "主题笔记",
       "sources": "已整理来源",
@@ -10366,6 +10606,96 @@
         "undoMissing": "找不到可以撤销的写入记录。",
         "undoUnavailable": "这项变更来自研究发表。请开启研究功能并等待加载完成后再撤销。"
       }
+    }
+  },
+  "initialSetup": {
+    "back": "返回",
+    "steps": {
+      "workspace": "工作区",
+      "model": "AI 模型",
+      "knowledge": "知识库",
+      "sync": "同步方式"
+    },
+    "welcome": {
+      "title": "先记录，再整理",
+      "description": "随手记下一段文字，再用 AI 把它整理成笔记。",
+      "capture": "开始记录",
+      "practice": "开始练习",
+      "continuePractice": "继续练习",
+      "viewPractice": "查看练习进度",
+      "enterApp": "进入应用",
+      "enter": "进入工作区",
+      "close": "关闭指南",
+      "preferences": "可选设置",
+      "defaultFolder": "默认文件夹",
+      "noModel": "未选择模型"
+    },
+    "workspace": {
+      "title": "笔记保存在哪里？",
+      "description": "笔记以 Markdown 文件保存在这里。你可以使用默认位置，也可以打开已有的笔记文件夹。",
+      "default": "使用默认工作区",
+      "defaultDescription": "用 NoteGen 准备好的文件夹开始写。",
+      "custom": "打开本地文件夹",
+      "customDescription": "使用你已有的文件夹和笔记。",
+      "location": "笔记保存位置",
+      "notSelected": "尚未选择文件夹",
+      "browse": "选择文件夹",
+      "chooseFolder": "选择工作区文件夹",
+      "unsupportedDirectory": "当前无法直接使用这个目录，请选择可访问的本地文件夹，或使用默认工作区。",
+      "invalidDirectory": "请选择有效的文件夹，暂不支持符号链接目录。",
+      "failed": "无法使用这个工作区，请重试或选择默认工作区。",
+      "changeFolder": "更改",
+      "apply": "使用此工作区"
+    },
+    "model": {
+      "title": "选择对话模型",
+      "description": "这个模型用于 AI 对话，也可以帮你把零散记录整理成笔记。",
+      "chatHint": "选一个 AI 模型就能开始对话。",
+      "chatAction": "选择模型",
+      "save": "使用此模型",
+      "choose": "选择模型配置方式",
+      "free": "NoteGen 内置模型",
+      "freeDescription": "无需填写 API Key。每日额度用完后会自动切换至备用模型。",
+      "custom": "连接自己的模型",
+      "customDescription": "选择模型服务商，或连接本地模型。",
+      "settingsSavedFocusedHint": "服务商设置会自动保存。选好对话模型后，点击「使用此模型」。",
+      "saveFailed": "模型配置保存失败，请重试。"
+    },
+    "knowledge": {
+      "title": "选择知识库功能",
+      "description": "这些选项可随时在入门指南中调整。",
+      "ragDescription": "使用向量模型为原始资料建立索引，按语义查找相关内容。",
+      "save": "保存设置",
+      "loadFailed": "无法读取知识库设置。",
+      "saveFailed": "知识库设置保存失败，请重试。",
+      "retry": "重试",
+      "disabled": "未启用"
+    },
+    "sync": {
+      "title": "笔记如何同步？",
+      "description": "选择保存笔记的方式。你可以只用本机，也可以在多台设备上接着写。",
+      "remoteTitle": "跨设备同步",
+      "remoteDescription": "选择云盘或连接自己的服务。",
+      "done": "完成",
+      "settingsSavedHint": "配置连接后，确认启用同步。",
+      "loadFailed": "读取同步配置失败，请重新打开此步骤。",
+      "connectionFailed": "连接失败，请检查地址、凭据和网络。",
+      "activationFailed": "同步尚未启用，请在同步任务中查看并处理。",
+      "selfHostedSetupLaterHint": "已保存同步配置进度。你可以先进入 NoteGen，之后从同步设置继续。",
+      "cloudWorkspaceRequired": "请先将当前工作区切换或迁移到所选云盘目录，再启用同步。",
+      "taskHint": "同步任务正在进行或等待处理。你可以退出引导，稍后继续查看进度。",
+      "categories": {
+        "local": {
+          "title": "仅保存在本机",
+          "description": "笔记保存在当前工作区。"
+        }
+      },
+      "useLocal": "切换为仅本地"
+    },
+    "reopen": {
+      "title": "入门指南",
+      "description": "练习记录和整理笔记，或调整工作区、对话模型、知识库和同步方式。",
+      "action": "打开指南"
     }
   }
 }

@@ -27,8 +27,17 @@ const mocks = vi.hoisted(() => ({
   remoteFiles: new Map<string, Uint8Array>(),
   remoteUploaded: [] as Array<{ path: string; content: string }>,
   localFiles: new Set<string>(['Notes/a.md', 'Archive/sub.md']),
+  localContent: new Map<string, string>(),
+  queuedContent: new Map<string, string>(),
+  trashContent: new Map<string, string>(),
+  flushPendingArticleSavesForPaths: vi.fn(async () => {
+    for (const [path, content] of mocks.queuedContent) mocks.localContent.set(path, content)
+    mocks.queuedContent.clear()
+  }),
+  onTransactionStarted: vi.fn(),
+  onMovedToTrash: vi.fn(),
   movedToTrash: [] as Array<{ path: string; options: Record<string, unknown> }>,
-  cleanTabsByDeletedFile: vi.fn(async () => undefined),
+  cleanTabsByDeletedFile: vi.fn<(path: string, workspaceRoot: string) => Promise<void>>(async () => undefined),
   cleanTabsByDeletedFolder: vi.fn(async () => undefined),
   removeLocalEntry: vi.fn(() => true),
   loadFileTree: vi.fn(async () => undefined),
@@ -59,10 +68,26 @@ vi.mock('@tauri-apps/plugin-store', () => ({
   },
 }))
 
+vi.mock('@tauri-apps/api/path', () => ({
+  join: async (...segments: string[]) => segments.join('/'),
+}))
+
+const localPath = (path: string) => path.replace(/^\/vault\//, '')
+
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: async (p: string) => mocks.localFiles.has(p) || [...mocks.localFiles].some(f => f.startsWith(`${p}/`)),
+  exists: async (p: string) => {
+    const path = localPath(p)
+    return mocks.trashContent.has(path) || mocks.localFiles.has(path) || [...mocks.localFiles].some(f => f.startsWith(`${path}/`))
+  },
   mkdir: async () => undefined,
-  readFile: async (p: string) => mocks.localFiles.has(p) ? new TextEncoder().encode(`content:${p}`) : (() => { throw new Error('no such file') })(),
+  readFile: async (p: string) => {
+    const path = localPath(p)
+    const content = mocks.trashContent.get(path) ?? (
+      mocks.localFiles.has(path) ? mocks.localContent.get(path) ?? `content:${path}` : undefined
+    )
+    if (content === undefined) throw new Error('no such file')
+    return new TextEncoder().encode(content)
+  },
   writeTextFile: async () => undefined,
   remove: async () => undefined,
   stat: async (p: string) => {
@@ -92,15 +117,36 @@ vi.mock('@/lib/sync/remote-library', () => ({
 vi.mock('@/lib/trash/runtime', () => ({
   moveToAppTrash: async (path: string, options: Record<string, unknown>) => {
     mocks.movedToTrash.push({ path, options })
+    const trashPath = `.almanac-trash/trash-1/${path.split('/').at(-1)}`
+    mocks.trashContent.set(trashPath, mocks.localContent.get(path) ?? `content:${path}`)
     mocks.localFiles.delete(path)
-    return { id: 'trash-1' }
+    mocks.onMovedToTrash()
+    return { id: 'trash-1', trashPath }
+  },
+  restoreTrashItem: async () => {
+    const path = mocks.movedToTrash.at(-1)!.path
+    const trashPath = `.almanac-trash/trash-1/${path.split('/').at(-1)}`
+    mocks.localContent.set(path, mocks.trashContent.get(trashPath)!)
+    mocks.trashContent.delete(trashPath)
+    mocks.localFiles.add(path)
+    return { status: 'restored' }
   },
 }))
 
 vi.mock('@/stores/article', () => ({
   default: {
     getState: () => ({
-      cleanTabsByDeletedFile: mocks.cleanTabsByDeletedFile,
+      activeFilePath: '',
+      flushPendingArticleSavesForPaths: mocks.flushPendingArticleSavesForPaths,
+      runPathWriteTransaction: async (_path: string, transaction: (context: { hasQueuedSave: () => boolean }) => Promise<boolean>) => {
+        mocks.onTransactionStarted()
+        return transaction({ hasQueuedSave: () => mocks.queuedContent.size > 0 })
+      },
+      cleanTabsByDeletedFile: async (path: string, workspaceRoot: string, options?: { beforeClose?: () => void }) => {
+        options?.beforeClose?.()
+        mocks.queuedContent.delete(path)
+        await mocks.cleanTabsByDeletedFile(path, workspaceRoot)
+      },
       cleanTabsByDeletedFolder: mocks.cleanTabsByDeletedFolder,
       removeLocalEntry: mocks.removeLocalEntry,
       loadFileTree: mocks.loadFileTree,
@@ -149,7 +195,10 @@ vi.mock('@/lib/sync/cloud-folder', () => ({
   supportsCloudFolderWorkspace: () => false,
 }))
 vi.mock('@/lib/sync/repo-utils', () => ({ getSyncRepoName: async () => 'notes' }))
-vi.mock('@/lib/sync/workspace-path-moves', () => ({ retryWorkspacePathMoves: async () => undefined }))
+vi.mock('@/lib/sync/workspace-path-moves', () => ({
+  retryWorkspacePathMoves: async () => undefined,
+  getWorkspacePathMoveContext: async () => null,
+}))
 vi.mock('@/lib/emitter', () => ({
   default: {
     emit: (event: string) => {
@@ -191,6 +240,9 @@ describe('ALMNC-84.8 sync deletion tombstones & no-resurrection guards', () => {
     mocks.remoteFiles.clear()
     mocks.remoteUploaded.length = 0
     mocks.movedToTrash.length = 0
+    mocks.localContent.clear()
+    mocks.queuedContent.clear()
+    mocks.trashContent.clear()
     mocks.localFiles.clear()
     mocks.localFiles.add('Notes/a.md')
     mocks.localFiles.add('Archive/sub.md')
@@ -293,4 +345,59 @@ describe('ALMNC-84.8 sync deletion tombstones & no-resurrection guards', () => {
     const afterReject = await autoSync.compareFileVersions('Archive/sub.md')
     expect(afterReject.action).toBe('push')
   })
+  it('flushes a debounced edit before moving the recoverable note to trash', async () => {
+    const path = 'Notes/a.md'
+    const { item } = await syncDeletionsDb.upsertPendingSyncDeletion({
+      path, workspaceRoot: '/vault', platform: 'github', kind: 'file', deletedAt: Date.now(), deviceId: 'device-a',
+    })
+    mocks.queuedContent.set(path, 'latest draft')
+
+    expect(await tombstones.confirmPendingSyncDeletion(item.id)).toBe(true)
+    expect([...mocks.trashContent.values()]).toEqual(['latest draft'])
+    expect(mocks.flushPendingArticleSavesForPaths).toHaveBeenCalledBefore(mocks.cleanTabsByDeletedFile)
+  })
+
+  it('keeps the note and pending confirmation when saving the draft fails', async () => {
+    const path = 'Notes/a.md'
+    const { item } = await syncDeletionsDb.upsertPendingSyncDeletion({
+      path, workspaceRoot: '/vault', platform: 'github', kind: 'file', deletedAt: Date.now(), deviceId: 'device-a',
+    })
+    mocks.queuedContent.set(path, 'unsaved draft')
+    mocks.flushPendingArticleSavesForPaths.mockRejectedValueOnce(new Error('disk unavailable'))
+
+    expect(await tombstones.confirmPendingSyncDeletion(item.id)).toBe(false)
+    expect(mocks.cleanTabsByDeletedFile).not.toHaveBeenCalled()
+    expect(mocks.localFiles.has(path)).toBe(true)
+    expect(mocks.queuedContent.get(path)).toBe('unsaved draft')
+    expect((await syncDeletionsDb.getPendingSyncDeletion(item.id))?.status).toBe('pending')
+  })
+
+  it('keeps a file changed on disk while the confirmation waits for its path transaction', async () => {
+    const path = 'Notes/a.md'
+    const { item } = await syncDeletionsDb.upsertPendingSyncDeletion({
+      path, workspaceRoot: '/vault', platform: 'github', kind: 'file', deletedAt: Date.now(), deviceId: 'device-a',
+    })
+    mocks.onTransactionStarted.mockImplementationOnce(() => mocks.localContent.set(path, 'external edit'))
+
+    expect(await tombstones.confirmPendingSyncDeletion(item.id)).toBe(false)
+    expect(mocks.movedToTrash).toHaveLength(0)
+    expect(mocks.localContent.get(path)).toBe('external edit')
+    expect((await syncDeletionsDb.getPendingSyncDeletion(item.id))?.status).toBe('pending')
+  })
+
+  it('restores the moved file and preserves a save queued during the move', async () => {
+    const path = 'Notes/a.md'
+    const { item } = await syncDeletionsDb.upsertPendingSyncDeletion({
+      path, workspaceRoot: '/vault', platform: 'github', kind: 'file', deletedAt: Date.now(), deviceId: 'device-a',
+    })
+    mocks.onMovedToTrash.mockImplementationOnce(() => mocks.queuedContent.set(path, 'draft during move'))
+
+    expect(await tombstones.confirmPendingSyncDeletion(item.id)).toBe(false)
+    expect(mocks.trashContent.size).toBe(0)
+    expect(mocks.localFiles.has(path)).toBe(true)
+    expect(mocks.queuedContent.get(path)).toBe('draft during move')
+    expect(mocks.cleanTabsByDeletedFile).not.toHaveBeenCalled()
+    expect((await syncDeletionsDb.getPendingSyncDeletion(item.id))?.status).toBe('pending')
+  })
+
 })

@@ -2,7 +2,8 @@
 name = "note-gen"
 version = "0.1.0"
 description = "A Tauri App"
-authors = ["codexu"]
+authors = ["codexu", "Scott Chen (GitHub: ShiGaChenTW)"]
+license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.88"
 
@@ -36,7 +37,7 @@ glob = "=0.3.2"
 tauri = { version = "=2.11.6", features = [ "macos-private-api", "protocol-asset", "image-png", "devtools", "tray-icon", "unstable" ] }
 tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "=1"
+serde_json = { version = "=1", features = ["float_roundtrip"] }
 serde_json_canonicalizer = "0.3.2"
 serde_yaml = "0.9"
 tauri-plugin-store = "2"
@@ -77,6 +78,9 @@ tauri-plugin-notification = "=2.4.0"
 [dependencies.tauri-plugin-sql]
 features = ["sqlite"]
 version = "2"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1.0.8", features = ["fs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
@@ -120,7 +124,6 @@ windows61 = { package = "windows", version = "=0.61.3", features = ["Win32_Found
 openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 block2 = "0.6.1"
 core-graphics = "0.23"
 objc2-app-kit = { version = "0.3.1", default-features = false, features = ["NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSCell", "NSControl", "NSImageView", "NSView"] }
@@ -128,7 +131,7 @@ objc2-web-kit = { version = "0.3.1", default-features = false, features = ["WKWe
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6.1"
-objc2-foundation = { version = "0.3.1", default-features = false, features = ["NSDictionary", "NSFileManager", "NSValue", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.1", default-features = false, features = ["NSDictionary", "NSError", "NSFileManager", "NSValue", "NSObject", "NSString", "NSURL"] }
 objc2-store-kit = { version = "0.3.2", default-features = false, features = ["std", "SKPaymentQueue", "SKStorefront"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

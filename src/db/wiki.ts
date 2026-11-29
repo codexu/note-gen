@@ -101,6 +101,36 @@ export function listWikiSourceStates(contextId: string) {
   return readPayloads<WikiSourceState>('select payload from wiki_sources where context_id=$1', [contextId])
 }
 
+/** Resolve selected records against this device without loading their text or attachments. */
+export async function listWikiOriginalSearchSources(contextId: string) {
+  const states = await listWikiSourceStates(contextId)
+  const localRecords = new Map<string, { sourceKey: string; tagKeys: string[] }>()
+  if (states.some(state => state.sourceType === 'record')) {
+    const rows = await db.select<Array<{ stableId: string; markId: number; tag: string | null }>>(`
+      select s.stable_id as stableId, m.id as markId, t.name as tag
+      from wiki_sources s join marks m on m.sourceId = substr(s.stable_id, 8) and m.deleted = 0
+      left join record_tag_metadata meta on meta.markId = m.id
+      left join tags t on t.id = m.tagId or t.id in (
+        select value from json_each(case when json_valid(meta.tagIds) then meta.tagIds else '[]' end))
+      where s.context_id = $1 and s.stable_id like 'record:%'`, [contextId])
+    for (const row of rows) {
+      const local = localRecords.get(row.stableId) ?? { sourceKey: `record:${row.markId}`, tagKeys: [] }
+      if (row.tag) local.tagKeys.push(row.tag.normalize('NFKC'))
+      localRecords.set(row.stableId, local)
+    }
+  }
+  const sources = new Map<string, WikiSourceState['source']>()
+  for (const state of states) {
+    if (['deleted', 'excluded', 'unavailable'].includes(state.status)) continue
+    if (state.sourceType !== 'record') sources.set(state.sourceKey, state.source)
+    else {
+      const local = localRecords.get(state.stableId)
+      if (local) sources.set(local.sourceKey, { ...state.source, ...local })
+    }
+  }
+  return sources
+}
+
 export async function upsertWikiSourceState(state: WikiSourceState) {
   await initWikiDb()
   await executeRecordTransaction([sourceStatement(state), dirtyStatement(state.contextId)])
@@ -110,6 +140,25 @@ export async function upsertWikiSourceState(state: WikiSourceState) {
 export async function getWikiRevision(contextId: string, id: string) {
   return (await readPayloads<WikiSourceRevision>(
     'select payload from wiki_revisions where context_id=$1 and id=$2', [contextId, id]))[0] ?? null
+}
+
+export async function getWikiRevisionInput(contextId: string, revisionId: string | null | undefined) {
+  if (!revisionId) return null
+  await initWikiDb()
+  const rows = await db.select<Array<{ generation: number | null; inputHash: string | null }>>(
+    `select json_extract(payload,'$.generation') as generation, json_extract(payload,'$.inputHash') as inputHash
+     from wiki_revisions where context_id=$1 and id=$2 and json_valid(payload)`, [contextId, revisionId])
+  return rows[0] ?? null
+}
+
+export async function hasReadyWikiSourcePage(contextId: string, pageId: string, stableId: string, inputHash: string) {
+  await initWikiDb()
+  const rows = await db.select<Array<{ ready: number }>>(`select 1 as ready from wiki_pages
+    where context_id=$1 and id=$2 and json_valid(payload)
+      and json_extract(payload,'$.kind')='source' and json_extract(payload,'$.status')='ready'
+      and json_extract(payload,'$.inputHash')=$3 and json_array_length(payload,'$.sourceRefs')=1
+      and json_extract(payload,'$.sourceRefs[0].stableId')=$4`, [contextId, pageId, inputHash, stableId])
+  return rows.length > 0
 }
 
 export async function findWikiRevision(contextId: string, inputHash: string) {
@@ -167,6 +216,25 @@ export function listWikiPages(contextId: string) {
   return readPayloads<WikiPage>('select payload from wiki_pages where context_id=$1', [contextId])
 }
 
+export type WikiPageListEntry = Pick<WikiPage, 'id' | 'kind' | 'title' | 'filePath' | 'status' | 'updatedAt' | 'sourceRefs'>
+
+/** Lists and progress controls have no use for the generated Markdown body. */
+const pageListQuery = `select json_remove(payload,'$.body','$.aliases','$.relatedPageIds','$.inputHash','$.outputHash') as payload
+  from wiki_pages where context_id=$1 and json_valid(payload)`
+
+export function listWikiPageEntries(contextId: string) {
+  return readPayloads<WikiPageListEntry>(pageListQuery, [contextId])
+}
+
+type WikiFilePageEntry = Pick<WikiPage, 'id' | 'kind' | 'title' | 'filePath' | 'status' | 'sourceRefs' | 'inputHash' | 'outputHash'> & { hasBody: boolean }
+
+export function listWikiFilePageEntries(contextId: string) {
+  return readPayloads<WikiFilePageEntry>(`select json_set(
+    json_remove(payload,'$.body','$.aliases','$.relatedPageIds','$.contextId','$.updatedAt','$.topicKey','$.generation'),
+    '$.hasBody',json(case when json_extract(payload,'$.body')<>'' then 'true' else 'false' end)) as payload
+    from wiki_pages where context_id=$1 and json_valid(payload)`, [contextId])
+}
+
 export async function upsertWikiPage(page: WikiPage) {
   await initWikiDb()
   const { writeWikiPageFile } = await import('@/lib/wiki/files')
@@ -179,20 +247,87 @@ export function listWikiJobs(contextId: string) {
   return readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 order by ready_at', [contextId])
 }
 
-export async function upsertWikiJob(job: WikiJob) {
-  await initWikiDb()
-  await db.execute(`insert into wiki_jobs(context_id,id,status,ready_at,payload) values($1,$2,$3,$4,$5)
-    on conflict(context_id,id) do update set status=excluded.status,ready_at=excluded.ready_at,payload=excluded.payload`,
-  [job.contextId, job.id, job.status, job.readyAt, JSON.stringify(job)])
-  emitWikiUpdated()
+export async function getWikiJob(contextId: string, id: string) {
+  return (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2', [contextId, id]))[0] ?? null
 }
 
-export async function removeWikiJob(contextId: string, id: string, expectedInputHash?: string) {
+export async function getWikiSettingsProgress(contextId: string, failureLimit: number) {
   await initWikiDb()
-  if (expectedInputHash !== undefined) {
-    const current = (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2', [contextId, id]))[0]
-    if (!current || current.inputHash !== expectedInputHash) return
-    await db.execute('delete from wiki_jobs where context_id=$1 and id=$2 and payload=$3', [contextId, id, JSON.stringify(current)])
+  // Apply the same article-only eligibility as canRunWikiJob before paging.
+  const rows = await db.select<Array<{ payload: string; groupSize: number }>>(`with visible as (
+    select j.id, j.status, j.ready_at, json_extract(j.payload,'$.updatedAt') as updated_at
+    from wiki_jobs j left join wiki_pages p on p.context_id=j.context_id and p.id=j.id and json_valid(p.payload)
+    where j.context_id=$1 and json_valid(j.payload) and json_extract(j.payload,'$.id')=j.id and (
+      case when json_extract(j.payload,'$.kind')='source'
+        then substr(json_extract(j.payload,'$.sourceKey'),1,8)='article:'
+        when json_extract(j.payload,'$.kind') is not 'topic' then 0
+        when p.id is null then 1
+        when p.kind='source' then json_extract(p.payload,'$.sourceRefs[0].sourceType')='article'
+        else json_array_length(p.payload,'$.sourceRefs')=0 or exists (
+          select 1 from json_each(p.payload,'$.sourceRefs') ref
+          where case when ref.type='object' then json_extract(ref.value,'$.sourceType') end='article')
+      end)
+  ), ranked as (
+    select id, status, count(*) over (partition by status='failed') as groupSize,
+      row_number() over (partition by status='failed' order by
+        case status when 'running' then 0 when 'pending' then 1 when 'paused' then 2 else 3 end,
+        updated_at desc, ready_at, id) as position
+    from visible
+  )
+  select j.payload, ranked.groupSize from ranked join wiki_jobs j on j.context_id=$1 and j.id=ranked.id
+  where position <= case when ranked.status='failed' then $2 else 10 end
+  order by ranked.position`, [contextId, failureLimit])
+  const jobs: WikiJob[] = []
+  let failedCount = 0
+  const sourceIds = new Set<string>()
+  const topicIds: string[] = []
+  const conflictedSources: string[] = []
+  for (const row of rows) {
+    const job: WikiJob = JSON.parse(row.payload)
+    jobs.push(job)
+    if (job.status === 'failed') failedCount = row.groupSize
+    if (job.waitingSourceId) sourceIds.add(job.waitingSourceId)
+    if (job.kind === 'topic') topicIds.push(job.id)
+    else {
+      const sourceId = job.id.slice('source:'.length)
+      sourceIds.add(sourceId)
+      if (job.error === 'WIKI_FILE_EDITED' || job.error === 'WIKI_INVALID_MARKDOWN_METADATA') conflictedSources.push(sourceId)
+    }
+  }
+  const [sources, pages] = await Promise.all([
+    sourceIds.size ? readPayloads<WikiSourceState>(`select payload from wiki_sources where context_id=$1
+      and stable_id in (select value from json_each($2))`, [contextId, JSON.stringify([...sourceIds])]) : [],
+    topicIds.length || conflictedSources.length ? readPayloads<WikiPageListEntry>(`${pageListQuery} and id in (
+      select value from json_each($2)
+      union all
+      select p.id from wiki_pages p where json_array_length($3)>0 and p.context_id=$1 and p.kind='source'
+        and json_valid(p.payload) and exists (select 1 from json_each(p.payload,'$.sourceRefs') ref
+          where case when ref.type='object' then json_extract(ref.value,'$.stableId') end
+            in (select value from json_each($3))))`,
+    [contextId, JSON.stringify(topicIds), JSON.stringify(conflictedSources)]) : [],
+  ])
+  return { jobs, failedCount, sources, pages }
+}
+
+export async function upsertWikiJob(job: WikiJob, previous?: WikiJob): Promise<boolean> {
+  await initWikiDb()
+  const values = [job.contextId, job.id, job.status, job.readyAt, JSON.stringify(job)]
+  const result = previous
+    ? await db.execute('update wiki_jobs set status=$3,ready_at=$4,payload=$5 where context_id=$1 and id=$2 and payload=$6',
+      [...values, JSON.stringify(previous)])
+    : await db.execute(`insert into wiki_jobs(context_id,id,status,ready_at,payload) values($1,$2,$3,$4,$5)
+      on conflict(context_id,id) do update set status=excluded.status,ready_at=excluded.ready_at,payload=excluded.payload`, values)
+  if (!result.rowsAffected) return false
+  emitWikiUpdated()
+  return true
+}
+
+export async function removeWikiJob(contextId: string, id: string, expected?: string | WikiJob) {
+  await initWikiDb()
+  if (expected !== undefined) {
+    const job = typeof expected === 'string' ? await getWikiJob(contextId, id) : expected
+    if (!job || (typeof expected === 'string' && job.inputHash !== expected)) return
+    await db.execute('delete from wiki_jobs where context_id=$1 and id=$2 and payload=$3', [contextId, id, JSON.stringify(job)])
   } else await db.execute('delete from wiki_jobs where context_id=$1 and id=$2', [contextId, id])
   emitWikiUpdated()
 }
@@ -212,12 +347,15 @@ let usageQueue: Promise<void> = Promise.resolve()
 export function recordWikiUsage(contextId: string, usage: WikiUsage): Promise<void> {
   const update = async () => {
     const current = await getWikiUsage(contextId)
-    await setWikiMeta(contextId, 'usage', {
+    const total = {
       inputTokens: current.inputTokens + usage.inputTokens,
       outputTokens: current.outputTokens + usage.outputTokens,
       estimated: current.estimated || usage.estimated,
-    })
-    emitWikiUpdated()
+    }
+    await setWikiMeta(contextId, 'usage', total)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wiki-usage-updated', { detail: { contextId, usage: total } }))
+    }
   }
   usageQueue = usageQueue.then(update, update)
   return usageQueue
@@ -242,12 +380,13 @@ export async function markWikiSynced(contextId: string, expectedVersion?: number
 /** Cache a parsed Markdown document. This must never write back to the file. */
 export async function cacheWikiMarkdownDocument(
   page: WikiPage, revision?: WikiSourceRevision, originalAvailable = true,
-): Promise<WikiSourceState | null> {
+) {
   await initWikiDb()
   const previous = await getWikiPage(page.contextId, page.id)
+  const pageChanged = JSON.stringify(previous) !== JSON.stringify(page)
   const statements: RecordStatement[] = []
   let sourceState: WikiSourceState | null = null
-  if (JSON.stringify(previous) !== JSON.stringify(page)) statements.push(pageStatement(page))
+  if (pageChanged) statements.push(pageStatement(page))
   if (revision) {
     if (!await getWikiRevision(page.contextId, revision.id)) statements.push(revisionStatement(revision))
     const current = await getWikiSourceState(page.contextId, revision.source.stableId)
@@ -283,8 +422,93 @@ export async function cacheWikiMarkdownDocument(
   }
   if (statements.length) await executeRecordTransaction(statements)
   if (revision) sourceState = await getWikiSourceState(page.contextId, revision.source.stableId)
-  if (JSON.stringify(previous) !== JSON.stringify(page)) emitWikiUpdated()
-  return sourceState
+  if (pageChanged) emitWikiUpdated()
+  return { sourceState, pageChanged }
+}
+
+export const WIKI_METADATA_CONFLICT = 'WIKI_INVALID_MARKDOWN_METADATA'
+
+function markdownJobId(page: WikiPage) {
+  if (page.kind === 'topic') return page.id
+  const source = page.sourceRefs[0]
+  return source ? `source:${source.stableId}` : null
+}
+
+/** Keep the verified locator for recovery while withdrawing unparseable prose and its revision from search. */
+export async function cacheWikiMarkdownConflict(page: WikiPage, missingProjection = false) {
+  const contextId = page.contextId
+  const statements: RecordStatement[] = []
+  if (missingProjection) {
+    statements.push({ sql: 'insert or ignore into wiki_pages(context_id,id,kind,status,payload) values($1,$2,$3,$4,$5)',
+      values: [contextId, page.id, page.kind, page.status, JSON.stringify(page)] })
+  } else if (page.status !== 'archived' || page.body !== '') {
+    const archived: WikiPage = { ...page, status: 'archived', body: '' }
+    statements.push({ sql: 'update wiki_pages set status=$3,payload=$4 where context_id=$1 and id=$2 and payload=$5',
+      values: [contextId, page.id, archived.status, JSON.stringify(archived), JSON.stringify(page)] })
+  }
+  const id = markdownJobId(page)
+  const overwriteKey = `markdown-overwrite:${page.id}`
+  const current = id ? (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2', [contextId, id]))[0] : undefined
+  const rebuilding = current && current.error !== WIKI_METADATA_CONFLICT && await getWikiMeta<boolean>(contextId, overwriteKey)
+  if (id && !rebuilding) {
+    const now = Date.now()
+    const reference = page.kind === 'source' ? page.sourceRefs[0] : undefined
+    const source = reference ? await getWikiSourceState(contextId, reference.stableId) : null
+    if (current?.status !== 'failed' || current.error !== WIKI_METADATA_CONFLICT) {
+      const job: WikiJob = { ...current, id, contextId, kind: page.kind,
+        sourceKey: current?.sourceKey ?? source?.sourceKey ?? reference?.sourceKey ?? page.topicKey ?? id.slice('topic:'.length),
+        inputHash: current?.inputHash ?? page.inputHash, status: 'failed', stage: page.kind, attempts: current?.attempts ?? 0,
+        readyAt: current?.readyAt ?? now, updatedAt: now, error: WIKI_METADATA_CONFLICT }
+      // A simultaneous explicit rebuild owns its pending/running task. A newer job must also survive this scan.
+      statements.push({ sql: `insert into wiki_jobs(context_id,id,status,ready_at,payload)
+        select $1,$2,'failed',$3,$4 where ($5 is null or not exists
+          (select 1 from wiki_meta where context_id=$1 and key=$6 and value='true'))
+        and ($5 is null or exists(select 1 from wiki_jobs where context_id=$1 and id=$2 and payload=$5))
+        on conflict(context_id,id) do update set status='failed',ready_at=excluded.ready_at,payload=excluded.payload
+        where wiki_jobs.payload=$5`,
+      values: [contextId, id, job.readyAt, JSON.stringify(job), current ? JSON.stringify(current) : null, overwriteKey] })
+    }
+    if (reference && !source) {
+      // Older imports may have a page and source reference without a local revision.
+      const failed: WikiSourceState = { contextId, stableId: reference.stableId, sourceKey: reference.sourceKey,
+        sourceType: reference.sourceType, source: reference, contentHash: reference.contentHash,
+        status: 'failed', revisionId: null, version: 1, updatedAt: now, error: WIKI_METADATA_CONFLICT }
+      statements.push({ sql: `insert into wiki_sources(context_id,stable_id,source_key,content_hash,status,revision_id,version,payload)
+        select $1,$2,$3,$4,'failed',null,1,$5 where exists(select 1 from wiki_jobs where context_id=$1 and id=$6
+          and status='failed' and json_extract(payload,'$.error')=$7) on conflict(context_id,stable_id) do nothing`,
+      values: [contextId, failed.stableId, failed.sourceKey, failed.contentHash, JSON.stringify(failed), id, WIKI_METADATA_CONFLICT] })
+    } else if (source && !['deleted', 'excluded', 'unavailable'].includes(source.status)
+      && (source.status !== 'failed' || source.error !== WIKI_METADATA_CONFLICT)) {
+      const failed: WikiSourceState = { ...source, status: 'failed', error: WIKI_METADATA_CONFLICT, updatedAt: now, version: source.version + 1 }
+      statements.push({ sql: `update wiki_sources set status='failed',version=$3,payload=$4
+        where context_id=$1 and stable_id=$2 and version=$5 and (status='ready' or not exists
+          (select 1 from wiki_meta where context_id=$1 and key=$7 and value='true'))
+        and exists(select 1 from wiki_jobs where context_id=$1 and id=$6 and status='failed'
+          and json_extract(payload,'$.error')=$8)`,
+      values: [contextId, source.stableId, failed.version, JSON.stringify(failed), source.version, id, overwriteKey, WIKI_METADATA_CONFLICT] })
+    }
+  }
+  if (!statements.length) return false
+  await executeRecordTransaction(statements)
+  emitWikiUpdated()
+  return true
+}
+
+/** A manual repair resolves the file conflict, but a newer source update still needs to run. */
+export async function recoverWikiMarkdownJob(page: WikiPage, previousInputHash: string) {
+  const id = markdownJobId(page)
+  if (!id) return false
+  const job = (await readPayloads<WikiJob>('select payload from wiki_jobs where context_id=$1 and id=$2', [page.contextId, id]))[0]
+  if (job?.status !== 'failed' || job.error !== WIKI_METADATA_CONFLICT) return false
+  const reference = page.kind === 'source' ? page.sourceRefs[0] : undefined
+  const state = reference && await getWikiSourceState(page.contextId, reference.stableId)
+  const newerSource = state?.status === 'failed' && state.contentHash !== reference?.contentHash
+  if (!newerSource && (job.inputHash === page.inputHash || job.inputHash === previousInputHash)) {
+    await removeWikiJob(page.contextId, id, job)
+  } else {
+    await upsertWikiJob({ ...job, status: 'pending', error: null, readyAt: Date.now(), updatedAt: Date.now() }, job)
+  }
+  return true
 }
 
 /** Removing a Markdown document also removes its searchable cached body. */

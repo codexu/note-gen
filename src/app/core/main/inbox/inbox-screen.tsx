@@ -30,7 +30,8 @@ import { moveFileManagerEntries } from '../file/file-dnd'
 import { MarkDetailPanel } from '../mark/mark-detail-panel'
 import { getMarkListItemContent } from '../mark/mark-list-item-content'
 import { MARK_TYPE_ICONS, getMarkTypeIconClasses } from '../mark/mark-type-meta'
-import { OrganizeNotes, type OpenOrganizeOptions } from '../mark/organize-notes'
+import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
+import { OrganizeNotes, type OrganizeNotesHandle } from '../mark/organize-notes'
 import { OrganizePromptDialog } from '../mark/organize-prompt-dialog'
 import { Count } from '@/components/v3/count'
 import { EmptyState } from '@/components/v3/empty-state'
@@ -140,7 +141,12 @@ export function InboxScreen() {
   const notes = useVaultIndexStore(state => state.notes)
   const revision = useVaultIndexStore(state => state.revision)
   const locale = useLocale()
-  const organizeRef = useRef<{ openOrganize: (options?: OpenOrganizeOptions) => void }>(null)
+  const organizeRef = useRef<OrganizeNotesHandle>(null)
+  const practicingOrganize = useDesktopOnboardingStore(state => state.attempt?.step === 'organize-note')
+  const organizedPractice = useDesktopOnboardingStore(state => state.completedStep === 'organize-note')
+  useEffect(() => {
+    if (organizedPractice) hide()
+  }, [hide, organizedPractice])
   const organizePromptRef = useRef<{ openOrganizePrompt: (record: Mark, options?: { onOrganized?: (notePath: string, recordId: number) => void }) => void }>(null)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
@@ -204,6 +210,13 @@ export function InboxScreen() {
   }
 
   const organize = () => {
+    const onboarding = useDesktopOnboardingStore.getState()
+    const request = onboarding.organizeRequest
+    if (request && onboarding.attempt?.id === request.id && organizeRef.current) {
+      onboarding.consumeOrganizeRequest(request.id)
+      organizeRef.current.openPractice(request)
+      return
+    }
     organizeRef.current?.openOrganize({
       recordIds: selectedRecords.map(record => record.id),
       onOrganized: (notePath, recordIds) => {
@@ -288,7 +301,7 @@ export function InboxScreen() {
                 </Button>
               ) : (
                 <>
-                  <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" disabled={busy || selected.size === 0} onClick={organize} title={t('organize')}>
+                  <Button variant="ghost" size="sm" className="h-7 gap-1 px-2" id="onboarding-target-organize-notes" disabled={busy || (!practicingOrganize && selected.size === 0)} onClick={organize} title={t('organize')}>
                     <Sparkles className="size-3.5" aria-hidden />{t('organize')}
                   </Button>
                   {selectedRecords.length === 1 && selectedRecords[0].type === 'prompt-draft' && (

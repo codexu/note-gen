@@ -1,5 +1,6 @@
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import useChatStore from '@/stores/chat'
+import type { AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { isLinkedFolder, type LinkedResource, type MarkdownFile } from '@/lib/files'
 import type { RuntimeChatAttachment } from '@/lib/chat-attachments'
@@ -52,6 +53,7 @@ export interface AgentQuoteData {
 }
 
 export interface AgentRequestSnapshot {
+  onboardingAttempt?: AgentOnboardingAttempt
   reasoningOverride?: ChatReasoningOverride | null
   /** #57：插入提示詞時建議的模型／temperature，點了才套用到這一則訊息，送出後不留存。 */
   modelOverride?: ResolvedPromptModelSuggestion | null

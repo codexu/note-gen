@@ -3,6 +3,7 @@ import { platform } from '@tauri-apps/plugin-os'
 import emitter from '@/lib/emitter'
 import { isEditableKeyboardTarget } from '@/lib/is-editable-keyboard-target'
 import { resolveUnifiedRecordShortcut } from '@/lib/unified-record-input'
+import { useInitialSetupStore } from '@/stores/initial-setup'
 
 type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
@@ -24,6 +25,7 @@ export function useToolbarShortcuts() {
     if (currentPlatform === 'unknown') return
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (useInitialSetupStore.getState().visible) return
       if (isEditableKeyboardTarget(e.target)) return
       const type = resolveUnifiedRecordShortcut(e, currentPlatform)
       if (!type) return

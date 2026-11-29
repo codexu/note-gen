@@ -10,6 +10,7 @@ import { OrganizeSettings } from '../../main/organize/organize-settings'
 import { AutoAcceptSettings } from './auto-accept-settings'
 import { AgentSettings } from '../agents/agent-settings'
 import { RssSettings } from '../rss/rss-settings'
+import { ReopenSetup } from '@/components/initial-setup/reopen-setup'
 
 export default function GeneralSettingsPage() {
   const t = useTranslations('settings.general')
@@ -21,6 +22,7 @@ export default function GeneralSettingsPage() {
       desc={t('desc')}
       icon={<Settings className="size-4 lg:size-6" />}
     >
+      <ReopenSetup />
       <SystemBehaviorSettings />
       <InterfaceSettings />
       <AgentSettings />

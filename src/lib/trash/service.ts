@@ -102,7 +102,7 @@ export interface TrashService {
   purgeExpired(nowMs?: number): Promise<{ purgedCount: number; failedIds: string[] }>
 }
 
-function validateRelativePath(input: string): string {
+export function validateTrashRelativePath(input: string): string {
   const normalized = normalizeTrashRelativePath(input)
   if (!normalized || isTrashExcludedPath(normalized)) {
     throw new Error(`Invalid trash relative path: ${input}`)
@@ -217,7 +217,7 @@ export function createTrashService(deps: TrashServiceDeps): TrashService {
 
   const service: TrashService = {
     async moveFileToTrash(input) {
-      const originalPath = validateRelativePath(input.relativePath)
+      const originalPath = validateTrashRelativePath(input.relativePath)
       if (!await deps.fs.exists(originalPath)) {
         return null
       }

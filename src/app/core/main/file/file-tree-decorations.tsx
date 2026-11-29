@@ -1,17 +1,51 @@
 'use client'
 
-import { CircleAlert, CircleDot, Cloud, CloudCheck, CloudDownload, CloudUpload, Database, LibraryBig, LoaderCircle } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { Archive, CircleAlert, CircleCheck, CircleDashed, CircleDot, Clock3, CloudCheck, CloudDownload, CloudUpload, Database, HardDrive, History, LibraryBig, LoaderCircle, type LucideIcon } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useWikiWorking } from '@/components/wiki/use-wiki-working'
 import { cn } from '@/lib/utils'
-import { isWikiFolderPath } from '@/lib/wiki/path'
+import { isWikiFolderPath, isWikiRootFolder } from '@/lib/wiki/path'
+import type { WikiTreeProgressStatus } from '@/db/wiki'
 import type { FileTreeSyncStatus } from './file-tree-action-policy'
+import { useFileTreeWikiProgress } from './use-file-tree-wiki-progress'
 
 export interface FileTreeRagStatus {
   status: 'idle' | 'calculating' | 'indexed'
   indexedCount?: number
 }
+
+type StatusAppearance = { icon: LucideIcon; color: string }
+
+const inProgress = { icon: LoaderCircle, color: 'text-info' }
+const unorganized = { icon: CircleDashed, color: 'text-background/70' }
+const wikiAppearance = {
+  ready: { icon: CircleCheck, color: 'text-success' },
+  stale: { icon: History, color: 'text-warning' },
+  pending: { icon: Clock3, color: 'text-warning' },
+  failed: { icon: CircleAlert, color: 'text-destructive' },
+  updateFailed: { icon: CircleAlert, color: 'text-destructive' },
+  unavailable: { icon: CircleAlert, color: 'text-background/70' },
+  archived: { icon: Archive, color: 'text-background/70' },
+} satisfies Record<WikiTreeProgressStatus, StatusAppearance>
+
+const wikiPriority = ['failed', 'updateFailed', 'stale', 'pending', 'unavailable', 'ready', 'archived'] as const
+
+const ragAppearance = {
+  idle: { icon: CircleDashed, color: 'text-warning' },
+  calculating: inProgress,
+  indexed: { icon: CircleCheck, color: 'text-success' },
+} satisfies Record<FileTreeRagStatus['status'], StatusAppearance>
+
+const syncAppearance = {
+  loading: inProgress,
+  error: { icon: CircleAlert, color: 'text-destructive' },
+  dirty: { icon: CloudUpload, color: 'text-warning' },
+  synced: { icon: CloudCheck, color: 'text-success' },
+  'local-only': { icon: HardDrive, color: 'text-background/70' },
+  'remote-only': { icon: CloudDownload, color: 'text-info' },
+} satisfies Record<FileTreeSyncStatus, StatusAppearance>
 
 export function FileTreeDecorations({
   path,
@@ -29,22 +63,39 @@ export function FileTreeDecorations({
   syncTitle: string
 }) {
   const t = useTranslations('article.file.activityStatus')
-  const wikiWorking = useWikiWorking(kind === 'folder' && isWikiFolderPath(path) ? undefined : path, kind)
+  const [open, setOpen] = useState(false)
+  const supportsWiki = kind === 'folder' || /\.md$/i.test(path)
+  const wikiWorking = useWikiWorking(kind === 'folder' && isWikiRootFolder(path) ? undefined : path, kind)
+  const { entries, error } = useFileTreeWikiProgress(path, kind, open && supportsWiki)
+  const wikiStatus = wikiPriority.find(status => entries?.some(entry => entry.status === status))
+  const wikiResult = entries?.map(({ status, count }) => t(`wikiProgress.${status}`, { kind, count })).join(' · ')
+  const showWiki = supportsWiki && (kind === 'folder' || !isWikiFolderPath(path) || !entries || entries.length > 0)
+  let wikiDetail = wikiResult ?? ''
+  let wikiStyle = wikiStatus ? wikiAppearance[wikiStatus] : unorganized
+  if (wikiWorking) {
+    const updating = kind === 'file' && (wikiStatus === 'ready' || wikiStatus === 'stale' || wikiStatus === 'updateFailed')
+    wikiDetail = [kind === 'folder' && wikiResult, t(updating ? 'wikiUpdating' : 'wikiWorking')].filter(Boolean).join(' · ')
+    wikiStyle = inProgress
+  } else if (error) {
+    wikiDetail = t('wikiUnknown')
+    wikiStyle = wikiAppearance.unavailable
+  } else if (entries?.length === 0) wikiDetail = t('wikiUnorganized')
+  else if (!entries && open) wikiDetail = t('wikiLoading')
   const ragWorking = rag?.status === 'calculating'
   const working = wikiWorking || ragWorking || syncStatus === 'loading'
   const failed = syncStatus === 'error'
   const rows = [
-    { key: 'wiki', icon: LibraryBig, label: t('wiki'), detail: t(wikiWorking ? 'wikiWorking' : 'wikiIdle'), working: wikiWorking, failed: false },
+    ...(showWiki ? [{ key: 'wiki', label: t('wiki'), detail: wikiDetail, appearance: wikiStyle }] : []),
     ...(rag ? [{
-      key: 'rag', icon: Database, label: t('rag'), working: ragWorking, failed: false,
+      key: 'rag', label: t('rag'), appearance: ragAppearance[rag.status],
       detail: [
         t(ragWorking ? 'ragWorking' : rag.status === 'indexed' ? 'ragIndexed' : 'ragIdle'),
         ...(rag.indexedCount ? [t('ragIndexedCount', { count: rag.indexedCount })] : []),
       ].join(' · '),
     }] : []),
-    { key: 'sync', icon: Cloud, label: t('sync'), detail: syncTitle, working: syncStatus === 'loading', failed },
+    { key: 'sync', label: t('sync'), detail: syncTitle, appearance: syncAppearance[syncStatus] },
   ]
-  const summary = rows.map(row => `${row.label}: ${row.detail}`).join('; ')
+  const summary = rows.map(row => row.detail ? `${row.label}: ${row.detail}` : row.label).join('; ')
 
   // Active work determines the single icon; a simultaneous sync failure
   // colors it and remains explicit in the detail panel.
@@ -58,7 +109,7 @@ export function FileTreeDecorations({
 
   return (
     <span className="ml-auto flex min-w-5 shrink-0 items-center justify-end pr-1">
-      <Tooltip delayDuration={250}>
+      <Tooltip delayDuration={250} open={open} onOpenChange={setOpen}>
         <TooltipTrigger asChild>
           <span
             tabIndex={0}
@@ -79,18 +130,19 @@ export function FileTreeDecorations({
             />
           </span>
         </TooltipTrigger>
-        <TooltipContent side="right" align="start" sideOffset={8} className="flex w-64 flex-col items-stretch gap-3 p-3 motion-reduce:animate-none">
-          <p className="font-medium">{t('title')}</p>
-          <dl className="flex flex-col gap-3">
-            {rows.map(({ key, icon: Icon, label, detail, working: rowWorking, failed: rowFailed }) => (
-              <div key={key}>
-                <dt className="flex items-center gap-2">
-                  <Icon aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="flex-1">{label}</span>
-                  {rowFailed ? <CircleAlert aria-hidden="true" className="size-3.5 shrink-0" /> : rowWorking ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" /> : null}
-                </dt>
-                <dd className="mt-0.5 ml-5.5 break-words text-background/70">{detail}</dd>
-              </div>
+        <TooltipContent side="right" align="start" sideOffset={8} className="flex w-64 max-w-[calc(100vw-1rem)] flex-col items-stretch gap-2.5 p-3 motion-reduce:animate-none">
+          <p className="border-b border-background/15 pb-2 font-medium">{t('title')}</p>
+          <dl className="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2">
+            {rows.map(({ key, label, detail, appearance: { icon: Icon, color } }) => (
+              <Fragment key={key}>
+                <dt className="break-words font-medium">{label}</dt>
+                <dd className={color}>
+                  <span className="flex items-start gap-1.5 text-[color:color-mix(in_srgb,currentColor_65%,hsl(var(--background)))]">
+                    <Icon aria-hidden="true" className={cn('mt-px size-3.5 shrink-0', Icon === LoaderCircle && 'motion-safe:animate-spin')} />
+                    <span className="min-w-0 break-words">{detail}</span>
+                  </span>
+                </dd>
+              </Fragment>
             ))}
           </dl>
         </TooltipContent>

@@ -29,7 +29,7 @@ import { AgentPermissionModeSelect } from "./agent-permission-mode"
 import { AgentPendingMessageList } from "./agent-pending-message-list"
 import { ContextUsageIndicator } from "./context-usage-indicator"
 import { readFile, readTextFile, writeFile, BaseDirectory, exists, mkdir, stat } from "@tauri-apps/plugin-fs"
-import { ShineBorder } from "@/components/ui/shine-border"
+import { ActivityShineBorder } from "@/components/ui/shine-border"
 import { toast } from "@/hooks/use-toast"
 import { cn } from "@/lib/utils"
 import { buildTypingFrames } from './prompt-typing'
@@ -1612,13 +1612,7 @@ ${previewLines.join('\n')}
         onDragLeave={handleImageDragLeave}
         onDrop={handleImageDrop}
       >
-        {loading && (
-          <ShineBorder
-            borderWidth={1}
-            duration={5}
-            shineColor={["#FF6B6B", "#4ECDC4", "#45B7D1", "#FFA07A"]}
-          />
-        )}
+        {loading && <ActivityShineBorder />}
         {isImageDragOver && (
           <div
             className={cn(

@@ -143,8 +143,8 @@ export function FolderStatsView({ folderPath, folderFiles }: FolderStatsViewProp
       if (!contextId) return
       const stillCurrent = () => active && isCurrent() && current === request
       const policy = await getWikiSourcePolicy(contextId)
-      const count = await visitWikiArticleDocuments(candidatePaths, policy, stillCurrent)
-      if (stillCurrent()) setUnregistered({ key: candidateKey, count })
+      const { sourceCount } = await visitWikiArticleDocuments(candidatePaths, policy, stillCurrent)
+      if (stillCurrent()) setUnregistered({ key: candidateKey, count: sourceCount })
     }
     const update = () => { void refreshEligible().catch(cause => console.error('Failed to read Wiki source eligibility:', cause)) }
     const onFile = ({ path: changedPath }: { path: string }) => {

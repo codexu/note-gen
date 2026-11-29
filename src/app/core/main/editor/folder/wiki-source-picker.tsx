@@ -1,11 +1,11 @@
 'use client'
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { Plus } from 'lucide-react'
+import { ChevronDown, Plus } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -34,6 +34,8 @@ export function WikiSourcePicker({ contextId, disabled }: { contextId: string; d
   const [error, setError] = useState<string | null>(null)
   const { busy, beginAction } = useWikiActionScope(`${contextId}:${kind}:${open}`)
   const kindId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const content = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -73,33 +75,63 @@ export function WikiSourcePicker({ contextId, disabled }: { contextId: string; d
       }
       if (!action.isCurrent()) return
       await addWikiScope({ kind, ...choice }, contextId)
-      if (action.isCurrent()) setOpen(false)
+      if (action.isCurrent()) {
+        if (content.current?.contains(document.activeElement)) trigger.current?.focus()
+        setOpen(false)
+      }
     } catch (cause) {
       if (action.isCurrent()) setError(errorMessage(cause))
     } finally { action.finish() }
   }
 
   const results = choices?.filter(choice => choice.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-  return <Dialog open={open} onOpenChange={value => { if (!busy) { setQuery(''); setLimit(50); setOpen(value) } }}>
-    <DialogTrigger asChild><Button variant="outline" size="sm" disabled={disabled}><Plus data-icon="inline-start" />{t('folder.selectSources')}</Button></DialogTrigger>
-    <DialogContent>
-      <DialogHeader><DialogTitle>{t('folder.selectSources')}</DialogTitle><DialogDescription>{t('scopeDescription')}</DialogDescription></DialogHeader>
-      <Field>
-        <FieldLabel htmlFor={kindId}>{t('scopeKind')}</FieldLabel>
-        <Select value={kind} disabled={busy} onValueChange={value => { setChoices(null); setQuery(''); setLimit(50); setKind(value as SourceKind) }}>
-          <SelectTrigger id={kindId}><SelectValue /></SelectTrigger>
-          <SelectContent><SelectGroup>{kinds.map(value => <SelectItem key={value} value={value}>{t(`scopeKinds.${value}`)}</SelectItem>)}</SelectGroup></SelectContent>
-        </Select>
-      </Field>
-      <Input aria-label={t('scopeSearch')} placeholder={t('scopeSearch')} value={query} onChange={event => { setQuery(event.target.value); setLimit(50) }} />
-      {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
-      <div className="flex max-h-[40dvh] flex-col gap-1 overflow-y-auto" aria-live="polite">
-        {results?.slice(0, limit).map(choice => <Button key={choice.id} variant="ghost" className="justify-start" disabled={busy} onClick={() => void choose(choice)}>
-          <Plus data-icon="inline-start" /><span className="truncate">{choice.label}</span>
-        </Button>)}
-        {results && results.length > limit ? <Button variant="outline" size="sm" onClick={() => setLimit(value => value + 50)}>{t('folder.showMore')}</Button> : null}
-        {!error && !results?.length ? <p className="py-3 text-sm text-muted-foreground">{results ? t('folder.noMatchingSources') : t('scopeLoading')}</p> : null}
+  function changeOpen(value: boolean) {
+    if (busy) return
+    setQuery('')
+    setLimit(50)
+    if (value) {
+      setChoices(null)
+      setError(null)
+    }
+    setOpen(value)
+  }
+
+  return <Collapsible open={open} onOpenChange={changeOpen} className="contents">
+    <CollapsibleTrigger asChild>
+      <Button ref={trigger} variant="outline" size="sm" disabled={disabled} className="ms-auto">
+        <Plus data-icon="inline-start" />{t('folder.selectSources')}
+        <ChevronDown data-icon="inline-end" className="motion-safe:transition-transform group-aria-expanded/button:rotate-180" />
+      </Button>
+    </CollapsibleTrigger>
+    <CollapsibleContent ref={content} className="min-w-0 basis-full">
+      <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-muted/30 p-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Field orientation="horizontal" className="w-auto">
+            <FieldLabel htmlFor={kindId} className="sr-only">{t('scopeKind')}</FieldLabel>
+            <Select value={kind} disabled={busy || disabled} onValueChange={value => {
+              setChoices(null)
+              setError(null)
+              setQuery('')
+              setLimit(50)
+              setKind(value as SourceKind)
+            }}>
+              <SelectTrigger id={kindId}><SelectValue /></SelectTrigger>
+              <SelectContent><SelectGroup>{kinds.map(value => <SelectItem key={value} value={value}>{t(`scopeKinds.${value}`)}</SelectItem>)}</SelectGroup></SelectContent>
+            </Select>
+          </Field>
+          <Input className="min-w-28 flex-1" aria-label={t('scopeSearch')} placeholder={t('scopeSearch')}
+            value={query} onChange={event => { setQuery(event.target.value); setLimit(50) }} />
+        </div>
+        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
+          {results?.slice(0, limit).map(choice => <Button key={choice.id} variant="ghost" className="justify-start"
+            disabled={busy || disabled} onClick={() => void choose(choice)}>
+            <Plus data-icon="inline-start" /><span className="truncate" title={choice.label}>{choice.label}</span>
+          </Button>)}
+          {results && results.length > limit && <Button variant="outline" size="sm" onClick={() => setLimit(value => value + 50)}>{t('folder.showMore')}</Button>}
+          {!error && !results?.length && <p role="status" className="px-2 py-3 text-sm text-muted-foreground">{results ? t('folder.noMatchingSources') : t('scopeLoading')}</p>}
+        </div>
       </div>
-    </DialogContent>
-  </Dialog>
+    </CollapsibleContent>
+  </Collapsible>
 }

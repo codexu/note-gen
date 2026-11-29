@@ -157,7 +157,7 @@ async function readWikiArticle(filePath: string, options?: FileOptions) {
 }
 
 export interface WikiArticleScan {
-  metadata: WikiSourceMetadata
+  metadata: WikiSourceMetadata & { hasContent: boolean }
   signature: string | null
   verifyAfter: number
 }
@@ -173,7 +173,7 @@ export async function scanWikiArticle(path: string, cached?: WikiArticleScan): P
   if (!result) return null
   const { source, derived, knowledgeContentHash } = result.document
   return {
-    metadata: { source, derived, knowledgeContentHash },
+    metadata: { source, derived, knowledgeContentHash, hasContent: result.document.content.length > 0 },
     signature: before === result.signature ? before : null,
     // Periodically verify content even if an external writer preserved both time and size
     // and its notification was lost. Spread verification across ordinary reconciliations.
@@ -247,18 +247,21 @@ export async function getWikiSourcePolicy(contextId?: string, currentSettings?: 
 export async function visitWikiArticleDocuments(
   paths: Iterable<string>, policy: Awaited<ReturnType<typeof getWikiSourcePolicy>>, isCurrent: () => boolean,
   visit?: (document: WikiSourceDocument) => void,
-): Promise<number> {
-  let count = 0
+) {
+  let selectedCount = 0
+  let sourceCount = 0
   for (const path of new Set(paths)) {
     if (!isCurrent()) break
     if (!isWikiArticlePathSelected(path, policy.settings) || !policy.allowsArticle(path)) continue
     const document = await getWikiSourceDocument(`article:${path}`)
     if (document && !document.derived && isCurrent()) {
-      count++
+      selectedCount++
+      if (!document.content) continue
+      sourceCount++
       visit?.(document)
     }
   }
-  return count
+  return { selectedCount, sourceCount }
 }
 
 export async function isWikiSourceDocumentAllowed(document: WikiSourceMetadata, contextId?: string): Promise<boolean> {

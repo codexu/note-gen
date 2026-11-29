@@ -97,6 +97,7 @@
     "cmdk": "1.1.1",
     "cropperjs": "1",
     "crypto-js": "^4.2.0",
+    "cytoscape": "3.33.1",
     "date-fns": "^4.1.0",
     "dayjs": "^1.11.13",
     "elkjs": "^0.12.0",

@@ -71,7 +71,18 @@ function inlineText(tokens: readonly Token[]): string {
   }).join('')
 }
 
-export function markdownToPlainText(markdown: string): string {
+function preferSection(tokens: Token[], headings: ReadonlySet<string>) {
+  const start = tokens.findIndex((token, i) => token.type === 'heading_open' && token.level === 0
+    && headings.has(inlineText(tokens[i + 1]?.children ?? []).trim().toLowerCase()))
+  if (start === -1) return tokens
+  // A Markdown heading consists of open, inline, and close tokens.
+  const body = tokens.slice(start + 3)
+  const end = body.findIndex(token => token.type === 'heading_open' && token.level === 0 && token.tag <= tokens[start].tag)
+  const section = end === -1 ? body : body.slice(0, end)
+  return section.length ? section : tokens
+}
+
+function tokensToPlainText(tokens: Token[]): string {
   let result = ''
   let pendingCellSeparators = 0
   let generatedTrailingBreak = false
@@ -90,7 +101,7 @@ export function markdownToPlainText(markdown: string): string {
     }
   }
 
-  for (const token of parser.parse(markdown, {})) {
+  for (const token of tokens) {
     if (token.type === 'inline') {
       append(inlineText(token.children ?? []))
     } else if (token.type === 'fence' || token.type === 'code_block') {
@@ -111,4 +122,21 @@ export function markdownToPlainText(markdown: string): string {
   // Remove only a separator added by this extractor, not a code block's own
   // final newline or any whitespace contained in literal code.
   return generatedTrailingBreak ? result.slice(0, -1) : result
+}
+
+export function markdownToPlainText(markdown: string): string {
+  return tokensToPlainText(parser.parse(markdown, {}))
+}
+
+export function markdownPreviewText(markdown: string, preferredHeadings?: ReadonlySet<string>): string {
+  const tokens = parser.parse(markdown, {})
+  const section = preferredHeadings ? preferSection(tokens, preferredHeadings) : tokens
+  let start = 0
+  while (start < section.length) {
+    const token = section[start]
+    if (token.type === 'heading_open') start += 3
+    else if (token.type === 'hr' || (token.type === 'html_block' && !htmlTokenToText(token.content).trim())) start++
+    else break
+  }
+  return tokensToPlainText(section.slice(start)).trim()
 }

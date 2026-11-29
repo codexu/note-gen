@@ -158,11 +158,12 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
   return { available, open }
 }
 
-export function KnowledgeSourceLink({ source, onOpened, articleWorkspace, revealInFileTree }: {
+export function KnowledgeSourceLink({ source, onOpened, articleWorkspace, revealInFileTree, tabOpenMode }: {
   source: Source
   onOpened?: () => void
   articleWorkspace?: string | null
   revealInFileTree?: boolean
+  tabOpenMode?: FileTabOpenMode
 }) {
   const t = useTranslations('record.chat.ragSources')
   const fingerprint = source.sourceType === 'record' || source.sourceType === 'canvas' ? undefined : articleWorkspace
@@ -172,7 +173,7 @@ export function KnowledgeSourceLink({ source, onOpened, articleWorkspace, reveal
   const label = source.sourceType === 'record' ? 'openRecord' : source.sourceType === 'canvas' ? 'openCanvas'
     : source.sourceType === 'article' ? 'openArticle' : 'openSource'
   return <Button type="button" size="xs" variant="link" onClick={() => {
-    void open({ tabOpenMode: revealInFileTree ? 'regular' : 'preview', revealInFileTree }).then(opened => {
+    void open({ tabOpenMode: tabOpenMode ?? (revealInFileTree ? 'regular' : 'preview'), revealInFileTree }).then(opened => {
       if (opened) onOpened?.()
       else toast.error(t('sourceUnavailable'))
     }, () => toast.error(t('sourceUnavailable')))

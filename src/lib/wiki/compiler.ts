@@ -278,7 +278,6 @@ export async function compileWikiSource(
       settings.language, generation, session.modelId, session.config.model, session.outputBudget,
     ]))
     const chunks = splitWikiSourceText(document.content, budget)
-    if (!chunks.length) throw new Error('WIKI_EMPTY_SOURCE')
     for (const chunk of chunks) {
       if (isCurrent?.() === false) throw new Error('WIKI_SYNC_INCOMPLETE')
       await assertCurrentSource(document, context, signal)

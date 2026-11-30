@@ -204,6 +204,15 @@ async function initializeAllDatabases() {
   const { bootstrapStructuredKnowledgeRegistry } = await import('@/lib/knowledge-index');
   await bootstrapStructuredKnowledgeRegistry();
 
+  // Fork（almanac ALMNC-102）：啟動就把還留在 store.json 的研究資料搬到本機表。搬不動不擋啟動：
+  // 原資料留在原處，收集、提案紀錄、先放著下次讀取時會再搬一次。
+  try {
+    const { migrateDeviceLocalResearch } = await import('@/lib/research-map/local-storage')
+    await migrateDeviceLocalResearch()
+  } catch (error) {
+    console.error('[research-map] could not move research data out of store.json:', error)
+  }
+
   const { Store } = await import('@tauri-apps/plugin-store')
   const store = await Store.load('store.json')
   if (await store.get<boolean>('conversationSyncInitialized') === undefined) {

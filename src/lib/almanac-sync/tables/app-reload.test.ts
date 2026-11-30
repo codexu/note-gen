@@ -15,6 +15,9 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     })),
   },
 }))
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 vi.mock('@/lib/almanac-sync/notify', () => ({ notifyAlmanacLocalChange: vi.fn() }))
 
 const { default: useRssStore } = await import('@/lib/source-import/rss-store')
@@ -27,6 +30,7 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 beforeEach(() => {
   disk.clear()
+  privateDb.clear()
 })
 
 describe('套用遠端後記憶體 store 立即更新，不會把舊值寫回（風險 6）', () => {

@@ -23,10 +23,14 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     load: async () => ({
       get: async (key: string) => env.values.has(key) ? JSON.parse(env.values.get(key)!) : undefined,
       set: async (key: string, value: unknown) => { env.values.set(key, JSON.stringify(value)) },
+      delete: async (key: string) => env.values.delete(key),
       save: async () => { if (env.failSave) throw new Error('disk full') },
     }),
   },
 }))
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 vi.mock('@/lib/check', () => ({ checkIsTauri: () => true, isMobileDevice: () => false }))
 
 const scope = { vaultIdentity: 'custom:/vault' }
@@ -48,6 +52,7 @@ const cardsFor = (items: ReturnType<typeof create>[]) => buildReviewCards({
 
 beforeEach(() => {
   env.values.clear()
+  privateDb.clear()
   env.failSave = false
   env.reconcile.mockClear()
   useSettingStore.setState({ workspacePath: '/vault', almanacResearchMapV1: true })
@@ -187,7 +192,7 @@ describe('收集沒有就緒時的提示（R5）', () => {
     // 提示消失時重試還沒做完：等到收集恢復後的那次對帳也結束，測試才能收工。
     await waitFor(() => expect(env.reconcile).toHaveBeenCalledOnce())
     await act(async () => { await env.reconcile.mock.results[0].value })
-    expect(JSON.parse(env.values.get('researchQuarantineV1')!)).toHaveLength(1)
+    expect(privateDb.stored('researchQuarantineV1')).toHaveLength(1)
   })
 
   it('收集頁在這個狀態下不能送出新的內容，打到一半的字還在', async () => {

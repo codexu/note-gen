@@ -39,10 +39,17 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'ma
 vi.mock('@tauri-apps/plugin-store', () => {
   const store = {
     get: async (key: string) => env.settings.get(key), set: async (key: string, value: unknown) => { env.settings.set(key, value) },
+    delete: async (key: string) => env.settings.delete(key),
     save: async () => {},
   }
   return { Store: { load: async () => store } }
 })
+// ALMNC-102：收集的研究卡也存在 note.db（和研究表同一個庫），所以 @/db 指到同一個測試研究庫。
+vi.mock('@/db', () => ({
+  getDb: () => env.db.deps.getDb(),
+  executeRecordTransaction: (statements: Parameters<TestResearchDb['deps']['executeRecordTransaction']>[0]) =>
+    env.db.deps.executeRecordTransaction(statements),
+}))
 vi.mock('@/lib/web-search/service', () => ({ searchWeb: env.search }))
 vi.mock('@/lib/agent/runtime', () => ({ AgentRuntime: class { run = env.chat; stop() {} } }))
 vi.mock('@/db/agent-tasks', () => ({ listAgentTasks: async () => [], saveAgentTask: async () => {}, deleteAgentTask: async () => {} }))

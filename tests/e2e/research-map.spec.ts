@@ -113,7 +113,17 @@ const publications = () => mock.querySql<{ payload: string }>('select payload fr
 const journalSteps = () => publications()
   .flatMap(row => (JSON.parse(row.payload) as { steps: Array<{ type: string, status: string }> }).steps)
 const stepStates = () => journalSteps().map(step => `${step.type}:${step.status}`)
-const researchCards = () => (mock.getStoreKey<Array<{ id: string }>>('collectItems') ?? []).filter(item => item.id.startsWith('research:'))
+// ALMNC-102：研究卡存在本機私有表；舊版同步讀的 store.json 一筆研究資料都不能有。
+const RESEARCH_STORE_KEYS = ['collectItems', 'proposalTrail', 'workbenchAside', 'researchQuarantineV1']
+const privateValue = <T,>(key: string) => {
+  const [row] = mock.querySql<{ value: string }>('select value from device_local_research where key = ?', [key])
+  return row ? JSON.parse(row.value) as T : undefined
+}
+const researchCards = () => [
+  ...privateValue<Array<{ id: string }>>('collectItems') ?? [],
+  ...(mock.getStoreKey<Array<{ id: string }>>('collectItems') ?? []).filter(item => item.id.startsWith('research:')),
+]
+const researchInSettingsStore = () => RESEARCH_STORE_KEYS.filter(key => JSON.stringify(mock.getStoreKey(key) ?? null).includes('research'))
 const mdFiles = () => mock.listVaultFiles().filter(name => name.endsWith('.md'))
 const publishedPath = () => mdFiles().find(name => name.includes(CREATE_TITLE))
 
@@ -240,6 +250,8 @@ test('end_to_end_ui_accept_reject_with_mock_io：開實驗開關 → 研究 → 
   expect(mock.readVaultFile(vault.mocPath)).toBe(MOC_BODY)
   expect(mock.readVaultFile(SEED.path)).toBe(seed)
   expect(stepStates()).toEqual(['note.create:pending', 'note.edit:pending'])
+  await expect.poll(() => researchCards().length).toBe(2)
+  expect(researchInSettingsStore()).toEqual([])
 
   // 部分接受：新筆記接受；補充既有筆記放棄。
   await openReview(page)
@@ -276,6 +288,23 @@ test('end_to_end_ui_accept_reject_with_mock_io：開實驗開關 → 研究 → 
   expect(mock.readVaultFile(vault.mocPath)).toBe(MOC_BODY)
   expect(mock.readVaultFile(SEED.path)).toBe(seed)
   expect(model.calls).toEqual(['answer', 'proposal'])
+  expect(researchInSettingsStore()).toEqual([])
+})
+
+test('legacy_research_in_settings_store_moves_to_private_storage_at_boot：升級前留在 store.json 的研究資料啟動就搬走', async ({ page }) => {
+  // 沒有修正的研究版本把研究資料寫在 store.json；啟動就要搬走（不等打開工作台），一般資料原樣留著。
+  const quarantine = [{ hash: 'h', reason: 'invalid-metadata', quarantinedAt: 1, itemId: 'research:x:s1:r0', raw: { title: '研究原文' } }]
+  const key = 'collect:research:x:s1:r0:research:x:s1:r0:proposal'
+  mock.setStoreKey('researchQuarantineV1', quarantine)
+  mock.setStoreKey('proposalTrail', { [key]: { conversationId: 1 }, 'collect:capture-1:p1': { conversationId: 2 } })
+  mock.setStoreKey('workbenchAside', { [key]: { at: 1, title: '研究卡標題' } })
+  await boot(page)
+
+  await expect.poll(() => researchInSettingsStore()).toEqual([])
+  expect(privateValue('researchQuarantineV1')).toEqual(quarantine)
+  expect(privateValue('proposalTrail')).toEqual({ [key]: { conversationId: 1 } })
+  expect(privateValue('workbenchAside')).toEqual({ [key]: { at: 1, title: '研究卡標題' } })
+  expect(mock.getStoreKey('proposalTrail')).toEqual({ 'collect:capture-1:p1': { conversationId: 2 } })
 })
 
 test('late_result_after_cancel_or_vault_switch_is_ignored：取消或換庫之後才到的模型回覆什麼都不寫', async ({ page }) => {

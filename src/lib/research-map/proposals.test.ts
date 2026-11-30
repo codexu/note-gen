@@ -18,6 +18,7 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     load: async () => ({
       get: async (key: string) => store.values.has(key) ? JSON.parse(store.values.get(key)!) : undefined,
       set: async (key: string, value: unknown) => { store.values.set(`memory:${key}`, JSON.stringify(value)) },
+      delete: async (key: string) => { store.values.delete(`memory:${key}`); return store.values.delete(key) },
       save: async () => {
         await store.onSave?.()
         if (store.failSave > 0) { store.failSave -= 1; throw new Error('disk full') }
@@ -29,12 +30,21 @@ vi.mock('@tauri-apps/plugin-store', () => ({
   },
 }))
 
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 const useCollectStore = (await import('@/stores/collect')).default
-const saved = () => JSON.parse(store.values.get('collectItems') ?? '[]') as Array<{ id: string, proposals: Array<{ id: string }> }>
+type SavedItem = { id: string, proposals: Array<{ id: string }> }
+/** 存下來的收集清單：研究卡在本機私有表，其他在 store.json。 */
+const saved = () => [
+  ...privateDb.stored<SavedItem[]>('collectItems') ?? [],
+  ...JSON.parse(store.values.get('collectItems') ?? '[]') as SavedItem[],
+]
 
 let p: ProposalHarness
 beforeEach(async () => {
   store.values.clear()
+  privateDb.clear()
   store.failSave = 0
   store.onSave = undefined
   useCollectStore.setState({ items: [], loadError: null })
@@ -58,7 +68,7 @@ describe('draftResearchPublication', () => {
     await p.h.repo.savePublication(SCOPE, applied, publication.revision)
     await materializeResearchDecision(applied, step.id)
     // 四天後重開：收集只留三天已決定的項目（DECIDED_KEEP_MS），研究的復原窗口是 30 天。
-    const reloaded = parseCollectItemsWithQuarantine(JSON.parse(store.values.get('collectItems')!), publication.createdAt + 4 * 86_400_000)
+    const reloaded = parseCollectItemsWithQuarantine(saved(), publication.createdAt + 4 * 86_400_000)
     expect(reloaded.items).toEqual([])
     useCollectStore.setState({ items: [] })
     await reconcileResearchOutbox(SCOPE, p.deps)
@@ -74,6 +84,7 @@ describe('draftResearchPublication', () => {
     p.h.db.sqlite.exec('delete from research_publications')
     useCollectStore.setState({ items: [] })
     store.values.delete('collectItems')
+    privateDb.remove('collectItems')
     const statuses = ['applied', 'rejected', 'undone', 'removed', 'superseded', 'conflict'] as const
     // outbox 還是 pending（沒送完）和 submitted（送過）兩種都不能因為卡片不在就補一張。
     const steps = statuses.flatMap((status, index) => [
@@ -85,7 +96,7 @@ describe('draftResearchPublication', () => {
     await reconcileResearchOutbox(SCOPE, p.deps)
     await reconcileResearchOutbox(SCOPE, p.deps)
     expect(p.cards()).toEqual([])
-    expect(JSON.parse(store.values.get('collectItems') ?? '[]')).toEqual([])
+    expect(saved()).toEqual([])
   })
 
   it('direct_collect_undo_cannot_bypass_research_journal', async () => {
@@ -366,7 +377,7 @@ describe('draftResearchPublication', () => {
     }, stored.revision)
     useCollectStore.setState({ items: [] })
     await useCollectStore.getState().hydrate()
-    useCollectStore.setState({ items: JSON.parse(store.values.get('collectItems')!) })
+    useCollectStore.setState({ items: saved() as never })
     await reconcileResearchOutbox(SCOPE, p.deps)
     expect(p.cards()).toHaveLength(1)
     stored = (await p.h.repo.getPublication(SCOPE, 'crash'))!
@@ -412,7 +423,7 @@ describe('draftResearchPublication', () => {
     expect(p.cards()).toEqual([])
     expect((await p.h.repo.getPublication(SCOPE, 'bad'))!.steps[0])
       .toMatchObject({ status: 'pending', outboxState: 'pending', repairState: 'needs_repair', repairReason: 'quarantined' })
-    expect(JSON.parse(store.values.get('researchQuarantineV1')!)).toHaveLength(2)
+    expect(privateDb.stored('researchQuarantineV1')).toHaveLength(2)
   })
 })
 

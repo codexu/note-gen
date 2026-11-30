@@ -1,7 +1,7 @@
 // Fork（almanac ALMNC-10）：收集項目與提案的保存。
 // 保存的是「收集」這個來源自己的狀態（還沒收下的提案關頁、重開後還在），等你定只讀它、不複製。
-// 放在 store.json 的 collectItems：資料小、和其他 fork 設定（新介面開關、首頁卡片）同一處、Tauri 已有權限，
-// 不需要另開資料表或新增檔案位置。
+// 放在 store.json 的 collectItems：資料小、和其他 fork 設定（新介面開關、首頁卡片）同一處、Tauri 已有權限。
+// 例外（ALMNC-102）：研究卡和隔離區改存本機 note.db，經 lib/research-map/local-storage 讀寫，不落在 store.json。
 import { isId } from '@/lib/v3-model/identity'
 import { isoWeekKey } from '@/lib/review/settings'
 import { toDateKey } from '@/lib/daily/format'
@@ -314,10 +314,8 @@ export interface CollectStorage {
   save: () => Promise<void>
 }
 
-async function defaultStorage(): Promise<CollectStorage> {
-  const { Store } = await import('@tauri-apps/plugin-store')
-  return Store.load('store.json')
-}
+const defaultStorage = async (): Promise<CollectStorage> =>
+  (await import('@/lib/research-map/local-storage')).loadResearchSafeStorage()
 
 /** 併進隔離區（同一份只收一次）。既有的值看不懂也留著，不覆蓋。 */
 async function preserveQuarantine(store: CollectStorage, entries: ResearchQuarantineEntry[], now: number): Promise<void> {

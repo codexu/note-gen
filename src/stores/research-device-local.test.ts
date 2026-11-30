@@ -18,6 +18,9 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     }),
   },
 }))
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 vi.mock('@/lib/daily/note-io', () => ({
   noteExists: async () => false, readNote: async () => null, revealInFileTree: vi.fn(), writeNote: vi.fn(),
 }))
@@ -51,6 +54,7 @@ const seed = (values: Record<string, unknown>) => {
 
 beforeEach(() => {
   env.values.clear()
+  privateDb.clear()
   env.failSave = false
   env.uploaded = []
   env.duringDownload = null

@@ -139,10 +139,10 @@ interface TrailStorage {
   save: () => Promise<void>
 }
 
-async function defaultStorage(): Promise<TrailStorage> {
-  const { Store } = await import('@tauri-apps/plugin-store')
-  return Store.load('store.json')
-}
+// Fork（almanac ALMNC-102）：研究卡的紀錄存本機 note.db，其餘照舊在 store.json。
+// 用到時才載入：這個檔不多帶靜態依賴（Turbopack 的 chunk 組合，見 config/sync-exclusions 的說明）。
+const defaultStorage = async (): Promise<TrailStorage> =>
+  (await import('@/lib/research-map/local-storage')).loadResearchSafeStorage()
 
 export async function loadTrail(storage?: TrailStorage): Promise<ProposalTrail> {
   const store = storage ?? await defaultStorage()

@@ -11,10 +11,14 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     load: async () => ({
       get: async (key: string) => env.values.has(key) ? JSON.parse(env.values.get(key)!) : undefined,
       set: async (key: string, value: unknown) => { env.sets.push(key); env.values.set(key, JSON.stringify(value)) },
+      delete: async (key: string) => env.values.delete(key),
       save: async () => { if (env.failSave) throw new Error('disk full') },
     }),
   },
 }))
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 vi.mock('@/lib/daily/note-io', () => ({
   noteExists: async () => false, readNote: async () => null, revealInFileTree: env.writes, writeNote: env.writes,
 }))
@@ -38,6 +42,7 @@ async function modules() {
 
 beforeEach(() => {
   env.values.clear()
+  privateDb.clear()
   env.sets.length = 0
   env.failSave = false
   env.writes.mockClear()
@@ -105,8 +110,9 @@ describe('R5：隔離資料存不進去時 fail closed', () => {
     await expect(collect.publishResearchItem(CARD as never, async () => true)).rejects.toThrow('COLLECT_NOT_READY')
     await expect(store.getState().persist()).rejects.toThrow()
     expect(store.getState().items).toEqual([])
-    expect(env.values.get('collectItems')).toBe(original)
-    expect(env.sets).not.toContain('collectItems')
+    // 原始資料一筆都沒少、沒被改過：研究那一筆原封不動搬到本機表，一般那一筆還在 store.json。
+    const kept = [...privateDb.stored<unknown[]>('collectItems') ?? [], ...JSON.parse(env.values.get('collectItems')!) as unknown[]]
+    expect(kept).toEqual(JSON.parse(original))
 
     // 重試時還是存不進去：維持錯誤狀態。
     await store.getState().hydrate()
@@ -116,7 +122,8 @@ describe('R5：隔離資料存不進去時 fail closed', () => {
     await store.getState().hydrate()
     expect(store.getState().loadError).toBeNull()
     expect(store.getState().items.map(item => item.id)).toEqual(['capture-1'])
-    expect(JSON.parse(env.values.get('researchQuarantineV1')!)).toHaveLength(1)
+    expect(privateDb.stored('researchQuarantineV1')).toHaveLength(1)
+    expect(env.values.has('researchQuarantineV1')).toBe(false)
     await store.getState().addProposals('new-batch', '指揮官', [plain])
     await store.getState().persist()
     expect((JSON.parse(env.values.get('collectItems')!) as Array<{ id: string }>).map(item => item.id).sort()).toEqual(['capture-1', 'new-batch'])

@@ -12,12 +12,16 @@ vi.mock('@tauri-apps/plugin-store', () => ({
     load: async () => ({
       get: async (key: string) => env.values.has(key) ? JSON.parse(env.values.get(key)!) : undefined,
       set: async (key: string, value: unknown) => { env.values.set(`memory:${key}`, JSON.stringify(value)) },
+      delete: async (key: string) => { env.values.delete(`memory:${key}`); return env.values.delete(key) },
       save: async () => {
         for (const [key, value] of [...env.values]) if (key.startsWith('memory:')) env.values.set(key.slice(7), value)
       },
     }),
   },
 }))
+// ALMNC-102：研究資料存本機私有表（note.db），不在 store.json。
+const privateDb = await vi.hoisted(async () => (await import('@/lib/research-map/local-storage.test-db')).createDeviceLocalTestDb())
+vi.mock('@/db', () => ({ getDb: async () => privateDb.db, executeRecordTransaction: async () => { throw new Error('not used') } }))
 vi.mock('@/stores/chat', async () => {
   const { create } = await import('zustand')
   return { default: create(() => ({})) }
@@ -50,6 +54,7 @@ let p: Awaited<ReturnType<typeof createProposalHarness>>
 beforeEach(async () => {
   vi.clearAllMocks()
   env.values.clear()
+  privateDb.clear()
   let messages = 10
   chat = {
     initConversations: vi.fn(async () => {}),

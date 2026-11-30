@@ -1,6 +1,6 @@
 'use client'
 
-// Fork（almanac）：V3 編輯區右上角的筆記工具列（原本只有復原／重做）。V3 沒有分頁列、一次只開一篇，classic 不掛這個元件。
+// Fork（almanac）：V3 編輯區的筆記工具列。筆記工具列獨立成一列，內文和大綱從下一列開始。
 // 由左到右四組：[返回 前進] | [尋找 標籤 置頂 收藏] | [編輯區寬度 專注模式 大綱 版本歷史 筆記資訊 命令面板] | [復原 重做]。
 // - 返回／前進：editor-layout 既有的瀏覽歷史（⌘[／⌘]、Alt+←／→ 同一套），由 props 傳入。
 // - 尋找：送 editor-search-trigger（同 ⌘F 與狀態列）。大綱：使用中編輯器登記的 toggleOutline（同狀態列「大綱」）。
@@ -43,6 +43,7 @@ import { usePendingDoneStore } from '@/lib/new-doc/pending-done'
 import { addTag, planTagsWrite, readFrontmatterTags, removeTagAt } from '@/lib/note-toolbar/note-tags'
 import { isCompactToolbar, noteToolbarScope } from '@/lib/note-toolbar/toolbar-layout'
 import { loadObsidianPropertyTypes } from '@/lib/obsidian-types'
+import { cn } from '@/lib/utils'
 import { getFilePathOptions } from '@/lib/workspace'
 import { useActiveNoteEditorStore } from '@/stores/active-note-editor'
 import useEditorShortcutStore from '@/stores/editor-shortcut'
@@ -269,7 +270,10 @@ export function EditorNoteToolbar({ activeTab, isActiveGroup, canGoBack, canGoFo
           role="toolbar"
           aria-label={t('label')}
           aria-orientation="horizontal"
-          className="absolute top-2 right-3 z-20 flex items-center gap-0.5 text-muted-ink"
+          className={cn(
+            'z-20 flex items-center gap-0.5 text-muted-ink',
+            isNote ? 'shrink-0 flex-wrap justify-end px-3 pt-2 pb-1' : 'absolute top-2 right-3',
+          )}
           data-testid="editor-note-toolbar"
           {...roving}
         >

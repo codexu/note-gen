@@ -99,6 +99,12 @@ const SEARCH_PROVIDERS: Array<{
     avatar: 'K',
     apiKeyUrl: 'https://keenable.ai/',
   },
+  {
+    id: 'you',
+    name: 'You.com',
+    avatar: 'Y',
+    apiKeyUrl: 'https://you.com/docs/api-reference/search/v1-search',
+  },
 ]
 
 type CheckState = 'idle' | 'checking' | 'ok' | 'error'

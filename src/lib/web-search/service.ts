@@ -228,6 +228,37 @@ function sourceFromRecord(
   }
 }
 
+
+const YOUCOM_USER_AGENT = 'youdotcom-integration/codexu-note-gen'
+const YOUCOM_FREE_SEARCH_URL = 'https://api.you.com/v1/agents/search'
+const YOUCOM_SEARCH_URL = 'https://ydc-index.io/v1/search'
+
+function youComRawSources(payload: unknown): unknown[] {
+  const root = asRecord(payload)
+  const results = root?.results
+  const web = asArray(asRecord(results)?.web)
+  if (web.length > 0) return web
+  const list = asArray(results)
+  return list.length > 0 ? list : asArray(asRecord(payload)?.web)
+}
+
+function youComSources(payload: unknown, limit = MAX_SEARCH_RESULTS): WebSearchSource[] {
+  return normalizeSources(youComRawSources(payload).flatMap((item) => {
+    const record = asRecord(item)
+    const source = sourceFromRecord(item, {
+      title: ['title', 'name'],
+      url: ['url', 'link'],
+      snippet: ['description', 'snippet', 'content', 'text'],
+    })
+    if (!source) return []
+    const snippets = asArray(record?.snippets || asRecord(record?.contents)?.highlights)
+      .map(asString)
+      .filter(Boolean)
+      .join(' ')
+    return [{ ...source, snippet: source.snippet || snippets || undefined }]
+  }), limit)
+}
+
 async function searchWithConfiguredProvider(
   provider: Exclude<WebSearchProvider, 'auto'>,
   apiKey: string,
@@ -297,6 +328,21 @@ async function searchWithConfiguredProvider(
       const snippet = asString(record.snippet)
       return { ...record, snippet: snippet.length > 1_200 ? snippet.slice(0, 1_200) : snippet }
     })
+  } else if (provider === 'you') {
+    payload = await fetchJson(YOUCOM_SEARCH_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-API-Key': apiKey,
+        'User-Agent': YOUCOM_USER_AGENT,
+      },
+      body: JSON.stringify({
+        query,
+        count: MAX_SEARCH_RESULTS,
+      }),
+    }, signal)
+    rawSources = youComRawSources(payload)
   } else {
     payload = await fetchJson('https://api.exa.ai/search', {
       method: 'POST',
@@ -311,6 +357,14 @@ async function searchWithConfiguredProvider(
       }),
     }, signal)
     rawSources = asArray(asRecord(payload)?.results)
+  }
+
+  if (provider === 'you') {
+    const sources = youComSources(payload)
+    if (sources.length === 0) {
+      throw new Error(`${provider} returned no usable search results`)
+    }
+    return { query, provider, sources }
   }
 
   const sources = normalizeSources(rawSources.flatMap((item) => {
@@ -465,11 +519,43 @@ async function searchHtmlEngine(
   }
 }
 
+async function searchYouComKeyless(
+  query: string,
+  signal?: AbortSignal
+): Promise<WebSearchResponse> {
+  const count = Math.min(MAX_BASIC_ENGINE_RESULTS, 50)
+  const payload = await fetchJson(
+    `${YOUCOM_FREE_SEARCH_URL}?query=${encodeURIComponent(query)}&count=${count}`,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': YOUCOM_USER_AGENT,
+      },
+    },
+    signal
+  )
+  const sources = youComSources(payload, MAX_BASIC_ENGINE_RESULTS)
+  if (sources.length === 0) {
+    throw new Error('You.com returned no usable search results')
+  }
+  return { query, provider: 'you', sources }
+}
+
 async function searchBasicWeb(
   query: string,
   signal: AbortSignal | undefined,
   excludedProviders: ReadonlySet<WebSearchResponse['provider']>
 ): Promise<WebSearchResponse> {
+  if (!excludedProviders.has('you')) {
+    try {
+      return await searchYouComKeyless(query, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      // Fall through to the existing HTML engines when quota or the request fails.
+    }
+  }
+
   const groups = new Map<WebSearchResponse['provider'], HtmlSearchEngine[]>()
   for (const engine of HTML_SEARCH_ENGINES) {
     if (excludedProviders.has(engine.provider)) continue

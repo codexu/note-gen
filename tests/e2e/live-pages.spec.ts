@@ -2,9 +2,9 @@ import { expect, test, type Page } from '@playwright/test'
 import { setupTauriMock, waitForMainBoot } from './tauri-mock'
 
 const title = '即時頁面（實驗）'
-const source = `count = Query("folderNoteCount", {folder: "Projects"}, {count: 0})
-tasks = Query("openNoteTasks", {path: "Projects/Today.md"}, {items: []})
-root = Page([NumberCard("專案筆記", count.count), TodoList("尚未完成", tasks.items), QuestionCard("何時開始？", ["早上", "中午", "晚上"])])`
+const source = `count = Query("folderNoteCount", {folder: "30 Projects"}, {count: 0})
+tasks = Query("openVaultTasks", {}, {count: 0, items: []})
+root = Page([NumberCard("專案筆記", count.count), NumberCard("未完成待辦數", tasks.count), TodoList("尚未完成", tasks.items), QuestionCard("D1 刪除修正何時裝進正式版？", ["今天", "下次更新", "先不裝"])])`
 
 async function searchPalette(page: Page) {
   await page.keyboard.press('ControlOrMeta+k')
@@ -32,7 +32,8 @@ test('預設關閉，開啟旗標後可預覽、儲存及重開並讀到變更�
   })
   const mock = await setupTauriMock(page)
   try {
-    mock.writeVaultFile('Projects/Today.md', '- [ ] 寄信\n- [x] 歸檔')
+    mock.writeVaultFile('30 Projects/Today.md', '- [ ] 寄信\n- [x] 歸檔')
+    mock.writeVaultFile('Root.md', '- [ ] 回信')
     await page.goto('/core/main')
     await waitForMainBoot(page)
 
@@ -54,11 +55,12 @@ test('預設關閉，開啟旗標後可預覽、儲存及重開並讀到變更�
     await dialog.getByRole('textbox', { name: 'OpenUI Lang 原始碼' }).fill(source)
     await dialog.getByRole('button', { name: '預覽', exact: true }).click()
     await expect(preview.getByText('1', { exact: true })).toBeVisible()
-    await expect(preview.getByRole('listitem')).toHaveText('寄信')
-    const choice = preview.getByRole('button', { name: '中午' })
+    await expect(preview.getByText('2', { exact: true })).toBeVisible()
+    await expect(preview.getByRole('listitem')).toHaveText(['寄信', '回信'])
+    const choice = preview.getByRole('button', { name: '下次更新' })
     await choice.click()
     await expect(choice).toHaveAttribute('aria-pressed', 'true')
-    expect(mock.readVaultFile('Projects/Today.md')).toBe('- [ ] 寄信\n- [x] 歸檔')
+    expect(mock.readVaultFile('30 Projects/Today.md')).toBe('- [ ] 寄信\n- [x] 歸檔')
     await dialog.getByRole('textbox', { name: '頁面名稱' }).fill('每日摘要')
     await dialog.getByRole('button', { name: '儲存新頁面' }).click()
     await expect(dialog.getByText('已儲存 每日摘要')).toBeVisible()
@@ -71,13 +73,15 @@ test('預設關閉，開啟旗標後可預覽、儲存及重開並讀到變更�
     }
 
     await dialog.getByRole('button', { name: '關閉', exact: true }).click()
-    mock.writeVaultFile('Projects/Today.md', '- [x] 寄信\n- [ ] 閱讀')
-    mock.writeVaultFile('Projects/Next.md', '# 新筆記')
+    mock.writeVaultFile('30 Projects/Today.md', '- [x] 寄信\n- [ ] 閱讀')
+    mock.writeVaultFile('30 Projects/Next.md', '# 新筆記')
+    mock.writeVaultFile('Root.md', '- [ ] 回信\n- [ ] 整理')
     await openLivePages(page)
     await dialog.getByRole('combobox', { name: '已儲存的頁面' }).selectOption('每日摘要')
     await dialog.getByRole('button', { name: '開啟頁面' }).click()
     await expect(preview.getByText('2', { exact: true })).toBeVisible()
-    await expect(preview.getByRole('listitem')).toHaveText('閱讀')
+    await expect(preview.getByText('3', { exact: true })).toBeVisible()
+    await expect(preview.getByRole('listitem')).toHaveText(['閱讀', '回信', '整理'])
     await expect(choice).toHaveAttribute('aria-pressed', 'false')
     expect(pageErrors).toEqual([])
     expect(openUiRequests).toEqual([])

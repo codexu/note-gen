@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import { createLibrary, defineAction, defineComponent, useIsStreaming, useTriggerAction } from '@openuidev/react-lang'
+import { createLibrary, defineAction, defineComponent, useIsStreaming, useTriggerAction } from './openui-local'
 import { z } from 'zod/v4'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'

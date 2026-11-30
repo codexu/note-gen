@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -9,14 +9,17 @@ import { Textarea } from '@/components/ui/textarea'
 import { generateLivePage, livePageExample, type LivePageUsage } from '@/lib/live-pages/generate'
 import { LivePagePreview } from '@/lib/live-pages/preview'
 import { MAX_PAGE_LENGTH, normalizeLivePageSource, validateLivePage } from '@/lib/live-pages/program'
-import { createLivePageVault } from '@/lib/live-pages/vault'
+import { createLivePageQueries, createLivePageVault } from '@/lib/live-pages/vault'
 import { getWorkspaceAbsolutePath } from '@/lib/workspace'
 
 export default function LivePagesDialog({ onClose }: { onClose: () => void }) {
   const t = useTranslations('livePages')
+  const locale = useLocale()
   const id = useId()
   const request = useRef<AbortController | null>(null)
-  const [vault, setVault] = useState<ReturnType<typeof createLivePageVault>>()
+  const [workspace, setWorkspace] = useState<string>()
+  const vault = useMemo(() => workspace ? createLivePageVault(workspace) : undefined, [workspace])
+  const queries = useMemo(() => workspace ? createLivePageQueries(workspace) : undefined, [workspace])
   const [saved, setSaved] = useState<string[]>([])
   const [selected, setSelected] = useState('')
   const [name, setName] = useState('')
@@ -38,7 +41,7 @@ export default function LivePagesDialog({ onClose }: { onClose: () => void }) {
       const current = createLivePageVault(root)
       const names = await current.list()
       if (active) {
-        setVault(current)
+        setWorkspace(root)
         setSaved(names)
       }
     }).catch(() => { if (active) setError('vaultError') })
@@ -68,7 +71,7 @@ export default function LivePagesDialog({ onClose }: { onClose: () => void }) {
         firstChunk = false
         setSource(text)
         setPreview(previous => ({ source: text, version: (previous?.version ?? 0) + Number(first) }))
-      }, controller.signal)
+      }, controller.signal, locale)
       if (controller.signal.aborted) return
       if (result) {
         setSource(result.source)
@@ -176,7 +179,7 @@ export default function LivePagesDialog({ onClose }: { onClose: () => void }) {
           <div className="min-w-0 space-y-3" aria-label={t('preview')} role="region">
             {streaming ? <p role="status" className="text-muted-ink">{t('generating')}</p> : null}
             {usage ? <p className="text-muted-ink">{t('usage', { ...usage })}</p> : null}
-            {preview ? <LivePagePreview key={preview.version} source={preview.source} streaming={streaming} tools={vault?.tools} /> : null}
+            {preview ? <LivePagePreview key={preview.version} source={preview.source} streaming={streaming} tools={queries} /> : null}
           </div>
         </div>
         {error ? <p role="alert" className="text-destructive">{t(error)}</p> : null}

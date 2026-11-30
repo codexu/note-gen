@@ -48,11 +48,7 @@ import { formatShortcutForDisplay } from '@/lib/editor-shortcut-utils'
 import useSettingStore from '@/stores/setting'
 import { useLivePagesSupported } from '@/lib/live-pages/availability'
 
-const LivePagesDialog = dynamic(async () => {
-  // OpenUI 1.2.0 auto-loads a CDN widget in development. Set its guard before its only app import.
-  Reflect.set(globalThis, Symbol.for('openui.devtools.autoMount'), true)
-  return import('../live-pages/live-pages-dialog')
-}, { ssr: false })
+const LivePagesDialog = dynamic(() => import('../live-pages/live-pages-dialog'), { ssr: false })
 
 type CoreCommandId = 'ask' | 'newChat' | 'home' | 'collect' | 'inbox' | 'searchSidebar' | 'leftSidebar' | 'rightSidebar' | 'theme' | 'settings'
   | 'einkPin' | 'einkUnpin' | 'readLater' | 'focusMode' | 'newCanvas' | 'livePages' | BookSpineCommand

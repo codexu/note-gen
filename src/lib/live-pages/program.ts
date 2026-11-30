@@ -1,8 +1,8 @@
-import { buildMessage, createParser, parseMessage } from '@openuidev/react-lang'
+import { buildMessage, createParser, parseMessage } from './openui-local'
 import { livePageLibrary } from './library'
 
 export const MAX_PAGE_LENGTH = 16_384
-export const QUERY_NAMES = ['folderNoteCount', 'openNoteTasks'] as const
+export const QUERY_NAMES = ['folderNoteCount', 'openNoteTasks', 'openVaultTasks'] as const
 const schema = livePageLibrary.toJSONSchema()
 
 export function normalizeLivePageSource(source: string) {

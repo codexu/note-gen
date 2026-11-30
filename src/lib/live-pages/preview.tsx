@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { Renderer, type OpenUIError, type RendererProps } from '@openuidev/react-lang'
+import { Renderer, type OpenUIError, type RendererProps } from './openui-local'
 import { livePageLibrary, SelectionContext, selectionParams } from './library'
 import { validateLivePage } from './program'
 
-export function LivePagePreview({ source, tools, streaming = false }: {
+export interface LivePagePreviewProps {
   source: string
   tools?: RendererProps['toolProvider']
   streaming?: boolean
-}) {
+}
+
+export function LivePagePreview({ source, tools, streaming = false }: LivePagePreviewProps) {
   const t = useTranslations('livePages')
   const [selection, setSelection] = useState<ReadonlyMap<string, number>>(() => new Map())
   const [errors, setErrors] = useState<OpenUIError[]>([])

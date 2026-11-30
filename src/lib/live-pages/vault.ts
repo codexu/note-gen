@@ -1,6 +1,7 @@
 import { exists, lstat, mkdir, readDir, readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
 import { z } from 'zod/v4'
 import { splitFrontmatter } from '@/lib/markdown/frontmatter-split'
+import useVaultIndexStore, { selectAllTasks } from '@/stores/vault-index'
 import { indexTasks } from '@/lib/vault-index/index-note'
 import { decodeLivePage, encodeLivePage, MAX_PAGE_LENGTH, validateLivePage } from './program'
 
@@ -9,6 +10,7 @@ const EXTENSION = '.openui'
 const MAX_NOTE_BYTES = 512 * 1024
 const folderInput = z.strictObject({ folder: z.string().max(512) })
 const tasksInput = z.strictObject({ path: z.string().max(512) })
+const emptyInput = z.strictObject({})
 
 function visibleVaultPath(path: string) {
   if (/[:\\\p{Cc}]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) {
@@ -22,7 +24,7 @@ function validName(name: string) {
     !/[<>:"/\\|?*\p{Cc}]/u.test(name) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)
 }
 
-export function createLivePageVault(root: string) {
+function workspaceFiles(root: string) {
   const absolute = (relative: string) => relative ? `${root.replace(/[\\/]$/, '')}/${relative}` : root
 
   // Every operation uses the same vault root even if a model stream finishes during a vault switch.
@@ -45,26 +47,46 @@ export function createLivePageVault(root: string) {
     return readTextFile(path)
   }
 
+  return { absolute, directory, textFile }
+}
+
+export function createLivePageQueries(root: string) {
+  const workspace = root.replace(/\\/g, '/').replace(/\/+$/, '')
+  const { directory, textFile } = workspaceFiles(root)
   return {
-    tools: {
-      async folderNoteCount(args: Record<string, unknown>) {
-        const { folder } = folderInput.parse(args)
-        const items = await readDir(await directory(folder ? visibleVaultPath(folder) : ''))
-        return {
-          count: items.filter(item => item.isFile && !item.isSymlink && !item.name.startsWith('.') && /\.md$/i.test(item.name)).length,
-        }
-      },
-      async openNoteTasks(args: Record<string, unknown>) {
-        const path = visibleVaultPath(tasksInput.parse(args).path)
-        if (!/\.md$/i.test(path)) throw new Error('Expected a Markdown note')
-        const segments = path.split('/')
-        const name = segments.pop()!
-        const { body } = splitFrontmatter(await textFile(segments.join('/'), name, MAX_NOTE_BYTES))
-        return {
-          items: indexTasks(body).filter(task => !task.done).slice(0, 100).map(task => task.title.slice(0, 300)),
-        }
-      },
+    async folderNoteCount(args: Record<string, unknown>) {
+      const { folder } = folderInput.parse(args)
+      const items = await readDir(await directory(folder ? visibleVaultPath(folder) : ''))
+      return {
+        count: items.filter(item => item.isFile && !item.isSymlink && !item.name.startsWith('.') && /\.md$/i.test(item.name)).length,
+      }
     },
+    async openNoteTasks(args: Record<string, unknown>) {
+      const path = visibleVaultPath(tasksInput.parse(args).path)
+      if (!/\.md$/i.test(path)) throw new Error('Expected a Markdown note')
+      const segments = path.split('/')
+      const name = segments.pop()!
+      const { body } = splitFrontmatter(await textFile(segments.join('/'), name, MAX_NOTE_BYTES))
+      return {
+        items: indexTasks(body).filter(task => !task.done).slice(0, 100).map(task => task.title.slice(0, 300)),
+      }
+    },
+    async openVaultTasks(args: Record<string, unknown>) {
+      emptyInput.parse(args)
+      const index = useVaultIndexStore.getState()
+      if (index.workspace !== workspace || !index.rescan) throw new Error('Vault index unavailable')
+      await index.rescan()
+      const current = useVaultIndexStore.getState()
+      if (current.workspace !== workspace || current.status !== 'ready') throw new Error('Vault index unavailable')
+      const tasks = selectAllTasks(current).filter(task => !task.done)
+      return { count: tasks.length, items: tasks.slice(0, 100).map(task => task.title.slice(0, 300)) }
+    },
+  }
+}
+
+export function createLivePageVault(root: string) {
+  const { absolute, directory, textFile } = workspaceFiles(root)
+  return {
     async list() {
       if (!await exists(absolute(DIRECTORY))) return []
       const items = await readDir(await directory(DIRECTORY))

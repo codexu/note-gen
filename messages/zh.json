@@ -8950,6 +8950,31 @@
     },
     "pending": "还有 {count} 则提案待决定"
   },
+  "livePages": {
+    "title": "即时页面（实验）",
+    "setting": "在命令面板启用即时页面。",
+    "intro": "输入需求让 AI 生成页面，或粘贴 OpenUI Lang 预览。",
+    "instruction": "页面需求",
+    "generate": "生成",
+    "cancel": "停止",
+    "source": "OpenUI Lang 源代码",
+    "example": "加载示例",
+    "preview": "预览",
+    "pageName": "页面名称",
+    "save": "保存新页面",
+    "saved": "已保存 {name}",
+    "savedPages": "已保存的页面",
+    "choosePage": "选择页面",
+    "open": "打开页面",
+    "close": "关闭",
+    "noModel": "请先配置主要模型，或粘贴 OpenUI Lang 手动预览。",
+    "generating": "正在生成页面…",
+    "generationError": "页面生成失败，请重试或手动粘贴代码。",
+    "vaultError": "无法访问页面。请确认笔记库可读写，且名称有效、未被使用。",
+    "previewError": "无法预览：{detail}",
+    "querying": "正在查询笔记库…",
+    "usage": "输入 {input}／输出 {output} tokens"
+  },
   "anywhere": {
     "palette": {
       "title": "命令面板",
@@ -9021,6 +9046,10 @@
       "readLater": {
         "title": "打开稍后读清单",
         "keywords": "read later,article,稍后读,文章,电子纸"
+      },
+      "livePages": {
+        "title": "即时页面（实验）",
+        "keywords": "openui,live page,即時頁面,即时页面"
       },
       "newCanvas": {
         "title": "新建画布",

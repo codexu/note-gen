@@ -205,6 +205,23 @@ describe('V3 entry inventory', () => {
     expect(seen).toEqual(new Set(V3_ENTRY_INVENTORY.commandPalette))
   })
 
+  it('即時頁面指令預設隱藏，開啟實驗旗標後可從命令面板打開', async () => {
+    useAnywhereStore.setState({ paletteOpen: true })
+    const { user } = renderV3(<AnywhereCommandPalette />)
+    await user.type(screen.getByRole('combobox'), '即時頁面')
+    expect(screen.queryByRole('option', { name: '即時頁面（實驗）' })).not.toBeInTheDocument()
+
+    const [name] = V3_ENTRY_INVENTORY.experimentalCommandPalette
+    try {
+      act(() => useSettingStore.setState({ almanacLivePagesV1: true }))
+      expect(getAccessibleLabels('option')).toEqual([name])
+      await user.click(screen.getByRole('option', { name }))
+      expect(await screen.findByRole('dialog', { name })).toBeInTheDocument()
+    } finally {
+      act(() => useSettingStore.setState({ almanacLivePagesV1: false }))
+    }
+  })
+
   it('領域頁的操作按鈕與清單完全一致（ALMNC-96.3）', () => {
     useSettingStore.setState({ almanacResearchMapV1: true })
     useMocStore.setState({ mocs: [parseMoc('---\nid: M-20261127-100000-AAAA\nkind: domain\n---\n', '20 領域/測試.md')], loaded: true })

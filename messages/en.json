@@ -8950,6 +8950,31 @@
     },
     "pending": "{count, plural, one {# proposal} other {# proposals}} still to decide"
   },
+  "livePages": {
+    "title": "Live Pages (Experimental)",
+    "setting": "Enable Live Pages in the command palette.",
+    "intro": "Describe a page for AI to generate, or paste OpenUI Lang to preview it.",
+    "instruction": "Page request",
+    "generate": "Generate",
+    "cancel": "Stop",
+    "source": "OpenUI Lang source",
+    "example": "Load example",
+    "preview": "Preview",
+    "pageName": "Page name",
+    "save": "Save new page",
+    "saved": "Saved {name}",
+    "savedPages": "Saved pages",
+    "choosePage": "Choose a page",
+    "open": "Open page",
+    "close": "Close",
+    "noModel": "Configure a primary model, or paste OpenUI Lang to preview a page manually.",
+    "generating": "Generating page…",
+    "generationError": "Could not generate the page. Try again or paste OpenUI Lang.",
+    "vaultError": "Could not access the page. Check vault permissions and use a valid, unused name.",
+    "previewError": "Could not preview the page: {detail}",
+    "querying": "Querying the vault…",
+    "usage": "{input} input / {output} output tokens"
+  },
   "anywhere": {
     "palette": {
       "title": "Command palette",
@@ -9021,6 +9046,10 @@
       "readLater": {
         "title": "Open read-later list",
         "keywords": "read later,article,e-paper,briefing"
+      },
+      "livePages": {
+        "title": "Live Pages (Experimental)",
+        "keywords": "openui,live page,即時頁面,即时页面"
       },
       "newCanvas": {
         "title": "New canvas",

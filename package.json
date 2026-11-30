@@ -49,6 +49,7 @@
     "@lezer/highlight": "^1.2.1",
     "@mozilla/readability": "^0.6.0",
     "@notegen/plugin-api": "0.1.14",
+    "@openuidev/react-lang": "1.2.0",
     "@sereneinserenade/tiptap-search-and-replace": "^0.1.1",
     "@shadcn/react": "^0.2.1",
     "@streamdown/cjk": "^1.0.3",
@@ -180,6 +181,7 @@
     "vitest": "3"
   },
   "pnpm": {
+    "neverBuiltDependencies": ["@openuidev/lang-core"],
     "overrides": {
       "@lezer/common": "1.5.2"
     }

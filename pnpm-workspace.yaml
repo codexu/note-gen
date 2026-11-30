@@ -9,6 +9,8 @@ overrides:
 
 # pnpm 10 起預設不跑套件的 build script；這四個需要（原生模組或下載 binary）。
 allowBuilds:
+  # The published runtime is prebuilt. Its postinstall sends installation telemetry.
+  "@openuidev/lang-core": false
   "@parcel/watcher": true
   esbuild: true
   sharp: true

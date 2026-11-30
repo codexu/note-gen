@@ -5,13 +5,14 @@
 // 搜尋合併與排序在 src/lib/anywhere/palette-search.ts（純函式、有單元測試），這裡只負責取資料與執行。
 // Fork（almanac ALMNC-93）：加「新增畫布」指令與「開啟畫布：<名稱>」（空查詢列最近 3 張），不經過整理頁就能開畫布。
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 import {
   FileText, FolderInput, Inbox, House, MessageSquarePlus, MessageCircleQuestion, Moon, PanelLeft, PanelRight, Search, Settings, Shapes, TabletSmartphone, BookmarkPlus, Focus,
-  ArrowLeftToLine, ArrowRightToLine, Columns2, SquareX, BookOpen,
+  ArrowLeftToLine, ArrowRightToLine, Columns2, SquareX, BookOpen, FlaskConical,
 } from 'lucide-react'
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
@@ -44,8 +45,17 @@ import useEditorShortcutStore from '@/stores/editor-shortcut'
 import { BOOK_SPINE_COMMANDS, runBookSpineCommand, type BookSpineCommand } from '@/stores/book-spine'
 import { formatShortcutForDisplay } from '@/lib/editor-shortcut-utils'
 
+import useSettingStore from '@/stores/setting'
+import { useLivePagesSupported } from '@/lib/live-pages/availability'
+
+const LivePagesDialog = dynamic(async () => {
+  // OpenUI 1.2.0 auto-loads a CDN widget in development. Set its guard before its only app import.
+  Reflect.set(globalThis, Symbol.for('openui.devtools.autoMount'), true)
+  return import('../live-pages/live-pages-dialog')
+}, { ssr: false })
+
 type CoreCommandId = 'ask' | 'newChat' | 'home' | 'collect' | 'inbox' | 'searchSidebar' | 'leftSidebar' | 'rightSidebar' | 'theme' | 'settings'
-  | 'einkPin' | 'einkUnpin' | 'readLater' | 'focusMode' | 'newCanvas' | BookSpineCommand
+  | 'einkPin' | 'einkUnpin' | 'readLater' | 'focusMode' | 'newCanvas' | 'livePages' | BookSpineCommand
 
 const CORE_COMMAND_ICONS: Record<CoreCommandId, typeof Search> = {
   ask: MessageCircleQuestion,
@@ -63,6 +73,7 @@ const CORE_COMMAND_ICONS: Record<CoreCommandId, typeof Search> = {
   readLater: BookmarkPlus,
   focusMode: Focus,
   newCanvas: Shapes,
+  livePages: FlaskConical,
   // Fork（almanac ALMNC-101）：V3 滑動書背窗格
   pullNextPane: ArrowLeftToLine,
   pushActivePane: ArrowRightToLine,
@@ -97,6 +108,12 @@ export function AnywhereCommandPalette() {
   const [pluginCommands, setPluginCommands] = useState<RegisteredPluginCommand[]>(() => getPluginCommands())
   // Fork（almanac ALMNC-45）：V3 才有的電子紙指令；目前開著的是檔案才能釘選
   const v3 = useUiV3()
+  const livePagesSupported = useLivePagesSupported()
+  const livePagesFlag = useSettingStore(state => state.almanacLivePagesV1)
+  const workspacePath = useSettingStore(state => state.workspacePath)
+  const livePagesEnabled = livePagesSupported && livePagesFlag === true
+  const [livePagesOpen, setLivePagesOpen] = useState(false)
+  useEffect(() => { setLivePagesOpen(false) }, [livePagesEnabled, workspacePath])
   const tEink = useTranslations('eink')
   const activeFilePath = useArticleStore(state => state.activeFilePath)
   const einkPinTarget = v3 && activeFilePath && !isRecordTabPath(activeFilePath) && !isCanvasTabPath(activeFilePath) ? activeFilePath : null
@@ -120,6 +137,7 @@ export function AnywhereCommandPalette() {
     if (v3 && activeFilePath?.toLowerCase().endsWith('.md')) coreIds.push('focusMode')
     // Fork（almanac ALMNC-101）：V3 滑動書背窗格的五個快捷動作
     if (v3) coreIds.push(...BOOK_SPINE_COMMANDS)
+    if (livePagesEnabled) coreIds.push('livePages')
     const core: PaletteItem[] = coreIds.map(id => ({
       id: `${CORE_PREFIX}${id}`,
       kind: 'command',
@@ -155,7 +173,7 @@ export function AnywhereCommandPalette() {
       mtime: project.updatedAt,
     }))
     return [...core, ...plugins, ...canvasItems, ...noteItems]
-  }, [notes, pluginCommands, canvases, t, einkPinTarget, einkPinned, v3, activeFilePath])
+  }, [notes, pluginCommands, canvases, t, einkPinTarget, einkPinned, v3, activeFilePath, livePagesEnabled])
 
   const sections = useMemo(() => buildPaletteSections(items, query), [items, query])
   const byId = useMemo(() => new Map(pluginCommands.map(command => [`${PLUGIN_PREFIX}${command.id}`, command])), [pluginCommands])
@@ -183,6 +201,7 @@ export function AnywhereCommandPalette() {
       case 'readLater': useSettingsDialogStore.getState().openSettings('eink'); break
       case 'focusMode': useEditorFocusStore.getState().toggleFocusMode(); break
       case 'newCanvas': await createAndOpenCanvas(tCanvas('templates.blank')); break
+      case 'livePages': if (livePagesEnabled) setLivePagesOpen(true); break
       default:
         if (isBookSpineCommand(id)) {
           await sidebar.showCenterPanel()
@@ -190,7 +209,7 @@ export function AnywhereCommandPalette() {
           runBookSpineCommand(id)
         }
     }
-  }, [resolvedTheme, setTheme, einkPinTarget, tEink, tCanvas, router])
+  }, [resolvedTheme, setTheme, einkPinTarget, tEink, tCanvas, router, livePagesEnabled])
 
   const openNote = useCallback(async (path: string) => {
     const sidebar = useSidebarStore.getState()
@@ -216,34 +235,39 @@ export function AnywhereCommandPalette() {
   const heading = (kind: PaletteKind) => t(`palette.group.${kind}`)
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen} title={t('palette.title')} description={t('palette.description')}>
-      <Command shouldFilter={false} loop>
-        <CommandInput aria-label={t('palette.placeholder')} value={query} onValueChange={setQuery} placeholder={t('palette.placeholder')} />
-        <CommandList>
-          {sections.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
-          {sections.map(section => (
-            <CommandGroup key={section.kind} heading={heading(section.kind)}>
-              {section.items.map(item => {
-                const coreId = item.id.startsWith(CORE_PREFIX) ? item.id.slice(CORE_PREFIX.length) as CoreCommandId : null
-                const pluginCommand = byId.get(item.id)
-                const Icon = coreId ? CORE_COMMAND_ICONS[coreId] : pluginCommand ? getPluginIcon(pluginCommand.icon) : item.kind === 'canvas' ? Shapes : FileText
-                const bookSpineShortcut = coreId && isBookSpineCommand(coreId)
-                  ? editorShortcuts.find(item => item.id === coreId)?.value
-                  : undefined
-                const shortcut = bookSpineShortcut ? shortcutSymbols(bookSpineShortcut) : coreId ? CORE_COMMAND_SHORTCUT[coreId] : undefined
-                return (
-                  <CommandItem key={item.id} value={item.id} onSelect={() => void run(item)}>
-                    <Icon aria-hidden className="text-muted-ink" />
-                    <span className="min-w-0 truncate">{item.title}</span>
-                    {item.subtitle ? <span className="min-w-0 truncate text-xs v3:text-ui-compact text-faint v3:text-muted-ink">{item.subtitle}</span> : null}
-                    {shortcut ? <CommandShortcut><ShortcutKbd shortcut={shortcut} /></CommandShortcut> : null}
-                  </CommandItem>
-                )
-              })}
-            </CommandGroup>
-          ))}
-        </CommandList>
-      </Command>
-    </CommandDialog>
+    <>
+      <CommandDialog open={open} onOpenChange={setOpen} title={t('palette.title')} description={t('palette.description')}>
+        <Command shouldFilter={false} loop>
+          <CommandInput aria-label={t('palette.placeholder')} value={query} onValueChange={setQuery} placeholder={t('palette.placeholder')} />
+          <CommandList>
+            {sections.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
+            {sections.map(section => (
+              <CommandGroup key={section.kind} heading={heading(section.kind)}>
+                {section.items.map(item => {
+                  const coreId = item.id.startsWith(CORE_PREFIX) ? item.id.slice(CORE_PREFIX.length) as CoreCommandId : null
+                  const pluginCommand = byId.get(item.id)
+                  const Icon = coreId ? CORE_COMMAND_ICONS[coreId] : pluginCommand ? getPluginIcon(pluginCommand.icon) : item.kind === 'canvas' ? Shapes : FileText
+                  const bookSpineShortcut = coreId && isBookSpineCommand(coreId)
+                    ? editorShortcuts.find(item => item.id === coreId)?.value
+                    : undefined
+                  const shortcut = bookSpineShortcut ? shortcutSymbols(bookSpineShortcut) : coreId ? CORE_COMMAND_SHORTCUT[coreId] : undefined
+                  return (
+                    <CommandItem key={item.id} value={item.id} onSelect={() => void run(item)}>
+                      <Icon aria-hidden className="text-muted-ink" />
+                      <span className="min-w-0 truncate">{item.title}</span>
+                      {item.subtitle ? <span className="min-w-0 truncate text-xs v3:text-ui-compact text-faint v3:text-muted-ink">{item.subtitle}</span> : null}
+                      {shortcut ? <CommandShortcut><ShortcutKbd shortcut={shortcut} /></CommandShortcut> : null}
+                    </CommandItem>
+                  )
+                })}
+              </CommandGroup>
+            ))}
+          </CommandList>
+        </Command>
+      </CommandDialog>
+      {livePagesEnabled && livePagesOpen ? (
+        <LivePagesDialog key={workspacePath} onClose={() => setLivePagesOpen(false)} />
+      ) : null}
+    </>
   )
 }

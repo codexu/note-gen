@@ -174,6 +174,9 @@ interface SettingState {
   almanacResearchMapV1: boolean
   setAlmanacResearchMapV1: (enabled: boolean) => Promise<void>
 
+  almanacLivePagesV1: boolean
+  setAlmanacLivePagesV1: (enabled: boolean) => Promise<void>
+
   developerPerformanceInfo: boolean
   setDeveloperPerformanceInfo: (enabled: boolean) => void
 
@@ -1131,6 +1134,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     set({ almanacResearchMapV1 })
     const store = await Store.load('store.json')
     await store.set('almanacResearchMapV1', almanacResearchMapV1)
+    await store.save()
+  },
+
+  almanacLivePagesV1: false,
+  setAlmanacLivePagesV1: async (almanacLivePagesV1) => {
+    set({ almanacLivePagesV1 })
+    const store = await Store.load('store.json')
+    await store.set('almanacLivePagesV1', almanacLivePagesV1)
     await store.save()
   },
 

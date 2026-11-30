@@ -38,6 +38,14 @@
     "autostart:default",
     "notification:default",
     {
+      "identifier": "fs:scope",
+      "allow": [
+        { "path": "**/.notegen" },
+        { "path": "**/.notegen/live-pages" },
+        { "path": "**/.notegen/live-pages/*.openui" }
+      ]
+    },
+    {
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "x-apple.systempreferences:com.apple.preference.notifications" },

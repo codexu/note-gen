@@ -18,6 +18,7 @@ import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/hooks/use-toast'
 import { openDeveloperTools, supportsNativeDeveloperTools } from '@/lib/developer-tools'
 import useSettingStore from '@/stores/setting'
+import { LivePagesSetting } from './live-pages-setting'
 import { ResearchMapSetting } from './research-map-setting'
 import { ConfigFileActions } from './config-file-actions'
 import { Code2, Gauge, MonitorCog, Network } from 'lucide-react'
@@ -150,6 +151,7 @@ export function AdvancedSettings({ showConfigFileActions = true }: { showConfigF
           </Item>
 
           <ResearchMapSetting />
+          <LivePagesSetting />
 
           {developerMode ? (
             <div className="flex flex-col gap-2">

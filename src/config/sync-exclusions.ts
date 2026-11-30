@@ -283,6 +283,7 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'developerPerformanceInfo',
   // Fork（almanac ALMNC-96.3）：研究工作稿只在這台裝置，實驗開關也不跟著同步。
   'almanacResearchMapV1',
+  'almanacLivePagesV1',
   // Fork（almanac ALMNC-96.8）：讀不懂的研究資料（含原文）留在本機。collectItems 等裡面的研究部分另外在過濾與合併時處理。
   'researchQuarantineV1',
   // Local execution/collection permissions and installed capabilities.

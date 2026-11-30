@@ -11,6 +11,7 @@ import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 import {
   FileText, FolderInput, Inbox, House, MessageSquarePlus, MessageCircleQuestion, Moon, PanelLeft, PanelRight, Search, Settings, Shapes, TabletSmartphone, BookmarkPlus, Focus,
+  ArrowLeftToLine, ArrowRightToLine, Columns2, SquareX, BookOpen,
 } from 'lucide-react'
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
@@ -39,9 +40,12 @@ import { toggleEinkPin } from '@/components/fork/eink-pin'
 import { isRecordTabPath } from '../mark/mark-record-tab'
 import { isCanvasTabPath } from '../canvas/canvas-tab'
 import { createAndOpenCanvas, openCanvas } from '../canvas/open-canvas'
+import useEditorShortcutStore from '@/stores/editor-shortcut'
+import { BOOK_SPINE_COMMANDS, runBookSpineCommand, type BookSpineCommand } from '@/stores/book-spine'
+import { formatShortcutForDisplay } from '@/lib/editor-shortcut-utils'
 
 type CoreCommandId = 'ask' | 'newChat' | 'home' | 'collect' | 'inbox' | 'searchSidebar' | 'leftSidebar' | 'rightSidebar' | 'theme' | 'settings'
-  | 'einkPin' | 'einkUnpin' | 'readLater' | 'focusMode' | 'newCanvas'
+  | 'einkPin' | 'einkUnpin' | 'readLater' | 'focusMode' | 'newCanvas' | BookSpineCommand
 
 const CORE_COMMAND_ICONS: Record<CoreCommandId, typeof Search> = {
   ask: MessageCircleQuestion,
@@ -59,9 +63,21 @@ const CORE_COMMAND_ICONS: Record<CoreCommandId, typeof Search> = {
   readLater: BookmarkPlus,
   focusMode: Focus,
   newCanvas: Shapes,
+  // Fork（almanac ALMNC-101）：V3 滑動書背窗格
+  pullNextPane: ArrowLeftToLine,
+  pushActivePane: ArrowRightToLine,
+  newBookSpinePane: Columns2,
+  closeBookSpinePane: SquareX,
+  toggleBookSpinePanes: BookOpen,
 }
 const CORE_COMMAND_SHORTCUT: Partial<Record<CoreCommandId, string>> = { ask: '⌘⇧A', home: '⌘⇧H', focusMode: '⌘⇧D' }
 const CORE_COMMAND_ORDER: CoreCommandId[] = ['ask', 'newChat', 'home', 'collect', 'inbox', 'searchSidebar', 'leftSidebar', 'rightSidebar', 'theme', 'settings', 'newCanvas']
+const SHORTCUT_SYMBOLS: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃', Meta: '⌘' }
+/** 快捷鍵設定的值（Mod+Alt+[）換成面板顯示的符號（⌘⌥[）。 */
+function shortcutSymbols(value: string) {
+  return formatShortcutForDisplay(value).map(part => SHORTCUT_SYMBOLS[part] ?? part).join('')
+}
+const isBookSpineCommand = (id: string): id is BookSpineCommand => (BOOK_SPINE_COMMANDS as readonly string[]).includes(id)
 const CORE_PREFIX = 'core:'
 const PLUGIN_PREFIX = 'plugin:'
 const NOTE_PREFIX = 'note:'
@@ -77,6 +93,7 @@ export function AnywhereCommandPalette() {
   const canvases = useCanvasStore(state => state.projects)
   const tCanvas = useTranslations('canvas')
   const [query, setQuery] = useState('')
+  const editorShortcuts = useEditorShortcutStore(state => state.shortcuts)
   const [pluginCommands, setPluginCommands] = useState<RegisteredPluginCommand[]>(() => getPluginCommands())
   // Fork（almanac ALMNC-45）：V3 才有的電子紙指令；目前開著的是檔案才能釘選
   const v3 = useUiV3()
@@ -101,6 +118,8 @@ export function AnywhereCommandPalette() {
     if (v3) coreIds.push('readLater')
     // Fork（almanac ALMNC-63）：開著 Markdown 筆記時才有專注模式（同 ⌘⇧D）
     if (v3 && activeFilePath?.toLowerCase().endsWith('.md')) coreIds.push('focusMode')
+    // Fork（almanac ALMNC-101）：V3 滑動書背窗格的五個快捷動作
+    if (v3) coreIds.push(...BOOK_SPINE_COMMANDS)
     const core: PaletteItem[] = coreIds.map(id => ({
       id: `${CORE_PREFIX}${id}`,
       kind: 'command',
@@ -164,8 +183,14 @@ export function AnywhereCommandPalette() {
       case 'readLater': useSettingsDialogStore.getState().openSettings('eink'); break
       case 'focusMode': useEditorFocusStore.getState().toggleFocusMode(); break
       case 'newCanvas': await createAndOpenCanvas(tCanvas('templates.blank')); break
+      default:
+        if (isBookSpineCommand(id)) {
+          await sidebar.showCenterPanel()
+          router.push('/core/main')
+          runBookSpineCommand(id)
+        }
     }
-  }, [resolvedTheme, setTheme, einkPinTarget, tEink, tCanvas])
+  }, [resolvedTheme, setTheme, einkPinTarget, tEink, tCanvas, router])
 
   const openNote = useCallback(async (path: string) => {
     const sidebar = useSidebarStore.getState()
@@ -202,7 +227,10 @@ export function AnywhereCommandPalette() {
                 const coreId = item.id.startsWith(CORE_PREFIX) ? item.id.slice(CORE_PREFIX.length) as CoreCommandId : null
                 const pluginCommand = byId.get(item.id)
                 const Icon = coreId ? CORE_COMMAND_ICONS[coreId] : pluginCommand ? getPluginIcon(pluginCommand.icon) : item.kind === 'canvas' ? Shapes : FileText
-                const shortcut = coreId ? CORE_COMMAND_SHORTCUT[coreId] : undefined
+                const bookSpineShortcut = coreId && isBookSpineCommand(coreId)
+                  ? editorShortcuts.find(item => item.id === coreId)?.value
+                  : undefined
+                const shortcut = bookSpineShortcut ? shortcutSymbols(bookSpineShortcut) : coreId ? CORE_COMMAND_SHORTCUT[coreId] : undefined
                 return (
                   <CommandItem key={item.id} value={item.id} onSelect={() => void run(item)}>
                     <Icon aria-hidden className="text-muted-ink" />

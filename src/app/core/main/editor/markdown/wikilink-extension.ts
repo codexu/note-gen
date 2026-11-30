@@ -26,6 +26,7 @@ import {
 } from '@/lib/markdown/wikilink'
 import { normalizeHeadingText } from '@/lib/markdown/note-section'
 import { noteExists, revealInFileTree, writeNote } from '@/lib/daily/note-io'
+import { openPathInNewBookSpinePane } from '@/stores/book-spine'
 import useArticleStore from '@/stores/article'
 import useVaultIndexStore from '@/stores/vault-index'
 import { WikilinkEmbedView } from './wikilink-embed-view'
@@ -170,7 +171,7 @@ export function wikilinkNewNotePath(target: string, sourcePath: string): string 
  * `[[#標題]]`／`[[#^id]]` 在本篇捲動；`[[Note#標題]]`／`[[Note#^id]]` 開啟後捲到目標
  * （目標就是本篇時只捲動）。`view` 是點擊發生的編輯器，本篇捲動用它。
  */
-export async function openWikilink(link: WikilinkData, view?: EditorView): Promise<void> {
+export async function openWikilink(link: WikilinkData, view?: EditorView, options: { newPane?: boolean } = {}): Promise<void> {
   if (link.embed) return
   const anchor: WikilinkAnchor = { heading: link.heading, blockId: link.blockId }
   const hasAnchor = Boolean(anchor.heading || anchor.blockId)
@@ -192,7 +193,8 @@ export async function openWikilink(link: WikilinkData, view?: EditorView): Promi
   }
   if (hasAnchor) queueWikilinkScroll(path, anchor, view)
   await revealInFileTree(path)
-  await useArticleStore.getState().setActiveFilePath(path)
+  // Fork（almanac ALMNC-101）：Shift+點連結在新書背窗格開啟（V3 且啟用書背時；否則照常開）
+  if (!(options.newPane && openPathInNewBookSpinePane(path))) await useArticleStore.getState().setActiveFilePath(path)
   if (hasAnchor) flushPendingScrollLater()
 }
 
@@ -433,7 +435,7 @@ function createWikilinkPlugin() {
         // 嵌入由它的 node view 自己處理；`[[#標題]]` 沒有 target 但要在本篇捲動
         if (attrs.embed || !(attrs.target || attrs.heading || attrs.blockId)) return false
         event.preventDefault()
-        void openWikilink(attrs, view).catch(error => console.error('[wikilink] open failed', error))
+        void openWikilink(attrs, view, { newPane: event.shiftKey }).catch(error => console.error('[wikilink] open failed', error))
         return true
       },
     },

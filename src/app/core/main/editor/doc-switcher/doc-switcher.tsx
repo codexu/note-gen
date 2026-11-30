@@ -37,9 +37,16 @@ export interface DocSwitcherProps extends DocSwitcherActions {
   tabs: TabInfo[]
   activeTabId: string
   children: ReactNode
+  /** 是否接 ⌃Tab（ALMNC-101：並排多個窗格時只有作用中窗格接）。預設接。 */
+  keyboardEnabled?: boolean
+  /**
+   * 收起樣式 B 的水平標籤列（ALMNC-101：書背啟用時「隱藏水平頁籤列」）；⌃Tab 照常能切換。
+   * 只藏起來、不拿掉，內容不會重新掛載。樣式 A、C 只有一行標題，不是頁籤列，照常顯示。
+   */
+  hideTabRow?: boolean
 }
 
-export function DocSwitcher({ tabs, activeTabId, children, ...actions }: DocSwitcherProps) {
+export function DocSwitcher({ tabs, activeTabId, children, keyboardEnabled = true, hideTabRow = false, ...actions }: DocSwitcherProps) {
   const style = useDocSwitcherStore(state => state.style)
   const recency = useDocSwitcherStore(state => state.recency)
   const cycleTargetId = useDocSwitcherStore(state => state.cycleTargetId)
@@ -47,7 +54,7 @@ export function DocSwitcher({ tabs, activeTabId, children, ...actions }: DocSwit
     () => style === 'folder' ? orderTabsPinnedFirst(tabs) : orderTabsByRecency(tabs, recency),
     [recency, style, tabs],
   )
-  const { onWheel } = useSwitchInput({ tabs: ordered, activeTabId, onSwitch: actions.onSwitch })
+  const { onWheel } = useSwitchInput({ tabs: ordered, activeTabId, onSwitch: actions.onSwitch, keyboardEnabled })
   const expanded = useDocSwitcherStore(state => state.expanded)
 
   // 換篇或展開／收合疊卡時標記動畫中，讓瀏覽器分頁的原生 webview 先藏起來（ALMNC-97.6）。
@@ -60,6 +67,6 @@ export function DocSwitcher({ tabs, activeTabId, children, ...actions }: DocSwit
 
   if (ordered.length === 0) return <>{children}</>
   const view = { tabs: ordered, activeTabId, cycleTargetId, onWheel, ...actions }
-  if (style === 'folder') return <FolderTabsSwitcher {...view}>{children}</FolderTabsSwitcher>
+  if (style === 'folder') return <FolderTabsSwitcher {...view} hideRow={hideTabRow}>{children}</FolderTabsSwitcher>
   return <StackSwitcher variant={style} {...view}>{children}</StackSwitcher>
 }

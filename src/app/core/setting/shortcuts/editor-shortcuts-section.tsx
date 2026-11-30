@@ -23,6 +23,7 @@ const editorShortcutGroups: EditorShortcutGroup[] = [
   'ai',
   'table',
   'insert',
+  'panes',
 ]
 
 export function EditorShortcutsSection() {

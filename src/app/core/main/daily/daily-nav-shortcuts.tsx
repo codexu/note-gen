@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 import { useTranslations } from 'next-intl'
 import { platform } from '@tauri-apps/plugin-os'
 import { stepDailyNoteWithFeedback } from './daily-calendar'
+import { bookSpineClaimsKey } from '../editor/book-spine-shortcuts'
 
 export function DailyNavShortcuts() {
   const t = useTranslations('today.calendarNav')
@@ -16,6 +17,8 @@ export function DailyNavShortcuts() {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.shiftKey) return
+      // Fork（almanac ALMNC-101）：並排書背窗格時同一組鍵是拉／推窗格，讓給書背
+      if (bookSpineClaimsKey(event)) return
       const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (!mod || !event.altKey) return
       const direction = event.code === 'BracketLeft' ? -1 : event.code === 'BracketRight' ? 1 : 0

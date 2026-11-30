@@ -48,7 +48,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { TabBar, type TabInfo } from './tab-bar'
 import { useUiV3 } from '@/lib/fork-ui'
 import { EditorNoteToolbar } from './editor-note-toolbar'
-import { collapseToSingleGroup } from './single-document'
+import { BookSpinePanes } from './book-spine-panes'
+import { flattenToPaneRow, insertPaneAfter, paneIds } from './book-spine-layout'
+import { adjacentBookSpine, matchBookSpineShortcut, registerBookSpinesActive } from './book-spine-shortcuts'
+import { tabTitle } from './doc-switcher/tab-meta'
+import { useBookSpineStore, type BookSpineCommand } from '@/stores/book-spine'
+import useEditorShortcutStore from '@/stores/editor-shortcut'
 import { pickFallbackAfterClose, pickMountedTabIds } from './doc-switcher/recency'
 import { useDocSwitcherStore } from '@/stores/doc-switcher'
 import { DocSwitcher } from './doc-switcher/doc-switcher'
@@ -251,13 +256,15 @@ interface EditorGroupPaneProps {
   onNavigateHistory: (direction: 'back' | 'forward') => void
   renderActiveContent: (tab: TabInfo, active: boolean, groupId: string) => React.ReactNode
   renderEmpty: (mode: 'new-tab' | 'empty-group', enableShortcuts?: boolean) => React.ReactNode
+  /** V3 書背啟用且並排多個窗格時收起樣式 B 的水平標籤列（ALMNC-101）。 */
+  hideTabRow?: boolean
 }
 
 function EditorGroupPane({
   group, tabs, activeLayout, dragging, onActivateGroup, onNewTab, onNewBrowser, onCloseTab,
   onKeepTabs, onSplitTab, onMoveToNewWindow, onPinTab, onUnpinTab, onRestartPluginTab,
   onToggleMaximize, onCloseGroup, onNavigateHistory,
-  renderActiveContent, renderEmpty,
+  renderActiveContent, renderEmpty, hideTabRow = false,
 }: EditorGroupPaneProps) {
   const tCanvas = useTranslations('canvas')
   const newFile = useArticleStore(state => state.newFile)
@@ -316,6 +323,8 @@ function EditorGroupPane({
         <DocSwitcher
           tabs={groupTabs}
           activeTabId={activeTab?.id ?? ''}
+          keyboardEnabled={isActiveGroup}
+          hideTabRow={hideTabRow}
           onSwitch={tabId => onActivateGroup(group.id, tabId)}
           onClose={tabId => onCloseTab(group.id, tabId)}
           onPin={onPinTab}
@@ -1127,8 +1136,9 @@ export const EditorLayout = memo(function EditorLayout({
     }
   }, [removeTab])
 
-  // Fork（almanac ALMNC-97.1，取代 ALMNC-54.17 的單篇模式）：V3 可以同時開多篇，用文件切換器切換，
-  // 但仍然只有一個編輯群組：剛切到 V3 時留下的分割窗格收成一個，分頁全部留下。
+  // Fork（almanac ALMNC-97.1，取代 ALMNC-54.17 的單篇模式）：V3 可以同時開多篇，用文件切換器切換。
+  // Fork（almanac ALMNC-101）：V3 帶回並排窗格（滑動書背）。窗格一律排成一列，classic 留下的直向／巢狀分割攤平成一列，
+  // 每個窗格（群組）裡面仍是自己的文件切換器。
   const isV3 = useUiV3()
   const isV3Ref = useRef(isV3)
   isV3Ref.current = isV3
@@ -1136,7 +1146,7 @@ export const EditorLayout = memo(function EditorLayout({
   useEffect(() => {
     if (!isV3 || !layoutReady) return
     const current = layoutRef.current
-    const next = collapseToSingleGroup(current, activeTabId)
+    const next = flattenToPaneRow(current)
     if (next !== current) {
       setLayout(next)
       return
@@ -1409,6 +1419,100 @@ export const EditorLayout = memo(function EditorLayout({
 
   const handleNewBrowserRef = useRef(handleNewBrowser)
   handleNewBrowserRef.current = handleNewBrowser
+
+  // Fork（almanac ALMNC-101）：V3 滑動書背窗格。新窗格開在作用中窗格右邊並成為作用中。
+  const bookSpine = useBookSpineStore(useShallow(state => ({
+    enabled: state.enabled,
+    width: state.width,
+    showActiveSpine: state.showActiveSpine,
+    hideTabBar: state.hideTabBar,
+    sidebarOpensPane: state.sidebarOpensPane,
+  })))
+  const editorShortcuts = useEditorShortcutStore(state => state.shortcuts)
+  const editorShortcutsRef = useRef(editorShortcuts)
+  editorShortcutsRef.current = editorShortcuts
+
+  const openTabInNewPane = useCallback((tab: TabInfo) => {
+    if (!canDeactivateActiveEditor()) return
+    void addTab(tab, { deactivationAlreadyPrepared: true })
+    if (!useArticleStore.getState().openTabs.some(item => item.id === tab.id)) return
+    const next = insertPaneAfter(layoutRef.current, layoutRef.current.activeGroupId, tab.id)
+    setLayout(next)
+    void activateTab(next.activeGroupId, tab, { deactivationAlreadyPrepared: true })
+  }, [activateTab, addTab, canDeactivateActiveEditor, setLayout])
+
+  const handleNewPane = useCallback(() => {
+    const id = `blank-${crypto.randomUUID()}`
+    openTabInNewPane({ id, path: `blank://${id}`, name: tGroups('newTab'), isFolder: false, kind: 'blank' })
+  }, [openTabInNewPane, tGroups])
+
+  const handleOpenPathInNewPane = useCallback((path: string) => {
+    // 已經開著就切到那個窗格，不重複開
+    const existing = useArticleStore.getState().openTabs.find(tab => tab.path === path)
+    const existingGroup = existing && Object.values(layoutRef.current.groups).find(group => group.tabIds.includes(existing.id))
+    if (existing && existingGroup) {
+      handleActivateGroup(existingGroup.id, existing.id)
+      return
+    }
+    const treeItem = findPathInTree(path, useArticleStore.getState().fileTree)
+    openTabInNewPane({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+      path,
+      name: path.split(/[\\/]/).pop() || path,
+      isFolder: treeItem?.isDirectory ?? false,
+      kind: 'file',
+    })
+  }, [handleActivateGroup, openTabInNewPane])
+
+  const runBookSpineCommand = useCallback((command: BookSpineCommand) => {
+    const current = layoutRef.current
+    const ids = paneIds(current)
+    switch (command) {
+      case 'pullNextPane':
+      case 'pushActivePane': {
+        const target = adjacentBookSpine(ids, current.activeGroupId, command)
+        if (target) handleActivateGroup(target, current.groups[target]?.activeTabId)
+        return
+      }
+      case 'newBookSpinePane': handleNewPane(); return
+      case 'closeBookSpinePane':
+        if (ids.length > 1) handleCloseGroup(current.activeGroupId)
+        return
+      case 'toggleBookSpinePanes': {
+        const store = useBookSpineStore.getState()
+        store.update({ enabled: !store.enabled })
+      }
+    }
+  }, [handleActivateGroup, handleCloseGroup, handleNewPane])
+  const runBookSpineCommandRef = useRef(runBookSpineCommand)
+  runBookSpineCommandRef.current = runBookSpineCommand
+  const handleOpenPathInNewPaneRef = useRef(handleOpenPathInNewPane)
+  handleOpenPathInNewPaneRef.current = handleOpenPathInNewPane
+
+  useEffect(() => {
+    if (!isV3 || !layoutReady) return
+    const onCommand = (command: BookSpineCommand) => runBookSpineCommandRef.current(command)
+    const onOpenPath = ({ path }: { path: string }) => handleOpenPathInNewPaneRef.current(path)
+    // 快捷鍵在 capture 階段先接，編輯器裡也能用（⌥ 組合在 macOS 會變成特殊字元，比對看實體鍵位）
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      const command = matchBookSpineShortcut(event, editorShortcutsRef.current)
+      if (!command) return
+      event.preventDefault()
+      event.stopPropagation()
+      runBookSpineCommandRef.current(command)
+    }
+    registerBookSpinesActive(() => useBookSpineStore.getState().enabled && paneIds(layoutRef.current).length > 1)
+    emitter.on('book-spine-command', onCommand)
+    emitter.on('book-spine-open-path', onOpenPath)
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => {
+      registerBookSpinesActive(null)
+      emitter.off('book-spine-command', onCommand)
+      emitter.off('book-spine-open-path', onOpenPath)
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+    }
+  }, [isV3, layoutReady])
 
   useEffect(() => {
     if (!layoutReady || !checkIsTauri()) return
@@ -1863,7 +1967,7 @@ export const EditorLayout = memo(function EditorLayout({
       }
       const modifier = event.metaKey || event.ctrlKey
       if (!modifier) return
-      // Fork（almanac ALMNC-97.7）：V3 只有一個編輯群組，不提供分割（decision-1）。
+      // Fork（almanac ALMNC-97.7）：V3 不提供 ⌘\ 分割（decision-1）；並排窗格改走書背的「新增窗格」（ALMNC-101）。
       if (event.key === '\\' && !isV3Ref.current) {
         const group = layoutRef.current.groups[layoutRef.current.activeGroupId]
         if (!group?.activeTabId) return
@@ -1895,6 +1999,8 @@ export const EditorLayout = memo(function EditorLayout({
   const renderContentPanel = useCallback((tab: TabInfo, active: boolean, groupId: string) => {
     const visible = layout.groups[groupId]?.activeTabId === tab.id
       && (!layout.maximizedGroupId || layout.maximizedGroupId === groupId)
+      // Fork（almanac ALMNC-101）：收成書背的窗格看不到內容，瀏覽器分頁的原生 webview 也要藏起來
+      && !(isV3 && bookSpine.enabled && layout.activeGroupId !== groupId && getEditorGroupIds(layout.root).length > 1)
     if (isBrowserEditorTab(tab)) {
       return <BrowserPanel tabId={tab.id} url={tab.url} visible={visible && !dragging} />
     }
@@ -1940,7 +2046,7 @@ export const EditorLayout = memo(function EditorLayout({
         </div>
       </TabContentErrorBoundary>
     )
-  }, [layout.activeGroupId, layout.groups, layout.maximizedGroupId, dragging, detachingTabId, getItemType, getRecordIdForTab, handleCloseTab, isCanvasEditorTab, isRecordEditorTab, isPluginEditorTab, isBrowserEditorTab, pluginTabRevisions, workspacePath])
+  }, [layout.activeGroupId, layout.groups, layout.maximizedGroupId, layout.root, isV3, bookSpine.enabled, dragging, detachingTabId, getItemType, getRecordIdForTab, handleCloseTab, isCanvasEditorTab, isRecordEditorTab, isPluginEditorTab, isBrowserEditorTab, pluginTabRevisions, workspacePath])
 
   const revealOnboardingChecklist = useCallback(async () => {
     await revealEditorPanel()
@@ -2005,13 +2111,12 @@ export const EditorLayout = memo(function EditorLayout({
     onboardingReveal, tGroups,
   ])
 
-  const renderLayoutNode = useCallback((node: EditorLayoutNode): React.ReactNode => {
-    if (node.type === 'group') {
-      const group = layout.groups[node.groupId]
-      if (!group) return null
-      return (
+  const renderGroupPane = useCallback((groupId: string, key: string, hideTabRow = false): React.ReactNode => {
+    const group = layout.groups[groupId]
+    if (!group) return null
+    return (
         <EditorGroupPane
-          key={node.id}
+          key={key}
           group={group}
           tabs={openTabs}
           activeLayout={layout}
@@ -2031,9 +2136,13 @@ export const EditorLayout = memo(function EditorLayout({
           onNavigateHistory={handleNavigateToolbarHistory}
           renderActiveContent={renderContentPanel}
           renderEmpty={renderEmpty}
+          hideTabRow={hideTabRow}
         />
-      )
-    }
+    )
+  }, [dragging, handleActivateGroup, handleCloseGroup, handleCloseTab, handleKeepTabs, handleMoveToNewWindow, handleNewTab, handleNewBrowser, handlePinTab, handleRestartPluginTab, handleSplitTab, handleToggleMaximize, handleUnpinTab, handleNavigateToolbarHistory, layout, openTabs, renderContentPanel, renderEmpty])
+
+  const renderLayoutNode = useCallback((node: EditorLayoutNode): React.ReactNode => {
+    if (node.type === 'group') return renderGroupPane(node.groupId, node.id)
     return (
       <ResizablePanelGroup
         key={node.id}
@@ -2064,7 +2173,20 @@ export const EditorLayout = memo(function EditorLayout({
         })}
       </ResizablePanelGroup>
     )
-  }, [dragging, handleActivateGroup, handleCloseGroup, handleCloseTab, handleKeepTabs, handleMoveToNewWindow, handleNewTab, handleNewBrowser, handlePinTab, handleRestartPluginTab, handleSplitTab, handleToggleMaximize, handleUnpinTab, handleNavigateToolbarHistory, layout, openTabs, renderContentPanel, renderEmpty, setLayout])
+  }, [layout, renderGroupPane, setLayout])
+
+  // Fork（almanac ALMNC-101）：V3 的窗格列（滑動書背或一般並排）。
+  const paneCount = paneIds(layout).length
+  const paneTitles = useMemo(() => Object.fromEntries(Object.values(layout.groups).map(group => {
+    const tab = openTabs.find(item => item.id === group.activeTabId)
+    return [group.id, tab ? tabTitle(tab) : '']
+  })), [layout.groups, openTabs])
+  const hideTabRow = bookSpine.enabled && bookSpine.hideTabBar && paneCount > 1
+  const renderBookSpinePane = useCallback((groupId: string) => renderGroupPane(groupId, groupId, hideTabRow), [hideTabRow, renderGroupPane])
+  const handleBookSpineSizes = useCallback((sizes: number[]) => {
+    if (Date.now() < suppressPanelLayoutUntilRef.current) return
+    setLayout(current => current.root.type === 'split' ? updateEditorSplitSizes(current, current.root.id, sizes) : current)
+  }, [setLayout])
 
   if (!layoutReady) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{tGroups('loadingLayout')}</div>
 
@@ -2077,7 +2199,18 @@ export const EditorLayout = memo(function EditorLayout({
       onDragEnd={handleDragEnd}
     >
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-        {renderLayoutNode(layout.root)}
+        {isV3 ? (
+          <BookSpinePanes
+            layout={layout}
+            titles={paneTitles}
+            settings={bookSpine}
+            onActivate={groupId => handleActivateGroup(groupId, layout.groups[groupId]?.activeTabId)}
+            onClose={groupId => handleCloseGroup(groupId)}
+            onNew={handleNewPane}
+            renderPane={renderBookSpinePane}
+            onLayoutChanged={handleBookSpineSizes}
+          />
+        ) : renderLayoutNode(layout.root)}
       </div>
       <AlertDialog open={confirmRecordTabClose !== null} onOpenChange={open => {
         if (!open) setConfirmRecordTabClose(null)

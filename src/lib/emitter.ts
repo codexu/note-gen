@@ -36,6 +36,10 @@ interface Events {
   'almanac-sync-conflicts-changed': undefined;
   /** Fork（almanac ALMNC-69.3）：收起所有蓋在編輯器上的全頁畫面（從新增資料源對話框開新文件時）。 */
   'show-editor': undefined;
+  /** Fork（almanac ALMNC-101）：V3 書背窗格的快捷動作（指令面板、快捷鍵）。 */
+  'book-spine-command': import('@/stores/book-spine').BookSpineCommand;
+  /** Fork（almanac ALMNC-101）：在新書背窗格開啟筆記。 */
+  'book-spine-open-path': { path: string };
   'searchAndScroll': string;
   'ai-completion-loading': boolean;
   'auto-completion-enabled-changed': boolean;

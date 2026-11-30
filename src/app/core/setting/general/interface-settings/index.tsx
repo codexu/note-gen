@@ -13,6 +13,7 @@ import { CustomCssSettings } from './custom-css'
 import { UiModeSettings } from '@/components/fork/ui-mode'
 import { useUiV3 } from '@/lib/fork-ui'
 import { DocSwitcherStyleSettings } from './doc-switcher-style'
+import { BookSpineSettings } from './book-spine-settings'
 
 export function InterfaceSettings({ mobile = false }: { mobile?: boolean }) {
   const t = useTranslations('settings.general.interface')
@@ -24,6 +25,7 @@ export function InterfaceSettings({ mobile = false }: { mobile?: boolean }) {
         <div className="flex flex-col gap-3">
           <UiModeSettings />
           {v3 && !mobile && <DocSwitcherStyleSettings />}
+          {v3 && !mobile && <BookSpineSettings />}
           <ThemeSettings />
           <LanguageSettings mobile={mobile} />
           <FontFamilySettings />

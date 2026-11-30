@@ -28,13 +28,15 @@ export function stepCycle(index: number, length: number, direction: 1 | -1): num
 const SWIPE_THRESHOLD = 60
 const SWIPE_LOCK_MS = 450
 
-export function useSwitchInput({ tabs, activeTabId, onSwitch }: {
+export function useSwitchInput({ tabs, activeTabId, onSwitch, keyboardEnabled = true }: {
   tabs: readonly TabInfo[]
   activeTabId: string
   onSwitch: (tabId: string) => void
+  /** 並排多個窗格時（ALMNC-101）只有作用中窗格接 ⌃Tab，免得每個窗格一起切。 */
+  keyboardEnabled?: boolean
 }) {
-  const latest = useRef({ tabs, activeTabId, onSwitch })
-  latest.current = { tabs, activeTabId, onSwitch }
+  const latest = useRef({ tabs, activeTabId, onSwitch, keyboardEnabled })
+  latest.current = { tabs, activeTabId, onSwitch, keyboardEnabled }
 
   useEffect(() => {
     const store = useDocSwitcherStore
@@ -55,6 +57,7 @@ export function useSwitchInput({ tabs, activeTabId, onSwitch }: {
       if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) {
         const { tabs: currentTabs, activeTabId: currentActive } = latest.current
         if (!cycle) {
+          if (!latest.current.keyboardEnabled) return
           const ids = mruOrder(currentTabs, store.getState().recency, currentActive)
           if (ids.length < 2) return
           cycle = { ids, index: 0 }

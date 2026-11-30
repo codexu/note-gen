@@ -4,6 +4,7 @@ export type EditorShortcutGroup =
   | 'ai'
   | 'table'
   | 'insert'
+  | 'panes'
 
 export interface EditorShortcutDefinition {
   id: string
@@ -70,6 +71,13 @@ export const editorShortcutDefinitions = [
   { id: 'insertBlockMath', group: 'insert', defaultShortcut: 'Shift+Mod+Alt+M' },
   { id: 'insertMermaid', group: 'insert', defaultShortcut: 'Mod+Alt+D' },
   { id: 'insertHorizontalRule', group: 'insert', defaultShortcut: 'Mod+Alt+-' },
+
+  // Fork（almanac ALMNC-101）：V3 滑動書背窗格。⌥[ ⌥] 在 macOS 會打出「“」「‘」，拉／推改用 ⌘⌥[ ⌘⌥]。
+  { id: 'pullNextPane', group: 'panes', defaultShortcut: 'Mod+Alt+[' },
+  { id: 'pushActivePane', group: 'panes', defaultShortcut: 'Mod+Alt+]' },
+  { id: 'newBookSpinePane', group: 'panes', defaultShortcut: 'Shift+Alt+T' },
+  { id: 'closeBookSpinePane', group: 'panes', defaultShortcut: 'Shift+Alt+W' },
+  { id: 'toggleBookSpinePanes', group: 'panes', defaultShortcut: 'Shift+Alt+S' },
 ] as const satisfies readonly EditorShortcutDefinition[]
 
 export type EditorShortcutCommandId = typeof editorShortcutDefinitions[number]['id']

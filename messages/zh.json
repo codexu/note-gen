@@ -728,6 +728,18 @@
             "stack": "上方叠列",
             "fan": "斜向错开"
           }
+        },
+        "bookSpine": {
+          "title": "滑动书脊窗格",
+          "desc": "并排多个窗格时，没在看的收成竖条书脊，点一下滑开。",
+          "enabled": "启用滑动书脊",
+          "width": "书脊宽度",
+          "widthDesc": "28–60 px",
+          "showActiveSpine": "显示当前窗格的书脊",
+          "hideTabBar": "隐藏水平标签栏",
+          "hideTabBarDesc": "书脊启用时隐藏窗格上方的文档切换栏，仍可用 ⌃Tab 在同一窗格的文档间切换。",
+          "sidebarOpensPane": "点侧栏笔记直接开新窗格",
+          "sidebarOpensPaneDesc": "不必按 Shift。"
         }
       },
       "tools": {
@@ -4123,7 +4135,8 @@
           "format": "格式化",
           "ai": "AI",
           "table": "表格",
-          "insert": "插入"
+          "insert": "插入",
+          "panes": "窗格"
         },
         "commands": {
           "undo": {
@@ -4333,6 +4346,26 @@
           "insertHorizontalRule": {
             "title": "插入分割线",
             "desc": "在当前位置插入水平分割线。"
+          },
+          "pullNextPane": {
+            "title": "拉回右侧书脊",
+            "desc": "把右边下一条书脊拉过来成为当前窗格。"
+          },
+          "pushActivePane": {
+            "title": "将当前窗格推到右侧",
+            "desc": "把当前窗格收回右边，左边的窗格成为当前窗格。"
+          },
+          "newBookSpinePane": {
+            "title": "新建窗格",
+            "desc": "在当前窗格右边开一个新窗格。"
+          },
+          "closeBookSpinePane": {
+            "title": "关闭当前窗格",
+            "desc": "关闭当前窗格与里面的文档。"
+          },
+          "toggleBookSpinePanes": {
+            "title": "切换滑动书脊",
+            "desc": "在滑动书脊与一般并排之间切换。"
           }
         }
       },
@@ -7853,6 +7886,13 @@
       "expand": "展开叠卡",
       "collapse": "收起叠卡",
       "position": "第 {index} 张，共 {total} 张"
+    },
+    "bookSpine": {
+      "label": "书脊窗格",
+      "expand": "展开窗格：{name}",
+      "close": "关闭窗格：{name}",
+      "newPane": "新建窗格",
+      "untitled": "新标签页"
     }
   },
   "editorWindow": {
@@ -8985,6 +9025,26 @@
       "newCanvas": {
         "title": "新建画布",
         "keywords": "canvas,new canvas,画布,白板,思维导图,流程图"
+      },
+      "pullNextPane": {
+        "title": "拉回右侧书脊",
+        "keywords": "pane,spine,sliding"
+      },
+      "pushActivePane": {
+        "title": "将当前窗格推到右侧",
+        "keywords": "pane,spine,sliding"
+      },
+      "newBookSpinePane": {
+        "title": "新建窗格",
+        "keywords": "pane,spine,sliding"
+      },
+      "closeBookSpinePane": {
+        "title": "关闭当前窗格",
+        "keywords": "pane,spine,sliding"
+      },
+      "toggleBookSpinePanes": {
+        "title": "切换滑动书脊",
+        "keywords": "pane,spine,sliding"
       }
     },
     "chat": {

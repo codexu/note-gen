@@ -108,12 +108,41 @@ export function normalizeShortcut(shortcut: string) {
   ].join('+')
 }
 
-export function shortcutFromKeyboardEvent(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>) {
+// Fork（almanac ALMNC-101）
+const CODE_KEYS: Record<string, string> = {
+  BracketLeft: '[',
+  BracketRight: ']',
+  Minus: '-',
+  Equal: '=',
+  Slash: '/',
+  Backslash: '\\',
+  Period: '.',
+  Comma: ',',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+}
+
+/**
+ * macOS 按住 ⌥ 時 event.key 會變成「“」「†」等字元，比對快捷鍵要改看實體鍵位（event.code）。
+ * 沒按 ⌥ 或認不得的鍵位時沿用 event.key。
+ */
+export function physicalKey(event: Pick<KeyboardEvent, 'key' | 'altKey'> & { code?: string }): string {
+  if (!event.altKey || !event.code) return event.key
+  const letter = /^Key([A-Z])$/.exec(event.code)
+  if (letter) return letter[1]
+  const digit = /^Digit(\d)$/.exec(event.code)
+  if (digit) return digit[1]
+  return CODE_KEYS[event.code] ?? event.key
+}
+
+export function shortcutFromKeyboardEvent(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'> & { code?: string }) {
   if (MODIFIER_KEYS.has(event.key)) {
     return ''
   }
 
-  const key = normalizeKeyName(event.key)
+  // 錄快捷鍵時按住 ⌥ 要記實體鍵位，不是 macOS 打出來的特殊字元（ALMNC-101）
+  const key = normalizeKeyName(physicalKey(event))
   const modifiers: ModifierName[] = []
   const isMac = isMacPlatform()
 

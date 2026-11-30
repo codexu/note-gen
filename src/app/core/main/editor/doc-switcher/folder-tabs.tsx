@@ -35,7 +35,7 @@ function revealTab(list: HTMLElement, tab: HTMLElement, smooth: boolean) {
   else list.scrollLeft = left
 }
 
-export function FolderTabsSwitcher({ tabs, activeTabId, cycleTargetId, onWheel, children, ...actions }: DocSwitcherViewProps) {
+export function FolderTabsSwitcher({ tabs, activeTabId, cycleTargetId, onWheel, children, hideRow = false, ...actions }: DocSwitcherViewProps & { hideRow?: boolean }) {
   const { onSwitch, onClose } = actions
   const t = useTranslations('editor.docSwitcher')
   const rowRef = useRef<HTMLDivElement>(null)
@@ -120,7 +120,7 @@ export function FolderTabsSwitcher({ tabs, activeTabId, cycleTargetId, onWheel, 
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div ref={rowRef} className="relative z-10 flex h-[34px] shrink-0 items-end pr-2" data-doc-switcher-row onWheel={handleWheel}>
+      <div ref={rowRef} className="relative z-10 flex h-[34px] shrink-0 items-end pr-2" data-doc-switcher-row onWheel={handleWheel} hidden={hideRow}>
         <div
           ref={listRef}
           role="tablist"

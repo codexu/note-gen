@@ -1,3 +1,4 @@
+import { openPathInNewBookSpinePane, useBookSpineStore } from '@/stores/book-spine'
 import { useEditorReadingStore } from '@/stores/editor-reading'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { isMobileDevice } from '@/lib/check'
@@ -277,6 +278,9 @@ export function FileItem({
     }
 
     if (canSetReadOnly && !setFileReadOnly(readOnly)) return
+
+    // Fork（almanac ALMNC-101）：設定「點側欄筆記直接開新窗格」時，在新書背窗格開啟（只在 V3 且啟用書背時）
+    if (useBookSpineStore.getState().sidebarOpensPane && openPathInNewBookSpinePane(currentPath)) return
 
     if (item.name.match(/\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i)) {
       // 图片文件：设置 activeFilePath，让 EditorLayout 显示图片编辑器

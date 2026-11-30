@@ -728,6 +728,18 @@
             "stack": "Top stack",
             "fan": "Diagonal stack"
           }
+        },
+        "bookSpine": {
+          "title": "Sliding book-spine panes",
+          "desc": "With several panes side by side, the ones you are not reading fold into vertical spines; click one to slide it open.",
+          "enabled": "Enable sliding book spines",
+          "width": "Spine width",
+          "widthDesc": "28–60 px",
+          "showActiveSpine": "Show a spine for the active pane",
+          "hideTabBar": "Hide the horizontal tab bar",
+          "hideTabBarDesc": "While spines are on, hide the document switcher above each pane. ⌃Tab still switches documents within a pane.",
+          "sidebarOpensPane": "Open sidebar notes in a new pane",
+          "sidebarOpensPaneDesc": "No need to hold Shift."
         }
       },
       "tools": {
@@ -4123,7 +4135,8 @@
           "format": "Formatting",
           "ai": "AI",
           "table": "Table",
-          "insert": "Insert"
+          "insert": "Insert",
+          "panes": "Panes"
         },
         "commands": {
           "undo": {
@@ -4333,6 +4346,26 @@
           "insertHorizontalRule": {
             "title": "Insert divider",
             "desc": "Insert a horizontal rule at the cursor."
+          },
+          "pullNextPane": {
+            "title": "Pull in the next spine",
+            "desc": "Pull the next spine on the right in as the active pane."
+          },
+          "pushActivePane": {
+            "title": "Push the active pane right",
+            "desc": "Fold the active pane back to the right; the pane on its left becomes active."
+          },
+          "newBookSpinePane": {
+            "title": "New pane",
+            "desc": "Open a new pane to the right of the active pane."
+          },
+          "closeBookSpinePane": {
+            "title": "Close the active pane",
+            "desc": "Close the active pane and its documents."
+          },
+          "toggleBookSpinePanes": {
+            "title": "Toggle sliding book spines",
+            "desc": "Switch between sliding book spines and plain side-by-side panes."
           }
         }
       },
@@ -7853,6 +7886,13 @@
       "expand": "Show stack",
       "collapse": "Hide stack",
       "position": "{index} of {total}"
+    },
+    "bookSpine": {
+      "label": "Book-spine panes",
+      "expand": "Expand pane: {name}",
+      "close": "Close pane: {name}",
+      "newPane": "New pane",
+      "untitled": "New tab"
     }
   },
   "editorWindow": {
@@ -8985,6 +9025,26 @@
       "newCanvas": {
         "title": "New canvas",
         "keywords": "canvas,new canvas,whiteboard,mind map,flowchart"
+      },
+      "pullNextPane": {
+        "title": "Pull in the next spine",
+        "keywords": "pane,spine,sliding,stacked"
+      },
+      "pushActivePane": {
+        "title": "Push the active pane right",
+        "keywords": "pane,spine,sliding,stacked"
+      },
+      "newBookSpinePane": {
+        "title": "New pane",
+        "keywords": "pane,spine,sliding,stacked"
+      },
+      "closeBookSpinePane": {
+        "title": "Close the active pane",
+        "keywords": "pane,spine,sliding,stacked"
+      },
+      "toggleBookSpinePanes": {
+        "title": "Toggle sliding book spines",
+        "keywords": "pane,spine,sliding,stacked"
       }
     },
     "chat": {

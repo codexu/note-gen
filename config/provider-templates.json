@@ -223,6 +223,14 @@
       "apiKeyUrl": "https://www.compshare.cn/coding-plan?ytag=GPU_YY_JL_git_note-gen",
       "icon": "https://files.seeusercontent.com/2026/03/26/L5pg/logo-compshare_.png",
       "enabled": true
+    },
+    {
+      "key": "assetfeed",
+      "title": "AssetFeed",
+      "baseURL": "https://api.assetfeed.com/api/v1/models",
+      "apiKeyUrl": "https://assetfeed.com/api-keys",
+      "icon": "https://assetfeed.com/apple-touch-icon.png",
+      "enabled": true
     }
   ]
 }

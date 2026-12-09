@@ -1,8 +1,14 @@
 import type { AiConfig, ModelConfig } from '@/app/core/setting/config'
 
-export const MINIMAX_MODELS = ['MiniMax-M3.1-Flash', 'MiniMax-M3'] as const
-export const MINIMAX_FLASH_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
-export const OPENROUTER_MINIMAX_MODELS = ['minimax/minimax-m3.1-flash:free', 'minimax/minimax-m3'] as const
+export const MINIMAX_MODELS = ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M4'] as const
+export const MINIMAX_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export const OPENROUTER_MINIMAX_MODELS = ['minimax/minimax-m3.1-flash:free', 'minimax/minimax-m3', 'minimax/minimax-m4'] as const
+
+export function isAlwaysThinkingMiniMaxModel(route: ReturnType<typeof getMiniMaxRoute>, model?: string) {
+  if (route === 'direct') return model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4'
+  if (route === 'openrouter') return model === 'minimax/minimax-m3.1-flash:free' || model === 'minimax/minimax-m4'
+  return false
+}
 
 // Match the endpoint, not a template label that may survive a custom URL edit.
 export function getMiniMaxRoute(baseURL?: string): 'direct' | 'openrouter' | undefined {
@@ -28,10 +34,10 @@ export function withMiniMaxModels<T extends AiConfig>(template: T): T {
     modelType: 'chat',
     enableStream: true,
     contextWindow: 1_000_000,
-    maxOutputTokens: 524_288,
+    maxOutputTokens: model === 'MiniMax-M4' ? 262_144 : 524_288,
     tokenLimitParam: 'max_tokens',
     inputModalities: ['text', 'image', 'video'],
-    thinking: model === MINIMAX_MODELS[0] ? ['adaptive'] : ['adaptive', 'disabled'],
+    thinking: model === 'MiniMax-M3' ? ['adaptive', 'disabled'] : ['adaptive'],
   }))
   return { ...template, models: [...models, ...(template.models || []).filter(model => !/^(?:minimax-(?:m\d|0\d|text|vl)|abab)/i.test(model.model))] }
 }

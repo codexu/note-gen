@@ -53,6 +53,10 @@ const payload = { model: 'MiniMax-M3.1-Flash', messages: [{ role: 'user', conten
 for (const baseURL of ['https://api.minimax.io/v1', 'https://api.minimax.cn/v1', 'https://api.minimaxi.com/v1']) {
   test(`native default, effort, and M3 thinking controls serialize for ${baseURL}`, async () => {
     const client = await runtime.createTauriOpenAIClient({ ...base, baseURL, model: payload.model })
+    const m4 = await runtime.createTauriOpenAIClient({ ...base, baseURL, model: 'MiniMax-M4', reasoningEffort: 'xhigh' })
+    await m4.chat.completions.create({ ...payload, model: 'MiniMax-M4' })
+    assert.equal(requests.at(-1).body.model, 'MiniMax-M4')
+    assert.equal(requests.at(-1).body.reasoning_effort, 'xhigh')
     const result = await client.chat.completions.create(payload)
     assert.equal(result.choices[0].message.content, 'answer')
     assert.equal(state.lastConfig.baseUrl, baseURL)

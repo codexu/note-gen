@@ -1,10 +1,18 @@
+import emitter from '@/lib/emitter'
+import { captureFileSyncWorkspaceGuard, fileSyncContentHash, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
+import { decodeSyncText } from './file-content'
+import { WIKI_ROOT_FOLDER } from '@/types/wiki'
+import type { RemoteWriteCondition } from './write-condition'
+import { mutateFileConditionally as mutateGitlabFileConditionally } from './gitlab'
 import { exists, mkdir, readDir, readFile, writeFile } from '@tauri-apps/plugin-fs'
 import { dirname } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
-import { deleteFile as deleteGithubFile, getFiles as getGithubFiles, uploadFile as uploadGithubFile } from './github'
-import { deleteFile as deleteGiteeFile, getFiles as getGiteeFiles, uploadFile as uploadGiteeFile } from './gitee'
-import { deleteFile as deleteGitlabFile, getFileContent as getGitlabFileContent, getFiles as getGitlabFiles, uploadFile as uploadGitlabFile } from './gitlab'
-import { deleteFile as deleteGiteaFile, getFileContent as getGiteaFileContent, getFiles as getGiteaFiles, uploadFile as uploadGiteaFile } from './gitea'
+import { assertSyncableWorkspaceFile, isBM25CacheFile } from '@/config/sync-exclusions'
+import { deleteFile as deleteGithubFile, getDirectoryFiles as getGithubDirectoryFiles, getFiles as getGithubFiles, uploadFile as uploadGithubFile } from './github'
+import { deleteFile as deleteGiteeFile, getDirectoryFiles as getGiteeDirectoryFiles, getFiles as getGiteeFiles, uploadFile as uploadGiteeFile } from './gitee'
+import { deleteFile as deleteGitlabFile, getFileContent as getGitlabFileContent, getDirectoryFiles as getGitlabDirectoryFiles, uploadFile as uploadGitlabFile } from './gitlab'
+import { deleteFile as deleteGiteaFile, getFileContent as getGiteaFileContent, getDirectoryFiles as getGiteaDirectoryFiles, uploadFile as uploadGiteaFile } from './gitea'
 import { s3Delete, s3DownloadBytes, s3HeadObject, s3ListObjects, s3Upload } from './s3'
 import { webdavDelete, webdavDownloadBytes, webdavHeadObject, webdavListObjects, webdavUpload } from './webdav'
 import {
@@ -16,6 +24,7 @@ import {
   cloudFolderDelete,
   cloudFolderDownloadBytes,
   cloudFolderHeadObject,
+  cloudFolderListObjects,
   cloudFolderUpload,
   supportsCloudFolderWorkspace,
 } from './cloud-folder'
@@ -25,6 +34,11 @@ import { getFilePathOptions } from '@/lib/workspace'
 import { decodeBase64ToBytes, getRemoteFileContent } from './remote-file'
 import type { CloudFolderConfig, S3Config, SyncPlatform, WebDAVConfig } from '@/types/sync'
 import { recordSyncTiming } from './sync-timing'
+import { prepareWorkspacePathUpload, retryWorkspacePathMoves } from './workspace-path-moves'
+import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
+import { getCurrentEditorWorkspaceRoot, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
+import { getFileDeletionRevision, isFileDeletionPending } from '@/stores/file-deletion'
+import useSettingStore from '@/stores/setting'
 import {
   createStaticAssetSyncMarker,
   rememberStaticAssetSyncMarker,
@@ -34,6 +48,7 @@ import {
 const MARKDOWN_FILE_PATTERN = /\.md$/i
 const ONE_DRIVE_FILE_TRANSFER_CONCURRENCY = 3
 const pendingLocalLibraryDownloads = new Map<string, Promise<boolean>>()
+type LibraryDownloadTarget = Awaited<ReturnType<typeof captureLibraryDownload>>
 
 async function runWithConcurrency<T>(
   items: T[],
@@ -75,7 +90,11 @@ const STATIC_ASSET_CONTENT_TYPES: Record<string, string> = {
 
 export type RemoteLibraryOptions = {
   includeStaticAssets?: boolean
+  /** Optional workspace subtree; avoids listing unrelated note directories. */
+  folderPath?: string
   platform?: SyncPlatform
+  scope?: RemoteRepositoryScope
+  onListProgress?: (path: string, files: number) => void
 }
 
 export type RemoteRepositoryScope = 'workspace' | 'data'
@@ -142,9 +161,13 @@ async function getGitRepository(
 }
 
 function isLibraryPath(path: string, options: RemoteLibraryOptions): boolean {
-  if (!path || path.startsWith('.') || path.split('/').some(part => part.startsWith('.'))) {
+  if (path.endsWith('/')) return false
+  if (options.scope === 'data') return path.startsWith('.data/') && !path.split('/').includes('..')
+  if (!path || isBM25CacheFile(path) || path.startsWith('.') || path.split('/').some(part => part.startsWith('.'))) {
     return false
   }
+  const folder = options.folderPath?.replace(/^\/+|\/+$/g, '')
+  if (folder && !path.startsWith(`${folder}/`)) return false
   return options.includeStaticAssets === true || MARKDOWN_FILE_PATTERN.test(path)
 }
 
@@ -161,8 +184,9 @@ async function listGitRemoteFiles(
   platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>,
   options: RemoteLibraryOptions
 ): Promise<RemoteLibraryFile[]> {
-  const repo = await getSyncRepoName(platform)
-  const queue = ['']
+  const repo = await getGitRepository(platform, options.scope || 'workspace')
+  const directoryCache = new Map<string, Promise<unknown>>()
+  const queue = [options.folderPath?.replace(/^\/+|\/+$/g, '') || '']
   const visited = new Set<string>()
   const files: RemoteLibraryFile[] = []
 
@@ -170,29 +194,30 @@ async function listGitRemoteFiles(
     const path = queue.shift() || ''
     if (visited.has(path)) continue
     visited.add(path)
+    options.onListProgress?.(path, files.length)
 
     let result: unknown
     switch (platform) {
       case 'github':
-        result = await getGithubFiles({ path, repo })
+        result = await getGithubDirectoryFiles({ path, repo, cache: directoryCache })
         break
       case 'gitee':
-        result = await getGiteeFiles({ path, repo })
+        result = await getGiteeDirectoryFiles({ path, repo, cache: directoryCache })
         break
       case 'gitlab':
-        result = await getGitlabFiles({ path, repo })
+        result = await getGitlabDirectoryFiles({ path, repo })
         break
       case 'gitea':
-        result = await getGiteaFiles({ path, repo })
+        result = await getGiteaDirectoryFiles({ path, repo })
         break
     }
 
     for (const entry of normalizeGitEntries(result)) {
       const entryPath = entry.path || (path ? `${path}/${entry.name || ''}` : entry.name || '')
-      if (!entryPath || entryPath.split('/').some(part => part.startsWith('.'))) continue
+      if (!entryPath || (options.scope !== 'data' && entryPath.split('/').some(part => part.startsWith('.')))) continue
 
       if (entry.type === 'dir' || entry.type === 'tree') {
-        queue.push(entryPath)
+        if (options.scope !== 'data' || entryPath === '.data' || entryPath.startsWith('.data/')) queue.push(entryPath)
         continue
       }
 
@@ -217,7 +242,8 @@ async function listObjectStorageFiles(
   if (platform === 's3') {
     const config = await store.get<S3Config>('s3SyncConfig')
     if (!config) throw new Error('S3 未配置')
-    const objects = await s3ListObjects(config, '')
+    const folder = options.folderPath?.replace(/^\/+|\/+$/g, '')
+    const objects = await s3ListObjects(config, options.scope === 'data' ? '.data/' : folder ? `${folder}/` : '')
     return objects
       .filter(object => isLibraryPath(object.key, options))
       .map(object => ({
@@ -230,7 +256,7 @@ async function listObjectStorageFiles(
 
   const config = await store.get<WebDAVConfig>('webdavSyncConfig')
   if (!config) throw new Error('WebDAV 未配置')
-  const queue = ['']
+  const queue = [options.folderPath?.replace(/^\/+|\/+$/g, '') || '']
   const visited = new Set<string>()
   const files: RemoteLibraryFile[] = []
 
@@ -238,6 +264,7 @@ async function listObjectStorageFiles(
     const path = queue.shift() || ''
     if (visited.has(path)) continue
     visited.add(path)
+    options.onListProgress?.(path, files.length)
     const objects = await webdavListObjects(config, path)
 
     for (const object of objects) {
@@ -247,7 +274,7 @@ async function listObjectStorageFiles(
         : relativeObjectPath.replace(/\/$/, '')
 
       if (object.key.endsWith('/')) {
-        queue.push(objectPath)
+        if (options.scope !== 'data' || objectPath === '.data' || objectPath.startsWith('.data/')) queue.push(objectPath)
       } else if (isLibraryPath(objectPath, options)) {
         files.push({
           path: objectPath,
@@ -268,8 +295,9 @@ async function listRemoteLibraryFilesRaw(options: RemoteLibraryOptions): Promise
   if (platform === 'selfHosted' || platform === 'local') return []
   if (platform === 'cloudFolder') {
     const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-    if (!config?.path || !supportsCloudFolderWorkspace(config)) return []
-    return (await androidCloudFolderWorkspaceList(config))
+    if (!config?.path) throw new Error('Cloud folder is not configured')
+    if (options.scope !== 'data' && !supportsCloudFolderWorkspace(config)) return []
+    return (await (options.scope === 'data' ? cloudFolderListObjects(config, '.data/') : androidCloudFolderWorkspaceList(config)))
       .filter(object => isLibraryPath(object.key, options))
       .map(object => ({
         path: object.key,
@@ -306,29 +334,33 @@ export async function isLocalLibraryFile(path: string): Promise<boolean> {
 }
 
 export async function ensureLocalLibraryFile(path: string): Promise<boolean> {
-  if (await isLocalLibraryFile(path)) return true
-
-  const pendingDownload = pendingLocalLibraryDownloads.get(path)
-  if (pendingDownload) return await pendingDownload
-
-  const download = downloadRemoteLibraryFile(path)
-    .then(() => true)
-    .catch(() => false)
-    .finally(() => {
-      pendingLocalLibraryDownloads.delete(path)
-    })
-  pendingLocalLibraryDownloads.set(path, download)
-  return await download
+  const isCurrent = captureFileSyncWorkspaceGuard()
+  if (await isLocalLibraryFile(path)) return isCurrent()
+  try {
+    const checkDeletion = captureDownloadDeletionGuard(path)
+    const target = await captureLibraryDownload()
+    if (!isCurrent()) return false
+    const key = await fileSyncContentHash(JSON.stringify([target.identity, target.workspaceRoot, path]))
+    const pending = pendingLocalLibraryDownloads.get(key)
+    if (pending) return (await pending) && isCurrent()
+    const download = downloadLibraryFile(path, target, checkDeletion, true).then(() => true).catch(() => false)
+      .finally(() => { pendingLocalLibraryDownloads.delete(key) })
+    pendingLocalLibraryDownloads.set(key, download)
+    return (await download) && isCurrent()
+  } catch { return false }
 }
 
 export async function pullAllRemoteLibraryFiles(
   options: RemoteLibraryOptions = {},
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
+  const target = await captureLibraryDownload(options.platform)
+  await retryWorkspacePathMoves()
   const startedAt = Date.now()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
-  const files = await listRemoteLibraryFiles(options)
-  const result = await pullRemoteLibraryFiles(files, onProgress)
+  const files = await listRemoteLibraryFiles({ ...options, platform: target.platform })
+  await target.assertCurrent()
+  const result = await pullRemoteLibraryFiles(files, target, onProgress)
   recordSyncTiming('workspacePullAll', startedAt, {
     total: result.total,
     downloaded: result.downloaded,
@@ -342,25 +374,30 @@ export async function pullRemoteLibraryFolder(
   folderPath: string,
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
+  const target = await captureLibraryDownload()
+  await retryWorkspacePathMoves()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
   const normalizedFolderPath = folderPath.replace(/^\/+|\/+$/g, '')
-  const files = (await listRemoteLibraryFiles({ includeStaticAssets: true }))
+  const files = (await listRemoteLibraryFiles({ includeStaticAssets: true, platform: target.platform }))
     .filter(file => file.path.startsWith(`${normalizedFolderPath}/`))
+  await target.assertCurrent()
   // “下载文件夹”是用户明确发起的远端覆盖操作。已有本地文件也要
   // 重新下载，否则界面显示完成却无法取得远端更新。
-  return await pullRemoteLibraryFiles(files, onProgress, { overwriteExisting: true })
+  return await pullRemoteLibraryFiles(files, target, onProgress, { overwriteExisting: true })
 }
 
 async function pullRemoteLibraryFiles(
   files: RemoteLibraryFile[],
+  target: LibraryDownloadTarget,
   onProgress?: (progress: PullAllProgress) => void,
   options: { overwriteExisting?: boolean } = {}
 ): Promise<PullAllResult> {
   const result: PullAllResult = { total: files.length, downloaded: 0, skipped: 0, failed: [] }
+  const guarded = files.map(file => ({ file, checkDeletion: captureDownloadDeletionGuard(file.path) }))
   const concurrency = await getFileTransferConcurrency()
   let started = 0
 
-  await runWithConcurrency(files, concurrency, async file => {
+  await runWithConcurrency(guarded, concurrency, async ({ file, checkDeletion }) => {
     started += 1
     onProgress?.({ phase: 'downloading', current: started, total: files.length, path: file.path })
 
@@ -371,9 +408,11 @@ async function pullRemoteLibraryFiles(
           return
         }
 
-        const content = await downloadRemoteBytes(file.path)
-        await saveLocalBytes(file.path, content, { operationKey })
-        result.downloaded += 1
+        const written = await downloadLibraryFileToDisk(file.path, target, {
+          operationKey, checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha,
+        })
+        if (written) result.downloaded += 1
+        else result.skipped += 1
       })
     } catch (error) {
       result.failed.push({
@@ -383,19 +422,103 @@ async function pullRemoteLibraryFiles(
     }
   })
 
+  await target.assertCurrent()
+  // Existing files skipped by a bulk download can predate the local Wiki catalog.
+  if (files.some(file => MARKDOWN_FILE_PATTERN.test(file.path))) {
+    emitter.emit('workspace-file-changed', { kind: 'rescan', path: WIKI_ROOT_FOLDER, workspaceRoot: target.workspaceRoot })
+  }
   onProgress?.({ phase: 'completed', current: files.length, total: files.length })
   return result
 }
 
 export async function downloadRemoteLibraryFile(path: string): Promise<void> {
+  const checkDeletion = captureDownloadDeletionGuard(path)
+  checkDeletion()
+  return downloadLibraryFile(path, await captureLibraryDownload(), checkDeletion, false)
+}
+
+function captureDownloadDeletionGuard(path: string) {
+  const workspacePath = useSettingStore.getState().workspacePath || ''
+  const deletionRevision = getFileDeletionRevision(path, workspacePath)
+  const deleting = isFileDeletionPending(path, workspacePath)
+  return () => {
+    if (deleting || isFileDeletionPending(path, workspacePath)
+      || getFileDeletionRevision(path, workspacePath) !== deletionRevision) throw new Error('The file was deleted during download')
+  }
+}
+
+async function downloadLibraryFile(
+  path: string, target: LibraryDownloadTarget, checkDeletion: () => void, onlyIfMissing: boolean,
+): Promise<void> {
+  await retryWorkspacePathMoves()
   await withStaticAssetSyncLock(path, async operationKey => {
-    const pathOptions = await getFilePathOptions(path)
-    const content = await downloadRemoteBytes(path)
-    await saveLocalBytes(path, content, {
-      operationKey,
-      resolvedPathOptions: pathOptions,
-    })
+    await downloadLibraryFileToDisk(path, target, { operationKey, checkDeletion, onlyIfMissing })
   })
+  await target.assertCurrent()
+}
+
+async function captureLibraryDownload(requestedPlatform?: SyncPlatform) {
+  const isCurrent = captureFileSyncWorkspaceGuard()
+  const store = await Store.load('store.json')
+  const platform = await getPlatform(store)
+  if (requestedPlatform && requestedPlatform !== platform) throw new Error('SYNC_SWITCH_STALE')
+  const { targetIdentity } = await import('./platform-switch-plan')
+  const identity = await targetIdentity(platform)
+  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
+  const assertCurrent = async () => {
+    if (!isCurrent() || await store.get('platformSwitchRecovery') || await getPlatform(store) !== platform
+      || await targetIdentity(platform) !== identity || !isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  }
+  await assertCurrent()
+  return { platform, workspaceRoot, identity, isCurrent, assertCurrent }
+}
+
+async function downloadLibraryFileToDisk(
+  path: string, target: LibraryDownloadTarget,
+  options: { operationKey?: string; checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string },
+) {
+  options.checkDeletion()
+  await target.assertCurrent()
+  const resolvedPathOptions = await getFilePathOptions(path)
+  if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  const file = await downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
+  const markdown = MARKDOWN_FILE_PATTERN.test(path)
+  const wiki = markdown && /^notegen-wiki-data:/m.test(decodeSyncText(path, file.content) ?? '')
+  const proofKey = wiki ? await getFileSyncProofKey(path, target.platform).catch(() => null) : null
+  let version = file.version
+  if (wiki && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
+    // GitLab's raw response has no blob ID. A listing determines the object
+    // format only; the accepted version must always describe these exact bytes.
+    const sample = version || options.listedVersion
+      || (await getRemoteFileMetadata(path, 'workspace', target.platform).catch(() => null))?.version
+    if (sample && /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(sample)) {
+      const hash = await gitBlobVersion(file.content, sample.length)
+      if (version && normalizeRemoteVersion(version) !== hash) throw new Error('SYNC_SWITCH_STALE')
+      version = hash
+    } else {
+      version = undefined
+    }
+  }
+  const written = await saveLocalBytes(path, file.content, {
+    operationKey: options.operationKey, platform: target.platform, workspaceRoot: target.workspaceRoot,
+    resolvedPathOptions, onlyIfMissing: options.onlyIfMissing,
+    beforeWrite: async () => {
+      await target.assertCurrent()
+      options.checkDeletion()
+    },
+    afterWrite: proofKey ? async () => {
+      try {
+        await target.assertCurrent()
+        if (proofKey === await getFileSyncProofKey(path, target.platform)) {
+          await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
+        }
+      } catch (error) { console.warn('Unable to record downloaded Wiki file:', error) }
+    } : undefined,
+  })
+  if (written && markdown && target.isCurrent()) {
+    emitter.emit('workspace-file-changed', { kind: 'changed', path, workspaceRoot: target.workspaceRoot })
+  }
+  return written
 }
 
 export async function uploadAllLocalLibraryFiles(
@@ -425,6 +548,7 @@ export async function uploadLocalLibraryFolder(
 
 export async function uploadLocalLibraryFile(path: string): Promise<string> {
   return await withStaticAssetSyncLock(path, async operationKey => {
+    await prepareWorkspacePathUpload(path)
     const pathOptions = await getFilePathOptions(path)
     const content = pathOptions.baseDir
       ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
@@ -509,47 +633,64 @@ export async function listLocalLibraryFiles(
   return await collectLocalLibraryFiles('', options)
 }
 
-async function saveLocalBytes(
+export async function saveLocalBytes(
   path: string,
   content: Uint8Array,
   options: {
     operationKey?: string
+    platform?: SyncPlatform
+    workspaceRoot?: string
     resolvedPathOptions?: Awaited<ReturnType<typeof getFilePathOptions>>
+    onlyIfMissing?: boolean
+    beforeWrite?: () => void | Promise<void>
+    afterWrite?: () => Promise<void>
   } = {},
-): Promise<void> {
-  const { operationKey, resolvedPathOptions } = options
-  if (!resolvedPathOptions) {
-    await ensureDirectoryExists(path)
-  }
-  const pathOptions = resolvedPathOptions ?? await getFilePathOptions(path)
-  const marker = await createStaticAssetSyncMarker(path, content, operationKey)
-  if (resolvedPathOptions) {
-    const parentPath = await dirname(pathOptions.path)
-    if (pathOptions.baseDir) {
-      await mkdir(parentPath, { baseDir: pathOptions.baseDir, recursive: true })
-    } else {
-      await mkdir(parentPath, { recursive: true })
+): Promise<boolean> {
+  const workspaceRoot = options.workspaceRoot ?? await getCurrentEditorWorkspaceRoot()
+  return runEditorPathWriteTransaction(path, async () => {
+    if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
+    const { operationKey, resolvedPathOptions } = options
+    if (!resolvedPathOptions) {
+      await ensureDirectoryExists(path)
     }
-  }
-  if (pathOptions.baseDir) {
-    await writeFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
-  } else {
-    await writeFile(pathOptions.path, content)
-  }
-  rememberStaticAssetSyncMarker(marker)
+    const pathOptions = resolvedPathOptions ?? await getFilePathOptions(path)
+    const marker = await createStaticAssetSyncMarker(path, content, operationKey, options.platform)
+    if (resolvedPathOptions) {
+      const parentPath = await dirname(pathOptions.path)
+      if (pathOptions.baseDir) {
+        await mkdir(parentPath, { baseDir: pathOptions.baseDir, recursive: true })
+      } else {
+        await mkdir(parentPath, { recursive: true })
+      }
+    }
+    if (options.onlyIfMissing && await exists(pathOptions.path, { baseDir: pathOptions.baseDir })) return false
+    await options.beforeWrite?.()
+    if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
+    if (pathOptions.baseDir) {
+      await writeFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
+    } else {
+      await writeFile(pathOptions.path, content)
+    }
+    rememberStaticAssetSyncMarker(marker)
+    await options.afterWrite?.()
+    return true
+  }, workspaceRoot)
 }
 
 async function downloadRemoteBytesRaw(
   path: string,
   scope: RemoteRepositoryScope = 'workspace',
+  target?: SyncPlatform,
+  onVersion?: (version: string) => void,
 ): Promise<Uint8Array> {
   const store = await Store.load('store.json')
-  const platform = await getPlatform(store)
+  const platform = target ?? await getPlatform(store)
 
   if (platform === 's3') {
     const config = await store.get<S3Config>('s3SyncConfig')
     const file = config ? await s3DownloadBytes(config, path) : null
     if (!file) throw new Error('S3 下载失败')
+    onVersion?.(file.etag)
     return file.content
   }
 
@@ -557,6 +698,7 @@ async function downloadRemoteBytesRaw(
     const config = await store.get<WebDAVConfig>('webdavSyncConfig')
     const file = config ? await webdavDownloadBytes(config, path) : null
     if (!file) throw new Error('WebDAV 下载失败')
+    onVersion?.(file.etag)
     return file.content
   }
 
@@ -570,6 +712,7 @@ async function downloadRemoteBytesRaw(
           : null
       : null
     if (!file) throw new Error('云盘文件夹下载失败')
+    onVersion?.(file.etag)
     return file.content
   }
 
@@ -587,30 +730,40 @@ async function downloadRemoteBytesRaw(
       file = await getGiteeFiles({ path, repo })
       break
     case 'gitlab':
-      file = await getGitlabFileContent({ path, ref: 'main', repo })
+      file = await getGitlabFileContent({ path, repo })
       break
     case 'gitea':
-      file = await getGiteaFileContent({ path, ref: 'main', repo })
+      file = await getGiteaFileContent({ path, repo })
       break
   }
 
+  if (file && typeof file === 'object' && 'sha' in file && typeof file.sha === 'string') onVersion?.(file.sha)
   return decodeBase64ToBytes(getRemoteFileContent(file, path))
 }
 
 export async function downloadRemoteBytes(
+  path: string, scope: RemoteRepositoryScope = 'workspace', platform?: SyncPlatform,
+): Promise<Uint8Array> {
+  return (await downloadRemoteBytesWithVersion(path, scope, platform)).content
+}
+
+export async function downloadRemoteBytesWithVersion(
   path: string,
   scope: RemoteRepositoryScope = 'workspace',
-): Promise<Uint8Array> {
+  platform?: SyncPlatform,
+): Promise<{ content: Uint8Array; version?: string }> {
+  if (scope === 'workspace') assertSyncableWorkspaceFile(path)
   const startedAt = Date.now()
   try {
-    const content = await downloadRemoteBytesRaw(path, scope)
+    let version: string | undefined
+    const content = await downloadRemoteBytesRaw(path, scope, platform, value => { version = value })
     recordSyncTiming('fileDownload', startedAt, {
       path,
       scope,
       bytes: content.byteLength,
       success: true,
     })
-    return content
+    return { content, version }
   } catch (error) {
     recordSyncTiming('fileDownload', startedAt, {
       path,
@@ -622,26 +775,24 @@ export async function downloadRemoteBytes(
   }
 }
 
-async function getExistingRemoteSha(platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>, path: string, repo: string) {
-  let entry: unknown
+async function getGitRemoteFileMetadata(
+  platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>,
+  path: string, repo: string,
+): Promise<{ version: string; size?: number } | null> {
+  const parent = path.split('/').slice(0, -1).join('/')
+  let files: unknown
   switch (platform) {
-    case 'github':
-      entry = await getGithubFiles({ path, repo })
-      break
-    case 'gitee':
-      entry = await getGiteeFiles({ path, repo })
-      break
-    case 'gitlab':
-      entry = await getGitlabFiles({ path, repo })
-      break
-    case 'gitea':
-      entry = await getGiteaFiles({ path, repo })
-      break
+    case 'github': files = await getGithubDirectoryFiles({ path: parent, repo }); break
+    case 'gitee': files = await getGiteeDirectoryFiles({ path: parent, repo }); break
+    case 'gitlab': files = await getGitlabDirectoryFiles({ path: parent, repo }); break
+    case 'gitea': files = await getGiteaDirectoryFiles({ path: parent, repo }); break
   }
+  const entry = normalizeGitEntries(files).find(file => file.path === path && file.type !== 'dir')
+  return entry ? { version: entry.sha || '', size: entry.size } : null
+}
 
-  return entry && !Array.isArray(entry) && typeof entry === 'object'
-    ? (entry as { sha?: string }).sha
-    : undefined
+async function getExistingRemoteSha(platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>, path: string, repo: string) {
+  return (await getGitRemoteFileMetadata(platform, path, repo))?.version
 }
 
 function getUploadedRemoteVersion(response: unknown): string {
@@ -672,31 +823,45 @@ async function uploadRemoteContentRaw(
   message: string,
   contentType?: string,
   scope: RemoteRepositoryScope = 'workspace',
+  condition?: RemoteWriteCondition,
+  target?: SyncPlatform,
+  suppliedBeforeWrite?: () => Promise<void>,
 ): Promise<string> {
   const store = await Store.load('store.json')
-  const platform = await getPlatform(store)
+  const platform = target ?? await getPlatform(store)
+  // Platform-switch recovery owns its explicit target and version checks.
+  const switchingTarget = target !== undefined && Boolean(await store.get('platformSwitchRecovery'))
+  // A manual editor push supplies its own canonical-content guard; that
+  // snapshot may legitimately precede the debounced disk save.
+  const capturedGuard = scope === 'workspace' && !switchingTarget
+    ? await captureWorkspaceRemoteWriteGuard(path, platform, true, suppliedBeforeWrite ? undefined : content) : undefined
+  const beforeWrite = capturedGuard || suppliedBeforeWrite ? async () => {
+    await capturedGuard?.()
+    await suppliedBeforeWrite?.()
+  } : undefined
 
   if (platform === 's3') {
     const config = await store.get<S3Config>('s3SyncConfig')
-    const result = config ? await s3Upload(config, path, content, undefined, contentType) : null
+    const result = config ? await s3Upload(config, path, content, undefined, contentType, condition, beforeWrite) : null
     if (!result) throw new Error('S3 上传失败')
     return result.etag || `uploaded:${path}`
   }
 
   if (platform === 'webdav') {
     const config = await store.get<WebDAVConfig>('webdavSyncConfig')
-    const result = config ? await webdavUpload(config, path, content, undefined, contentType) : null
+    const result = config ? await webdavUpload(config, path, content, undefined, contentType, condition, beforeWrite) : null
     if (!result) throw new Error('WebDAV 上传失败')
     return result.etag || `uploaded:${path}`
   }
 
   if (platform === 'cloudFolder') {
     const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+    if (condition && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
     const result = config?.path
       ? scope === 'workspace' && supportsCloudFolderWorkspace(config)
-        ? await androidCloudFolderWorkspaceUpload(config, path, content)
+        ? await androidCloudFolderWorkspaceUpload(config, path, content, condition, beforeWrite)
         : scope === 'data'
-          ? await cloudFolderUpload(config, path, content)
+          ? await cloudFolderUpload(config, path, content, condition)
           : null
       : null
     if (!result) throw new Error('云盘文件夹上传失败')
@@ -708,22 +873,26 @@ async function uploadRemoteContentRaw(
   }
 
   const repo = await getGitRepository(platform, scope)
-  const sha = await getExistingRemoteSha(platform, path, repo)
+  const sha = condition ? condition.version || undefined : await getExistingRemoteSha(platform, path, repo)
   const filename = path.split('/').pop() || path
   let response: unknown
 
   switch (platform) {
     case 'github':
-      response = await uploadGithubFile({ file: content, filename, path, repo, sha, message })
+      response = await uploadGithubFile({ file: content, filename, path, repo, sha, message, guarded: Boolean(condition), beforeWrite })
       break
     case 'gitee':
-      response = await uploadGiteeFile({ file: content, filename, path, repo, sha, message })
+      response = await uploadGiteeFile({ file: content, filename, path, repo, sha, message, guarded: Boolean(condition), beforeWrite })
       break
     case 'gitlab':
-      response = await uploadGitlabFile({ file: content, filename, path, repo, sha, message })
+      if (condition) {
+        await mutateGitlabFileConditionally(path, repo, condition, typeof content === 'string' ? new TextEncoder().encode(content) : content, beforeWrite)
+        return '' // The final listing supplies the new blob version.
+      }
+      response = await uploadGitlabFile({ file: content, filename, path, repo, sha, message, beforeWrite })
       break
     case 'gitea':
-      response = await uploadGiteaFile({ file: content, filename, path, repo, sha, message })
+      response = await uploadGiteaFile({ file: content, filename, path, repo, sha, message, guarded: Boolean(condition), beforeWrite })
       break
   }
 
@@ -737,13 +906,17 @@ async function uploadRemoteContent(
   message: string,
   contentType?: string,
   scope: RemoteRepositoryScope = 'workspace',
+  condition?: RemoteWriteCondition,
+  target?: SyncPlatform,
+  beforeWrite?: () => Promise<void>,
 ): Promise<string> {
+  if (scope === 'workspace') assertSyncableWorkspaceFile(path)
   const startedAt = Date.now()
   const bytes = typeof content === 'string'
     ? new TextEncoder().encode(content).byteLength
     : content.byteLength
   try {
-    const version = await uploadRemoteContentRaw(path, content, message, contentType, scope)
+    const version = await uploadRemoteContentRaw(path, content, message, contentType, scope, condition, target, beforeWrite)
     recordSyncTiming('fileUpload', startedAt, { path, scope, bytes, success: true })
     return version
   } catch (error) {
@@ -752,8 +925,15 @@ async function uploadRemoteContent(
   }
 }
 
-export async function uploadRemoteText(path: string, content: string, message: string): Promise<string> {
-  return await uploadRemoteContent(path, content, message)
+export async function uploadRemoteText(path: string, content: string, message: string, beforeWrite?: () => Promise<void>): Promise<string> {
+  return await uploadRemoteContent(path, content, message, undefined, 'workspace', undefined, undefined, beforeWrite)
+}
+
+/** Keep attachment existence checks create-only when backed by OneDrive. */
+export async function getOneDriveCreateOnlyCondition(): Promise<RemoteWriteCondition | undefined> {
+  const store = await Store.load('store.json')
+  if (await getPlatform(store) !== 'cloudFolder') return undefined
+  return (await store.get<CloudFolderConfig>('cloudFolderSyncConfig'))?.provider === 'oneDrive' ? { version: null } : undefined
 }
 
 export async function uploadRemoteBytes(
@@ -762,8 +942,11 @@ export async function uploadRemoteBytes(
   message: string,
   contentType: string,
   scope: RemoteRepositoryScope = 'workspace',
+  condition?: RemoteWriteCondition,
+  target?: SyncPlatform,
+  beforeWrite?: () => Promise<void>,
 ): Promise<string> {
-  return await uploadRemoteContent(path, content, message, contentType, scope)
+  return await uploadRemoteContent(path, content, message, contentType, scope, condition, target, beforeWrite)
 }
 
 export async function downloadRemoteText(path: string): Promise<string> {
@@ -817,51 +1000,94 @@ export async function remoteFileExists(
   }
 }
 
+/** Read current version information without requesting the file's body. */
+export async function getRemoteFileMetadata(
+  path: string, scope: RemoteRepositoryScope = 'workspace', target?: SyncPlatform,
+): Promise<{ version: string; size?: number } | null> {
+  const store = await Store.load('store.json')
+  const platform = target ?? await getPlatform(store)
+  if (platform === 's3') {
+    const config = await store.get<S3Config>('s3SyncConfig')
+    if (!config) throw new Error('S3 未配置')
+    const file = await s3HeadObject(config, path)
+    return file ? { version: file.etag } : null
+  }
+  if (platform === 'webdav') {
+    const config = await store.get<WebDAVConfig>('webdavSyncConfig')
+    if (!config) throw new Error('WebDAV 未配置')
+    const file = await webdavHeadObject(config, path)
+    return file ? { version: file.etag } : null
+  }
+  if (platform === 'cloudFolder') {
+    const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+    if (!config?.path) throw new Error('云盘文件夹未配置')
+    const file = scope === 'workspace' && supportsCloudFolderWorkspace(config)
+      ? await androidCloudFolderWorkspaceHead(config, path)
+      : await cloudFolderHeadObject(config, path)
+    return file ? { version: file.etag, size: file.size } : null
+  }
+  if (platform === 'local' || platform === 'selfHosted') return null
+  const repo = await getGitRepository(platform, scope)
+  return getGitRemoteFileMetadata(platform, path, repo)
+}
+
 export async function deleteRemoteFile(
   path: string,
   scope: RemoteRepositoryScope = 'workspace',
+  condition?: RemoteWriteCondition,
+  target?: SyncPlatform,
+  beforeDelete?: () => Promise<void>,
 ): Promise<boolean> {
+  await beforeDelete?.()
   const store = await Store.load('store.json')
-  const platform = await getPlatform(store)
+  const platform = target ?? await getPlatform(store)
+  const switchingTarget = target !== undefined && Boolean(await store.get('platformSwitchRecovery'))
+  const capturedGuard = scope === 'workspace' && !switchingTarget
+    ? await captureWorkspaceRemoteWriteGuard(path, platform, false) : undefined
+  const beforeWrite = beforeDelete || capturedGuard
+    ? async () => { await beforeDelete?.(); await capturedGuard?.() }
+    : undefined
 
   if (platform === 's3') {
     const config = await store.get<S3Config>('s3SyncConfig')
     if (!config) return false
-    if (!await s3HeadObject(config, path)) return true
-    return s3Delete(config, path)
+    if (!condition && !await s3HeadObject(config, path)) return true
+    return s3Delete(config, path, undefined, condition, beforeWrite)
   }
 
   if (platform === 'webdav') {
     const config = await store.get<WebDAVConfig>('webdavSyncConfig')
     if (!config) return false
-    if (!await webdavHeadObject(config, path)) return true
-    return webdavDelete(config, path)
+    if (!condition && !await webdavHeadObject(config, path)) return true
+    return webdavDelete(config, path, undefined, condition, beforeWrite)
   }
 
   if (platform === 'cloudFolder') {
     const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+    if (condition && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
     if (!config?.path) return false
     if (scope === 'workspace' && supportsCloudFolderWorkspace(config)) {
-      return androidCloudFolderWorkspaceDelete(config, path)
+      return androidCloudFolderWorkspaceDelete(config, path, condition, beforeWrite)
     }
-    if (scope === 'data') return cloudFolderDelete(config, path)
+    if (scope === 'data') return cloudFolderDelete(config, path, condition)
     return false
   }
 
   if (platform === 'selfHosted' || platform === 'local') return false
 
   const repo = await getGitRepository(platform, scope)
-  const sha = await getExistingRemoteSha(platform, path, repo)
-  if (!sha) return true
+  const sha = condition ? condition.version || undefined : await getExistingRemoteSha(platform, path, repo)
+  if (!sha) { if (condition) throw new Error('SYNC_SWITCH_STALE'); return true }
 
   switch (platform) {
     case 'github':
-      return Boolean(await deleteGithubFile({ path, sha, repo }))
+      return Boolean(await deleteGithubFile({ path, sha, repo, guarded: Boolean(condition), beforeWrite }))
     case 'gitee':
-      return Boolean(await deleteGiteeFile({ path, sha, repo }))
+      return Boolean(await deleteGiteeFile({ path, sha, repo, guarded: Boolean(condition), beforeWrite }))
     case 'gitlab':
-      return Boolean(await deleteGitlabFile({ path, repo }))
+      if (condition) return mutateGitlabFileConditionally(path, repo, condition, undefined, beforeWrite)
+      return Boolean(await deleteGitlabFile({ path, repo, beforeWrite }))
     case 'gitea':
-      return Boolean(await deleteGiteaFile({ path, sha, repo }))
+      return Boolean(await deleteGiteaFile({ path, sha, repo, guarded: Boolean(condition), beforeWrite }))
   }
 }

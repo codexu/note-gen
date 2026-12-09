@@ -1,11 +1,18 @@
+import { getWorkspacePathMoveContext, retryWorkspacePathMoves, runWorkspacePathPullWrite } from './workspace-path-moves'
+import { readVersionedWorkspaceFile } from './guarded-workspace-upload'
+import { normalizeRemoteVersion } from './remote-content-cache'
 import { Store } from '@tauri-apps/plugin-store'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
-import { decodeBase64ToString, getFiles as getGithubFiles, getFileCommits as getGithubFileCommits } from '@/lib/sync/github'
+import { getFiles as getGithubFiles, getFileCommits as getGithubFileCommits } from '@/lib/sync/github'
 import { getFiles as getGiteeFiles, getFileCommits as getGiteeFileCommits } from '@/lib/sync/gitee'
 import { getFileContent as getGitlabFileContent, getFileCommits as getGitlabFileCommits, getGitlabApiBaseUrl } from '@/lib/sync/gitlab'
-import { getFileContent as getGiteaFileContent, getFileCommits as getGiteaFileCommits, getGiteaApiBaseUrl } from '@/lib/sync/gitea'
-import { s3HeadObject, s3Download } from './s3'
-import { webdavHeadObject, webdavDownload } from './webdav'
+import { getFileContent as getGiteaFileContent, getFileCommits as getGiteaFileCommits, getGiteaRequestConfig } from '@/lib/sync/gitea'
+import { getGiteaConnection } from './gitea-connection'
+import { s3HeadObject, s3DownloadBytes } from './s3'
+import { hasStrongWebDAVEtag, webdavHeadObject, webdavDownloadBytes } from './webdav'
+import { decodeBase64ToBytes } from './remote-file'
+import { decodeSyncText, isBinaryFilePath, syncContentBytes } from './file-content'
+import { isBM25CacheFile } from '@/config/sync-exclusions'
 import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import {
   androidCloudFolderWorkspaceDownloadBytes,
@@ -15,7 +22,7 @@ import {
 import { getSyncRepoName } from '@/lib/sync/repo-utils'
 import { getCurrentSyncContext, getSyncMetadataKey } from '@/lib/sync/sync-context'
 import { toast } from '@/hooks/use-toast'
-import { readTextFile, writeTextFile, stat, mkdir, exists, remove } from '@tauri-apps/plugin-fs'
+import { readFile, writeTextFile, stat, mkdir, exists, remove } from '@tauri-apps/plugin-fs'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import {
   checkFileLock,
@@ -28,9 +35,9 @@ import {
 } from './conflict-resolution'
 import { sanitizeFilePath, hasInvalidFileNameChars } from './filename-utils'
 import { useSyncConfirmStore } from '@/stores/sync-confirm'
-import useSyncStore from '@/stores/sync'
 import emitter from '@/lib/emitter'
 import useArticleStore from '@/stores/article'
+import { isFileDeletionPending } from '@/stores/file-deletion'
 import {
   markEditorPathMutation,
   prepareActiveEditorDeactivation,
@@ -40,6 +47,7 @@ import {
 
 // Store 实例缓存
 let storeInstance: Store | null = null
+let recordedShaWrite: Promise<void> = Promise.resolve()
 
 /**
  * 获取 Store 实例
@@ -62,22 +70,18 @@ async function getGitlabBranch(): Promise<string> {
 /**
  * 获取 Gitea 分支配置
  */
-async function getGiteaBranch(): Promise<string> {
-  const store = await getStore()
-  return await store.get<string>('giteaBranch') || 'main'
-}
-
 /**
  * 从 store 获取本地记录的远程 SHA
  */
-export async function getLocalRecordedSha(filePath: string): Promise<string | null> {
+export async function getLocalRecordedSha(filePath: string, scopedKey?: string): Promise<string | null> {
   const store = await getStore()
   const syncedShas = await store.get<Record<string, string>>('syncedFileShas') || {}
-  const scopedKey = await getSyncMetadataKey(filePath)
-  if (syncedShas[scopedKey]) return syncedShas[scopedKey]
+  const key = scopedKey ?? await getSyncMetadataKey(filePath)
+  if (Object.prototype.hasOwnProperty.call(syncedShas, key)) return syncedShas[key] || null
 
   const context = await getCurrentSyncContext()
-  return context.workspaceKey === '__default__' ? syncedShas[filePath] || null : null
+  return context.workspaceKey === '__default__' && context.provider !== 'webdav' && context.allowLegacyMetadata
+    ? syncedShas[filePath] || null : null
 }
 
 /**
@@ -87,12 +91,19 @@ export async function setLocalRecordedSha(
   filePath: string,
   sha: string,
   scopedKey?: string,
+  expectedSha?: string | null,
 ): Promise<void> {
-  const store = await getStore()
-  const syncedShas = await store.get<Record<string, string>>('syncedFileShas') || {}
-  syncedShas[scopedKey || await getSyncMetadataKey(filePath)] = sha
-  await store.set('syncedFileShas', syncedShas)
-  await store.save()
+  const key = scopedKey ?? await getSyncMetadataKey(filePath)
+  const operation = recordedShaWrite.then(async () => {
+    if (expectedSha !== undefined && await getLocalRecordedSha(filePath, key) !== expectedSha) return
+    const store = await getStore()
+    const syncedShas = await store.get<Record<string, string>>('syncedFileShas') || {}
+    syncedShas[key] = sha
+    await store.set('syncedFileShas', syncedShas)
+    await store.save()
+  })
+  recordedShaWrite = operation.catch(() => undefined)
+  await operation
 }
 
 export interface FileMetadata {
@@ -115,9 +126,8 @@ export interface SyncResult {
 /**
  * 计算文件内容的 SHA 值
  */
-export async function calculateFileSha(content: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(content)
+export async function calculateFileSha(content: string | Uint8Array): Promise<string> {
+  const data = Uint8Array.from(syncContentBytes(content))
   const hashBuffer = await crypto.subtle.digest('SHA-256', data)
   const hashArray = Array.from(new Uint8Array(hashBuffer))
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
@@ -144,12 +154,9 @@ export async function getLocalFileMetadata(path: string): Promise<FileMetadata> 
       fileStat = await stat(pathOptions.path, { baseDir: pathOptions.baseDir })
     }
 
-    let content = ''
-    if (workspace.isCustom) {
-      content = await readTextFile(pathOptions.path)
-    } else {
-      content = await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
-    }
+    const content = pathOptions.baseDir
+      ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+      : await readFile(pathOptions.path)
 
     return {
       path,
@@ -238,21 +245,13 @@ export async function getRemoteFileInfo(path: string): Promise<{ sha?: string; l
       }
 
       case 'gitea': {
+        const { branch, revision } = await getGiteaConnection()
         const giteaRepo = await getSyncRepoName('gitea')
-        const giteaBranch = await getGiteaBranch()
-        file = await getGiteaFileContent({ path, ref: giteaBranch, repo: giteaRepo })
-        if (file) {
-          const commits = await getGiteaFileCommits({ path, repo: giteaRepo })
-          if (commits && commits.data && commits.data.length > 0) {
-            return {
-              sha: commits.data[0].sha,
-              lastModified: new Date(commits.data[0].commit.committer.date).getTime()
-            }
-          }
-          // 当前平台 API 不直接返回 SHA，返回 undefined
-          return { sha: undefined }
-        }
-        break
+        const giteaFile = await getGiteaFileContent({ path, ref: branch || undefined, repo: giteaRepo, expectedRevision: revision })
+        if (!giteaFile) break
+        const commits = await getGiteaFileCommits({ path, repo: giteaRepo, ref: branch || undefined, expectedRevision: revision })
+        const commitDate = commits ? commits.data?.[0]?.commit?.committer?.date : undefined
+        return { sha: giteaFile.sha, lastModified: commitDate ? new Date(commitDate).getTime() : undefined }
       }
 
       case 'cloudFolder': {
@@ -312,9 +311,11 @@ export async function getRemoteFileInfo(path: string): Promise<{ sha?: string; l
  * 因此不直接比较 SHA，而是依赖修改时间进行比较
  */
 export async function compareFileVersions(path: string): Promise<SyncResult> {
+  if (isBM25CacheFile(path)) return { shouldUpdate: false, action: 'none' }
   // 检查当前平台是否是 S3
   const store = await getStore()
   const platform = await store.get<string>('primaryBackupMethod')
+  await retryWorkspacePathMoves()
 
   if (platform === 's3') {
     return compareS3FileVersions(path)
@@ -456,6 +457,7 @@ export async function compareFileVersions(path: string): Promise<SyncResult> {
  * 从远程拉取文件内容
  */
 export async function pullRemoteFile(path: string): Promise<string> {
+  if (isBinaryFilePath(path)) throw new Error('Binary files must be pulled through the byte-preserving sync API')
   const store = await Store.load('store.json')
   const primaryBackupMethod = await store.get<string>('primaryBackupMethod') || 'github'
 
@@ -466,7 +468,7 @@ export async function pullRemoteFile(path: string): Promise<string> {
         const githubRepo = await getSyncRepoName('github')
         file = await getGithubFiles({ path, repo: githubRepo })
         if (file && typeof file.content === 'string') {
-          return decodeBase64ToString(file.content)
+          return requireSyncText(path, decodeBase64ToBytes(file.content))
         }
         break
 
@@ -474,7 +476,7 @@ export async function pullRemoteFile(path: string): Promise<string> {
         const giteeRepo = await getSyncRepoName('gitee')
         file = await getGiteeFiles({ path, repo: giteeRepo })
         if (file && typeof file.content === 'string') {
-          return decodeBase64ToString(file.content)
+          return requireSyncText(path, decodeBase64ToBytes(file.content))
         }
         break
 
@@ -483,17 +485,17 @@ export async function pullRemoteFile(path: string): Promise<string> {
         const gitlabBranch = await getGitlabBranch()
         file = await getGitlabFileContent({ path, ref: gitlabBranch, repo: gitlabRepo })
         if (file && typeof file.content === 'string') {
-          return decodeBase64ToString(file.content)
+          return requireSyncText(path, decodeBase64ToBytes(file.content))
         }
         break
       }
 
       case 'gitea': {
+        const { branch, revision } = await getGiteaConnection()
         const giteaRepo = await getSyncRepoName('gitea')
-        const giteaBranch = await getGiteaBranch()
-        file = await getGiteaFileContent({ path, ref: giteaBranch, repo: giteaRepo })
+        file = await getGiteaFileContent({ path, ref: branch || undefined, repo: giteaRepo, expectedRevision: revision })
         if (file && typeof file.content === 'string') {
-          return decodeBase64ToString(file.content)
+          return requireSyncText(path, decodeBase64ToBytes(file.content))
         }
         break
       }
@@ -501,9 +503,9 @@ export async function pullRemoteFile(path: string): Promise<string> {
       case 's3': {
         const s3Config = await store.get<S3Config>('s3SyncConfig')
         if (s3Config) {
-          const s3File = await s3Download(s3Config, path)
+          const s3File = await s3DownloadBytes(s3Config, path)
           if (s3File) {
-            return s3File.content
+            return requireSyncText(path, s3File.content)
           }
         }
         break
@@ -512,9 +514,9 @@ export async function pullRemoteFile(path: string): Promise<string> {
       case 'webdav': {
         const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
         if (webdavConfig) {
-          const webdavFile = await webdavDownload(webdavConfig, path)
+          const webdavFile = await webdavDownloadBytes(webdavConfig, path)
           if (webdavFile) {
-            return webdavFile.content
+            return requireSyncText(path, webdavFile.content)
           }
         }
         break
@@ -526,7 +528,7 @@ export async function pullRemoteFile(path: string): Promise<string> {
           ? await androidCloudFolderWorkspaceDownloadBytes(config, path)
           : null
         if (cloudFile) {
-          return new TextDecoder().decode(cloudFile.content)
+          return requireSyncText(path, cloudFile.content)
         }
         break
       }
@@ -536,6 +538,12 @@ export async function pullRemoteFile(path: string): Promise<string> {
   }
 
   throw new Error('无法获取远程文件内容')
+}
+
+function requireSyncText(path: string, bytes: Uint8Array): string {
+  const content = decodeSyncText(path, bytes)
+  if (content === undefined) throw new Error('Binary or invalid UTF-8 file cannot enter the text editor sync flow')
+  return content
 }
 
 /**
@@ -583,6 +591,8 @@ export async function ensureDirectoryExists(filePath: string): Promise<void> {
  * 保存文件到本地（增强版，处理文件名兼容性和目录创建）
  */
 export async function saveLocalFile(path: string, content: string): Promise<void> {
+  if (isBinaryFilePath(path)) throw new Error('Binary files must be saved through the byte-preserving sync API')
+  if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
   const workspace = await getWorkspacePath()
   
   // 检查并清理文件名
@@ -594,7 +604,8 @@ export async function saveLocalFile(path: string, content: string): Promise<void
   await ensureDirectoryExists(path)
   
   const pathOptions = await getFilePathOptions(path)
-  
+  if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
+
   try {
     if (workspace.isCustom) {
       await writeTextFile(pathOptions.path, content)
@@ -767,6 +778,11 @@ export async function autoSyncIfNeeded(path: string, options: {
  */
 async function performSync(path: string, enableConflictResolution: boolean): Promise<string | null> {
   try {
+    if (isBinaryFilePath(path)) {
+      const { getSyncManager } = await import('./sync-manager')
+      await getSyncManager().pullFile(path)
+      return null
+    }
     // 获取本地内容用于冲突检测
     let actualPath = path
     
@@ -784,9 +800,10 @@ async function performSync(path: string, enableConflictResolution: boolean): Pro
         : await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
       if (!fileExists) return { exists: false, content: '' }
 
-      const content = workspace.isCustom
-        ? await readTextFile(pathOptions.path)
-        : await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+      const bytes = pathOptions.baseDir
+        ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+        : await readFile(pathOptions.path)
+      const content = requireSyncText(actualPath, bytes)
       return { exists: true, content }
     }
     const restoreLocalSnapshot = async (snapshot: LocalFileSnapshot): Promise<void> => {
@@ -811,20 +828,9 @@ async function performSync(path: string, enableConflictResolution: boolean): Pro
       left.exists === right.exists && left.content === right.content
     )
 
-    let localSnapshot: LocalFileSnapshot = { exists: false, content: '' }
-    try {
-      localSnapshot = await readCurrentLocalSnapshot()
-    } catch (error) {
-      // 本地文件不存在或目录不存在，这是正常的同步场景
-      if (error instanceof Error && 
-          (error.message.includes('no such file') || 
-           error.message.includes('not found') ||
-           error.message.includes('系统找不到指定的路径'))) {
-      } else {
-        // 静默处理读取本地文件时的意外错误
-      }
-      // 继续处理，将直接拉取远程文件
-    }
+    // A missing file is represented by exists=false. A failed read is not a
+    // missing snapshot and must abort before any write or rollback can occur.
+    const localSnapshot = await readCurrentLocalSnapshot()
     const localContent = localSnapshot.content
     
     const remoteContent = await pullRemoteFile(path)
@@ -836,12 +842,7 @@ async function performSync(path: string, enableConflictResolution: boolean): Pro
     // The remote request can outlive a local edit. Flush a stable snapshot and
     // abort this pull if the local file changed while the request was running.
     if (!await prepareActiveEditorDeactivationDurably(actualPath)) return null
-    let latestLocalSnapshot: LocalFileSnapshot = { exists: false, content: '' }
-    try {
-      latestLocalSnapshot = await readCurrentLocalSnapshot()
-    } catch {
-      latestLocalSnapshot = { exists: false, content: '' }
-    }
+    let latestLocalSnapshot = await readCurrentLocalSnapshot()
     if (!snapshotsMatch(latestLocalSnapshot, localSnapshot)) return null
 
     // 检测和处理冲突
@@ -881,21 +882,12 @@ async function performSync(path: string, enableConflictResolution: boolean): Pro
       }
 
       if (!await prepareActiveEditorDeactivationDurably(actualPath)) return null
-      try {
-        latestLocalSnapshot = await readCurrentLocalSnapshot()
-      } catch {
-        latestLocalSnapshot = { exists: false, content: '' }
-      }
+      latestLocalSnapshot = await readCurrentLocalSnapshot()
       if (!snapshotsMatch(latestLocalSnapshot, localSnapshot)) return null
       
       markEditorPathMutation(actualPath)
       const didSave = await runEditorPathWriteTransaction(actualPath, async ({ hasQueuedSave }) => {
-        let snapshotAtGate: LocalFileSnapshot
-        try {
-          snapshotAtGate = await readCurrentLocalSnapshot()
-        } catch {
-          snapshotAtGate = { exists: false, content: '' }
-        }
+        const snapshotAtGate = await readCurrentLocalSnapshot()
         if (!snapshotsMatch(snapshotAtGate, latestLocalSnapshot)) return false
 
         try {
@@ -934,12 +926,7 @@ async function performSync(path: string, enableConflictResolution: boolean): Pro
       // 无冲突，直接保存
       markEditorPathMutation(actualPath)
       const didSave = await runEditorPathWriteTransaction(actualPath, async ({ hasQueuedSave }) => {
-        let snapshotAtGate: LocalFileSnapshot
-        try {
-          snapshotAtGate = await readCurrentLocalSnapshot()
-        } catch {
-          snapshotAtGate = { exists: false, content: '' }
-        }
+        const snapshotAtGate = await readCurrentLocalSnapshot()
         if (!snapshotsMatch(snapshotAtGate, latestLocalSnapshot)) return false
 
         try {
@@ -1017,15 +1004,16 @@ export async function hasNetworkConnection(): Promise<boolean> {
           proxy = { all: gitlabProxyUrl }
         }
         break
-      case 'gitea':
-        token = await store.get<string>('giteaAccessToken') || ''
-        url = `${await getGiteaApiBaseUrl()}/user`
-        // Gitea 自建实例可能需要代理
-        const giteaProxyUrl = await store.get<string>('proxy')
-        if (giteaProxyUrl) {
-          proxy = { all: giteaProxyUrl }
+      case 'gitea': {
+        try {
+          const { baseUrl, headers, proxy } = await getGiteaRequestConfig()
+          return (await fetch(`${baseUrl}/user`, {
+            method: 'GET', signal: controller.signal, headers, proxy, maxRedirections: 0,
+          })).ok
+        } finally {
+          clearTimeout(timeoutId)
         }
-        break
+      }
       case 'cloudFolder': {
         clearTimeout(timeoutId)
         const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
@@ -1040,7 +1028,9 @@ export async function hasNetworkConnection(): Promise<boolean> {
           authenticatedClient,
           getProfile,
           isSelfHostedAuthenticationError,
+          selfHostedSessionNeedsLogin,
         } = await import('@/lib/self-hosted-sync/profile')
+        if (await selfHostedSessionNeedsLogin(profileId)) return false
         try {
           const { client } = await authenticatedClient(profileId)
           await client.capabilities()
@@ -1128,9 +1118,8 @@ export async function compareS3FileVersions(path: string): Promise<SyncResult> {
   // 获取本地文件的元数据
   const localMeta = await getLocalFileMetadata(path)
 
-  // 从 sync store 获取本地记录的云端 ETag
-  const syncStoreState = useSyncStore.getState()
-  const localRecordedEtag = syncStoreState.s3FileEtags[path]
+  // Keep the accepted version across app restarts and remote path changes.
+  const localRecordedEtag = normalizeRemoteVersion(await getLocalRecordedSha(path) || undefined)
 
   // 获取远程文件的 ETag
   const remoteInfo = await s3HeadObject(config, path, proxy)
@@ -1156,8 +1145,9 @@ export async function compareS3FileVersions(path: string): Promise<SyncResult> {
     }
   }
 
+  const remoteEtag = normalizeRemoteVersion(remoteInfo.etag)
   // 比较 ETag
-  if (localRecordedEtag && localRecordedEtag !== remoteInfo.etag) {
+  if (localRecordedEtag && remoteEtag && localRecordedEtag !== remoteEtag) {
     return {
       shouldUpdate: true,
       action: 'pull',
@@ -1166,7 +1156,7 @@ export async function compareS3FileVersions(path: string): Promise<SyncResult> {
   }
 
   // ETag 匹配
-  if (localRecordedEtag === remoteInfo.etag) {
+  if (localRecordedEtag && localRecordedEtag === remoteEtag) {
     return {
       shouldUpdate: false,
       action: 'none',
@@ -1199,8 +1189,8 @@ export async function compareS3FileVersions(path: string): Promise<SyncResult> {
  * 使用 ETag 进行比较
  */
 export async function compareWebDAVFileVersions(path: string): Promise<SyncResult> {
-  // 获取 WebDAV 配置
   const store = await getStore()
+  const context = await getWorkspacePathMoveContext()
   const config = await store.get<WebDAVConfig>('webdavSyncConfig')
   if (!config) {
     return { shouldUpdate: false, action: 'none', reason: 'WebDAV 未配置' }
@@ -1210,12 +1200,9 @@ export async function compareWebDAVFileVersions(path: string): Promise<SyncResul
   const proxyUrl = await store.get<string>('proxy')
   const proxy = proxyUrl ? { all: proxyUrl } : undefined
 
-  // 获取本地文件的元数据
+  const metadataKey = await getSyncMetadataKey(path, 'webdav')
   const localMeta = await getLocalFileMetadata(path)
-
-  // 从 sync store 获取本地记录的云端 ETag
-  const syncStoreState = useSyncStore.getState()
-  const localRecordedEtag = syncStoreState.webdavFileEtags[path]
+  const recordedEtag = await getLocalRecordedSha(path, metadataKey)
 
   // 获取远程文件的 ETag
   const remoteInfo = await webdavHeadObject(config, path, proxy)
@@ -1241,40 +1228,31 @@ export async function compareWebDAVFileVersions(path: string): Promise<SyncResul
     }
   }
 
-  // 比较 ETag
-  if (localRecordedEtag && localRecordedEtag !== remoteInfo.etag) {
-    return {
-      shouldUpdate: true,
-      action: 'pull',
-      reason: '远程文件已更新（ETag 不匹配），需要拉取更新'
-    }
+  const hasBaseline = hasStrongWebDAVEtag(recordedEtag)
+  const remoteSnapshot = hasBaseline && hasStrongWebDAVEtag(remoteInfo.etag)
+    ? null : await readVersionedWorkspaceFile(path, 'webdav').catch(() => null)
+  const remoteEtag = remoteSnapshot?.version ?? remoteInfo.etag
+  if (hasBaseline && hasStrongWebDAVEtag(remoteEtag)) {
+    return recordedEtag === remoteEtag
+      ? { shouldUpdate: false, action: 'none', reason: 'ETag 匹配，文件已同步' }
+      : { shouldUpdate: true, action: 'pull', reason: '远程文件已更新（ETag 不匹配），需要拉取更新' }
   }
 
-  // ETag 匹配
-  if (localRecordedEtag === remoteInfo.etag) {
-    return {
-      shouldUpdate: false,
-      action: 'none',
-      reason: 'ETag 匹配，文件已同步'
-    }
-  }
-
-  // 没有本地记录的 ETag，记录并检查时间
-  // 使用修改时间比较
-  const localTime = localMeta.lastModified || 0
-  const remoteTime = remoteInfo.lastModified ? new Date(remoteInfo.lastModified).getTime() : 0
-
-  if (localTime > remoteTime) {
-    return {
-      shouldUpdate: true,
-      action: 'push',
-      reason: '本地文件较新，需要推送'
-    }
+  // Adopt a baseline only from a GET whose bytes match the local snapshot.
+  if (context && remoteSnapshot && await calculateFileSha(remoteSnapshot.content) === localMeta.localSha) {
+    return runWorkspacePathPullWrite<SyncResult>(async () => {
+      if (await store.get('platformSwitchRecovery') || isFileDeletionPending(path)
+        || await getWorkspacePathMoveContext() !== context || await getSyncMetadataKey(path, 'webdav') !== metadataKey) {
+        return { shouldUpdate: false, action: 'none' }
+      }
+      await setLocalRecordedSha(path, remoteSnapshot.version, metadataKey, recordedEtag)
+      return { shouldUpdate: false, action: 'none', reason: '文件内容匹配，已确认远端版本' }
+    })
   }
 
   return {
     shouldUpdate: true,
-    action: 'pull',
-    reason: '远程文件较新，需要拉取'
+    action: 'conflict',
+    reason: '无法确认本地内容对应的 WebDAV 版本，需要手动处理'
   }
 }

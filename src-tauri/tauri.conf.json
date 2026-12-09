@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NoteGen",
-  "version": "0.38.3",
+  "version": "0.40.1",
   "identifier": "com.codexu.NoteGen",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -16,7 +16,14 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/article/**/*", "**"]
+        "scope": {
+          "allow": ["$APPDATA/article/**/*", "**"],
+          "deny": [
+            "$APPDATA/.notegen-sync-credentials",
+            "$APPDATA/.notegen-sync-credentials/**",
+            "$APPDATA/.notegen-sync-credentials/.*"
+          ]
+        }
       }
     },
     "windows": [
@@ -34,6 +41,11 @@
     "active": true,
     "createUpdaterArtifacts": false,
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "resources": [
       "icons",
       "resources/ocr/*"
@@ -56,7 +68,7 @@
     ],
     "iOS": {
       "minimumSystemVersion": "15.0",
-      "bundleVersion": "0.38.3",
+      "bundleVersion": "0.40.1",
       "developmentTeam": "RGZC4ZTJMU",
       "template": "src-tauri/ios-project.yml"
     },

@@ -48,6 +48,9 @@ import { PluginCommandPalette } from "@/components/plugins/plugin-command-palett
 import { PluginHostBridge } from "@/components/plugins/plugin-host-bridge"
 import { PluginDialogHost } from "@/components/plugins/plugin-dialog-host"
 import { DesktopScreenshotBridge } from "@/components/desktop-screenshot-bridge"
+import { InitialSetupScreen } from '@/components/initial-setup/initial-setup-screen'
+import { useInitialSetupStore } from '@/stores/initial-setup'
+import { getRecordIdFromTabPath, getRecordTabPath } from './main/mark/mark-record-tab'
 
 export default function RootLayout({
   children,
@@ -71,6 +74,8 @@ export default function RootLayout({
   const t = useTranslations()
   const { toast } = useToast()
   const [pluginsReady, setPluginsReady] = useState(false)
+  const setupVisible = useInitialSetupStore(state => state.visible)
+  const showSetup = pluginsReady && setupVisible
 
   useEffect(() => {
     let cancelled = false
@@ -343,6 +348,7 @@ export default function RootLayout({
     let cancelled = false
     let stopManagedBackup: (() => void) | undefined
     let stopQuickRecord: (() => void) | undefined
+    let stopWiki: (() => void) | undefined
 
     void reportAppStart()
 
@@ -354,6 +360,8 @@ export default function RootLayout({
         // 先完成数据库和默认工作区初始化，避免首次启动时其他逻辑抢先读取空目录或未建表数据库。
         await initAllDatabases()
         if (cancelled) return
+        const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
+        resumeWorkspacePathMoves()
         setPluginsReady(true)
         const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
         await refreshSelfHostedSyncRuntime()
@@ -367,6 +375,10 @@ export default function RootLayout({
         void reindexPendingMemories()
         await initAutoDataSyncRuntime()
         if (cancelled) return
+        const { initWikiRuntime } = await import('@/lib/wiki/runtime')
+        const cleanupWiki = await initWikiRuntime()
+        if (cancelled) { cleanupWiki(); return }
+        stopWiki = cleanupWiki
         stopManagedBackup = initManagedBackupRuntime()
 
         void initShortcut().catch((error) => console.error('Failed to initialize global shortcuts:', error))
@@ -399,6 +411,7 @@ export default function RootLayout({
       cancelled = true
       stopManagedBackup?.()
       stopQuickRecord?.()
+      stopWiki?.()
     }
   }, [])
 
@@ -441,9 +454,33 @@ export default function RootLayout({
     }
   }, [currentLocale])
 
-  // 禁用浏览器后退快捷键（Backspace）和添加搜索快捷键（Cmd/Ctrl+F）
+  // 记录编辑快捷键、编辑器和侧栏搜索，以及浏览器后退键拦截。
   useEffect(() => {
+    const handleRecordShortcut = (e: KeyboardEvent) => {
+      if (pathname !== '/core/main' || useInitialSetupStore.getState().visible
+        || e.defaultPrevented || e.isComposing || (!e.metaKey && !e.ctrlKey) || e.altKey || e.shiftKey) return
+
+      const key = e.key.toLowerCase()
+      if (key !== 'f' && key !== 's') return
+
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('[role="dialog"], [role="alertdialog"]')) return
+
+      const { activeTabId, openTabs } = useArticleStore.getState()
+      const activeTab = openTabs.find((tab) => tab.id === activeTabId)
+      if (!activeTab) return
+      const pathMarkId = getRecordIdFromTabPath(activeTab.path)
+      const markId = activeTab.kind === 'record' ? activeTab.markId ?? pathMarkId : pathMarkId
+      if (markId === null || !Number.isSafeInteger(markId) || markId <= 0) return
+
+      e.preventDefault()
+      e.stopPropagation()
+      if (key === 'f') emitter.emit('editor-search-trigger', { filePath: getRecordTabPath(markId) })
+      else if (!e.repeat) emitter.emit('record-editor-save-requested', { markId })
+    }
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (useInitialSetupStore.getState().visible) return
       // 搜索快捷键：Cmd+F (macOS) 或 Ctrl+F (Windows/Linux)
       if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
         if (e.defaultPrevented) return
@@ -456,7 +493,7 @@ export default function RootLayout({
         if (isFocusInEditor) {
           e.preventDefault()
           // 触发编辑器内搜索
-          emitter.emit('editor-search-trigger' as any)
+          emitter.emit('editor-search-trigger')
           return
         }
 
@@ -480,8 +517,10 @@ export default function RootLayout({
 
     }
 
+    window.addEventListener('keydown', handleRecordShortcut, true)
     window.addEventListener('keydown', handleKeyDown)
     return () => {
+      window.removeEventListener('keydown', handleRecordShortcut, true)
       window.removeEventListener('keydown', handleKeyDown)
     }
   }, [pathname, router])
@@ -494,11 +533,12 @@ export default function RootLayout({
       disableTransitionOnChange
     >
       <TextSizeProvider>
-        <TitleBar />
-        <main className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
+        <TitleBar minimal={showSetup} />
+        <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
           {children}
         </main>
-        <SettingsDialog />
+        {!showSetup && <SettingsDialog />}
+        <InitialSetupScreen ready={pluginsReady} />
         <SyncConfirmDialog />
         <MemoryAutoNotifications />
         <WebClipperBridge />

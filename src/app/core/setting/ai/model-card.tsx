@@ -1,5 +1,4 @@
 'use client'
-import { useNoteGenLimitedUsage } from '@/hooks/use-notegen-limited-usage'
 import { NoteGenModelLabel } from '@/components/notegen-model-label'
 import { Button } from "@/components/ui/button"
 import { ButtonGroup } from "@/components/ui/button-group"
@@ -42,7 +41,7 @@ import {
 import { ModelConfig, ModelType, AiConfig } from "../config"
 import { useTranslations } from 'next-intl'
 import ModelSelect from "./modelSelect"
-import { useState, useRef } from "react"
+import { useEffect, useState, useRef } from "react"
 import { createOpenAIClient } from "@/lib/ai/utils"
 import { toast } from "@/hooks/use-toast"
 import { blobToBytes, invokeAiBinary, invokeAiJson, invokeAiMultipart, resolveAiRequestConfig } from "@/lib/ai/tauri-client"
@@ -51,6 +50,7 @@ interface ModelCardProps {
   modelConfig: ModelConfig
   aiConfig: AiConfig
   mobile?: boolean
+  manualModelFetch?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   onUpdate: <K extends keyof ModelConfig>(modelId: string, field: K, value: ModelConfig[K]) => void
@@ -80,16 +80,18 @@ export default function ModelCard({
   modelConfig,
   aiConfig,
   mobile = false,
+  manualModelFetch = false,
   open,
   onOpenChange,
   onUpdate,
   onDelete,
 }: ModelCardProps) {
-  const { detail: limitedDetail, activeModelName: limitedName } = useNoteGenLimitedUsage()
   const t = useTranslations('settings.ai')
   const tc = useTranslations('common')
   const [checkState, setCheckState] = useState<'ok' | 'error' | 'checking' | 'init'>('init')
   const abortControllerRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => abortControllerRef.current?.abort(), [])
 
   const handleCheck = async () => {
     // 取消之前的请求
@@ -218,7 +220,7 @@ export default function ModelCard({
               role: 'user' as const,
               content: 'Hello'
             }],
-          })
+          }, { signal })
           return true
       }
     } catch (error) {
@@ -253,7 +255,7 @@ export default function ModelCard({
           >
             <div className="flex min-w-0 items-start justify-between gap-3">
               <CardTitle className="min-w-0 flex-1 break-words text-base font-semibold">
-                <NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} limitedName={limitedName} limitedDetail={limitedDetail} />
+                <NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} />
               </CardTitle>
               <div onClick={(event) => event.stopPropagation()}>
                 <CollapsibleTrigger asChild>
@@ -302,7 +304,7 @@ export default function ModelCard({
             onClick={() => onOpenChange(!open)}
           >
             <CardTitle className="flex min-w-0 items-center gap-2">
-              <span className="truncate"><NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} limitedName={limitedName} limitedDetail={limitedDetail} /></span>
+              <span className="truncate"><NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} /></span>
               <Badge variant="secondary">
                 {t(`modelType.${modelConfig.modelType}`)}
               </Badge>
@@ -353,6 +355,7 @@ export default function ModelCard({
                   model={modelConfig.model}
                   setModel={(model) => onUpdate(modelConfig.id, 'model', model)}
                   aiConfig={aiConfig}
+                  manualFetch={manualModelFetch}
                 />
               </Field>
 

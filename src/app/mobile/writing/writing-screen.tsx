@@ -7,19 +7,29 @@ import useArticleStore from '@/stores/article'
 import { cn } from '@/lib/utils'
 import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { prepareActiveEditorDeactivation } from '@/lib/editor-deactivation'
+import { editorPathsReferToSameFile, prepareActiveEditorDeactivation } from '@/lib/editor-deactivation'
+import { useSelfHostedConflictStore } from '@/stores/self-hosted-conflicts'
 import useChatStore from '@/stores/chat'
+import useSettingStore from '@/stores/setting'
+import useFileDeletionStore from '@/stores/file-deletion'
+import { Spinner } from '@/components/ui/spinner'
+import { useTranslations } from 'next-intl'
 
 type WritingView = 'files' | 'editor'
 
 export function WritingScreen({ isActive }: { isActive: boolean }) {
   const pathname = usePathname()
+  const t = useTranslations('article.file.context')
+  const workspacePath = useSettingStore(state => state.workspacePath)
+  const deletionProgress = useFileDeletionStore(state => (
+    state.workspacePath === workspacePath ? state.progress : null
+  ))
   const activeFilePath = useArticleStore(state => state.activeFilePath)
+  const requestedConflictId = useSelfHostedConflictStore(state => state.requestedId)
   const initCollapsibleList = useArticleStore(state => state.initCollapsibleList)
   const initSortSettings = useArticleStore(state => state.initSortSettings)
   const [view, setView] = useState<WritingView>('files')
   const initializedRef = useRef(false)
-  const wasWritingRouteRef = useRef(false)
   const editorRef = useRef<MobileEditorHandle>(null)
   const closingEditorRef = useRef(false)
   const isWritingRoute = pathname === '/mobile/writing'
@@ -53,20 +63,24 @@ export function WritingScreen({ isActive }: { isActive: boolean }) {
   }, [initCollapsibleList, initSortSettings])
 
   useEffect(() => {
-    const wasWritingRoute = wasWritingRouteRef.current
-    wasWritingRouteRef.current = isWritingRoute
-
-    if (!wasWritingRoute && isWritingRoute && initializedRef.current) {
+    if (isWritingRoute && initializedRef.current) {
       setView(activeFilePath ? 'editor' : 'files')
       useChatStore.getState().setMobileActiveContexts({ articlePath: activeFilePath || null })
+    } else if (!activeFilePath) {
+      setView('files')
     }
   }, [activeFilePath, isWritingRoute])
 
   useEffect(() => {
-    if (!activeFilePath) {
-      setView('files')
+    if (!requestedConflictId || !isWritingRoute) return
+    const state = useSelfHostedConflictStore.getState()
+    const conflict = state.conflicts.find(item => item.id === requestedConflictId)
+    if (state.workspacePath === workspacePath && conflict
+      && editorPathsReferToSameFile(activeFilePath, conflict.relativePath, conflict.localRoot)) {
+      setView('editor')
+      useChatStore.getState().setMobileActiveContexts({ articlePath: activeFilePath })
     }
-  }, [activeFilePath])
+  }, [activeFilePath, isWritingRoute, requestedConflictId, workspacePath])
 
   const closeEditor = useCallback(async () => {
     if (closingEditorRef.current) return
@@ -109,6 +123,13 @@ export function WritingScreen({ isActive }: { isActive: boolean }) {
 
   return (
     <div id="mobile-writing" className='w-full h-full min-h-0 flex flex-col overflow-clip'>
+      {deletionProgress?.hasRemote ? (
+        <div role="status" aria-live="polite" className="flex shrink-0 items-center gap-2 border-b bg-background px-4 py-2 text-xs text-muted-foreground">
+          <Spinner aria-hidden="true" className="size-3.5 shrink-0 motion-reduce:animate-none" />
+          <span>{t('deleting')}</span>
+          <span className="ml-auto tabular-nums">{deletionProgress.completed}/{deletionProgress.total}</span>
+        </div>
+      ) : null}
       <div
         className={cn('min-h-0 flex-1', view !== 'files' && 'hidden')}
         aria-hidden={view !== 'files'}

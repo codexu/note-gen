@@ -1,13 +1,18 @@
 'use client'
 
+import type { RemoteWriteCondition } from './write-condition'
+import { normalizeMemorySyncRecord } from '@/lib/memory/sync-record'
+
 import { Store } from '@tauri-apps/plugin-store'
+import { getGiteaConnection } from './gitea-connection'
 import emitter from '@/lib/emitter'
-import { decodeBase64ToString, getRemoteFileContent } from '@/lib/sync/remote-file'
+import { decodeBase64ToString, getRemoteFileContent, parseSyncJson, syncDataError } from '@/lib/sync/remote-file'
 import type { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import type { Mark } from '@/db/marks'
 import type { Tag } from '@/db/tags'
 import { mergeRecordTags, preserveLegacyRecordTags, recordTagIds } from '@/lib/record-tags'
-import { normalizeTagBoolean } from '@/lib/tag-sync'
+import { validateRecordSnapshot } from '@/db/record-snapshot'
+import { normalizeTagSnapshot, normalizeTagBoolean, remapRemoteProtectedTags, projectConversationTagsForRemote, invalidateLocalTagSyncIdentity, type TagSyncIdentityBaseline } from '@/lib/tag-sync'
 import { downloadRecordAssets, uploadRecordAssets } from '@/lib/sync/record-assets'
 import { recordSyncTiming } from '@/lib/sync/sync-timing'
 import { filterSyncData } from '@/config/sync-exclusions'
@@ -20,16 +25,21 @@ import {
   LEGACY_CANVAS_SYNC_PATH,
   downloadCanvases,
   parseCanvasSyncIndex,
+  normalizeRemoteCanvasProject,
   uploadCanvases,
 } from '@/lib/sync/canvas-sync'
 import {
   CONVERSATION_SYNC_DIRECTORY,
   CONVERSATION_SYNC_INDEX_PATH,
+  parseConversationSyncIndex,
   downloadConversations,
   getLocalConversationSyncFingerprint,
   getRemoteConversationSyncFingerprint,
   hasRemoteConversationSyncData,
   uploadConversations,
+  getConversationSyncTagIds,
+  getConversationSyncTagIdentity,
+  acceptPlatformSwitchConversationTagIds,
 } from '@/lib/sync/conversation-sync'
 import useSettingStore from '@/stores/setting'
 
@@ -165,6 +175,7 @@ const remoteMetaCache = new Map<string, {
   value: AutoDataSyncRemoteMeta | null
   cachedAt: number
 }>()
+let remoteMetaGeneration = 0
 const remoteMetaRequests = new Map<string, Promise<AutoDataSyncRemoteMeta | null>>()
 let applyingRemote = false
 let applyingRemoteDepth = 0
@@ -190,21 +201,23 @@ let state: AutoDataSyncState = {
 
 const listeners = new Set<AutoDataSyncListener>()
 
-async function getAutoDataSyncStateKey(baseKey: string) {
+async function getAutoDataSyncStateKey(baseKey: string, target?: AutoDataSyncProvider) {
   const store = await Store.load('store.json')
-  const provider = await getAutoDataSyncProvider(store)
+  const provider = target ?? await getAutoDataSyncProvider(store)
   const repo = provider === 'cloudFolder'
     ? (await store.get<CloudFolderConfig>('cloudFolderSyncConfig'))?.path || ''
     : provider === 's3' || provider === 'webdav'
       ? ''
       : await getDataSyncRepoName(provider)
-  return `${baseKey}:${JSON.stringify([provider, repo])}`
+  const scope = provider === 'gitea' ? (await getGiteaConnection()).repositoryScope : ''
+  return `${baseKey}:${JSON.stringify(scope ? [provider, repo, scope] : [provider, repo])}`
 }
 
 async function getAutoDataSyncStateValue<T>(store: Store, baseKey: string) {
-  const scopedValue = await store.get<T>(await getAutoDataSyncStateKey(baseKey))
+  const provider = await getAutoDataSyncProvider(store)
+  const scopedValue = await store.get<T>(await getAutoDataSyncStateKey(baseKey, provider))
   if (scopedValue !== undefined && scopedValue !== null) return scopedValue
-
+  if (provider === 'gitea' && (await getGiteaConnection()).repositoryScope) return undefined
   return await store.get<T>(baseKey)
 }
 
@@ -232,66 +245,24 @@ interface TagMergeResult {
   remoteTagIdMap: Map<number, number>
 }
 
-function mergeTags(localTags: Tag[], remoteTags: Tag[]): TagMergeResult {
-  const tags = [...localTags]
-  const remoteTagIdMap = new Map<number, number>()
-  const usedIds = new Set(tags.map(tag => tag.id))
-  const nameToId = new Map(tags.map(tag => [tag.name, tag.id]))
-  let maxId = Math.max(0, ...tags.map(tag => tag.id))
+function mergeTags(localTags: Tag[], remoteTags: Tag[], previous: Record<string, number> = {}, baseline: TagSyncIdentityBaseline = {}): TagMergeResult {
+  const reconciled = remapRemoteProtectedTags(remoteTags, localTags, previous, baseline)
+  const tags = [...new Map([
+    ...normalizeTagSnapshot(localTags).map(tag => [tag.id, tag] as const), ...reconciled.tags.map(tag => [tag.id, tag] as const),
+  ]).values()]
+  return { tags, remoteTagIdMap: new Map(Object.entries(reconciled.ids).map(([source, target]) => [Number(source), target])) }
+}
 
-  function nextId() {
-    do {
-      maxId += 1
-    } while (usedIds.has(maxId))
-    usedIds.add(maxId)
-    return maxId
-  }
+function remapRecordTagReferences(marks: Mark[], ids: Map<number, number>) {
+  return marks.map(mark => {
+    if (recordTagIds(mark).some(id => !ids.has(id))) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
+    return { ...mark, tagId: ids.get(mark.tagId)!, tagIds: mark.tagIds?.map(id => ids.get(id)!) }
+  })
+}
 
-  for (const remoteTag of remoteTags) {
-    const existingIndex = tags.findIndex(tag => tag.id === remoteTag.id)
-    if (existingIndex === -1) {
-      const sameNameId = nameToId.get(remoteTag.name)
-      if (sameNameId !== undefined) {
-        remoteTagIdMap.set(remoteTag.id, sameNameId)
-        continue
-      }
-
-      tags.push(remoteTag)
-      usedIds.add(remoteTag.id)
-      nameToId.set(remoteTag.name, remoteTag.id)
-      remoteTagIdMap.set(remoteTag.id, remoteTag.id)
-      maxId = Math.max(maxId, remoteTag.id)
-      continue
-    }
-
-    const existingTag = tags[existingIndex]
-    if (existingTag.name === remoteTag.name || existingTag.isLocked || remoteTag.isLocked) {
-      tags[existingIndex] = {
-        ...existingTag,
-        ...remoteTag,
-        id: existingTag.id,
-      }
-      nameToId.set(tags[existingIndex].name, existingTag.id)
-      remoteTagIdMap.set(remoteTag.id, existingTag.id)
-      continue
-    }
-
-    const sameNameId = nameToId.get(remoteTag.name)
-    if (sameNameId !== undefined) {
-      remoteTagIdMap.set(remoteTag.id, sameNameId)
-      continue
-    }
-
-    const newId = nextId()
-    tags.push({
-      ...remoteTag,
-      id: newId,
-    })
-    nameToId.set(remoteTag.name, newId)
-    remoteTagIdMap.set(remoteTag.id, newId)
-  }
-
-  return { tags, remoteTagIdMap }
+async function remoteTagSnapshot(store: Store, provider: AutoDataSyncProvider) {
+  const content = await downloadAutoDataSyncRemoteFileContent(store, provider, AUTO_DATA_SYNC_TAGS_PATH)
+  return content === null ? [] : normalizeTagSnapshot(JSON.parse(content))
 }
 
 function marksShareCoreIdentity(left: Mark, right: Mark): boolean {
@@ -381,6 +352,7 @@ function mergeMarksById(
   }
 
   for (const remoteMark of remoteMarks) {
+    if (recordTagIds(remoteMark).some(id => !remoteTagIdMap.has(id))) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
     const normalizedRemoteMark = {
       ...remoteMark,
       tagId: remoteTagIdMap.get(remoteMark.tagId) ?? remoteMark.tagId,
@@ -439,12 +411,12 @@ function mergeMarksById(
   return Array.from(merged.values())
 }
 
-function debugAutoDataSync(message: string, details?: Record<string, unknown>) {
+function warnAutoDataSync(message: string, details?: Record<string, unknown>) {
   const payload: Record<string, unknown> = { ...details, message }
   if (details && Object.prototype.hasOwnProperty.call(details, 'message')) {
     payload.error = details.message
   }
-  console.info('[AutoDataSync]', JSON.stringify(payload))
+  console.warn('[AutoDataSync]', JSON.stringify(payload))
 }
 
 function getAutoDataSyncErrorMessage(error: unknown, fallback: string): string {
@@ -518,8 +490,7 @@ export function isAutoDataSyncApplyingRemote(): boolean {
 
 export function enqueueAutoDataSync(domain: AutoDataSyncDomain, reason = 'change', mode: 'auto' | 'manual' = 'auto') {
   if (useSettingStore.getState().primaryBackupMethod === 'local') return
-  if (applyingRemote || repositoryChangePauseDepth > 0) {
-    debugAutoDataSync('skip enqueue while applying remote data', { domain, reason, mode })
+  if (repositoryChangePauseDepth > 0 || (applyingRemote && useSettingStore.getState().primaryBackupMethod !== 'selfHosted')) {
     return
   }
 
@@ -550,12 +521,6 @@ export function enqueueAutoDataSync(domain: AutoDataSyncDomain, reason = 'change
   const lastTask = queue[queue.length - 1]
   if (lastTask?.domain === domain) {
     trackAutoDataSyncDirtyWrite(domain)
-    debugAutoDataSync('merge queued task', {
-      domain,
-      reason,
-      mode,
-      pendingCount: queue.length,
-    })
     lastTask.reason = reason
     lastTask.createdAt = Date.now()
     lastTask.mode = mode
@@ -586,12 +551,6 @@ export function enqueueAutoDataSync(domain: AutoDataSyncDomain, reason = 'change
     phase: processing ? 'uploading' : 'queued',
     lastError: null,
   })
-  debugAutoDataSync('enqueue task', {
-    domain,
-    reason,
-    mode,
-    pendingCount: queue.length,
-  })
   scheduleProcess()
 }
 
@@ -610,7 +569,7 @@ export async function flushAutoDataSyncNow(): Promise<void> {
   await processQueue()
 }
 
-function cancelPendingAutoDataSyncUpload(reason: string, domains?: AutoDataSyncDomain[]) {
+function cancelPendingAutoDataSyncUpload(domains?: AutoDataSyncDomain[]) {
   const pendingCount = queue.length
   const hadDebounceTimer = Boolean(debounceTimer)
 
@@ -631,11 +590,6 @@ function cancelPendingAutoDataSyncUpload(reason: string, domains?: AutoDataSyncD
   }
 
   if (pendingCount > 0 || hadDebounceTimer) {
-    debugAutoDataSync('pending upload queue cancelled', {
-      reason,
-      pendingCount,
-      hadDebounceTimer,
-    })
     updateState({
       pendingCount: 0,
       status: state.isSyncing ? state.status : queue.length > 0 ? 'queued' : 'idle',
@@ -651,13 +605,61 @@ export async function prepareAutoDataSyncForRepositoryChange() {
     providerRetryTimer = null
   }
   await Promise.all(Array.from(pendingDirtyWrites))
-  cancelPendingAutoDataSyncUpload('data-repository-change')
-  while (processing) {
+  cancelPendingAutoDataSyncUpload()
+  while (processing || applyingRemote) {
     await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
 
-export function finishAutoDataSyncRepositoryChange() {
+export type InitialDataSyncStrategy = 'auto' | 'merge' | 'deferred'
+
+/** Platform switching owns reconciliation until its previewed plan is verified. */
+export async function completePlatformSwitchData(domains: AutoDataSyncDomain[], writeMeta?: (content: string) => Promise<void>, target?: AutoDataSyncProvider) {
+  if (domains.length) {
+    await uploadAutoDataSyncMeta(domains, writeMeta, target)
+    if (!target) for (const domain of domains) await clearAutoDataSyncDirtyDomain(domain)
+  }
+}
+
+/** Finalize a verified target without ever consulting/changing the primary platform. */
+export async function acceptPlatformSwitchTargetData(domains: AutoDataSyncDomain[], target: AutoDataSyncProvider) {
+  if (!domains.length) return
+  const store = await Store.load('store.json')
+  const meta = await downloadAutoDataSyncMetaUncached(store, target)
+  await cacheAutoDataSyncMeta(store, target, meta)
+  const key = (base: string) => getAutoDataSyncStateKey(base, target)
+  if (meta) {
+    await store.set(await key(AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_MS_KEY), meta.updatedAtMs)
+    await store.set(await key(AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_KEY), meta)
+    for (const domain of domains) await store.set(await key(`${AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_MS_KEY}:${domain}`), meta.domainStates[domain]?.updatedAtMs ?? meta.updatedAtMs)
+  }
+  const dirtyKey = await key(AUTO_DATA_SYNC_DIRTY_DOMAINS_KEY)
+  const dirty = await store.get<AutoDataSyncDomain[]>(dirtyKey) || []
+  await store.set(dirtyKey, dirty.filter(domain => !domains.includes(domain)))
+  const baselineKey = await key(AUTO_DATA_SYNC_BASELINE_FINGERPRINTS_KEY)
+  const fingerprints = await store.get<Record<string, string>>(baselineKey) || {}
+  for (const domain of domains) fingerprints[domain] = await getLocalAutoDataSyncDomainFingerprint(store, domain, target)
+  await store.set(baselineKey, fingerprints)
+  if (domains.includes('settings')) await store.set(await key(AUTO_DATA_SYNC_MEMORY_SETTINGS_MIGRATED_KEY), true)
+  await store.save()
+}
+
+export async function reconcilePlatformSwitchData(): Promise<void> {
+  if (processing || applyingRemote) throw new Error('Data synchronization is busy; retry when it finishes')
+  cancelPendingAutoDataSyncUpload()
+  clearFailedAutoDataSyncTasks()
+  const domains = await getEnabledAutoDataSyncDomains()
+  if (!domains.length) return
+  if (!await isAutoDataSyncProviderConfigured()) {
+    updateState({ phase: 'waiting_provider', status: 'waiting_provider', isSyncing: false })
+    return
+  }
+  await markAutoDataSyncDomainsDirty(domains)
+  await mergeAutoDataSyncDomains(domains)
+  startPeriodicAutoDataSyncMetaCheck()
+}
+
+export function finishAutoDataSyncRepositoryChange(strategy: InitialDataSyncStrategy = 'auto'): Promise<void> {
   repositoryChangePauseDepth = Math.max(0, repositoryChangePauseDepth - 1)
   clearFailedAutoDataSyncTasks()
   updateState({
@@ -671,10 +673,20 @@ export function finishAutoDataSyncRepositoryChange() {
     syncMode: null,
     status: 'idle',
   })
-  void (async () => {
+  return (async () => {
+    if (repositoryChangePauseDepth > 0) return
     const store = await Store.load('store.json')
+    if (strategy === 'deferred') {
+      if (!await store.get('platformSwitchRecovery') && !['local', 'selfHosted'].includes(await store.get<string>('primaryBackupMethod') || '')) startPeriodicAutoDataSyncMetaCheck()
+      return
+    }
     if (['selfHosted', 'local'].includes(await store.get<string>('primaryBackupMethod') || '')) return
+    if (strategy !== 'auto') {
+      await reconcilePlatformSwitchData()
+      return
+    }
     if (!await isAutoDataSyncProviderConfigured()) {
+      updateState({ phase: 'waiting_provider', status: 'waiting_provider', isSyncing: false })
       scheduleProviderRetry()
       return
     }
@@ -697,8 +709,6 @@ function trackAutoDataSyncDirtyWrite(domain: AutoDataSyncDomain) {
 }
 
 export async function uploadAutoDataSyncNow(options: AutoDataSyncUploadOptions = {}): Promise<void> {
-  debugAutoDataSync('manual upload requested')
-
   if (!await isAutoDataSyncProviderConfigured()) {
     updateState({
       isSyncing: false,
@@ -721,9 +731,6 @@ export async function uploadAutoDataSyncNow(options: AutoDataSyncUploadOptions =
     requestedDomains.includes('records')
     && await shouldPullRemoteRecordsBeforeUpload(store, provider, 'manual-upload')
   ) {
-    debugAutoDataSync('manual upload converted to remote pull because local records are empty', {
-      provider,
-    })
     const downloaded = await downloadAutoDataSyncNow('manual', null, { domains: ['records'] })
     if (!downloaded) {
       throw new Error(state.lastError || 'Failed to download records and settings')
@@ -784,6 +791,7 @@ export async function downloadAutoDataSyncNow(
   knownRemoteMeta: AutoDataSyncRemoteMeta | null = null,
   options: AutoDataSyncDownloadOptions = {}
 ): Promise<boolean> {
+  if (repositoryChangePauseDepth > 0) return false
   const requestedDomains = options.domains ?? await getEnabledAutoDataSyncDomains()
   if (new Set(requestedDomains).size > 1) {
     const failedDomains: AutoDataSyncDomain[] = []
@@ -809,7 +817,6 @@ export async function downloadAutoDataSyncNow(
   }
   const downloadStartedAt = Date.now()
   if (!await isAutoDataSyncProviderConfigured()) {
-    debugAutoDataSync('download blocked because provider is not configured')
     updateState({
       isSyncing: false,
       phase: 'waiting_provider',
@@ -829,7 +836,7 @@ export async function downloadAutoDataSyncNow(
   if (domainsToDownload.includes('conversations')) {
     await waitForConversationSyncIdle()
   }
-  cancelPendingAutoDataSyncUpload(`download:${mode}`, domainsToDownload)
+  cancelPendingAutoDataSyncUpload(domainsToDownload)
   const shouldDownloadRecords = domainsToDownload.includes('records')
   const shouldDownloadSettings = domainsToDownload.includes('settings')
   const shouldDownloadConversations = domainsToDownload.includes('conversations')
@@ -838,7 +845,7 @@ export async function downloadAutoDataSyncNow(
     try {
       remoteMeta = await downloadAutoDataSyncMeta(store, provider)
     } catch (error) {
-      debugAutoDataSync('download remote meta lookup failed', {
+      warnAutoDataSync('download remote meta lookup failed', {
         message: error instanceof Error ? error.message : 'unknown error',
       })
     }
@@ -859,7 +866,6 @@ export async function downloadAutoDataSyncNow(
   })
 
   try {
-    debugAutoDataSync('download started')
     if (shouldDownloadRecords) {
       downloadStage = 'check-record-safety'
       await assertRemoteRecordsSafeForDownload(store, provider, mode, options)
@@ -887,7 +893,7 @@ export async function downloadAutoDataSyncNow(
     if (shouldDownloadRecords) {
       const domainStartedAt = Date.now()
       downloadStage = 'download-tags'
-      tagResult = await useTagStore.getState().downloadTags({ allowMissingRemote: true, fetchOnly: true })
+      tagResult = await remoteTagSnapshot(store, provider)
       downloadStage = 'download-marks'
       markResult = await useMarkStore.getState().downloadMarks({
         allowMissingRemote: true,
@@ -896,14 +902,26 @@ export async function downloadAutoDataSyncNow(
       })
       const { getAllMarks } = await import('@/db/marks')
       const { replaceRecordSnapshot } = await import('@/db/record-snapshot')
-      markResult = preserveLegacyRecordTags(markResult, await getAllMarks())
+      const localTags = await import('@/db/tags').then(module => module.getTags())
+      const downloadedTags = tagResult
+      const reconciled = remapRemoteProtectedTags(tagResult, localTags, await getConversationSyncTagIds(provider), await getConversationSyncTagIdentity(provider))
+      markResult = preserveLegacyRecordTags(remapRecordTagReferences(markResult,
+        new Map(Object.entries(reconciled.ids).map(([source, target]) => [Number(source), target]))), await getAllMarks())
+      const db = await import('@/db').then(module => module.getDb())
+      const messageTags = await db.select<Array<{ tagId: number }>>('select distinct tagId from chats where tagId > 0')
+      const dependencies = new Set([...markResult.flatMap(recordTagIds), ...messageTags.map(message => message.tagId)])
+      tagResult = [...new Map([
+        ...localTags.filter(tag => dependencies.has(tag.id)).map(tag => [tag.id, tag] as const),
+        ...reconciled.tags.map(tag => [tag.id, tag] as const),
+      ]).values()]
       downloadStage = 'replace-record-snapshot'
       await replaceRecordSnapshot(markResult, tagResult)
+      await acceptPlatformSwitchConversationTagIds(reconciled.ids, provider, downloadedTags, tagResult)
       recordSnapshotApplied = true
       downloadStage = 'refresh-tags'
       await useTagStore.getState().fetchTags()
       downloadStage = 'download-canvases'
-      await downloadCanvases({ allowMissingRemote: true })
+      await downloadCanvases()
       const { default: useCanvasStore } = await import('@/stores/canvas')
       downloadStage = 'refresh-canvas-store'
       await useCanvasStore.getState().loadProjects()
@@ -943,20 +961,12 @@ export async function downloadAutoDataSyncNow(
     if (shouldDownloadConversations) {
       const domainStartedAt = Date.now()
       downloadStage = 'download-conversations'
-      conversationResult = await downloadConversations({ allowMissingRemote: true })
+      conversationResult = await downloadConversations()
       recordSyncTiming('domainDownload', domainStartedAt, {
         domain: 'conversations',
         success: conversationResult,
       })
     }
-    debugAutoDataSync('download domain results', {
-      domains: domainsToDownload,
-      tags: tagResult,
-      marks: markResult,
-      memories: memoryResult,
-      settings: settingsResult,
-      conversations: conversationResult,
-    })
 
     if (!tagResult || !markResult || !memoryResult || !settingsResult || !conversationResult) {
       throw new Error('Failed to download app data')
@@ -965,7 +975,6 @@ export async function downloadAutoDataSyncNow(
     if (shouldDownloadSettings) {
       downloadStage = 'refresh-settings-store'
       await useSettingStore.getState().initSettingData()
-      debugAutoDataSync('settings state refreshed after download')
     }
 
     if (remoteMeta) {
@@ -988,11 +997,10 @@ export async function downloadAutoDataSyncNow(
       lastCompletedAt: Date.now(),
       lastError: null,
     })
-    debugAutoDataSync('download completed')
     return true
   } catch (error) {
     const message = getAutoDataSyncErrorMessage(error, 'Failed to download app data')
-    debugAutoDataSync('download failed', { stage: downloadStage, error: message })
+    warnAutoDataSync('download failed', { stage: downloadStage, error: message })
     if (localRecordSnapshot && recordSnapshotApplied) {
       await restoreAutoDataSyncLocalRecordSnapshot(localRecordSnapshot, `download-failed:${mode}`)
     }
@@ -1073,6 +1081,7 @@ export async function refreshRemoteRecordsNow(): Promise<boolean> {
 }
 
 async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Promise<boolean> {
+  if (repositoryChangePauseDepth > 0) return false
   if (new Set(targetDomains).size > 1) {
     const failedDomains: AutoDataSyncDomain[] = []
     let lastError: string | null = null
@@ -1096,7 +1105,6 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
     return true
   }
   if (processing) {
-    debugAutoDataSync('automatic merge skipped because sync is busy')
     return false
   }
 
@@ -1106,7 +1114,7 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
   updateState({
     isSyncing: true,
     phase: 'downloading',
-    currentDomain: null,
+    currentDomain: targetDomains[0] || null,
     syncMode: 'auto',
     status: 'syncing',
     lastError: null,
@@ -1116,6 +1124,7 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
   try {
     const store = await Store.load('store.json')
     const provider = await getAutoDataSyncProvider(store)
+    const oneDriveConditions = await captureOneDriveDataConditions(store, provider)
     const mergeRecords = targetDomains.includes('records')
     const mergeSettings = targetDomains.includes('settings')
     const mergeConversations = targetDomains.includes('conversations')
@@ -1148,7 +1157,7 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
       : [[], []]
     const localMemoryData = mergeSettings ? await memoriesDb.getMemorySyncData() : null
     const remoteTags = mergeRecords
-      ? await useTagStore.getState().downloadTags({ allowMissingRemote: true, fetchOnly: true })
+      ? await remoteTagSnapshot(store, provider)
       : []
     const remoteMarks = mergeRecords
       ? await useMarkStore.getState().downloadMarks({ allowMissingRemote: true, preserveLegacyTags: false, fetchOnly: true })
@@ -1160,21 +1169,23 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
       ? await useSettingsSyncStore.getState().downloadSettings({ allowMissingRemote: true })
       : true
     const conversationResult = mergeConversations
-      ? await downloadConversations({ allowMissingRemote: true })
+      ? await downloadConversations()
       : true
 
     if (!settingsResult || !conversationResult) {
       throw new Error('Failed to merge remote app data')
     }
 
-    const tagMergeResult = mergeTags(localTags, remoteTags)
+    const tagMergeResult = mergeTags(localTags, remoteTags, mergeRecords ? await getConversationSyncTagIds(provider) : {}, mergeRecords ? await getConversationSyncTagIdentity(provider) : {})
     const mergedTags = tagMergeResult.tags
     const mergedMarks = mergeMarksById(localMarks, remoteMarks, tagMergeResult.remoteTagIdMap)
     const mergedMemoryData = mergeMemorySyncData(localMemoryData, remoteMemoryData)
 
     if (mergeRecords) {
       const { replaceRecordSnapshot } = await import('@/db/record-snapshot')
+      await downloadCanvases()
       await replaceRecordSnapshot(mergedMarks, mergedTags)
+      await acceptPlatformSwitchConversationTagIds(Object.fromEntries(tagMergeResult.remoteTagIdMap), provider, remoteTags, mergedTags)
       await downloadRecordAssets(mergedMarks)
       await useTagStore.getState().fetchTags()
       await Promise.all([
@@ -1205,9 +1216,10 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
     })
 
     for (const domain of targetDomains) {
-      await uploadDomain(domain)
+      await uploadDomain(domain, oneDriveConditions)
     }
     await uploadAutoDataSyncMeta(targetDomains)
+    await setOneDriveDataRecovery(store, targetDomains, false)
     for (const domain of targetDomains) {
       await clearAutoDataSyncDirtyDomain(domain)
     }
@@ -1220,19 +1232,10 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
       lastError: null,
       lastCompletedAt: Date.now(),
     })
-    debugAutoDataSync('automatic merge completed', {
-      localTags: localTags.length,
-      remoteTags: remoteTags.length,
-      mergedTags: mergedTags.length,
-      localMarks: localMarks.length,
-      remoteMarks: remoteMarks.length,
-      mergedMarks: mergedMarks.length,
-      mergedMemories: mergedMemoryData?.memories.length || 0,
-    })
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to merge local and remote data'
-    debugAutoDataSync('automatic merge failed', { message })
+    warnAutoDataSync('automatic merge failed', { message })
     if (localRecordSnapshot) {
       await restoreAutoDataSyncLocalRecordSnapshot(localRecordSnapshot, 'automatic-merge-failed')
     }
@@ -1263,7 +1266,6 @@ export async function initAutoDataSyncRuntime(): Promise<void> {
   try {
     const store = await Store.load('store.json')
     if (['selfHosted', 'local'].includes(await store.get<string>('primaryBackupMethod') || '')) {
-      debugAutoDataSync('runtime skipped for local or self-hosted sync provider')
       return
     }
     const lastCompletedAt = await getAutoDataSyncLastCompletedAt(store)
@@ -1273,7 +1275,6 @@ export async function initAutoDataSyncRuntime(): Promise<void> {
     await initializeMissingAutoDataSyncBaselineFingerprints(store)
 
     if ((await getEnabledAutoDataSyncDomains()).length === 0) {
-      debugAutoDataSync('runtime initialized with auto data sync disabled')
       updateState({
         isSyncing: false,
         phase: 'idle',
@@ -1286,7 +1287,6 @@ export async function initAutoDataSyncRuntime(): Promise<void> {
     }
 
     if (!await isAutoDataSyncProviderConfigured()) {
-      debugAutoDataSync('runtime waiting for provider configuration')
       updateState({
         isSyncing: false,
         phase: 'waiting_provider',
@@ -1297,8 +1297,10 @@ export async function initAutoDataSyncRuntime(): Promise<void> {
       })
       scheduleProviderRetry()
     } else {
-      debugAutoDataSync('runtime initialized')
       startPeriodicAutoDataSyncMetaCheck()
+      for (const domain of await getEnabledAutoDataSyncDomains()) {
+        if (await oneDriveDataNeedsRecovery(store, domain)) enqueueAutoDataSync(domain, 'onedrive-write-recovery')
+      }
       if (await needsMemorySettingsMigration(store)) {
         enqueueAutoDataSync('settings', 'memory-settings-migration')
       } else {
@@ -1312,18 +1314,21 @@ export async function initAutoDataSyncRuntime(): Promise<void> {
 }
 
 export async function retryAutoDataSync(domain?: AutoDataSyncDomain): Promise<void> {
-  const failedTask = domain
-    ? failedTasks[domain]
-    : failedTasks.records || failedTasks.settings || failedTasks.conversations
-  if (failedTask) {
-    queue.unshift({
-      ...failedTask,
-      retryCount: 0,
-      readyAt: undefined,
-      mode: 'manual',
-    })
-    delete failedTasks[failedTask.domain]
-    delete failedTaskErrors[failedTask.domain]
+  // A user retry must re-read metadata instead of reusing the failed scan.
+  remoteMetaGeneration += 1
+  remoteMetaCache.clear()
+  remoteMetaRequests.clear()
+
+  const domains = domain ? [domain] : AUTO_DATA_SYNC_DOMAINS
+  const retries = domains.flatMap(key => failedTasks[key] ? [failedTasks[key]!] : [])
+  if (retries.length) {
+    const retryDomains = new Set(retries.map(task => task.domain))
+    queue = queue.filter(task => !retryDomains.has(task.domain))
+    queue.unshift(...retries.map(task => ({ ...task, retryCount: 0, readyAt: undefined, mode: 'manual' as const })))
+    for (const task of retries) {
+      delete failedTasks[task.domain]
+      delete failedTaskErrors[task.domain]
+    }
     await flushAutoDataSyncNow()
     return
   }
@@ -1377,6 +1382,7 @@ async function getEnabledAutoDataSyncDomains() {
 
 export async function isAutoDataSyncProviderConfigured(): Promise<boolean> {
   const store = await Store.load('store.json')
+  if (await store.get('platformSwitchRecovery')) return false
   const provider = await store.get<string>('primaryBackupMethod') || 'github'
 
   switch (provider) {
@@ -1407,12 +1413,10 @@ export async function isAutoDataSyncProviderConfigured(): Promise<boolean> {
         return false
       }
     }
-    case 'gitea':
-      return Boolean(
-        await store.get<string>('giteaAccessToken')
-        && await store.get<string>('giteaUsername')
-        && await getConfiguredGitRepository('gitea')
-      )
+    case 'gitea': {
+      const { token, username } = await getGiteaConnection()
+      return Boolean(token && username && await getConfiguredGitRepository('gitea'))
+    }
     case 's3': {
       const config = await store.get<S3Config>('s3SyncConfig')
       return Boolean(config?.accessKeyId && config.secretAccessKey && config.region && config.bucket)
@@ -1440,10 +1444,6 @@ async function scheduleProcess() {
   }
 
   const delay = await getAutoDataSyncDelay()
-  debugAutoDataSync('schedule queue processing', {
-    delayMs: delay,
-    pendingCount: queue.length,
-  })
   debounceTimer = setTimeout(() => {
     debounceTimer = null
     void processQueue()
@@ -1504,11 +1504,6 @@ function schedulePeriodicAutoDataSyncMetaCheck(delayMs: number): void {
   const globalRuntimeState = getGlobalAutoDataSyncRuntimeState()
   if (globalRuntimeState.ownerId !== AUTO_DATA_SYNC_RUNTIME_INSTANCE_ID) return
 
-  debugAutoDataSync('periodic remote meta check scheduled', {
-    intervalMs: delayMs,
-    intervalIndex: remoteMetaCheckIntervalIndex,
-    runtimeId: AUTO_DATA_SYNC_RUNTIME_INSTANCE_ID,
-  })
   remoteMetaCheckTimer = setTimeout(() => {
     remoteMetaCheckTimer = null
     globalRuntimeState.remoteMetaCheckTimer = null
@@ -1562,18 +1557,14 @@ function startPeriodicAutoDataSyncMetaCheck(): void {
 }
 
 async function processQueue() {
+  if (await (await Store.load('store.json')).get('platformSwitchRecovery') || repositoryChangePauseDepth > 0) return
   if (processing || queue.length === 0) {
-    debugAutoDataSync('skip queue processing', {
-      processing,
-      pendingCount: queue.length,
-    })
     return
   }
 
   const enabledDomains = await getEnabledAutoDataSyncDomains()
   queue = queue.filter(task => task.mode === 'manual' || enabledDomains.includes(task.domain))
   if (queue.length === 0) {
-    debugAutoDataSync('clear disabled auto data sync domains from queue')
     updateState({
       isSyncing: false,
       phase: 'idle',
@@ -1585,7 +1576,6 @@ async function processQueue() {
   }
 
   if (!await isAutoDataSyncProviderConfigured()) {
-    debugAutoDataSync('wait to process queue because provider is not configured')
     updateState({
       isSyncing: false,
       phase: 'waiting_provider',
@@ -1620,7 +1610,6 @@ async function processQueue() {
   }
 
   processing = true
-  debugAutoDataSync('queue processing started', { pendingCount: queue.length })
 
   while (queue.length > 0) {
     const readyTaskIndex = queue.findIndex(item => !item.readyAt || item.readyAt <= Date.now())
@@ -1646,15 +1635,6 @@ async function processQueue() {
       continue
     }
 
-    debugAutoDataSync('task started', {
-      id: task.id,
-      seq: task.seq,
-      domain: task.domain,
-      reason: task.reason,
-      mode: task.mode,
-      retryCount: task.retryCount,
-      remainingCount: queue.length,
-    })
     const taskStartedAt = Date.now()
 
     try {
@@ -1669,6 +1649,7 @@ async function processQueue() {
 
       const store = await Store.load('store.json')
       const provider = await getAutoDataSyncProvider(store)
+      const oneDriveConditions = await captureOneDriveDataConditions(store, provider)
       if (
         task.domain === 'records'
         && await shouldPullRemoteRecordsBeforeUpload(store, provider, task.reason)
@@ -1676,13 +1657,6 @@ async function processQueue() {
         delete failedTasks.records
         delete failedTaskErrors.records
         processing = false
-        debugAutoDataSync('upload converted to remote pull because local records are empty', {
-          id: task.id,
-          domain: task.domain,
-          reason: task.reason,
-          mode: task.mode,
-          provider,
-        })
         const downloaded = await downloadAutoDataSyncNow(task.mode, null, { domains: ['records'] })
         if (!downloaded) {
           failedTasks.records = task
@@ -1692,7 +1666,9 @@ async function processQueue() {
         return
       }
 
-      const uploadDecision = await guardAutoDataSyncUploadAgainstRemoteNewer(task.domain)
+      const uploadDecision = await oneDriveDataNeedsRecovery(store, task.domain)
+        ? { action: 'merge' as const, domains: [task.domain] }
+        : await guardAutoDataSyncUploadAgainstRemoteNewer(task.domain)
       if (uploadDecision.action === 'merge') {
         const mergeDomains = uploadDecision.domains
         processing = false
@@ -1728,11 +1704,9 @@ async function processQueue() {
         status: 'syncing',
         lastError: null,
       })
-      await uploadDomain(task.domain)
-      debugAutoDataSync('domain uploaded', {
-        domain: task.domain,
-      })
+      await uploadDomain(task.domain, oneDriveConditions)
       await uploadAutoDataSyncMeta([task.domain])
+      await setOneDriveDataRecovery(store, [task.domain], false)
       dropRedundantFrontTasks(task.domain, taskStartedAt)
       if (!queue.some(item => item.domain === task.domain)) {
         await clearAutoDataSyncDirtyDomain(task.domain)
@@ -1754,12 +1728,12 @@ async function processQueue() {
         success: false,
       })
 
-      if (task.retryCount < MAX_RETRY_COUNT) {
+      if (!/SYNC_DATA_(?:EMPTY_JSON|INVALID_JSON|INVALID_SCHEMA):|SYNC_SWITCH_(?:STALE|CONDITIONAL_UNSUPPORTED)|SYNC_ONEDRIVE_/.test(message) && task.retryCount < MAX_RETRY_COUNT) {
         task.retryCount += 1
         const retryDelay = Math.min(5_000 * 2 ** (task.retryCount - 1), 60_000)
         task.readyAt = Date.now() + retryDelay
         queue.push(task)
-        debugAutoDataSync('task failed, retry scheduled', {
+        warnAutoDataSync('task failed, retry scheduled', {
           id: task.id,
           domain: task.domain,
           retryCount: task.retryCount,
@@ -1771,7 +1745,7 @@ async function processQueue() {
 
       failedTasks[task.domain] = task
       failedTaskErrors[task.domain] = message
-      debugAutoDataSync('task failed after retries', {
+      warnAutoDataSync('task failed after retries', {
         id: task.id,
         domain: task.domain,
         retryCount: task.retryCount,
@@ -1809,13 +1783,12 @@ async function processQueue() {
       currentDomain: null,
       syncMode: null,
       status: 'failed',
-      lastError: failedTaskErrors[failedDomain] || 'Auto data sync failed',
+      lastError: AUTO_DATA_SYNC_DOMAINS.flatMap(domain => failedTasks[domain] ? [failedTaskErrors[domain] || `${domain}: Auto data sync failed`] : []).join('\n'),
       lastFailedAt: Date.now(),
-      affectedDomains: [failedDomain],
+      affectedDomains: AUTO_DATA_SYNC_DOMAINS.filter(domain => Boolean(failedTasks[domain])),
     })
     return
   }
-  debugAutoDataSync('queue processing completed')
   updateState({
     isSyncing: false,
     phase: 'idle',
@@ -1829,22 +1802,49 @@ async function processQueue() {
 
 function dropRedundantFrontTasks(domain: AutoDataSyncDomain, taskStartedAt: number) {
   while (queue[0]?.domain === domain && queue[0].createdAt <= taskStartedAt) {
-    debugAutoDataSync('drop redundant queued task', {
-      id: queue[0].id,
-      domain,
-      taskCreatedAt: queue[0].createdAt,
-      taskStartedAt,
-    })
     queue.shift()
   }
 }
 
-async function uploadDomain(domain: AutoDataSyncDomain) {
+async function oneDriveDataRecoveryKey(store: Store, domain: AutoDataSyncDomain) {
+  if (await store.get<string>('primaryBackupMethod') !== 'cloudFolder') return null
+  const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+  if (config?.provider !== 'oneDrive') return null
+  return JSON.stringify([await store.get('workspacePath') || '', config.oneDriveClientId || '', config.oneDriveRootId || config.path, domain])
+}
+
+async function oneDriveDataNeedsRecovery(store: Store, domain: AutoDataSyncDomain) {
+  const key = await oneDriveDataRecoveryKey(store, domain)
+  return Boolean(key && await (await Store.load('onedrive_data_sync_recovery.json')).get(key))
+}
+
+async function setOneDriveDataRecovery(store: Store, domains: AutoDataSyncDomain[], pending: boolean) {
+  if (!domains.length || !await oneDriveDataRecoveryKey(store, domains[0])) return
+  const recovery = await Store.load('onedrive_data_sync_recovery.json')
+  for (const domain of domains) {
+    const key = await oneDriveDataRecoveryKey(store, domain)
+    if (!key) continue
+    if (pending) await recovery.set(key, true)
+    else await recovery.delete(key)
+  }
+  await recovery.save()
+}
+
+async function captureOneDriveDataConditions(store: Store, provider: AutoDataSyncProvider) {
+  if (provider !== 'cloudFolder' || (await store.get<CloudFolderConfig>('cloudFolderSyncConfig'))?.provider !== 'oneDrive') return undefined
+  const { listRemoteLibraryFiles } = await import('./remote-library')
+  const files = await listRemoteLibraryFiles({ platform: 'cloudFolder', scope: 'data' })
+  return new Map<string, RemoteWriteCondition>(files.map(file => [file.path, { version: file.sha }]))
+}
+
+async function uploadDomain(domain: AutoDataSyncDomain, conditions?: Map<string, RemoteWriteCondition>) {
   const startedAt = Date.now()
-  debugAutoDataSync('upload domain started', { domain })
   await ensureAutoDataSyncRemoteDataPath()
   const store = await Store.load('store.json')
   const provider = await getAutoDataSyncProvider(store)
+  const versions = conditions || await captureOneDriveDataConditions(store, provider)
+  const conditionFor = (path: string) => versions ? versions.get(path) || { version: null } : undefined
+  if (versions) await setOneDriveDataRecovery(store, [domain], true)
 
   if (domain === 'records') {
     const [{ default: useTagStore }, { default: useMarkStore }] = await Promise.all([
@@ -1854,19 +1854,21 @@ async function uploadDomain(domain: AutoDataSyncDomain) {
 
     const { getAllMarks } = await import('@/db/marks')
     const marks = await getAllMarks()
+    const localTags = await import('@/db/tags').then(module => module.getTags())
+    const remoteTags = await remoteTagSnapshot(store, provider)
+    const reconciled = remapRemoteProtectedTags(remoteTags, localTags, await getConversationSyncTagIds(provider), await getConversationSyncTagIdentity(provider))
+    const projection = projectConversationTagsForRemote(localTags, remoteTags, reconciled.ids, true)
+    const publishedMarks = remapRecordTagReferences(marks,
+      new Map(Object.entries(projection.localToRemote).map(([source, target]) => [Number(source), target])))
     await uploadRecordAssets(marks)
-    const tagResult = await useTagStore.getState().uploadTags()
-    const markResult = await useMarkStore.getState().uploadMarks()
-    const canvasResult = await uploadCanvases()
-    debugAutoDataSync('records upload results', {
-      tags: tagResult,
-      marks: markResult,
-      canvases: canvasResult,
-    })
+    const tagResult = await useTagStore.getState().uploadTags(conditionFor(AUTO_DATA_SYNC_TAGS_PATH), projection.tags)
+    const markResult = tagResult && await useMarkStore.getState().uploadMarks(conditionFor(AUTO_DATA_SYNC_MARKS_PATH), publishedMarks)
+    const canvasResult = await uploadCanvases(versions)
 
     if (!tagResult || !markResult || !canvasResult) {
       throw new Error('Failed to upload records')
     }
+    await acceptPlatformSwitchConversationTagIds(projection.ids, provider, projection.tags, localTags)
 
     recordSyncTiming('domainUpload', startedAt, { domain, success: true })
     return
@@ -1875,7 +1877,6 @@ async function uploadDomain(domain: AutoDataSyncDomain) {
   if (domain === 'conversations') {
     await waitForConversationSyncIdle()
     const result = await uploadConversations()
-    debugAutoDataSync('conversations upload result', { conversations: result })
     if (!result) throw new Error('Failed to upload conversations')
     recordSyncTiming('domainUpload', startedAt, { domain, success: true })
     return
@@ -1883,11 +1884,10 @@ async function uploadDomain(domain: AutoDataSyncDomain) {
 
   const { default: useSettingsSyncStore } = await import('@/stores/settingsSync')
   const { getMemorySyncData } = await import('@/db/memories')
-  const result = await useSettingsSyncStore.getState().uploadSettings()
+  const result = await useSettingsSyncStore.getState().uploadSettings(conditionFor(AUTO_DATA_SYNC_SETTINGS_PATH))
   const memoryResult = result
-    ? await uploadMemorySyncData(store, provider, await getMemorySyncData())
+    ? await uploadMemorySyncData(store, provider, await getMemorySyncData(), conditionFor(AUTO_DATA_SYNC_MEMORIES_PATH))
     : false
-  debugAutoDataSync('settings upload result', { settings: result, memories: memoryResult })
 
   if (!result || !memoryResult) {
     throw new Error('Failed to upload settings')
@@ -1895,13 +1895,19 @@ async function uploadDomain(domain: AutoDataSyncDomain) {
   recordSyncTiming('domainUpload', startedAt, { domain, success: true })
 }
 
-async function uploadAutoDataSyncMeta(uploadedDomains: AutoDataSyncDomain[]) {
+async function uploadAutoDataSyncMeta(uploadedDomains: AutoDataSyncDomain[], writeMeta?: (content: string) => Promise<void>, target?: AutoDataSyncProvider) {
   const startedAt = Date.now()
   const store = await Store.load('store.json')
-  const provider = await getAutoDataSyncProvider(store)
+  const provider = target ?? await getAutoDataSyncProvider(store)
   const now = Date.now()
   const deviceId = await getAutoDataSyncDeviceId()
-  const previousMetadata = await downloadAutoDataSyncMeta(store, provider).catch(() => null)
+  const cloudConfig = provider === 'cloudFolder' && !writeMeta ? await store.get<CloudFolderConfig>('cloudFolderSyncConfig') : undefined
+  const oneDriveMeta = cloudConfig?.provider === 'oneDrive'
+    ? await (await import('./cloud-folder')).cloudFolderDownload(cloudConfig, AUTO_DATA_SYNC_META_PATH) : undefined
+  const previousMetadata = oneDriveMeta !== undefined
+    ? oneDriveMeta ? parseAutoDataSyncMeta(oneDriveMeta.content) : null
+    : writeMeta ? await downloadAutoDataSyncMeta(store, provider) : await downloadAutoDataSyncMeta(store, provider).catch(() => null)
+  if (oneDriveMeta && !previousMetadata) throw syncDataError('INVALID_SCHEMA', `cloudFolder / ${AUTO_DATA_SYNC_META_PATH}`)
   const domainStates: AutoDataSyncRemoteMeta['domainStates'] = {
     ...previousMetadata?.domainStates,
   }
@@ -1930,14 +1936,9 @@ async function uploadAutoDataSyncMeta(uploadedDomains: AutoDataSyncDomain[]) {
     appVersion: await getAppVersion(),
   }
   const content = JSON.stringify(metadata, null, 2)
-  debugAutoDataSync('meta upload started', {
-    provider,
-    path: AUTO_DATA_SYNC_META_PATH,
-    lastUploadedDomains: metadata.lastUploadedDomains,
-    contentLength: content.length,
-  })
 
-  switch (provider) {
+  if (writeMeta) await writeMeta(content)
+  else switch (provider) {
     case 'github':
     case 'gitee':
     case 'gitlab':
@@ -1951,12 +1952,13 @@ async function uploadAutoDataSyncMeta(uploadedDomains: AutoDataSyncDomain[]) {
       await uploadWebDAVMetaFile(store, content)
       break
     case 'cloudFolder':
-      await uploadCloudFolderMetaFile(store, content)
+      await uploadCloudFolderMetaFile(store, content, oneDriveMeta !== undefined ? { version: oneDriveMeta?.etag || null } : undefined)
       break
     default:
       throw new Error('Sync provider is not configured')
   }
 
+  if (target) return // A switch commits only target-scoped baselines after verification.
   const parsedMetadata = parseAutoDataSyncMeta(content)
   if (parsedMetadata) {
     await cacheAutoDataSyncMeta(store, provider, parsedMetadata)
@@ -1975,12 +1977,6 @@ async function uploadAutoDataSyncMeta(uploadedDomains: AutoDataSyncDomain[]) {
   }
   await store.save()
   await storeAutoDataSyncBaselineFingerprints(store, uploadedDomains)
-  debugAutoDataSync('local upload meta stored', {
-    updatedAtMs: metadata.updatedAtMs,
-    provider: metadata.provider,
-    deviceId: metadata.deviceId,
-    lastUploadedDomains: metadata.lastUploadedDomains,
-  })
   recordSyncTiming('metaUpload', startedAt, {
     provider,
     domains: uploadedDomains,
@@ -2002,7 +1998,6 @@ async function guardAutoDataSyncUploadAgainstRemoteNewer(
   }
 
   if (!remoteMeta) {
-    debugAutoDataSync('pre-upload remote meta check found no metadata', { provider, domain })
     const hasUntrackedRemoteDomain = await hasUntrackedRemoteDomainBeforeUpload(store, provider, domain)
     if (!hasUntrackedRemoteDomain) {
       return { action: 'upload' }
@@ -2012,17 +2007,6 @@ async function guardAutoDataSyncUploadAgainstRemoteNewer(
   }
 
   const decision = await getRemoteMetaDecision(store, remoteMeta, undefined, domain)
-  debugAutoDataSync('pre-upload remote meta decision', {
-    provider,
-    domain,
-    remoteUpdatedAtMs: remoteMeta.updatedAtMs,
-    localBaseline: decision.localBaseline,
-    currentDeviceId: decision.currentDeviceId,
-    remoteDeviceId: remoteMeta.deviceId,
-    remoteFromCurrentDevice: decision.remoteFromCurrentDevice,
-    remoteIsNewer: decision.remoteIsNewer,
-    pendingCount: queue.length,
-  })
 
   if (!decision.remoteIsNewer) {
     return { action: 'upload' }
@@ -2062,36 +2046,26 @@ async function checkRemoteAutoDataSync(
   reason: 'startup' | 'periodic',
   options: { uploadDirtyDomains?: boolean; force?: boolean } = {}
 ) {
+  if (repositoryChangePauseDepth > 0) return
+  if (await (await Store.load('store.json')).get('platformSwitchRecovery')) return
   const startedAt = Date.now()
   let enabledDomains: AutoDataSyncDomain[] = []
 
   try {
     enabledDomains = await getEnabledAutoDataSyncDomains()
     if (enabledDomains.length === 0) {
-      debugAutoDataSync('remote meta check skipped because auto data sync is disabled', { reason })
       return
     }
 
     if (!await isAutoDataSyncProviderConfigured()) {
-      debugAutoDataSync('remote meta check skipped because provider is not configured', { reason })
       return
     }
 
     if (processing || applyingRemote || queue.length > 0) {
-      debugAutoDataSync('remote meta check skipped because sync is busy', {
-        reason,
-        processing,
-        applyingRemote,
-        pendingCount: queue.length,
-      })
       return
     }
 
     if (!options.force && reason === 'periodic' && state.phase === 'failed') {
-      debugAutoDataSync('periodic remote meta check skipped because sync needs user attention', {
-        phase: state.phase,
-        lastError: state.lastError,
-      })
       return
     }
 
@@ -2099,7 +2073,6 @@ async function checkRemoteAutoDataSync(
     const dirtyDomains = (await getAutoDataSyncDirtyDomains(store))
       .filter(domain => enabledDomains.includes(domain))
     const provider = await getAutoDataSyncProvider(store)
-    debugAutoDataSync('remote meta check started', { reason, provider, dirtyDomains })
     updateState({
       isSyncing: false,
       phase: 'checking_remote',
@@ -2111,12 +2084,6 @@ async function checkRemoteAutoDataSync(
     const remoteMeta = await downloadAutoDataSyncMeta(store, provider)
 
     if (!remoteMeta) {
-      debugAutoDataSync('remote meta check found no metadata', {
-        reason,
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-        dirtyDomains,
-      })
       if (dirtyDomains.length > 0 && options.uploadDirtyDomains) {
         await uploadDirtyAutoDataSyncDomains(dirtyDomains, `${reason}-no-remote-meta`)
       } else {
@@ -2147,32 +2114,12 @@ async function checkRemoteAutoDataSync(
     const hasDirtyDomains = dirtyDomains.length > 0
     const shouldPull = remoteIsNewer && !hasDirtyDomains
 
-    debugAutoDataSync('remote meta decision', {
-      reason,
-      provider,
-      remoteUpdatedAtMs: remoteMeta.updatedAtMs,
-      currentDeviceId,
-      remoteIsNewer,
-      dirtyDomains,
-      shouldPull,
-      remoteChangedDomains,
-      domains: remoteMeta.domains,
-      lastUploadedDomains: remoteMeta.lastUploadedDomains,
-    })
-
     if (hasDirtyDomains) {
       if (remoteIsNewer) {
         const conflictingDomains = dirtyDomains.filter(domain => remoteChangedDomains.includes(domain))
         const remoteApplyDecision = conflictingDomains.length > 0
           ? await canApplyRemoteDomainsWithoutConflict(store, provider, conflictingDomains)
           : 'safe'
-        debugAutoDataSync('dirty domains remote apply decision completed', {
-          reason,
-          dirtyDomains,
-          remoteChangedDomains,
-          conflictingDomains,
-          remoteApplyDecision,
-        })
 
         if (remoteApplyDecision === 'safe') {
           const downloaded = await downloadAutoDataSyncNow('auto', remoteMeta, {
@@ -2230,11 +2177,6 @@ async function checkRemoteAutoDataSync(
       }
 
       if (!options.uploadDirtyDomains) {
-        debugAutoDataSync('remote meta pull skipped because local data is dirty', {
-          reason,
-          dirtyDomains,
-          remoteIsNewer,
-        })
         updateState({
           phase: 'idle',
           syncMode: null,
@@ -2260,16 +2202,12 @@ async function checkRemoteAutoDataSync(
       domains: remoteChangedDomains,
     })
     if (!downloaded) {
-      debugAutoDataSync('remote pull failed', { reason })
+      warnAutoDataSync('remote pull failed', { reason })
       return
     }
 
-    debugAutoDataSync('remote pull completed', {
-      reason,
-      remoteUpdatedAtMs: remoteMeta.updatedAtMs,
-    })
   } catch (error) {
-    debugAutoDataSync('remote meta check failed', {
+    warnAutoDataSync('remote meta check failed', {
       reason,
       error: getAutoDataSyncErrorMessage(error, 'Unknown error'),
     })
@@ -2294,10 +2232,6 @@ async function checkRemoteAutoDataSync(
 }
 
 async function uploadDirtyAutoDataSyncDomains(dirtyDomains: AutoDataSyncDomain[], reason: string) {
-  debugAutoDataSync('startup dirty domains upload requested', {
-    dirtyDomains,
-    reason,
-  })
 
   const store = await Store.load('store.json')
   const provider = await getAutoDataSyncProvider(store)
@@ -2305,11 +2239,6 @@ async function uploadDirtyAutoDataSyncDomains(dirtyDomains: AutoDataSyncDomain[]
     dirtyDomains.includes('records')
     && await shouldPullRemoteRecordsBeforeUpload(store, provider, reason)
   ) {
-    debugAutoDataSync('dirty domains upload converted to remote pull because local records are empty', {
-      reason,
-      provider,
-      dirtyDomains,
-    })
     await downloadAutoDataSyncNow('auto', null, { domains: ['records'] })
     dirtyDomains = dirtyDomains.filter(domain => domain !== 'records')
     if (dirtyDomains.length === 0) return
@@ -2321,11 +2250,6 @@ async function uploadDirtyAutoDataSyncDomains(dirtyDomains: AutoDataSyncDomain[]
 
   await flushAutoDataSyncNow()
 
-  debugAutoDataSync('startup dirty domains upload completed', {
-    dirtyDomains,
-    status: state.status,
-    lastError: state.lastError,
-  })
 }
 
 async function assertRemoteRecordsSafeForDownload(
@@ -2341,30 +2265,18 @@ async function assertRemoteRecordsSafeForDownload(
   const localMarks = await getAllMarks()
 
   if (!remoteMarksContent) {
-    debugAutoDataSync('remote records safety check skipped because remote marks file is missing', {
-      mode,
-      provider,
-      localMarksCount: localMarks.length,
-    })
     return
   }
 
   const remoteMarks = parseRemoteJsonArray<Mark>(remoteMarksContent)
   if (!remoteMarks) {
-    debugAutoDataSync('remote records safety check failed because remote marks are invalid', {
+    warnAutoDataSync('remote records safety check failed because remote marks are invalid', {
       mode,
       provider,
       localMarksCount: localMarks.length,
     })
     throw new Error('Remote records file is invalid. Pull was blocked to avoid data loss.')
   }
-
-  debugAutoDataSync('remote records safety check completed', {
-    mode,
-    provider,
-    localMarksCount: localMarks.length,
-    remoteMarksCount: remoteMarks.length,
-  })
 
   if (!options.allowRemoteEmptyRecords && localMarks.length > 0 && remoteMarks.length === 0) {
     throw new Error(AUTO_DATA_SYNC_REMOTE_RECORD_ERASE_MESSAGE)
@@ -2386,7 +2298,6 @@ async function createAutoDataSyncLocalRecordSnapshot(reason: string): Promise<Au
     ])
 
     if (tags.length === 0 && marks.length === 0 && canvases.length === 0) {
-      debugAutoDataSync('local record snapshot skipped because records are empty', { reason })
       return null
     }
 
@@ -2407,16 +2318,9 @@ async function createAutoDataSyncLocalRecordSnapshot(reason: string): Promise<Au
       ...snapshots,
     ].slice(0, MAX_AUTO_DATA_SYNC_RECORD_SNAPSHOTS))
     await store.save()
-    debugAutoDataSync('local record snapshot stored', {
-      reason,
-      createdAtMs: snapshot.createdAtMs,
-      tagsCount: snapshot.tags.length,
-      marksCount: snapshot.marks.length,
-      canvasesCount: snapshot.canvases.length,
-    })
     return snapshot
   } catch (error) {
-    debugAutoDataSync('local record snapshot failed', {
+    warnAutoDataSync('local record snapshot failed', {
       reason,
       error: getAutoDataSyncErrorMessage(error, 'Unknown error'),
     })
@@ -2447,6 +2351,9 @@ async function restoreAutoDataSyncLocalRecordSnapshot(
 
     const { replaceRecordSnapshot } = await import('@/db/record-snapshot')
     restoreStage = 'replace-record-snapshot'
+    const currentTags = await import('@/db/tags').then(module => module.getTags())
+    const restoredNames = new Map(snapshot.tags.map(tag => [tag.id, tag.name]))
+    await invalidateLocalTagSyncIdentity(currentTags.filter(tag => restoredNames.get(tag.id) !== tag.name).map(tag => tag.id))
     await replaceRecordSnapshot(snapshot.marks, snapshot.tags)
     restoreStage = 'restore-canvases'
     await canvasesDb.replaceAllCanvasProjects(snapshot.canvases)
@@ -2472,17 +2379,8 @@ async function restoreAutoDataSyncLocalRecordSnapshot(
         useMemoriesStore.getState().loadPolicy(),
       ])
     }
-    debugAutoDataSync('local record snapshot restored', {
-      reason,
-      snapshotReason: snapshot.reason,
-      createdAtMs: snapshot.createdAtMs,
-      tagsCount: snapshot.tags.length,
-      marksCount: snapshot.marks.length,
-      canvasesCount: snapshot.canvases.length,
-      memoriesCount: snapshot.memoryData?.memories.length || 0,
-    })
   } catch (error) {
-    debugAutoDataSync('local record snapshot restore failed', {
+    warnAutoDataSync('local record snapshot restore failed', {
       reason,
       createdAtMs: snapshot.createdAtMs,
       stage: restoreStage,
@@ -2522,7 +2420,7 @@ async function hasUntrackedRemoteDomainBeforeUpload(
   const localMarks = await getAllMarks()
   const remoteMarks = parseRemoteJsonArray<Mark>(remoteMarksContent)
   if (!remoteMarks) {
-    debugAutoDataSync('upload blocked because untracked remote marks are invalid', {
+    warnAutoDataSync('upload blocked because untracked remote marks are invalid', {
       provider,
       domain,
       localMarksCount: localMarks.length,
@@ -2531,13 +2429,6 @@ async function hasUntrackedRemoteDomainBeforeUpload(
   }
 
   const hasConflict = remoteMarks.length > 0 && !areMarkCollectionsEquivalent(localMarks, remoteMarks)
-  debugAutoDataSync('untracked remote records upload guard checked', {
-    provider,
-    domain,
-    localMarksCount: localMarks.length,
-    remoteMarksCount: remoteMarks.length,
-    hasConflict,
-  })
 
   return hasConflict
 }
@@ -2552,11 +2443,6 @@ async function shouldPullRemoteRecordsBeforeUpload(
     const localMarks = await getAllMarks()
 
     if (localMarks.length > 0) {
-      debugAutoDataSync('empty local records upload guard skipped', {
-        reason,
-        provider,
-        localMarksCount: localMarks.length,
-      })
       return false
     }
 
@@ -2566,21 +2452,15 @@ async function shouldPullRemoteRecordsBeforeUpload(
       AUTO_DATA_SYNC_MARKS_PATH
     )
     const remoteMarksCount = getRemoteMarksCount(remoteMarksContent)
-    debugAutoDataSync('empty local records upload guard checked', {
-      reason,
-      provider,
-      localMarksCount: localMarks.length,
-      remoteMarksCount,
-    })
 
     return remoteMarksCount > 0
   } catch (error) {
-    debugAutoDataSync('empty local records upload guard failed', {
+    warnAutoDataSync('empty local records upload guard failed', {
       reason,
       provider,
       message: error instanceof Error ? error.message : 'unknown error',
     })
-    return false
+    throw error
   }
 }
 
@@ -2617,7 +2497,7 @@ function parseRemoteJsonRecord(content: string | null): Record<string, unknown> 
   }
 }
 
-function parseMemorySyncData(content: string | null): MemorySyncData | null {
+export function parseMemorySyncData(content: string | null): MemorySyncData | null {
   const parsed = parseRemoteJsonRecord(content)
   if (!parsed || parsed.schemaVersion !== 1 || !Array.isArray(parsed.memories)) return null
   const policy = parsed.policy
@@ -2641,7 +2521,7 @@ function parseMemorySyncData(content: string | null): MemorySyncData | null {
   }
   return {
     schemaVersion: 1,
-    memories: memories as MemorySyncRecord[],
+    memories: (memories as MemorySyncRecord[]).map(normalizeMemorySyncRecord),
     policy: {
       useMemories: true,
       generateMemories: (policy as Record<string, unknown>).generateMemories as boolean,
@@ -2753,12 +2633,16 @@ async function getAutoDataSyncContentFingerprints(
     if (!remoteTags || !remoteMarks) {
       return null
     }
+    const localTags = await import('@/db/tags').then(module => module.getTags())
+    const reconciled = remapRemoteProtectedTags(remoteTags, localTags, await getConversationSyncTagIds(provider), await getConversationSyncTagIdentity(provider))
+    const normalizedMarks = remapRecordTagReferences(remoteMarks,
+      new Map(Object.entries(reconciled.ids).map(([source, target]) => [Number(source), target])))
 
     return {
       local,
       remote: stableSerialize({
-        tags: remoteTags.map(getTagSyncKey).sort(),
-        marks: remoteMarks.map(getMarkSyncKey).sort(),
+        tags: reconciled.tags.map(getTagSyncKey).sort(),
+        marks: normalizedMarks.map(getMarkSyncKey).sort(),
         canvases: remoteCanvases.map(project => [project.id, project.updatedAt, project.deletedAt, project.pinnedAt, project.title]),
       }),
     }
@@ -2797,7 +2681,8 @@ async function getAutoDataSyncContentFingerprints(
 
 async function getLocalAutoDataSyncDomainFingerprint(
   store: Store,
-  domain: AutoDataSyncDomain
+  domain: AutoDataSyncDomain,
+  target?: AutoDataSyncProvider,
 ): Promise<string> {
   if (domain === 'records') {
     const [tagsDb, marksDb, canvasesDb] = await Promise.all([
@@ -2822,6 +2707,7 @@ async function getLocalAutoDataSyncDomainFingerprint(
   }
 
   const localSettings = Object.fromEntries(await store.entries()) as Record<string, unknown>
+  if (target) localSettings.primaryBackupMethod = target
   const excludeSensitiveConfig = await store.get<boolean>('excludeSensitiveConfig') !== false
   const { getMemorySyncData } = await import('@/db/memories')
   const memoryData = await getMemorySyncData()
@@ -2908,12 +2794,12 @@ async function canApplyRemoteDomainsWithoutConflict(
 
     return 'safe'
   } catch (error) {
-    debugAutoDataSync('remote apply decision failed', {
+    warnAutoDataSync('remote apply decision failed', {
       provider,
       domains,
       message: error instanceof Error ? error.message : 'unknown error',
     })
-    return 'unavailable'
+    throw error
   }
 }
 
@@ -2927,6 +2813,27 @@ function areMarkCollectionsEquivalent(left: Mark[], right: Mark[]) {
 }
 
 async function downloadAutoDataSyncRemoteFileContent(
+  store: Store, provider: AutoDataSyncProvider, path: string,
+): Promise<string | null> {
+  const content = await downloadRawAutoDataSyncRemoteFileContent(store, provider, path)
+  if (content === null) return null
+  const array = path === AUTO_DATA_SYNC_MARKS_PATH || path === AUTO_DATA_SYNC_TAGS_PATH || path === LEGACY_CANVAS_SYNC_PATH
+  const value = parseSyncJson<unknown>(content, `${provider} / ${path}`, array ? 'array' : 'object')
+  const normalized = content.replace(/^\uFEFF/, '')
+  try {
+    if (path === AUTO_DATA_SYNC_MARKS_PATH) validateRecordSnapshot(value)
+    if (path === AUTO_DATA_SYNC_TAGS_PATH) normalizeTagSnapshot(value)
+  } catch { throw syncDataError('INVALID_SCHEMA', `${provider} / ${path}`) }
+  if ((path === CANVAS_SYNC_PATH && !parseCanvasSyncIndex(normalized))
+    || (path === CONVERSATION_SYNC_INDEX_PATH && !parseConversationSyncIndex(normalized))
+    || (path === AUTO_DATA_SYNC_MEMORIES_PATH && !parseMemorySyncData(normalized))
+    || (path === LEGACY_CANVAS_SYNC_PATH && !(value as unknown[]).every(item => normalizeRemoteCanvasProject(item) !== null))) {
+    throw syncDataError('INVALID_SCHEMA', `${provider} / ${path}`)
+  }
+  return normalized
+}
+
+async function downloadRawAutoDataSyncRemoteFileContent(
   store: Store,
   provider: AutoDataSyncProvider,
   path: string
@@ -2963,7 +2870,7 @@ async function downloadAutoDataSyncRemoteFileContent(
       }
       const { s3Download } = await import('@/lib/sync/s3')
       const file = await s3Download(config, path)
-      return file?.content || null
+      return file?.content ?? null
     }
     case 'webdav': {
       const config = await store.get<WebDAVConfig>('webdavSyncConfig')
@@ -2972,13 +2879,13 @@ async function downloadAutoDataSyncRemoteFileContent(
       }
       const { webdavDownload } = await import('@/lib/sync/webdav')
       const file = await webdavDownload(config, path)
-      return file?.content || null
+      return file?.content ?? null
     }
     case 'cloudFolder': {
       const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
       if (!config) return null
       const { cloudFolderDownload } = await import('@/lib/sync/cloud-folder')
-      return (await cloudFolderDownload(config, path))?.content || null
+      return (await cloudFolderDownload(config, path))?.content ?? null
     }
   }
 }
@@ -3011,7 +2918,9 @@ async function getAutoDataSyncMetaCacheKey(
     const config = await store.get<WebDAVConfig>('webdavSyncConfig')
     return JSON.stringify([provider, config?.url || '', config?.pathPrefix || ''])
   }
-  return JSON.stringify([provider, await getDataSyncRepoName(provider)])
+  const repo = await getDataSyncRepoName(provider)
+  const scope = provider === 'gitea' ? (await getGiteaConnection()).repositoryScope : ''
+  return JSON.stringify(scope ? [provider, repo, scope] : [provider, repo])
 }
 
 async function cacheAutoDataSyncMeta(
@@ -3032,23 +2941,22 @@ async function downloadAutoDataSyncMeta(
   const cacheKey = await getAutoDataSyncMetaCacheKey(store, provider)
   const cached = remoteMetaCache.get(cacheKey)
   if (cached && Date.now() - cached.cachedAt < AUTO_DATA_SYNC_META_CACHE_TTL) {
-    debugAutoDataSync('remote meta cache hit', { provider })
     return cached.value
   }
 
   const pending = remoteMetaRequests.get(cacheKey)
   if (pending) {
-    debugAutoDataSync('remote meta request joined', { provider })
     return pending
   }
 
+  const generation = remoteMetaGeneration
   const request = downloadAutoDataSyncMetaUncached(store, provider)
     .then((value) => {
-      remoteMetaCache.set(cacheKey, { value, cachedAt: Date.now() })
+      if (generation === remoteMetaGeneration) remoteMetaCache.set(cacheKey, { value, cachedAt: Date.now() })
       return value
     })
     .finally(() => {
-      remoteMetaRequests.delete(cacheKey)
+      if (remoteMetaRequests.get(cacheKey) === request) remoteMetaRequests.delete(cacheKey)
     })
   remoteMetaRequests.set(cacheKey, request)
   return request
@@ -3059,88 +2967,22 @@ async function downloadAutoDataSyncMetaUncached(
   provider: AutoDataSyncProvider
 ): Promise<AutoDataSyncRemoteMeta | null> {
   const startedAt = Date.now()
-  let content: string | null = null
-
-  switch (provider) {
-    case 'github': {
-      const { getFiles } = await import('@/lib/sync/github')
-      const repo = await getDataSyncRepoName(provider)
-      const file = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      content = decodeRemoteGitFileContent(file, AUTO_DATA_SYNC_META_PATH)
-      break
-    }
-    case 'gitee': {
-      const { getFiles } = await import('@/lib/sync/gitee')
-      const repo = await getDataSyncRepoName(provider)
-      const file = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      content = decodeRemoteGitFileContent(file, AUTO_DATA_SYNC_META_PATH)
-      break
-    }
-    case 'gitlab': {
-      const { getDefaultBranch, getFileContent } = await import('@/lib/sync/gitlab')
-      const repo = await getDataSyncRepoName(provider)
-      const file = await getFileContent({ path: AUTO_DATA_SYNC_META_PATH, ref: await getDefaultBranch(repo), repo })
-      content = decodeRemoteGitFileContent(file, AUTO_DATA_SYNC_META_PATH)
-      break
-    }
-    case 'gitea': {
-      const { getFiles } = await import('@/lib/sync/gitea')
-      const repo = await getDataSyncRepoName(provider)
-      const file = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      content = decodeRemoteGitFileContent(file, AUTO_DATA_SYNC_META_PATH)
-      break
-    }
-    case 's3': {
-      const config = await store.get<S3Config>('s3SyncConfig')
-      if (!config) {
-        return null
-      }
-      const { s3Download } = await import('@/lib/sync/s3')
-      const file = await s3Download(config, AUTO_DATA_SYNC_META_PATH)
-      content = file?.content || null
-      break
-    }
-    case 'webdav': {
-      const config = await store.get<WebDAVConfig>('webdavSyncConfig')
-      if (!config) {
-        return null
-      }
-      const { webdavDownload } = await import('@/lib/sync/webdav')
-      const file = await webdavDownload(config, AUTO_DATA_SYNC_META_PATH)
-      content = file?.content || null
-      break
-    }
-    case 'cloudFolder': {
-      const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-      if (!config) return null
-      const { cloudFolderDownload } = await import('@/lib/sync/cloud-folder')
-      content = (await cloudFolderDownload(config, AUTO_DATA_SYNC_META_PATH))?.content || null
-      break
-    }
-  }
-
+  const content = await downloadAutoDataSyncRemoteFileContent(store, provider, AUTO_DATA_SYNC_META_PATH)
   const metadata = parseAutoDataSyncMeta(content)
+  if (content !== null && !metadata) throw syncDataError('INVALID_SCHEMA', `${provider} / ${AUTO_DATA_SYNC_META_PATH}`)
   recordSyncTiming('metaDownload', startedAt, {
-    provider,
-    found: Boolean(metadata),
-    bytes: content ? new TextEncoder().encode(content).byteLength : 0,
+    provider, found: Boolean(metadata), bytes: content ? new TextEncoder().encode(content).byteLength : 0,
   })
   return metadata
 }
 
 function decodeRemoteGitFileContent(file: unknown, path: string): string | null {
-  if (!file) {
-    return null
-  }
-
-  try {
-    return decodeBase64ToString(getRemoteFileContent(file, path))
-  } catch {
-    return null
-  }
+  if (!file) return null
+  try { return decodeBase64ToString(getRemoteFileContent(file, path)) }
+  catch { throw syncDataError('INVALID_SCHEMA', path) }
 }
 
-function parseAutoDataSyncMeta(content: string | null): AutoDataSyncRemoteMeta | null {
+export function parseAutoDataSyncMeta(content: string | null): AutoDataSyncRemoteMeta | null {
   if (!content) {
     return null
   }
@@ -3325,7 +3167,6 @@ async function markAutoDataSyncDomainsDirty(domains: AutoDataSyncDomain[]) {
 
     await store.set(await getAutoDataSyncStateKey(AUTO_DATA_SYNC_DIRTY_DOMAINS_KEY), nextDirtyDomains)
     await store.save()
-    debugAutoDataSync('dirty domains marked', { domains: normalizedDomains })
   }
 
   dirtyWriteQueue = dirtyWriteQueue.then(update, update)
@@ -3336,7 +3177,7 @@ async function markAutoDataSyncDirty(domain: AutoDataSyncDomain) {
   try {
     await markAutoDataSyncDomainsDirty([domain])
   } catch (error) {
-    debugAutoDataSync('failed to mark dirty domain', {
+    warnAutoDataSync('failed to mark dirty domain', {
       domain,
       message: error instanceof Error ? error.message : 'unknown error',
     })
@@ -3350,11 +3191,6 @@ async function clearAutoDataSyncDirtyDomain(domain: AutoDataSyncDomain) {
     const nextDirtyDomains = dirtyDomains.filter(item => item !== domain)
     await store.set(await getAutoDataSyncStateKey(AUTO_DATA_SYNC_DIRTY_DOMAINS_KEY), nextDirtyDomains)
     await store.save()
-    debugAutoDataSync('dirty domain cleared', {
-      domain,
-      previousDirtyDomains: dirtyDomains,
-      dirtyDomains: nextDirtyDomains,
-    })
   }
 
   dirtyWriteQueue = dirtyWriteQueue.then(update, update)
@@ -3366,8 +3202,6 @@ async function markAutoDataSyncRemoteMetaApplied(
   domains: AutoDataSyncDomain[],
 ) {
   const store = await Store.load('store.json')
-  const previousAppliedRemoteAt = await getStoredNumber(store, AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_MS_KEY)
-  const previousLocalUploadAt = await getStoredNumber(store, AUTO_DATA_SYNC_LAST_LOCAL_UPLOAD_META_MS_KEY)
   await store.set(await getAutoDataSyncStateKey(AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_MS_KEY), remoteMeta.updatedAtMs)
   await store.set(await getAutoDataSyncStateKey(AUTO_DATA_SYNC_LAST_APPLIED_REMOTE_META_KEY), remoteMeta)
   for (const domain of domains) {
@@ -3381,15 +3215,6 @@ async function markAutoDataSyncRemoteMetaApplied(
     await store.set(await getAutoDataSyncStateKey(AUTO_DATA_SYNC_MEMORY_SETTINGS_MIGRATED_KEY), true)
   }
   await store.save()
-  debugAutoDataSync('remote meta applied locally', {
-    remoteUpdatedAtMs: remoteMeta.updatedAtMs,
-    previousAppliedRemoteAt,
-    previousLocalUploadAt,
-    localBaseline: Math.max(previousLocalUploadAt, remoteMeta.updatedAtMs),
-    deviceId: remoteMeta.deviceId,
-    domains: remoteMeta.domains,
-    lastUploadedDomains: remoteMeta.lastUploadedDomains,
-  })
 }
 
 async function uploadGitMetaFile(
@@ -3402,11 +3227,6 @@ async function uploadGitMetaFile(
     case 'github': {
       const { getFiles, uploadFile } = await import('@/lib/sync/github')
       const existingFile = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      debugAutoDataSync('git meta target resolved', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-        hasExistingSha: Boolean(getRemoteFileSha(existingFile)),
-      })
       const result = await uploadFile({
         file: content,
         repo,
@@ -3419,20 +3239,11 @@ async function uploadGitMetaFile(
       if (!result) {
         throw new Error('Failed to upload auto data sync metadata')
       }
-      debugAutoDataSync('meta upload completed', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-      })
       return
     }
     case 'gitee': {
       const { getFiles, uploadFile } = await import('@/lib/sync/gitee')
       const existingFile = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      debugAutoDataSync('git meta target resolved', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-        hasExistingSha: Boolean(getRemoteFileSha(existingFile)),
-      })
       const result = await uploadFile({
         file: content,
         repo,
@@ -3445,20 +3256,11 @@ async function uploadGitMetaFile(
       if (!result) {
         throw new Error('Failed to upload auto data sync metadata')
       }
-      debugAutoDataSync('meta upload completed', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-      })
       return
     }
     case 'gitlab': {
       const { getFiles, uploadFile } = await import('@/lib/sync/gitlab')
       const existingFile = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      debugAutoDataSync('git meta target resolved', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-        hasExistingSha: Boolean(getRemoteFileSha(existingFile)),
-      })
       const result = await uploadFile({
         file: content,
         repo,
@@ -3471,20 +3273,11 @@ async function uploadGitMetaFile(
       if (!result) {
         throw new Error('Failed to upload auto data sync metadata')
       }
-      debugAutoDataSync('meta upload completed', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-      })
       return
     }
     case 'gitea': {
       const { getFiles, uploadFile } = await import('@/lib/sync/gitea')
       const existingFile = await getFiles({ path: AUTO_DATA_SYNC_META_PATH, repo })
-      debugAutoDataSync('git meta target resolved', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-        hasExistingSha: Boolean(getRemoteFileSha(existingFile)),
-      })
       const result = await uploadFile({
         file: content,
         repo,
@@ -3497,10 +3290,6 @@ async function uploadGitMetaFile(
       if (!result) {
         throw new Error('Failed to upload auto data sync metadata')
       }
-      debugAutoDataSync('meta upload completed', {
-        provider,
-        path: AUTO_DATA_SYNC_META_PATH,
-      })
       return
     }
   }
@@ -3518,10 +3307,6 @@ async function uploadS3MetaFile(store: Store, content: string) {
   if (!result) {
     throw new Error('Failed to upload auto data sync metadata')
   }
-  debugAutoDataSync('meta upload completed', {
-    provider: 's3',
-    path: AUTO_DATA_SYNC_META_PATH,
-  })
 }
 
 async function uploadWebDAVMetaFile(store: Store, content: string) {
@@ -3536,30 +3321,23 @@ async function uploadWebDAVMetaFile(store: Store, content: string) {
   if (!result) {
     throw new Error('Failed to upload auto data sync metadata')
   }
-  debugAutoDataSync('meta upload completed', {
-    provider: 'webdav',
-    path: AUTO_DATA_SYNC_META_PATH,
-  })
 }
 
-async function uploadCloudFolderMetaFile(store: Store, content: string) {
+async function uploadCloudFolderMetaFile(store: Store, content: string, condition?: RemoteWriteCondition) {
   const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
   if (!config) {
     throw new Error('Cloud folder sync config is not configured')
   }
   const { cloudFolderUpload } = await import('@/lib/sync/cloud-folder')
-  const result = await cloudFolderUpload(config, AUTO_DATA_SYNC_META_PATH, content)
+  const result = await cloudFolderUpload(config, AUTO_DATA_SYNC_META_PATH, content, condition)
   if (!result) throw new Error('Failed to write auto data sync metadata')
-  debugAutoDataSync('meta upload completed', {
-    provider: 'cloudFolder',
-    path: AUTO_DATA_SYNC_META_PATH,
-  })
 }
 
 async function uploadMemorySyncData(
   store: Store,
   provider: AutoDataSyncProvider,
   data: MemorySyncData,
+  condition?: RemoteWriteCondition,
 ): Promise<boolean> {
   const content = JSON.stringify(data)
   switch (provider) {
@@ -3601,7 +3379,7 @@ async function uploadMemorySyncData(
       const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
       if (!config) return false
       const { cloudFolderUpload } = await import('@/lib/sync/cloud-folder')
-      return Boolean(await cloudFolderUpload(config, AUTO_DATA_SYNC_MEMORIES_PATH, content))
+      return Boolean(await cloudFolderUpload(config, AUTO_DATA_SYNC_MEMORIES_PATH, content, condition))
     }
   }
 }
@@ -3637,7 +3415,6 @@ async function ensureAutoDataSyncRemoteDataPath() {
   const provider = await store.get<string>('primaryBackupMethod') || 'github'
 
   if (provider !== 'github') {
-    debugAutoDataSync('skip remote .data path conflict check for provider', { provider })
     return
   }
 
@@ -3645,15 +3422,8 @@ async function ensureAutoDataSyncRemoteDataPath() {
 
   const repo = await getDataSyncRepoName('github')
   const dataPath = await getFiles({ path: '.data', repo })
-  debugAutoDataSync('checked remote .data path', {
-    provider,
-    path: '.data',
-    type: isRemoteFileEntry(dataPath) ? dataPath.type : Array.isArray(dataPath) ? 'directory' : 'missing',
-    hasSha: isRemoteFileEntry(dataPath) ? Boolean(dataPath.sha) : false,
-  })
 
   if (isRemoteFileEntry(dataPath) && dataPath.type === 'file' && dataPath.sha) {
-    debugAutoDataSync('delete remote .data file before creating data directory')
     const result = await deleteFile({
       path: '.data',
       sha: dataPath.sha,
@@ -3663,6 +3433,5 @@ async function ensureAutoDataSyncRemoteDataPath() {
     if (!result) {
       throw new Error('Failed to clean remote .data path conflict')
     }
-    debugAutoDataSync('remote .data path conflict cleaned')
   }
 }

@@ -9,6 +9,11 @@ export default function Home() {
   async function init() {
     const store = await Store.load('store.json')
     let currentPage = await store.get<string>('currentPage')
+    if (currentPage?.startsWith('/core/knowledge') || currentPage?.startsWith('/mobile/knowledge')) {
+      currentPage = isMobileDevice() ? '/mobile/chat' : '/core/main'
+      await store.set('currentPage', currentPage)
+      await store.save()
+    }
     
     if (isMobileDevice()) {
       // 移动端逻辑
@@ -19,7 +24,11 @@ export default function Home() {
       }
     } else {
       // PC 端逻辑：将旧路径重定向到新的 /core/main
-      if (currentPage === '/core/article' || currentPage === '/core/record') {
+      if (
+        currentPage === '/core/article' ||
+        currentPage === '/core/record' ||
+        currentPage === '/core/search'
+      ) {
         currentPage = '/core/main'
         await store.set('currentPage', '/core/main')
         await store.save()

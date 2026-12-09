@@ -17,14 +17,6 @@ export const noteGenDefaultModels: AiConfig[] = [
         "enableStream": true
       },
       {
-        "id": "note-gen-free-chat",
-        "model": "free",
-        "modelType": "chat",
-        "temperature": 0.7,
-        "topP": 1,
-        "enableStream": true
-      },
-      {
         "id": "note-gen-embedding", 
         "model": "BAAI/bge-m3",
         "modelType": "embedding",
@@ -41,3 +33,7 @@ export const noteGenDefaultModels: AiConfig[] = [
 ]
 
 export const noteGenModelKeys = ['note-gen-free', 'note-gen-limited', 'note-gen-chat', 'note-gen-free-chat', 'note-gen-embedding', 'note-gen-vlm', 'note-gen-stt']
+
+export function isNoteGenProvider(key: string, title: string) {
+  return noteGenModelKeys.includes(key) || title === 'NoteGen Limited'
+}

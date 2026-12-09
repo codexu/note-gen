@@ -1,15 +1,18 @@
 import OpenAI from 'openai'
+import { isKnowledgeSourceType, type KnowledgeLocator, type RagSourceDetail } from '@/types/knowledge'
 import { AgentRuntime, isRequestAbortError } from './runtime'
-import type { AgentApprovalDecision, AgentChange, AgentPermissionMode, AgentQuoteSnapshot, AgentRuntimeResult, AgentSteeringPayload, AgentStep, AgentTraceEvent, ToolCall } from './types'
+import type { AgentApprovalDecision, AgentEditPreview, AgentChange, AgentPermissionMode, AgentQuoteSnapshot, AgentRuntimeResult, AgentSteeringPayload, AgentStep, AgentTraceEvent, ToolCall } from './types'
 import type { RuntimeChatAttachment } from '@/lib/chat-attachments'
 import type { AgentImageAttachment } from '@/lib/chat-image-context'
 import { retainCompletedAgentTraceEvents } from './trace-retention'
 import type { AgentStateAdapter } from './agent-state-adapter'
 import type { AgentResourceAdapter } from './agent-resource-adapter'
 import type { AiConfig } from '@/app/core/setting/config'
+import { cancelActiveChatUiInteractions } from '@/lib/chat-ui/interaction'
 
 export interface AgentHandlerConfig {
   requestUserQuestion?: import('./types').AgentToolExecutionContext['requestUserQuestion']
+  requestUserInteraction?: import('./types').AgentToolExecutionContext['requestUserInteraction']
   stateAdapter: AgentStateAdapter
   resourceAdapter: AgentResourceAdapter
   activeChatId?: number
@@ -17,6 +20,7 @@ export interface AgentHandlerConfig {
   modelName?: string
   aiConfig?: AiConfig
   activeFilePath?: string
+  activeEditorOnly?: boolean
   activeCanvasId?: string
   permissionMode?: AgentPermissionMode
   conversationId?: number
@@ -33,14 +37,7 @@ export interface AgentHandlerConfig {
   requestConfirmation?: (
     toolName: string,
     params: Record<string, any>,
-    context?: {
-      previewParams?: Record<string, any>
-      originalContent?: string
-      modifiedContent?: string
-      filePath?: string
-      from?: number
-      to?: number
-    }
+    context?: AgentEditPreview
   ) => Promise<AgentApprovalDecision>
   currentQuote?: AgentQuoteSnapshot
   attachments?: RuntimeChatAttachment[]
@@ -54,22 +51,7 @@ export class AgentHandler {
   private readonly config: AgentHandlerConfig
   private acceptingSteering = true
   private pendingSteering: AgentSteeringPayload[] = []
-  private retrievedKnowledgeSources = new Map<string, {
-    filepath: string
-    filename: string
-    content: string
-    sourceKey: string
-    sourceType: 'article' | 'record' | 'canvas'
-    sourceId: string
-    locator?: {
-      filePath?: string
-      markId?: number
-      tagId?: number
-      canvasId?: string
-      nodeIds?: string[]
-    }
-    updatedAt?: number
-  }>()
+  private retrievedKnowledgeSources = new Map<string, RagSourceDetail>()
 
   constructor(config: AgentHandlerConfig) {
     this.config = config
@@ -133,6 +115,7 @@ export class AgentHandler {
         imageUrls,
         activeChatId: this.config.activeChatId,
         activeFilePath: this.config.activeFilePath,
+        activeEditorOnly: this.config.activeEditorOnly,
         activeCanvasId: this.config.activeCanvasId,
         currentEditorState,
         currentQuote: this.config.currentQuote,
@@ -149,6 +132,7 @@ export class AgentHandler {
         onStatus: (status) => {
           stateAdapter.setState({
             status,
+            ...(['completed', 'failed', 'stopped'].includes(status) ? { responsePreview: undefined } : {}),
             isRunning: status !== 'completed' && status !== 'failed' && status !== 'stopped',
             isThinking: status === 'thinking',
             currentStepStartTime: status === 'thinking' || status === 'calling_tool'
@@ -190,8 +174,16 @@ export class AgentHandler {
             finalAnswerContent: undefined,
           })
         },
+        onResponsePreview: (preview, previewRunId) => {
+          const state = stateAdapter.getState()
+          if (state.runId !== previewRunId || state.activeChatId !== this.config.activeChatId) return
+          if (!preview) { stateAdapter.setState({ responsePreview: undefined }); return }
+          if (this.stopped || !state.isRunning || state.runId !== preview.runId) return
+          stateAdapter.setState({ responsePreview: preview })
+        },
         onFinalAnswerRender: (content) => {
           stateAdapter.setState({
+            responsePreview: undefined,
             activeChatId: this.config.activeChatId,
             isFinalAnswerMode: true,
             finalAnswerContent: content,
@@ -202,6 +194,7 @@ export class AgentHandler {
           return await this.config.requestConfirmation?.(toolName, params, context) || 'denied'
         },
         requestUserQuestion: this.config.requestUserQuestion,
+        requestUserInteraction: this.config.requestUserInteraction,
       })
 
       this.acceptingSteering = false
@@ -242,7 +235,8 @@ export class AgentHandler {
 
   stop() {
     this.stopped = true
-    this.config.stateAdapter.setState({ pendingQuestion: undefined })
+    cancelActiveChatUiInteractions()
+    this.config.stateAdapter.setState({ pendingQuestion: undefined, pendingUiInteraction: undefined, responsePreview: undefined })
     const state = this.config.stateAdapter.getState()
     const pending = state.pendingConfirmation
     if (pending) {
@@ -251,6 +245,12 @@ export class AgentHandler {
         confirmationHistory: [
           ...state.confirmationHistory,
           {
+            id: pending.id,
+            runId: pending.runId,
+            chatId: pending.chatId,
+            conversationId: pending.conversationId,
+            traceEventId: pending.traceEventId,
+            workspacePath: pending.workspacePath,
             toolName: pending.toolName,
             params: pending.params,
             status: 'cancelled',
@@ -267,7 +267,8 @@ export class AgentHandler {
       return false
     }
 
-    this.config.stateAdapter.setState({ pendingQuestion: undefined })
+    cancelActiveChatUiInteractions()
+    this.config.stateAdapter.setState({ pendingQuestion: undefined, pendingUiInteraction: undefined, responsePreview: undefined })
 
     const state = this.config.stateAdapter.getState()
     const pending = state.pendingConfirmation
@@ -277,6 +278,12 @@ export class AgentHandler {
         confirmationHistory: [
           ...state.confirmationHistory,
           {
+            id: pending.id,
+            runId: pending.runId,
+            chatId: pending.chatId,
+            conversationId: pending.conversationId,
+            traceEventId: pending.traceEventId,
+            workspacePath: pending.workspacePath,
             toolName: pending.toolName,
             params: pending.params,
             status: 'superseded',
@@ -308,12 +315,14 @@ export class AgentHandler {
 
   private appendTrace(event: AgentTraceEvent) {
     const current = this.config.stateAdapter.getState()
+    const traceEvents = current.traceEvents || []
+    const exists = traceEvents.some(item => item.id === event.id)
     this.config.stateAdapter.setState({
       runId: event.runId,
-      traceEvents: [
-        ...(current.traceEvents || []).filter((item) => item.id !== event.id),
-        event,
-      ],
+      // Completing an item must not move it past items that started after it.
+      traceEvents: exists
+        ? traceEvents.map(item => item.id === event.id ? { ...event } : item)
+        : [...traceEvents, { ...event }],
       currentThought: event.message || event.title,
     })
     this.config.onThought?.(event.message || event.title)
@@ -335,87 +344,111 @@ export class AgentHandler {
     if (toolCall.toolName === 'knowledge_read_sources' && toolCall.status === 'success') {
       this.captureKnowledgeReadPages(toolCall)
     }
+    if (toolCall.toolName === 'knowledge_read_wiki' && toolCall.status === 'success') {
+      this.captureWikiReadPages(toolCall)
+    }
     if (toolCall.toolName === 'knowledge_cite_sources' && toolCall.status === 'success') {
       this.captureCitedKnowledgeSources(toolCall)
     }
   }
 
+  private rememberKnowledgeSource(value: Record<string, unknown>): RagSourceDetail | undefined {
+    const { sourceKey, sourceType, title } = value
+    if (typeof sourceKey !== 'string' || !isKnowledgeSourceType(sourceType)) return
+    const locator = value.locator && typeof value.locator === 'object' ? value.locator as KnowledgeLocator : undefined
+    const saved = this.retrievedKnowledgeSources.get(sourceKey)
+    const stableId = typeof value.stableId === 'string' ? value.stableId : undefined
+    const current = stableId && saved?.stableId && saved.stableId !== stableId ? undefined : saved
+    const source: RagSourceDetail = {
+      ...current, sourceKey, sourceType, stableId: stableId ?? current?.stableId, sourceId: sourceKey.slice(sourceKey.indexOf(':') + 1),
+      filename: typeof title === 'string' ? title : current?.filename ?? sourceKey,
+      filepath: locator?.filePath ?? current?.filepath ?? sourceKey,
+      locator: locator ?? current?.locator,
+      updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : current?.updatedAt,
+      content: current?.content ?? '',
+    }
+    this.retrievedKnowledgeSources.set(sourceKey, source)
+    return source
+  }
+
   private captureKnowledgeSearchCandidates(toolCall: ToolCall) {
     const data = toolCall.result?.data
     if (!Array.isArray(data)) return
-    for (const value of data) {
-      if (!value || typeof value !== 'object') continue
-      const candidate = value as {
-        sourceKey?: unknown
-        sourceType?: unknown
-        sourceId?: unknown
-        title?: unknown
-        fragments?: unknown
-        locator?: unknown
-        updatedAt?: unknown
-      }
-      if (
-        typeof candidate.sourceKey !== 'string'
-        || (candidate.sourceType !== 'article' && candidate.sourceType !== 'record' && candidate.sourceType !== 'canvas')
-      ) continue
-      const locator = candidate.locator && typeof candidate.locator === 'object'
-        ? candidate.locator as {
-            filePath?: string
-            markId?: number
-            tagId?: number
-            canvasId?: string
-            nodeIds?: string[]
-          }
-        : undefined
-      const fragments = Array.isArray(candidate.fragments)
-        ? candidate.fragments.flatMap(fragment => (
-            fragment && typeof fragment === 'object' && typeof (fragment as { content?: unknown }).content === 'string'
-              ? [(fragment as { content: string }).content]
-              : []
-          ))
-        : []
-      const title = typeof candidate.title === 'string' ? candidate.title : candidate.sourceKey
-      this.retrievedKnowledgeSources.set(candidate.sourceKey, {
-        sourceKey: candidate.sourceKey,
-        sourceType: candidate.sourceType,
-        sourceId: typeof candidate.sourceId === 'string' ? candidate.sourceId : candidate.sourceKey,
-        filepath: locator?.filePath || candidate.sourceKey,
-        filename: title,
-        content: fragments.join('\n\n'),
-        locator,
-        updatedAt: typeof candidate.updatedAt === 'number' ? candidate.updatedAt : undefined,
-      })
+    for (const candidate of data) {
+      if (!candidate || typeof candidate.sourceKey !== 'string' || this.retrievedKnowledgeSources.has(candidate.sourceKey)) continue
+      this.rememberKnowledgeSource(candidate)
     }
   }
 
   private captureKnowledgeReadPages(toolCall: ToolCall) {
     const data = toolCall.result?.data
     if (!Array.isArray(data)) return
-    for (const value of data) {
-      if (!value || typeof value !== 'object') continue
-      const page = value as { sourceKey?: unknown; content?: unknown }
-      if (typeof page.sourceKey !== 'string' || typeof page.content !== 'string') continue
-      const current = this.retrievedKnowledgeSources.get(page.sourceKey)
-      if (!current) continue
-      this.retrievedKnowledgeSources.set(page.sourceKey, {
-        ...current,
-        content: current.content.includes(page.content)
-          ? current.content
-          : [current.content, page.content].filter(Boolean).join('\n\n'),
-      })
+    for (const page of data) {
+      if (!page || typeof page !== 'object' || typeof page.content !== 'string') continue
+      const source = this.rememberKnowledgeSource(page)
+      if (!source) continue
+      source.evidenceKind = 'source'
+      if (typeof page.contentHash === 'string' && source.originalContentHash !== page.contentHash) {
+        source.originalContentHash = page.contentHash
+        source.content = ''
+      }
+      if (!source.content.includes(page.content)) source.content = [source.content, page.content].filter(Boolean).join('\n\n')
+    }
+  }
+
+  private captureWikiReadPages(toolCall: ToolCall) {
+    const data = toolCall.result?.data
+    if (!Array.isArray(data)) return
+    for (const item of data) {
+      if (!item || typeof item !== 'object') continue
+      const page = item as { pageId?: unknown; pageVersion?: unknown; viewHash?: unknown; content?: unknown; sourceRefs?: unknown; title?: unknown; updatedAt?: unknown }
+      if (typeof page.pageId !== 'string' || typeof page.content !== 'string' || !Array.isArray(page.sourceRefs)) continue
+      const { content, pageId } = page
+      for (const reference of page.sourceRefs) {
+        if (!reference || typeof reference !== 'object') continue
+        const source = this.rememberKnowledgeSource(reference)
+        if (!source) continue
+        // The ranges are relative to this returned chunk. Unnumbered pages carry page-level provenance.
+        const excerpt = Array.isArray(reference.ranges) ? reference.ranges.flatMap((range: unknown) => {
+          if (!Array.isArray(range) || !Number.isInteger(range[0]) || !Number.isInteger(range[1])) return []
+          return [content.slice(range[0], range[1]).trim()]
+        }).filter(Boolean).join('\n\n') : content
+        if (!excerpt) continue
+        const pages = source.wikiEvidence ?? []
+        const existing = pages.find(entry => entry.pageId === pageId && entry.viewHash === page.viewHash)
+        if (existing) {
+          if (!existing.content.includes(excerpt)) source.wikiEvidence = pages.map(entry => entry === existing
+            ? { ...entry, content: `${entry.content}\n\n${excerpt}` } : entry)
+        } else {
+          source.wikiEvidence = [...pages, { pageId, viewHash: typeof page.viewHash === 'string' ? page.viewHash : undefined,
+            title: typeof page.title === 'string' ? page.title : pageId,
+            pageVersion: typeof page.pageVersion === 'string' ? page.pageVersion : undefined,
+            updatedAt: typeof page.updatedAt === 'number' ? page.updatedAt : undefined, content: excerpt }]
+        }
+      }
     }
   }
 
   private captureCitedKnowledgeSources(toolCall: ToolCall) {
     const data = toolCall.result?.data
     if (!data || typeof data !== 'object') return
-    const sourceKeys = (data as { sourceKeys?: unknown }).sourceKeys
+    const { sourceKeys, originals: originalKeys, wikiEvidence: citedWikiPages } = data as {
+      sourceKeys?: unknown
+      originals?: unknown
+      wikiEvidence?: Array<{ sourceKey: string; pageId: string; viewHash: string }>
+    }
     if (!Array.isArray(sourceKeys)) return
-    const ragSourceDetails = sourceKeys.flatMap(sourceKey => (
-      typeof sourceKey === 'string' && this.retrievedKnowledgeSources.has(sourceKey)
-        ? [this.retrievedKnowledgeSources.get(sourceKey)!]
-        : []
-    ))
+    const originals = Array.isArray(originalKeys) ? new Set(originalKeys) : undefined
+    const wikiEvidence = Array.isArray(citedWikiPages) ? citedWikiPages : undefined
+    const ragSourceDetails = sourceKeys.flatMap(key => {
+      const detail = this.retrievedKnowledgeSources.get(key)
+      if (!detail) return []
+      if (!originals || !wikiEvidence) return [detail]
+      return [{ ...detail, content: originals.has(key) ? detail.content : '',
+        evidenceKind: originals.has(key) ? detail.evidenceKind : undefined,
+        wikiEvidence: detail.wikiEvidence?.filter(page => wikiEvidence.some(read =>
+          read?.sourceKey === key && read.pageId === page.pageId && read.viewHash === page.viewHash)) }]
+    })
     this.config.stateAdapter.setState({
       ragSources: ragSourceDetails.map(detail => detail.filename),
       ragSourceDetails,
@@ -466,6 +499,7 @@ export class AgentHandler {
 
   private finishRun(result: AgentRuntimeResult) {
     this.config.stateAdapter.setState({
+      responsePreview: undefined,
       runId: result.runId,
       isRunning: false,
       isThinking: false,

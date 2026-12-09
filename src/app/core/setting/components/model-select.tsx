@@ -20,7 +20,6 @@ import {
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { TooltipButton } from "@/components/tooltip-button"
-import { useNoteGenLimitedUsage } from '@/hooks/use-notegen-limited-usage'
 import { NoteGenModelLabel } from '@/components/notegen-model-label'
 
 interface GroupedModel {
@@ -34,18 +33,24 @@ export function ModelSelect({
   emptyLabel,
   clearTooltip,
   onValueChange,
+  value,
+  persistSelection = true,
+  configs,
 }: {
   modelKey: string
   emptyLabel?: string
   clearTooltip?: string
   onValueChange?: (model: string) => void | Promise<void>
+  value?: string
+  persistSelection?: boolean
+  configs?: AiConfig[]
 }) {
   const [groupedModels, setGroupedModels] = useState<GroupedModel[]>([])
   const { setCompletionModel, setEditorModel, setMarkDescModel, setPrimaryModel, setImageMethodModel, setAudioModel, setSttModel, setEmbeddingModel, setRerankingModel } = useSettingStore()
-  const [model, setModel] = useState<string>('')
+  const [localModel, setModel] = useState<string>('')
+  const model = value ?? localModel
   const [open, setOpen] = React.useState(false)
   const t = useTranslations('settings.defaultModel')
-  const { detail: limitedDetail, activeModelName: limitedName } = useNoteGenLimitedUsage()
 
   // 获取正确的存储键名
   function getStoreKey(modelKey: string): string {
@@ -125,10 +130,7 @@ export function ModelSelect({
     }
   }
 
-  async function initModelList() {
-    const store = await Store.load('store.json');
-    const aiConfigs = await store.get<AiConfig[]>('aiModelList')
-    if (!aiConfigs) return
+  function groupModels(aiConfigs: AiConfig[]) {
     const models: GroupedModel[] = []
     const targetModelType = getTargetModelType(modelKey)
     
@@ -169,7 +171,18 @@ export function ModelSelect({
       }
     })
 
-    setGroupedModels(models)
+    return models
+  }
+
+  async function initModelList() {
+    const store = await Store.load('store.json');
+    const aiConfigs = await store.get<AiConfig[]>('aiModelList')
+    if (!aiConfigs) return
+    setGroupedModels(groupModels(aiConfigs))
+    if (value !== undefined) {
+      setModel(value)
+      return
+    }
     
     const storeKey = getStoreKey(modelKey)
     const primaryModel = await store.get<string>(storeKey)
@@ -178,6 +191,11 @@ export function ModelSelect({
   }
 
   async function modelSelectChangeHandler(e: string) {
+    if (!persistSelection) {
+      await onValueChange?.(e)
+      if (value === undefined) setModel(e)
+      return
+    }
     setPrimaryModelHandler(e)
     const store = await Store.load('store.json');
     const storeKey = getStoreKey(modelKey)
@@ -187,6 +205,11 @@ export function ModelSelect({
   }
 
   async function resetDefaultModel() {
+    if (!persistSelection) {
+      await onValueChange?.('')
+      if (value === undefined) setModel('')
+      return
+    }
     const store = await Store.load('store.json');
     const storeKey = getStoreKey(modelKey)
     store.set(storeKey, '')
@@ -202,15 +225,17 @@ export function ModelSelect({
     return model === item.model.id || model === `${item.configKey}-${item.model.id}`
   }
 
+  const availableModels = configs ? groupModels(configs) : groupedModels
+
   // 查找当前选中的模型显示信息
   const findSelectedModelDisplay = () => {
-    if (!model || !groupedModels.length) return null
+    if (!model || !availableModels.length) return null
     
     // 首先尝试精确匹配（新格式的组合键）
-    const selectedItem = groupedModels.find(isModelSelected)
+    const selectedItem = availableModels.find(isModelSelected)
     
     if (selectedItem) {
-      if (selectedItem.configKey === 'note-gen-free') return <span className="truncate"><NoteGenModelLabel model={selectedItem.model.model} builtin limitedName={limitedName} limitedDetail={limitedDetail} /></span>
+      if (selectedItem.configKey === 'note-gen-free') return <span className="truncate"><NoteGenModelLabel model={selectedItem.model.model} builtin /></span>
       return `${selectedItem.model.model}(${selectedItem.configTitle})`
     }
     
@@ -218,7 +243,7 @@ export function ModelSelect({
   }
 
   // 按配置分组模型
-  const groupedByConfig = groupedModels.reduce((acc, item) => {
+  const groupedByConfig = availableModels.reduce((acc, item) => {
     if (!acc[item.configTitle]) {
       acc[item.configTitle] = []
     }
@@ -227,7 +252,7 @@ export function ModelSelect({
   }, {} as Record<string, GroupedModel[]>)
 
   useEffect(() => {
-    initModelList()
+    if (!configs) void initModelList()
   }, [])
   
   return (
@@ -262,18 +287,22 @@ export function ModelSelect({
           <CommandList>
             <CommandEmpty>No model found.</CommandEmpty>
             {Object.entries(groupedByConfig).map(([configTitle, models]) => (
-              <CommandGroup key={configTitle} heading={configTitle}>
+              <CommandGroup
+                key={configTitle}
+                heading={configTitle}
+              >
                 {models.map((item) => (
                   <CommandItem
-                    key={item.model.id}
-                    value={item.model.id}
+                    key={`${item.configKey}-${item.model.id}`}
+                    value={persistSelection ? item.model.id : `${item.configKey}-${item.model.id}`}
+                    keywords={[item.configTitle, item.model.model]}
                     data-checked={isModelSelected(item)}
                     onSelect={(currentValue) => {
                       modelSelectChangeHandler(currentValue)
                       setOpen(false)
                     }}
                   >
-                    <NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} limitedName={limitedName} limitedDetail={limitedDetail} />
+                    <NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree />
                   </CommandItem>
                 ))}
               </CommandGroup>

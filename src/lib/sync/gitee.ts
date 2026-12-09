@@ -1,10 +1,40 @@
+import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
+import { withGitRepoWriteLock } from './git-repo-write-lock'
+import { assertConditionalResponse } from './write-condition'
 import { toast } from '@/hooks/use-toast';
 import { Store } from '@tauri-apps/plugin-store';
 import { v4 as uuid } from 'uuid';
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
-import { buildRepoContentPath, buildRepoContentsEndpoint, debugSyncPath, encodeRemoteFileContent, pickNestedFileEntry } from './remote-file'
-import { readGitTreeDirectory } from './directory-listing'
+import { buildRemoteLogicalPath, buildRepoContentPath, buildRepoContentsEndpoint, debugSyncPath, readSyncResponseJson, encodeRemoteFileContent, decodeBase64ToBytes, pickNestedFileEntry } from './remote-file'
+import { readGitTreeDirectory, remoteRecord } from './directory-listing'
+import { fetchGiteeRead, isGiteeConnectionError } from './gitee-request'
+import { gitBlobVersion } from './remote-content-cache'
+import { syncStaleError, withSyncStaleContext, type SyncStaleDetails } from './sync-stale-error'
+import { recoverRemoteMutation } from './remote-mutation-recovery'
 export { decodeBase64ToString } from './remote-file'
+
+async function assertGiteeConditionalResponse(response: Response, version: string | null, path: string) {
+  const context: SyncStaleDetails = {
+    stage: 'apply', path, source: 'remote', check: 'version',
+    expected: { sha: version, exists: version !== null },
+    ...(response.status === 404 ? { actual: { exists: false } } : {}),
+  }
+  // Gitee reports version conflicts as 400, including duplicate creates. Keep
+  // unrelated validation failures distinct; neither case may drop the guard.
+  if (response.status === 400) {
+    let message = ''
+    try {
+      const body: unknown = await response.clone().json()
+      if (body && typeof body === 'object' && 'message' in body && typeof body.message === 'string') message = body.message
+    } catch { /* Preserve the generic conditional HTTP error below. */ }
+    const duplicateCreate = version === null && /文件名已存在|(?:file|path).*already exists/i.test(message)
+    if (/Blob SHA does not match/i.test(message) || duplicateCreate) {
+      throw syncStaleError({ ...context, ...(duplicateCreate ? { actual: { exists: true } } : {}) })
+    }
+  }
+  try { assertConditionalResponse(response, { version }) }
+  catch (error) { throw withSyncStaleContext(error, context) }
+}
 // Remove unused imports - these types are not actually used in this file
 
 // 自定义类型，类似于 GitHub 的响应
@@ -119,97 +149,120 @@ interface Links {
 }
 
 type GiteeDirectoryFileEntry = Partial<GiteeFile> & {
-  content?: string
+  content?: string | null
   url?: string
   download_url?: string | null
 }
 type GiteeDirectoryListingResult = GiteeDirectoryFileEntry[] & GiteeDirectoryFileEntry
 type GiteeGetFilesResult = GiteeDirectoryFileEntry | GiteeDirectoryListingResult | null | undefined
 
-const DEFAULT_BRANCH_CACHE_TTL = 5 * 60 * 1000
-const defaultBranchCache = new Map<string, { branch: string, cachedAt: number }>()
-
-async function getDefaultBranch(repo: string, username?: string) {
-  const cacheKey = `${username || ''}/${repo}`
-  const cached = defaultBranchCache.get(cacheKey)
-  if (cached && Date.now() - cached.cachedAt < DEFAULT_BRANCH_CACHE_TTL) {
-    return cached.branch
-  }
-
-  try {
-    const repository = await checkSyncRepoState(repo)
-    const branch = repository?.default_branch?.trim() || 'master'
-    defaultBranchCache.set(cacheKey, { branch, cachedAt: Date.now() })
-    return branch
-  } catch {
-    return 'master'
-  }
-}
+// SHA-1 of the Git object header "blob 0\0", with no payload bytes.
+const EMPTY_GIT_BLOB_SHA = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
 
 function looksLikeFilePath(path?: string) {
   const lastSegment = path?.split('/').filter(Boolean).pop() || ''
   return lastSegment.includes('.')
 }
 
-function appendAccessToken(url: string, accessToken: string) {
-  try {
-    const parsedUrl = new URL(url)
-    if (!parsedUrl.searchParams.has('access_token')) {
-      parsedUrl.searchParams.set('access_token', accessToken)
-    }
-    return parsedUrl.toString()
-  } catch {
-    return url
+function knownGiteeFileState(entry: GiteeDirectoryFileEntry): NonNullable<SyncStaleDetails['actual']> {
+  return {
+    exists: true,
+    ...(typeof entry.sha === 'string' && /^[a-f0-9]{40}$/i.test(entry.sha) ? { sha: entry.sha.toLowerCase() } : {}),
+    ...(typeof entry.size === 'number' && Number.isFinite(entry.size) ? { size: entry.size } : {}),
   }
 }
 
-async function resolveDirectoryFileEntryContent(
-  entry: GiteeDirectoryFileEntry,
-  accessToken: string,
-  proxy?: Proxy
-) {
-  if (typeof entry.content === 'string') {
-    return entry
-  }
-
-  const requestOptions = {
-    method: 'GET',
-    proxy,
-  }
-
-  if (entry.url) {
-    const response = await fetch(appendAccessToken(entry.url, accessToken), requestOptions)
-    if (response.status >= 200 && response.status < 300) {
-      const data = await response.json() as GiteeDirectoryFileEntry
-      if (typeof data.content === 'string') {
-        return data
-      }
+async function normalizeGiteeFileContent(entry: GiteeDirectoryFileEntry, path: string) {
+  if (typeof entry.sha === 'string' && entry.sha.toLowerCase() === EMPTY_GIT_BLOB_SHA) {
+    const expected = { sha: EMPTY_GIT_BLOB_SHA, size: 0, exists: true }
+    if (entry.size !== undefined && entry.size !== 0) {
+      throw syncStaleError({ stage: 'scan', path, source: 'remote', check: 'size', expected, actual: knownGiteeFileState(entry) })
     }
-  }
-
-  if (entry.download_url) {
-    const response = await fetch(appendAccessToken(entry.download_url, accessToken), requestOptions)
-    if (response.status >= 200 && response.status < 300) {
-      const content = await response.text()
-      return {
-        ...entry,
-        content: Buffer.from(content, 'utf-8').toString('base64'),
+    if (entry.content != null && (typeof entry.content !== 'string' || entry.content.trim() !== '')) {
+      let actual: SyncStaleDetails['actual'] = { exists: true }
+      if (typeof entry.content === 'string') {
+        try {
+          const bytes = decodeBase64ToBytes(entry.content)
+          actual = { sha: await gitBlobVersion(bytes), size: bytes.length, exists: true }
+        } catch { /* Invalid content provides no reliable payload SHA or size. */ }
       }
+      throw syncStaleError({ stage: 'scan', path, source: 'remote', check: 'content', expected, actual })
     }
+    // Missing/null content is only an empty file when the blob ID proves it.
+    return { ...entry, content: '' }
   }
-
+  if (typeof entry.content === 'string' && entry.content.trim() !== '') return { ...entry, content: entry.content }
   return null
 }
 
+async function resolveGiteeFileContent(
+  entry: GiteeDirectoryFileEntry,
+  path: string,
+  accessToken: string,
+  username: string,
+  repo: string,
+  proxy?: Proxy
+) {
+  const normalized = await normalizeGiteeFileContent(entry, path)
+  if (normalized) return normalized
+
+  // Fetch the immutable blob from the trusted API rather than forwarding a
+  // credential to an arbitrary URL supplied by a directory response.
+  if (typeof entry.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(entry.sha)) throw new Error('Invalid Gitee file version')
+  const url = `https://gitee.com/api/v5/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}/git/blobs/${entry.sha}`
+  const response = await fetchGiteeRead(url, { headers: { Authorization: `Bearer ${accessToken}` }, proxy })
+  if (response.status === 404) throw syncStaleError({
+    stage: 'scan', path, source: 'remote', check: 'version',
+    expected: knownGiteeFileState(entry), actual: { exists: false },
+  })
+  if (!response.ok) throw new Error(`Gitee blob request failed: HTTP ${response.status}`)
+  const data = await readSyncResponseJson(response, `gitee / ${path}`) as GiteeDirectoryFileEntry
+  const blob = await normalizeGiteeFileContent(data, path)
+  if (!blob) throw new Error('Gitee blob response has no file content')
+  const bytes = decodeBase64ToBytes(blob.content)
+  const version = entry.sha.toLowerCase()
+  if (data.sha !== undefined && (typeof data.sha !== 'string' || data.sha.toLowerCase() !== version)) {
+    throw syncStaleError({ stage: 'scan', path, source: 'remote', check: 'version', expected: knownGiteeFileState(entry), actual: knownGiteeFileState(data) })
+  }
+  const actual = { sha: await gitBlobVersion(bytes), size: bytes.length, exists: true }
+  if (actual.sha !== version) {
+    throw syncStaleError({ stage: 'scan', path, source: 'remote', check: 'content', expected: knownGiteeFileState(entry), actual })
+  }
+  for (const declared of [entry, data]) {
+    if (declared.size !== undefined && declared.size !== bytes.length) {
+      throw syncStaleError({ stage: 'scan', path, source: 'remote', check: 'size', expected: knownGiteeFileState(declared), actual })
+    }
+  }
+  return { ...entry, content: blob.content }
+}
+
+async function reconcileGiteeUpload(
+  baseUrl: string, path: string, branch: string, accessToken: string, proxy: Proxy | undefined,
+  expectedVersion: string | null, desiredVersion: string,
+) {
+  const parent = path.split('/').slice(0, -1).join('/')
+  const files = await readGitTreeDirectory(parent,
+    resource => fetchGiteeRead(`${baseUrl}${resource}`, { headers: { Authorization: `Bearer ${accessToken}` }, proxy }), undefined, branch)
+  const current = files.find(file => file.path === path)
+  if (current?.type === 'file' && current.sha.toLowerCase() === desiredVersion) {
+    return { state: 'applied' as const, value: new Response(JSON.stringify({ content: current }), { status: 200 }) }
+  }
+  if (expectedVersion === null ? !current : current?.type === 'file' && current.sha.toLowerCase() === expectedVersion.toLowerCase()) {
+    return { state: 'unchanged' as const }
+  }
+  throw syncStaleError({ stage: 'apply', path, source: 'remote', check: 'version',
+    expected: { sha: expectedVersion, exists: expectedVersion !== null },
+    actual: current ? { sha: current.sha, exists: true } : { exists: false } })
+}
+
 export async function uploadFile(
-  { file, filename, sha, message, repo, path }:
-  { file: string | Uint8Array, filename?: string, sha?: string, message?: string, repo: string, path?: string })
+  { file, filename, sha, message, repo, path, guarded = false, beforeWrite }:
+  { file: string | Uint8Array, filename?: string, sha?: string, message?: string, repo: string, path?: string, guarded?: boolean, beforeWrite?: () => Promise<void> })
 {
   const store = await Store.load('store.json');
-  const accessToken = await store.get('giteeAccessToken')
+  const accessToken = await store.get<string>('giteeAccessToken')
   const giteeUsername = await store.get<string>('giteeUsername')
   const id = uuid()
-  const branch = await getDefaultBranch(repo, giteeUsername)
   
   // 获取代理设置
   const proxyUrl = await store.get<string>('proxy')
@@ -220,7 +273,7 @@ export async function uploadFile(
   try {
     let targetPath = path
     let resolvedExistingFile: GiteeDirectoryFileEntry | null = null
-    if (path) {
+    if (path && !guarded) {
       const existingFile = await getFiles({ path, repo })
       if (existingFile && !Array.isArray(existingFile)) {
         resolvedExistingFile = existingFile
@@ -229,11 +282,13 @@ export async function uploadFile(
       }
     }
 
-    const finalPath = resolvedExistingFile
-      ? buildRepoContentPath({ path: targetPath })
+    const logicalPath = (resolvedExistingFile
+      ? buildRemoteLogicalPath({ path: targetPath })
       : targetPath
-      ? buildRepoContentPath({ path: targetPath, filename })
-      : buildRepoContentPath({ filename: filename || id })
+      ? buildRemoteLogicalPath({ path: targetPath, filename })
+      : buildRemoteLogicalPath({ filename: filename || id })).split('/').filter(Boolean).join('/')
+    const finalPath = buildRepoContentPath({ path: logicalPath })
+    const commitMessage = getGitUploadCommitMessage(logicalPath, file, message || `Upload ${filename || id}`)
     debugSyncPath('gitee.uploadFile', {
       inputPath: path,
       filename,
@@ -242,6 +297,16 @@ export async function uploadFile(
       hasSha: Boolean(sha),
     })
 
+    if (file.length === 0) {
+      if (!accessToken || !giteeUsername) throw new Error('Gitee sync is not configured')
+      const { uploadEmptyGiteeFile } = await import('./gitee-empty-upload')
+      return await uploadEmptyGiteeFile({
+        username: giteeUsername, token: accessToken, repo, path: logicalPath,
+        message: commitMessage, expectedVersion: sha || null, proxy, beforeWrite,
+      })
+    }
+
+    if (!accessToken || !giteeUsername) throw new Error('Gitee sync is not configured')
     // 将内容转换为 Base64（Gitee API 要求）
     const base64Content = encodeRemoteFileContent(file)
 
@@ -251,62 +316,59 @@ export async function uploadFile(
 
     // 根据是否有sha参数来决定是创建新文件（POST）还是更新文件（PUT）
     // Gitee API 与 GitHub 不同，更新文件需要使用 PUT 请求
-    const requestOptions = {
-      method: sha ? 'PUT' : 'POST',
-      headers,
-      body: JSON.stringify({
-        access_token: accessToken,
-        content: base64Content,
-        message: message || `Upload ${filename || id}`,
-        branch,
-        sha
-      }),
-      proxy
-    };
+    const baseUrl = `https://gitee.com/api/v5/repos/${encodeURIComponent(giteeUsername)}/${encodeURIComponent(repo)}`
+    const url = `${baseUrl}${buildRepoContentsEndpoint(finalPath)}`;
+    return await withGitRepoWriteLock('https://gitee.com/api/v5', `${giteeUsername}/${repo}`, async () => {
+      const repositoryResponse = await fetchGiteeRead(baseUrl, { headers: { Authorization: `Bearer ${accessToken}` }, proxy })
+      if (!repositoryResponse.ok) throw new Error(`Gitee repository request failed: HTTP ${repositoryResponse.status}`)
+      const repository = remoteRecord(await readSyncResponseJson(repositoryResponse, `gitee / ${repo}`))
+      const branch = typeof repository.default_branch === 'string' && repository.default_branch.trim()
+        ? repository.default_branch.trim() : 'master'
+      const desiredVersion = await gitBlobVersion(decodeBase64ToBytes(base64Content))
+      const body = JSON.stringify({ access_token: accessToken, content: base64Content,
+        message: commitMessage, branch, sha })
+      const response = await recoverRemoteMutation({ beforeWrite,
+        send: () => fetch(url, { method: sha ? 'PUT' : 'POST', headers: new Headers(headers), body, proxy }),
+        reconcile: () => reconcileGiteeUpload(baseUrl, logicalPath, branch, accessToken, proxy, sha || null, desiredVersion),
+      });
+      if (guarded) await assertGiteeConditionalResponse(response, sha || null, logicalPath);
 
-    const url = `https://gitee.com/api/v5/repos/${giteeUsername}/${repo}${buildRepoContentsEndpoint(finalPath)}`;
-    const response = await fetch(url, requestOptions);
-
-    if (response.status >= 200 && response.status < 300) {
-      const data = await response.json();
-      return { data } as GiteeResponse<any>;
-    }
-
-    if (response.status === 400) {
-      return null;
-    }
-
-    // 404 表示文件不存在，尝试用 POST 创建新文件
-    if (response.status === 404) {
-      const postOptions = {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          access_token: accessToken,
-          content: base64Content,
-          message: message || `Upload ${filename || id}`,
-          branch,
-        }),
-        proxy
-      };
-      const postResponse = await fetch(url, postOptions);
-      if (postResponse.status >= 200 && postResponse.status < 300) {
-        const data = await postResponse.json();
+      if (response.status >= 200 && response.status < 300) {
+        const data = await response.json();
         return { data } as GiteeResponse<any>;
       }
-      const postErrorData = await postResponse.json();
-      throw {
-        status: postResponse.status,
-        message: postErrorData.message || '同步失败'
-      };
-    }
 
-    const errorData = await response.json();
-    throw {
-      status: response.status,
-      message: errorData.message || '同步失败'
-    };
+      if (response.status === 400) {
+        return null;
+      }
+
+      // 404 表示文件不存在，尝试用 POST 创建新文件
+      if (response.status === 404) {
+        const postBody = JSON.stringify({ access_token: accessToken, content: base64Content,
+          message: commitMessage, branch })
+        const postResponse = await recoverRemoteMutation({ beforeWrite,
+          send: () => fetch(url, { method: 'POST', headers: new Headers(headers), body: postBody, proxy }),
+          reconcile: () => reconcileGiteeUpload(baseUrl, logicalPath, branch, accessToken, proxy, null, desiredVersion),
+        });
+        if (postResponse.status >= 200 && postResponse.status < 300) {
+          const data = await postResponse.json();
+          return { data } as GiteeResponse<any>;
+        }
+        const postErrorData = await postResponse.json();
+        throw {
+          status: postResponse.status,
+          message: postErrorData.message || '同步失败'
+        };
+      }
+
+      const errorData = await response.json();
+      throw {
+        status: response.status,
+        message: errorData.message || '同步失败'
+      };
+    })
   } catch (error) {
+    if (guarded) throw error
     toast({
       title: '同步失败',
       description: (error as GiteeError).message,
@@ -315,7 +377,7 @@ export async function uploadFile(
   }
 }
 
-export async function getDirectoryFiles({ path, repo }: { path: string; repo: string }) {
+export async function getDirectoryFiles({ path, repo, cache }: { path: string; repo: string; cache?: Map<string, Promise<unknown>> }) {
   const store = await Store.load('store.json')
   const token = await store.get<string>('giteeAccessToken')
   const username = await store.get<string>('giteeUsername')
@@ -323,18 +385,19 @@ export async function getDirectoryFiles({ path, repo }: { path: string; repo: st
   const proxyUrl = await store.get<string>('proxy')
   const proxy: Proxy | undefined = proxyUrl ? { all: proxyUrl } : undefined
   const baseUrl = `https://gitee.com/api/v5/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}`
-  return readGitTreeDirectory(path, resource => fetch(
-    `${baseUrl}${resource}?access_token=${encodeURIComponent(token)}`,
-    { method: 'GET', proxy },
-  ))
+  return readGitTreeDirectory(path, resource => fetchGiteeRead(
+    `${baseUrl}${resource}`,
+    { headers: { Authorization: `Bearer ${token}` }, proxy },
+  ), cache)
 }
 
 export async function getFiles({ path, repo, ref }: { path: string, repo: string, ref?: string }): Promise<GiteeGetFilesResult> {
   const store = await Store.load('store.json');
   const accessToken = await store.get<string>('giteeAccessToken')
-  if (!accessToken) return;
+  if (!accessToken) throw new Error('Gitee sync is not configured')
 
   const giteeUsername = await store.get<string>('giteeUsername')
+  if (!giteeUsername) throw new Error('Gitee sync is not configured')
   const normalizedPath = buildRepoContentPath({ path })
   debugSyncPath('gitee.getFiles', {
     inputPath: path,
@@ -349,22 +412,21 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
 
   try {
     // 构建 URL 参数
-    let urlParams = `access_token=${accessToken}`
-    if (ref) {
-      urlParams += `&ref=${ref}`
-    }
-
-    const url = `https://gitee.com/api/v5/repos/${giteeUsername}/${repo}${buildRepoContentsEndpoint(normalizedPath)}?${urlParams}`;
+    const params = new URLSearchParams()
+    if (ref) params.set('ref', ref)
+    const queryString = params.toString()
+    const query = queryString ? `?${queryString}` : ''
+    const url = `https://gitee.com/api/v5/repos/${encodeURIComponent(giteeUsername)}/${encodeURIComponent(repo)}${buildRepoContentsEndpoint(normalizedPath)}${query}`;
     
     const requestOptions = {
-      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
       proxy
     };
     
     try {
-      const response = await fetch(url, requestOptions);
+      const response = await fetchGiteeRead(url, requestOptions);
       if (response.status >= 200 && response.status < 300) {
-        const data = await response.json() as GiteeGetFilesResult;
+        const data = await readSyncResponseJson(response, `gitee / ${path}`) as GiteeGetFilesResult;
         if (Array.isArray(data) && looksLikeFilePath(path)) {
           const nestedFile = pickNestedFileEntry(data, path)
           if (nestedFile) {
@@ -375,9 +437,12 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
               }
             }
 
-            const resolvedEntry = await resolveDirectoryFileEntryContent(
+            const resolvedEntry = await resolveGiteeFileContent(
               nestedFile as GiteeDirectoryFileEntry,
+              path,
               accessToken,
+              giteeUsername,
+              repo,
               proxy
             )
             if (resolvedEntry) {
@@ -392,24 +457,22 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
           })
           return null
         }
+        if (data && !Array.isArray(data) && data.type !== 'dir' && data.type !== 'tree') {
+          return resolveGiteeFileContent(data, path, accessToken, giteeUsername, repo, proxy)
+        }
         return data;
       }
-      return null;
-    } catch {
-      return null;
+      if (response.status === 404) return null
+      throw new Error(`gitee / ${path}: HTTP ${response.status}`)
+    } catch (error) {
+      throw error
     }
   } catch (error) {
-    if ((error as GiteeError).status !== 404) {
-      toast({
-        title: '查询失败',
-        description: (error as GiteeError).message,
-        variant: 'destructive',
-      })
-    }
+    throw error
   }
 }
 
-export async function deleteFile({ path, sha, repo }: { path: string, sha: string, repo: string }) {
+export async function deleteFile({ path, sha, repo, guarded = false, beforeWrite }: { path: string, sha: string, repo: string; guarded?: boolean; beforeWrite?: () => Promise<void> }) {
   const store = await Store.load('store.json');
   const accessToken = await store.get('giteeAccessToken')
   if (!accessToken) return;
@@ -423,36 +486,66 @@ export async function deleteFile({ path, sha, repo }: { path: string, sha: strin
   } : undefined
   
   try {
+    if (typeof giteeUsername !== 'string' || !giteeUsername) throw new Error('Gitee sync is not configured')
     // 设置请求头
     const headers = new Headers();
     headers.append('Content-Type', 'application/json');
     
-    const requestOptions = {
-      method: 'DELETE',
-      headers,
-      body: JSON.stringify({
-        access_token: accessToken,
-        sha,
-        message: `Delete ${path}`
-      }),
-      proxy
-    };
-    
-    const normalizedPath = buildRepoContentPath({ path, preserveWhitespace: true });
-    const url = `https://gitee.com/api/v5/repos/${giteeUsername}/${repo}${buildRepoContentsEndpoint(normalizedPath)}`;
-    
-    const response = await fetch(url, requestOptions);
-    if (response.status >= 200 && response.status < 300) {
-      const data = await response.json();
-      return { data } as GiteeResponse<any>;
+    const logicalPath = buildRemoteLogicalPath({ path, preserveWhitespace: true }).split('/').filter(Boolean).join('/')
+    if (!logicalPath || logicalPath.split('/').some(segment => segment === '.' || segment === '..')) {
+      throw new Error('Invalid Gitee file path')
     }
+    const normalizedPath = buildRepoContentPath({ path: logicalPath, preserveWhitespace: true });
+    const baseUrl = `https://gitee.com/api/v5/repos/${encodeURIComponent(giteeUsername)}/${encodeURIComponent(repo)}`
+    const url = `${baseUrl}${buildRepoContentsEndpoint(normalizedPath)}`;
     
-    const errorData = await response.json();
-    throw {
-      status: response.status,
-      message: errorData.message || '删除失败'
-    };
+    return await withGitRepoWriteLock('https://gitee.com/api/v5', `${giteeUsername}/${repo}`, async () => {
+      if (!/^[a-f0-9]{40}$/i.test(sha)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+      const readOptions = { headers: { Authorization: `Bearer ${accessToken}` }, proxy }
+      const repositoryResponse = await fetchGiteeRead(baseUrl, readOptions)
+      if (!repositoryResponse.ok) throw new Error(`Gitee repository request failed: HTTP ${repositoryResponse.status}`)
+      const repository = remoteRecord(await readSyncResponseJson(repositoryResponse, `gitee / ${repo}`))
+      const branch = typeof repository.default_branch === 'string' ? repository.default_branch.trim() : ''
+      if (!branch) throw new Error('Remote repository has no default branch')
+      const message = await getWikiPathCommitMessage(logicalPath, { platform: 'gitee', repo, sha }) ?? `Delete ${path}`
+      const body = JSON.stringify({ access_token: accessToken, sha, branch, message })
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await beforeWrite?.()
+        let response: Response
+        try {
+          // The native wrapper mutates init, so every attempt gets fresh options.
+          response = await fetch(url, {
+            method: 'DELETE', headers: new Headers(headers), body, proxy,
+            connectTimeout: 10_000, maxRedirections: 0,
+          })
+        } catch (error) {
+          if (!isGiteeConnectionError(error)) throw error
+          // A lost response can follow a successful deletion. Only a readable
+          // tree on this exact branch can prove absence, never a Contents 404.
+          const parent = logicalPath.split('/').slice(0, -1).join('/')
+          const files = await readGitTreeDirectory(parent,
+            resource => fetchGiteeRead(`${baseUrl}${resource}`, readOptions), undefined, branch)
+          const current = files.find(file => file.path === logicalPath)
+          if (!current) return { data: { content: null } }
+          if (current.type !== 'file' || current.sha.toLowerCase() !== sha.toLowerCase()) {
+            throw syncStaleError({
+              stage: 'apply', source: 'remote', path, check: current.type === 'file' ? 'version' : 'fileType',
+              expected: { sha, exists: true }, actual: { sha: current.sha, exists: true },
+            })
+          }
+          if (attempt === 2) throw error
+          await new Promise<void>(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+          continue
+        }
+        if (guarded) await assertGiteeConditionalResponse(response, sha, path);
+        if (response.ok) return { data: await response.json() } as GiteeResponse<unknown>
+        const errorData = await response.json();
+        throw { status: response.status, message: errorData.message || '删除失败' };
+      }
+    })
   } catch (error) {
+    if (guarded) throw error
     toast({
       title: '删除失败',
       description: (error as GiteeError).message,
@@ -479,18 +572,17 @@ export async function getFileCommits({ path, repo }: { path: string, repo: strin
   try {
     // 设置请求参数
     const params = new URLSearchParams();
-    params.append('access_token', accessToken);
     params.append('path', path);
     params.append('per_page', '100');
     
     const requestOptions = {
-      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
       proxy
     };
     
     const url = `https://gitee.com/api/v5/repos/${giteeUsername}/${repo}/commits?${params.toString()}`;
     
-    const response = await fetch(url, requestOptions);
+    const response = await fetchGiteeRead(url, requestOptions);
     if (response.status >= 200 && response.status < 300) {
       const data = await response.json();
       return data
@@ -516,33 +608,26 @@ export async function getUserInfo() {
   } : undefined
   
   try {
-    // 设置请求参数
-    const params = new URLSearchParams();
-    params.append('access_token', accessToken);
-    
     const requestOptions = {
-      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
       proxy,
-      // 添加超时设置
-      timeout: 10000 // 10秒超时
     };
     
-    const url = `https://gitee.com/api/v5/user?${params.toString()}`;
+    const url = 'https://gitee.com/api/v5/user';
     
-    const response = await fetch(url, requestOptions);
+    const response = await fetchGiteeRead(url, requestOptions);
+    if (!response.ok) throw new Error(`Gitee user request failed: HTTP ${response.status}`)
     const data = await response.json();
+    if (typeof data?.login !== 'string' || !data.login) throw new Error('Invalid Gitee user response')
     
     // 保存用户名到存储
     await store.set('giteeUsername', data.login);
     await store.save();
     
     return data;
-  } catch {
+  } catch (error) {
     // 不显示 toast，避免在检测过程中干扰用户
-    throw {
-      status: 0,
-      message: '获取用户信息失败'
-    };
+    throw error;
   }
 }
 
@@ -555,6 +640,7 @@ export async function checkSyncRepoState(name: string): Promise<GiteeRepoInfo | 
   }
   
   const giteeUsername = await store.get<string>('giteeUsername')
+  if (!giteeUsername) throw new Error('Gitee sync is not configured')
   
   // 获取代理设置
   const proxyUrl = await store.get<string>('proxy')
@@ -563,20 +649,14 @@ export async function checkSyncRepoState(name: string): Promise<GiteeRepoInfo | 
   } : undefined
   
   try {
-    // 设置请求参数
-    const params = new URLSearchParams();
-    params.append('access_token', accessToken);
-    
     const requestOptions = {
-      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
       proxy,
-      // 添加超时设置
-      timeout: 10000 // 10秒超时
     };
     
-    const url = `https://gitee.com/api/v5/repos/${giteeUsername}/${name}?${params.toString()}`;
+    const url = `https://gitee.com/api/v5/repos/${encodeURIComponent(giteeUsername)}/${encodeURIComponent(name)}`;
     
-    const response = await fetch(url, requestOptions);
+    const response = await fetchGiteeRead(url, requestOptions);
     if (response.status >= 200 && response.status < 300) {
       const data = await response.json() as GiteeRepoInfo;
       return data;
@@ -584,7 +664,7 @@ export async function checkSyncRepoState(name: string): Promise<GiteeRepoInfo | 
     
     throw {
       status: response.status,
-      message: '仓库不存在'
+      message: `Gitee repository request failed: HTTP ${response.status}`
     };
   } catch (error) {
     if ((error as GiteeError).status === 404) {
@@ -602,14 +682,13 @@ export async function listUserRepositories(): Promise<string[]> {
   const proxyUrl = await store.get<string>('proxy')
   const proxy: Proxy | undefined = proxyUrl ? { all: proxyUrl } : undefined
   const params = new URLSearchParams({
-    access_token: accessToken,
     type: 'owner',
     sort: 'updated',
     direction: 'desc',
     per_page: '100',
   })
-  const response = await fetch(`https://gitee.com/api/v5/user/repos?${params.toString()}`, {
-    method: 'GET',
+  const response = await fetchGiteeRead(`https://gitee.com/api/v5/user/repos?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
     proxy,
   })
   if (response.status < 200 || response.status >= 300) {

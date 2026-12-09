@@ -7,6 +7,10 @@ import type { CloudFolderObject } from './cloud-folder'
 import { clearCloudFolderTreeCache } from './cloud-folder-tree-cache'
 import { recordSyncTiming } from './sync-timing'
 import type { CloudFolderConfig } from '@/types/sync'
+import { assertConditionalResponse, conditionalHeaders, type RemoteWriteCondition } from './write-condition'
+import type { PathMoveRemoteVersion } from './path-move-metadata'
+import { withRemotePathWriteLock } from './remote-write-lock'
+import { isRemoteConnectionError, recoverRemoteMutation, type RemoteMutationObservation } from './remote-mutation-recovery'
 
 const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0'
 const AUTHORITY_BASE_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0'
@@ -15,7 +19,7 @@ const AUTHORITY_BASE_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0
 // create and access the app root; all Graph paths remain scoped to approot.
 const ONE_DRIVE_SCOPE = 'offline_access Files.ReadWrite'
 const ONE_DRIVE_TOKEN_KEY = 'oneDriveAuthTokens'
-const SIMPLE_UPLOAD_LIMIT = 10 * 1024 * 1024
+const CONDITIONAL_SIMPLE_UPLOAD_LIMIT = 250_000_000
 const UPLOAD_CHUNK_SIZE = 5 * 1024 * 1024
 const MAX_TRANSIENT_RETRIES = 4
 const FOLDER_CACHE_TTL = 5 * 60 * 1000
@@ -64,6 +68,7 @@ function graphOperation(pathOrUrl: string, method: string): string {
 
 export const ONE_DRIVE_APP_ROOT_PATH = 'onedrive://approot'
 export const ONE_DRIVE_APP_ROOT_LABEL = 'OneDrive / Apps / NoteGen'
+export const ONE_DRIVE_CREDENTIAL_STORAGE_UNAVAILABLE = 'OneDrive credentials are unavailable on this device'
 export const ONE_DRIVE_CLIENT_ID = (
   process.env.NEXT_PUBLIC_MICROSOFT_CLIENT_ID || '212aa08f-dd2e-417d-ae34-adae14af9b61'
 ).trim()
@@ -73,12 +78,16 @@ interface OneDriveAuthTokens {
   refreshToken: string
   expiresAt: number
   scope: string
+  rootId?: string
+  clientId?: string
 }
 
 let cachedTokens: OneDriveAuthTokens | null | undefined
 let tokenReadPromise: Promise<OneDriveAuthTokens | null> | null = null
 let tokenRefreshPromise: Promise<string> | null = null
 let tokenCacheVersion = 0
+let iosConnectionAttempt = 0
+let iosSessionWrites: Promise<void> = Promise.resolve()
 
 interface OneDriveTokenResponse {
   access_token: string
@@ -125,6 +134,7 @@ interface OneDriveDriveItem {
   webUrl?: string
   '@microsoft.graph.downloadUrl'?: string
   parentReference?: {
+    id?: string
     driveId?: string
   }
   folder?: {
@@ -144,11 +154,25 @@ interface OneDriveChildrenResponse {
 interface OneDriveUploadSession {
   uploadUrl: string
   expirationDateTime?: string
+  nextExpectedRanges?: string[]
 }
 
 interface OneDriveContentResponse {
   response: Response
   downloadUrl?: string
+}
+
+class OneDriveWriteGuardError extends Error {
+  constructor(readonly originalError: unknown) {
+    // Keep guard failures outside transport classification, even when the
+    // guard itself failed while reading configuration over the network.
+    super('OneDrive write context check failed')
+  }
+}
+
+async function assertQueuedOneDriveWrite(beforeWrite?: () => Promise<void>): Promise<void> {
+  try { await beforeWrite?.() }
+  catch (error) { throw new OneDriveWriteGuardError(error) }
 }
 
 function parseStoredTokens(value: string): OneDriveAuthTokens | null {
@@ -257,7 +281,7 @@ async function fetchWithTransientRetry(
       }
     } catch (error) {
       lastError = error
-      if (attempt === MAX_TRANSIENT_RETRIES) throw error
+      if (!isRemoteConnectionError(error) || attempt === MAX_TRANSIENT_RETRIES) throw error
     }
     const delayMs = retryDelayMs(response, attempt)
     logOneDriveTiming('retryScheduled', Date.now(), {
@@ -295,8 +319,31 @@ function normalizeKey(key: string): string {
 }
 
 function itemEtag(item: OneDriveDriveItem): string {
-  return item.eTag || item.cTag || item.id
+  // Keep identity as well as the strong entity tag. A replacement at the same
+  // path, or a rename/move, must not inherit another item's write permission.
+  const etag = item.eTag?.trim()
+  if (!etag || /^W\//i.test(etag)) return `W/${JSON.stringify(item.id)}`
+  return `odv1:${encodeURIComponent(JSON.stringify([item.id, etag]))}`
 }
+
+function oneDriveConditionTag(condition: RemoteWriteCondition, item: OneDriveDriveItem | null): string | null {
+  if (condition.version === null) {
+    if (item) throw new Error('SYNC_SWITCH_STALE')
+    return null
+  }
+  if (!item?.file) throw new Error('SYNC_SWITCH_STALE')
+  const expected = condition.version.trim()
+  if (expected.startsWith('odv1:')) {
+    if (expected !== itemEtag(item)) throw new Error('SYNC_SWITCH_STALE')
+  } else if (expected.replace(/^"(.*)"$/, '$1') !== item.eTag?.replace(/^"(.*)"$/, '$1')) {
+    throw new Error('SYNC_SWITCH_STALE')
+  }
+  // Never use cTag, an item ID or a fabricated fallback as an If-Match token.
+  const tag = item.eTag?.trim()
+  if (!tag || /^W\//i.test(tag) || /[\r\n]/.test(tag)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+  return tag
+}
+
 
 function folderCacheKey(config: CloudFolderConfig, path: string): string {
   return `${configuredClientId(config)}\0${config.oneDriveRootId || ONE_DRIVE_APP_ROOT_PATH}\0${path}`
@@ -374,19 +421,66 @@ async function oauthRequest<T>(path: string, body: URLSearchParams): Promise<{ r
   return { response, data: await parseJson<T>(response) }
 }
 
-async function saveTokens(response: OneDriveTokenResponse, fallbackRefreshToken = ''): Promise<void> {
+async function invokeIOSSession<T>(
+  command: 'get_ios_one_drive_session' | 'set_ios_one_drive_session',
+  args?: { value: string | null },
+): Promise<T> {
+  try {
+    return await invoke<T>(command, args)
+  } catch (cause) {
+    throw new Error(ONE_DRIVE_CREDENTIAL_STORAGE_UNAVAILABLE, { cause })
+  }
+}
+
+function writeIOSSession(
+  tokens: OneDriveAuthTokens | null,
+  canPublish: () => boolean = () => true,
+): Promise<void> {
+  const write = iosSessionWrites.catch(() => undefined).then(async () => {
+    if (!canPublish()) throw new DOMException('OneDrive session changed', 'AbortError')
+    if (tokens && cachedTokens === undefined) {
+      await getStoredTokens()
+      if (!canPublish()) throw new DOMException('OneDrive session changed', 'AbortError')
+    }
+    await invokeIOSSession<void>('set_ios_one_drive_session', { value: tokens ? JSON.stringify(tokens) : null })
+    if (!tokens) return
+    if (!canPublish()) {
+      // A cancelled sign-in can finish writing after its panel closes. Restore
+      // the last published session before starting any other credential write.
+      await invokeIOSSession<void>('set_ios_one_drive_session', { value: cachedTokens ? JSON.stringify(cachedTokens) : null })
+      throw new DOMException('OneDrive session changed', 'AbortError')
+    }
+    tokenCacheVersion += 1
+    cachedTokens = tokens
+  })
+  iosSessionWrites = write
+  return write
+}
+
+async function saveTokens(
+  response: OneDriveTokenResponse, fallbackRefreshToken = '',
+  iosSession?: { rootId: string; clientId: string; canPublish: () => boolean },
+): Promise<void> {
   const refreshToken = response.refresh_token || fallbackRefreshToken
   if (!refreshToken) throw new Error('Microsoft did not return a refresh token')
-  const tokens = {
+  const tokens: OneDriveAuthTokens = {
     accessToken: response.access_token,
     refreshToken,
     expiresAt: Date.now() + Math.max(0, response.expires_in - 60) * 1000,
     scope: response.scope || ONE_DRIVE_SCOPE,
-  } satisfies OneDriveAuthTokens
-  const store = await Store.load('store.json')
+    ...(iosSession && { rootId: iosSession.rootId, clientId: iosSession.clientId }),
+  }
   const currentPlatform = platform()
-  if (currentPlatform === 'android' || currentPlatform === 'ios') {
-    await invoke(`set_${currentPlatform}_secure_value`, {
+  if (currentPlatform === 'ios') {
+    if (!iosSession) throw new Error('OneDrive session is missing its application folder')
+    await writeIOSSession(tokens, iosSession.canPublish)
+    if (cachedTokens !== tokens) throw new DOMException('OneDrive session changed', 'AbortError')
+    return
+  }
+
+  const store = await Store.load('store.json')
+  if (currentPlatform === 'android') {
+    await invoke('set_android_secure_value', {
       key: ONE_DRIVE_TOKEN_KEY,
       value: JSON.stringify(tokens),
     })
@@ -400,26 +494,32 @@ async function saveTokens(response: OneDriveTokenResponse, fallbackRefreshToken 
 }
 
 async function readStoredTokens(): Promise<OneDriveAuthTokens | null> {
+  const currentPlatform = platform()
+  if (currentPlatform === 'ios') {
+    const value = await invokeIOSSession<string | null>('get_ios_one_drive_session')
+    const tokens = value ? parseStoredTokens(value) : null
+    return typeof tokens?.rootId === 'string' && tokens.rootId && typeof tokens.clientId === 'string' && tokens.clientId ? tokens : null
+  }
+
   const store = await Store.load('store.json')
   const legacyTokens = await store.get<OneDriveAuthTokens>(ONE_DRIVE_TOKEN_KEY) ?? null
-  const currentPlatform = platform()
-  if (currentPlatform !== 'android' && currentPlatform !== 'ios') return legacyTokens
+  if (currentPlatform !== 'android') return legacyTokens
 
   try {
     const startedAt = Date.now()
-    const value = await invoke<string | null>(`get_${currentPlatform}_secure_value`, { key: ONE_DRIVE_TOKEN_KEY })
+    const value = await invoke<string | null>('get_android_secure_value', { key: ONE_DRIVE_TOKEN_KEY })
     logOneDriveTiming('secureTokenRead', startedAt, { found: Boolean(value) })
     if (value) {
       const tokens = parseStoredTokens(value)
       if (tokens) return tokens
-      await invoke(`delete_${currentPlatform}_secure_value`, { key: ONE_DRIVE_TOKEN_KEY })
+      await invoke('delete_android_secure_value', { key: ONE_DRIVE_TOKEN_KEY })
     }
   } catch (error) {
     console.warn(`Failed to read OneDrive tokens from ${currentPlatform} secure storage:`, error)
   }
 
   if (!legacyTokens) return null
-  await invoke(`set_${currentPlatform}_secure_value`, {
+  await invoke('set_android_secure_value', {
     key: ONE_DRIVE_TOKEN_KEY,
     value: JSON.stringify(legacyTokens),
   })
@@ -433,18 +533,20 @@ async function getStoredTokens(): Promise<OneDriveAuthTokens | null> {
   if (tokenReadPromise) return tokenReadPromise
 
   const readVersion = tokenCacheVersion
-  tokenReadPromise = readStoredTokens()
+  const read = readStoredTokens()
     .then(tokens => {
       if (tokenCacheVersion === readVersion) cachedTokens = tokens
       return tokenCacheVersion === readVersion ? tokens : cachedTokens ?? null
     })
     .finally(() => {
-      tokenReadPromise = null
+      if (tokenReadPromise === read) tokenReadPromise = null
     })
-  return tokenReadPromise
+  tokenReadPromise = read
+  return read
 }
 
 async function refreshAccessToken(config: CloudFolderConfig, tokens: OneDriveAuthTokens): Promise<string> {
+  const version = tokenCacheVersion
   const clientId = configuredClientId(config)
   if (!clientId) throw new Error('Microsoft Client ID is not configured')
   const { response, data } = await oauthRequest<OneDriveTokenResponse & OneDriveOAuthError>('token', new URLSearchParams({
@@ -458,7 +560,11 @@ async function refreshAccessToken(config: CloudFolderConfig, tokens: OneDriveAut
   if (!response.ok || !data.access_token) {
     throw new Error(data.error_description || data.error || 'OneDrive authorization expired')
   }
-  await saveTokens(data, tokens.refreshToken)
+  await saveTokens(data, tokens.refreshToken, tokens.rootId ? {
+    rootId: tokens.rootId,
+    clientId,
+    canPublish: () => tokenCacheVersion === version && cachedTokens === tokens,
+  } : undefined)
   return data.access_token
 }
 
@@ -467,15 +573,27 @@ async function refreshAccessTokenOnce(
   tokens: OneDriveAuthTokens,
 ): Promise<string> {
   if (tokenRefreshPromise) return tokenRefreshPromise
-  tokenRefreshPromise = refreshAccessToken(config, tokens).finally(() => {
-    tokenRefreshPromise = null
+  const refresh = refreshAccessToken(config, tokens).finally(() => {
+    if (tokenRefreshPromise === refresh) tokenRefreshPromise = null
   })
-  return tokenRefreshPromise
+  tokenRefreshPromise = refresh
+  return refresh
+}
+
+function tokensMatchConfig(tokens: OneDriveAuthTokens, config: CloudFolderConfig) {
+  return platform() !== 'ios' || Boolean(tokens.rootId && tokens.rootId === config.oneDriveRootId
+    && tokens.clientId === configuredClientId(config))
+}
+
+async function requireOneDriveTokens(config: CloudFolderConfig) {
+  const tokens = await getStoredTokens()
+  if (!tokens) throw new Error('OneDrive is not connected')
+  if (!tokensMatchConfig(tokens, config)) throw new Error('OneDrive is signed in to a different workspace')
+  return tokens
 }
 
 async function getAccessToken(config: CloudFolderConfig): Promise<string> {
-  const tokens = await getStoredTokens()
-  if (!tokens) throw new Error('OneDrive is not connected')
+  const tokens = await requireOneDriveTokens(config)
   if (tokens.expiresAt > Date.now()) return tokens.accessToken
   return refreshAccessTokenOnce(config, tokens)
 }
@@ -485,21 +603,54 @@ async function graphRequest(
   pathOrUrl: string,
   init: RequestInit = {},
   allowNotFound = false,
+  condition?: RemoteWriteCondition,
+  recovery?: {
+    reconcile: () => Promise<RemoteMutationObservation<Response>>
+    beforeWrite?: () => Promise<void>
+  },
+  beforeWrite?: () => Promise<void>,
 ): Promise<Response | null> {
   const operation = graphOperation(pathOrUrl, init.method || 'GET')
-  const request = async (accessToken: string) => scheduleOneDriveNetworkRequest(
-    operation,
-    () => fetchWithTransientRetry(() => fetch(
-      pathOrUrl.startsWith('http') ? pathOrUrl : `${GRAPH_BASE_URL}${pathOrUrl}`,
-      {
-        ...init,
-        headers: {
-          ...init.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      },
-    ), `graph:${operation}`),
-  )
+  const request = async (accessToken: string) => {
+    const send = () => fetch(pathOrUrl.startsWith('http') ? pathOrUrl : `${GRAPH_BASE_URL}${pathOrUrl}`, {
+      ...init,
+      headers: { ...init.headers, Authorization: `Bearer ${accessToken}` },
+    })
+    if (['GET', 'HEAD'].includes((init.method || 'GET').toUpperCase())) {
+      return scheduleOneDriveNetworkRequest(operation,
+        () => fetchWithTransientRetry(send, `graph:${operation}`))
+    }
+    // A committed conditional write can lose its response. Replaying it in the
+    // transport layer would turn success into a stale-version error.
+    const scheduledSend = () => scheduleOneDriveNetworkRequest(operation, async () => {
+      await assertQueuedOneDriveWrite(recovery?.beforeWrite || beforeWrite)
+      const response = await send()
+      // A received rejection already establishes that this attempt failed.
+      // Losing its optional error body must never enter mutation recovery.
+      if (!response.ok) return response
+      // Graph mutations return only metadata. Read it while the transport is
+      // still inside recovery, including a response interrupted after headers.
+      const body = await response.arrayBuffer()
+      return new Response([204, 205, 304].includes(response.status) ? null : body, {
+        status: response.status, statusText: response.statusText, headers: response.headers,
+      })
+    })
+    try {
+      for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+        const response = recovery ? await recoverRemoteMutation({ ...recovery, send: scheduledSend }) : await scheduledSend()
+        // A received 429 explicitly rejected the write. Keep its Retry-After
+        // backoff; ambiguous connection failures and 5xx never use this loop.
+        if (response.status !== 429 || attempt === MAX_TRANSIENT_RETRIES) return response
+        const delayMs = retryDelayMs(response, attempt)
+        logOneDriveTiming('retryScheduled', Date.now(), { request: operation, attempt: attempt + 1, status: 429, delayMs })
+        await waitForNextPoll(delayMs)
+      }
+      throw new Error('OneDrive request retry limit reached')
+    } catch (error) {
+      if (error instanceof OneDriveWriteGuardError) throw error.originalError
+      throw error
+    }
+  }
 
   const accessToken = await getAccessToken(config)
   let startedAt = Date.now()
@@ -510,8 +661,7 @@ async function graphRequest(
     status: response.status,
   })
   if (response.status === 401) {
-    const tokens = await getStoredTokens()
-    if (!tokens) throw new Error('OneDrive is not connected')
+    const tokens = await requireOneDriveTokens(config)
     const retryToken = tokens.accessToken !== accessToken && tokens.expiresAt > Date.now()
       ? tokens.accessToken
       : await refreshAccessTokenOnce(config, tokens)
@@ -523,6 +673,8 @@ async function graphRequest(
       status: response.status,
     })
   }
+  if (condition && [400, 405, 501].includes(response.status)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+  assertConditionalResponse(response, condition)
   if (allowNotFound && response.status === 404) return null
   if (!response.ok) {
     const body = await parseJson<OneDriveGraphError>(response).catch((): OneDriveGraphError => ({}))
@@ -534,8 +686,10 @@ async function graphRequest(
 async function oneDriveContentRequest(
   config: CloudFolderConfig,
   key: string,
+  itemId?: string,
 ): Promise<OneDriveContentResponse | null | undefined> {
-  const url = `${GRAPH_BASE_URL}/me/drive/special/approot:/${encodePath(key)}:/content`
+  const url = itemId ? `${GRAPH_BASE_URL}/me/drive/items/${encodeURIComponent(itemId)}/content`
+    : `${GRAPH_BASE_URL}/me/drive/special/approot:/${encodePath(key)}:/content`
   const request = async (accessToken: string) => scheduleOneDriveNetworkRequest(
     'downloadContent',
     () => fetchWithTransientRetry(() => fetch(url, {
@@ -554,8 +708,7 @@ async function oneDriveContentRequest(
   })
 
   if (response.status === 401) {
-    const tokens = await getStoredTokens()
-    if (!tokens) throw new Error('OneDrive is not connected')
+    const tokens = await requireOneDriveTokens(config)
     const retryToken = tokens.accessToken !== accessToken && tokens.expiresAt > Date.now()
       ? tokens.accessToken
       : await refreshAccessTokenOnce(config, tokens)
@@ -601,6 +754,7 @@ async function oneDriveContentRequest(
 }
 
 async function getAppRoot(config: CloudFolderConfig): Promise<OneDriveDriveItem> {
+  if (platform() === 'ios') await requireOneDriveTokens(config)
   const cached = getCachedFolder(config, '')
   if (cached) return cached
   const cacheKey = folderCacheKey(config, '')
@@ -614,17 +768,30 @@ async function getAppRoot(config: CloudFolderConfig): Promise<OneDriveDriveItem>
     cacheFolder(config, '', root)
     return root
   })().finally(() => {
-    rootRequestCache.delete(cacheKey)
+    if (rootRequestCache.get(cacheKey) === request) rootRequestCache.delete(cacheKey)
   })
   rootRequestCache.set(cacheKey, request)
   return request
 }
 
-async function getItem(config: CloudFolderConfig, key: string): Promise<OneDriveDriveItem | null> {
+async function resolveNewIOSSessionRoot(accessToken: string): Promise<OneDriveDriveItem> {
+  const response = await scheduleOneDriveNetworkRequest('getAppRoot', () => fetchWithTransientRetry(
+    () => fetch(`${GRAPH_BASE_URL}/me/drive/special/approot`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }),
+    'graph:getAppRoot',
+  ))
+  if (!response.ok) throw new Error(`OneDrive application folder is unavailable (${response.status})`)
+  const root = await parseJson<OneDriveDriveItem>(response)
+  if (typeof root.id !== 'string' || !root.id) throw new Error('OneDrive application folder has no identity')
+  return root
+}
+
+async function getItem(config: CloudFolderConfig, key: string, fresh = false): Promise<OneDriveDriveItem | null> {
   const normalized = normalizeKey(key)
   const cacheKey = folderCacheKey(config, normalized)
   const pending = itemRequestCache.get(cacheKey)
-  if (pending) return pending
+  if (pending && !fresh) return pending
 
   const request = (async () => {
     const response = await graphRequest(
@@ -637,13 +804,20 @@ async function getItem(config: CloudFolderConfig, key: string): Promise<OneDrive
     if (item?.file) cacheTransferItem(config, normalized, item)
     return item
   })().finally(() => {
-    itemRequestCache.delete(cacheKey)
+    if (itemRequestCache.get(cacheKey) === request) itemRequestCache.delete(cacheKey)
   })
   itemRequestCache.set(cacheKey, request)
   return request
 }
 
-async function ensureParentFolder(config: CloudFolderConfig, key: string): Promise<OneDriveDriveItem> {
+async function getItemById(config: CloudFolderConfig, itemId: string): Promise<OneDriveDriveItem | null> {
+  const response = await graphRequest(config, `/me/drive/items/${encodeURIComponent(itemId)}`, {}, true)
+  return response ? parseJson<OneDriveDriveItem>(response) : null
+}
+
+async function ensureParentFolder(
+  config: CloudFolderConfig, key: string, beforeWrite?: () => Promise<void>,
+): Promise<OneDriveDriveItem> {
   const segments = normalizeKey(key).split('/').slice(0, -1)
   let current = getCachedFolder(config, '') || await getAppRoot(config)
   cacheFolder(config, '', current)
@@ -664,8 +838,9 @@ async function ensureParentFolder(config: CloudFolderConfig, key: string): Promi
       continue
     }
 
+    const parentId = current.id
     try {
-      const response = await graphRequest(config, `/me/drive/items/${encodeURIComponent(current.id)}/children`, {
+      const response = await graphRequest(config, `/me/drive/items/${encodeURIComponent(parentId)}/children`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -673,18 +848,52 @@ async function ensureParentFolder(config: CloudFolderConfig, key: string): Promi
           folder: {},
           '@microsoft.graph.conflictBehavior': 'fail',
         }),
+      }, false, undefined, {
+        beforeWrite,
+        reconcile: async () => {
+          const created = await getItem(config, currentPath, true)
+          if (!created) return { state: 'unchanged' }
+          if (!created.folder || created.name !== segment || created.parentReference?.id !== parentId) {
+            throw new Error('SYNC_SWITCH_STALE')
+          }
+          return { state: 'applied', value: recoveredOneDriveItemResponse(created) }
+        },
       })
       if (!response) throw new Error(`Failed to create OneDrive folder: ${currentPath}`)
       current = await parseJson<OneDriveDriveItem>(response)
       cacheFolder(config, currentPath, current)
     } catch (error) {
-      const concurrentlyCreated = await getItem(config, currentPath).catch(() => null)
-      if (!concurrentlyCreated?.folder) throw error
+      const concurrentlyCreated = await getItem(config, currentPath, true)
+      if (!concurrentlyCreated?.folder || concurrentlyCreated.name !== segment
+        || concurrentlyCreated.parentReference?.id !== parentId) throw error
       current = concurrentlyCreated
       cacheFolder(config, currentPath, current)
     }
   }
   return current
+}
+
+function recoveredOneDriveItemResponse(item: OneDriveDriveItem): Response {
+  return new Response(JSON.stringify(item), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+async function reconcileOneDriveUpload(
+  config: CloudFolderConfig, key: string, content: Uint8Array, before: OneDriveDriveItem | null,
+): Promise<RemoteMutationObservation<Response>> {
+  const current = await getItem(config, key, true)
+  if ((!before && !current) || (before && current && before.id === current.id && itemEtag(before) === itemEtag(current))) {
+    return { state: 'unchanged' }
+  }
+  if (!current?.file || !current.eTag || /^W\//i.test(current.eTag) || /[\r\n]/.test(current.eTag)
+    || (before && current.id !== before.id) || current.size !== content.byteLength) {
+    throw new Error('SYNC_SWITCH_STALE')
+  }
+  // Matching size alone cannot prove that an interrupted PUT published our
+  // bytes. Download against the observed identity and verify it stayed fixed.
+  const downloaded = await oneDriveDownloadBytes(config, key)
+  if (!downloaded || downloaded.etag !== itemEtag(current) || downloaded.content.byteLength !== content.byteLength
+    || downloaded.content.some((byte, index) => byte !== content[index])) throw new Error('SYNC_SWITCH_STALE')
+  return { state: 'applied', value: recoveredOneDriveItemResponse(current) }
 }
 
 async function listChildren(config: CloudFolderConfig, folderId: string): Promise<OneDriveDriveItem[]> {
@@ -700,51 +909,176 @@ async function listChildren(config: CloudFolderConfig, folderId: string): Promis
   return items
 }
 
-async function uploadLargeFile(
-  config: CloudFolderConfig,
-  key: string,
-  content: Uint8Array,
-  allowMissingParent = false,
-): Promise<OneDriveDriveItem | null> {
-  const encoded = encodePath(key)
-  const sessionResponse = await graphRequest(
-    config,
-    `/me/drive/special/approot:/${encoded}:/createUploadSession`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }),
-    },
-    allowMissingParent,
-  )
-  if (!sessionResponse) return null
-  const session = await parseJson<OneDriveUploadSession>(sessionResponse)
+const UPLOAD_SESSION_STORE = 'onedrive_pending_uploads.json'
+interface PendingOneDriveUpload { uploadUrl: string; createdAt: number }
 
-  let uploaded: OneDriveDriveItem | null = null
-  for (let start = 0; start < content.byteLength; start += UPLOAD_CHUNK_SIZE) {
-    const endExclusive = Math.min(start + UPLOAD_CHUNK_SIZE, content.byteLength)
-    const chunk = content.slice(start, endExclusive)
-    const response = await scheduleOneDriveNetworkRequest(
-      'uploadChunk',
-      () => fetchWithTransientRetry(() => fetch(session.uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Length': String(chunk.byteLength),
-          'Content-Range': `bytes ${start}-${endExclusive - 1}/${content.byteLength}`,
-        },
-        body: chunk,
-      }), 'uploadChunk'),
-    )
-    if (!response.ok) {
-      const body = await parseJson<OneDriveGraphError>(response).catch((): OneDriveGraphError => ({}))
-      throw new Error(body.error?.message || `OneDrive upload failed (${response.status})`)
+async function withOneDriveWriteLock<T>(config: CloudFolderConfig, key: string, write: () => Promise<T>): Promise<T> {
+  return withRemotePathWriteLock(oneDriveWriteIdentity(config), [normalizeKey(key).toLowerCase()], write)
+}
+
+function oneDriveWriteIdentity(config: CloudFolderConfig): string {
+  return JSON.stringify(['oneDrive', configuredClientId(config), config.oneDriveRootId || ONE_DRIVE_APP_ROOT_PATH])
+}
+
+async function oneDriveSessionRequest(
+  url: string, init: RequestInit, operation: string, retry = true, beforeWrite?: () => Promise<void>,
+): Promise<Response> {
+  try {
+    const response = await scheduleOneDriveNetworkRequest(operation, async () => {
+      await assertQueuedOneDriveWrite(beforeWrite)
+      return retry ? fetchWithTransientRetry(() => fetch(url, init), operation) : fetch(url, init)
+    })
+    if (!response.ok) return response
+    const body = await response.arrayBuffer()
+    return new Response([204, 205, 304].includes(response.status) ? null : body, {
+      status: response.status, statusText: response.statusText, headers: response.headers,
+    })
+  } catch (error) {
+    if (error instanceof OneDriveWriteGuardError) throw error
+    // Native HTTP errors can contain the preauthenticated URL. Keep it out of
+    // logs, error toasts, and the persisted platform-switch error message.
+    throw new Error(isRemoteConnectionError(error)
+      ? 'OneDrive upload network error'
+      : 'OneDrive upload request failed before receiving a response')
+  }
+}
+
+async function closePendingOneDriveUpload(config: CloudFolderConfig, key: string) {
+  const store = await Store.load(UPLOAD_SESSION_STORE)
+  const identity = folderCacheKey(config, key)
+  const pending = await store.get<PendingOneDriveUpload>(identity)
+  if (!pending) return
+  // Never start another write while a previous session could still publish.
+  // Session URLs are preauthenticated: do not add a Graph bearer token or log them.
+  if (platform() === 'ios') await requireOneDriveTokens(config)
+  const response = await oneDriveSessionRequest(pending.uploadUrl, { method: 'DELETE' }, 'cancelUploadSession')
+  if (!response.ok && ![404, 410].includes(response.status)) {
+    throw new Error('SYNC_ONEDRIVE_UPLOAD_PENDING')
+  }
+  await store.delete(identity)
+  await store.save()
+}
+
+async function closeOverlappingOneDriveUploads(config: CloudFolderConfig, paths: string[]): Promise<void> {
+  const store = await Store.load(UPLOAD_SESSION_STORE)
+  const prefix = folderCacheKey(config, '')
+  const roots = paths.map(path => path.toLowerCase())
+  for (const storedKey of await store.keys()) {
+    if (!storedKey.startsWith(prefix)) continue
+    const path = storedKey.slice(prefix.length)
+    const comparable = path.toLowerCase()
+    if (!path || !roots.some(root => comparable === root || comparable.startsWith(`${root}/`) || root.startsWith(`${comparable}/`))) continue
+    await closePendingOneDriveUpload(config, path)
+  }
+}
+
+function nextUploadOffset(session: OneDriveUploadSession, size: number): number {
+  const offsets = session.nextExpectedRanges?.map(range => /^([0-9]+)-(?:[0-9]+)?$/.exec(range))
+  if (!offsets?.length || offsets.some(range => !range)) throw new Error('OneDrive returned invalid upload status')
+  const offset = Math.min(...offsets.map(range => Number(range![1])))
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > size) throw new Error('OneDrive returned invalid upload offset')
+  return offset
+}
+
+async function uploadConditionalLargeFile(
+  config: CloudFolderConfig, key: string, content: Uint8Array,
+  condition: RemoteWriteCondition, before: OneDriveDriveItem | null, etag: string | null,
+  beforeWrite?: () => Promise<void>,
+): Promise<OneDriveDriveItem> {
+  const parent = before ? null : await ensureParentFolder(config, key, beforeWrite)
+  const name = key.split('/').pop()!
+  const endpoint = before ? `/me/drive/items/${encodeURIComponent(before.id)}/createUploadSession`
+    : `/me/drive/items/${encodeURIComponent(parent!.id)}:/${encodeURIComponent(name)}:/createUploadSession`
+  await beforeWrite?.()
+  const created = await graphRequest(config, endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...conditionalHeaders({ version: etag }) },
+    // A new filename is create-only at publication. Existing files require an
+    // explicit final commit, with the original If-Match still attached.
+    body: JSON.stringify({ item: { name, '@microsoft.graph.conflictBehavior': before ? 'replace' : 'fail' }, deferCommit: Boolean(before) }),
+  }, false, condition, undefined, beforeWrite)
+  if (!created) throw new Error('OneDrive upload session was not created')
+  const session = await parseJson<OneDriveUploadSession>(created)
+  if (!session.uploadUrl || !session.uploadUrl.startsWith('https://')) throw new Error('OneDrive returned an invalid upload session')
+  const store = await Store.load(UPLOAD_SESSION_STORE)
+  const identity = folderCacheKey(config, key)
+  let published = false
+  try {
+    await store.set(identity, { uploadUrl: session.uploadUrl, createdAt: Date.now() } satisfies PendingOneDriveUpload)
+    await store.save()
+    let start = 0, recoveryAttempts = 0
+    let uploaded: OneDriveDriveItem | null = null
+    while (start < content.byteLength) {
+      const end = Math.min(start + UPLOAD_CHUNK_SIZE, content.byteLength)
+      const chunk = content.slice(start, end)
+      let response: Response | null = null
+      await beforeWrite?.()
+      try {
+        response = await oneDriveSessionRequest(session.uploadUrl, {
+          method: 'PUT', headers: { 'Content-Length': String(chunk.byteLength), 'Content-Range': `bytes ${start}-${end - 1}/${content.byteLength}` }, body: chunk,
+        }, 'uploadChunk', false, beforeWrite)
+      } catch (error) {
+        if (error instanceof OneDriveWriteGuardError) throw error.originalError
+        if (!isRemoteConnectionError(error)) throw error
+        // Query accepted ranges before resending an ambiguous fragment.
+      }
+      if (!response || response.status === 416 || RETRYABLE_STATUS_CODES.has(response.status)) {
+        if (++recoveryAttempts > MAX_TRANSIENT_RETRIES) throw new Error('OneDrive upload retry limit reached')
+        await waitForNextPoll(retryDelayMs(response, recoveryAttempts - 1))
+        const status = await oneDriveSessionRequest(session.uploadUrl, {}, 'uploadStatus')
+        if ([404, 410].includes(status.status) && !before) {
+          // The final fragment can publish a new item and expire the session
+          // before its response reaches us. Prove the bytes before accepting it.
+          const recovered = await reconcileOneDriveUpload(config, key, content, before)
+          if (recovered.state !== 'applied') throw new Error('OneDrive upload session disappeared before publication')
+          uploaded = await parseJson<OneDriveDriveItem>(recovered.value)
+          start = content.byteLength
+          break
+        }
+        if (!status.ok) throw new Error(`OneDrive upload status failed (${status.status}); rescan before retrying`)
+        start = nextUploadOffset(await parseJson<OneDriveUploadSession>(status), content.byteLength)
+        continue
+      }
+      assertConditionalResponse(response, condition)
+      if (response.status === 200 || response.status === 201) {
+        if (before) throw new Error('OneDrive unexpectedly published a deferred upload')
+        uploaded = await parseJson<OneDriveDriveItem>(response)
+        start = content.byteLength
+      } else if (response.status === 202) {
+        const status = await parseJson<OneDriveUploadSession>(response)
+        const next = status.nextExpectedRanges?.length ? nextUploadOffset(status, content.byteLength) : end
+        if (next <= start && ++recoveryAttempts > MAX_TRANSIENT_RETRIES) throw new Error('OneDrive upload made no progress')
+        if (next > start) recoveryAttempts = 0
+        start = next
+      } else {
+        throw new Error(`OneDrive upload failed (${response.status})`)
+      }
     }
-    if (response.status === 200 || response.status === 201) {
-      uploaded = await parseJson<OneDriveDriveItem>(response)
+    if (before) {
+      // A second metadata read detects changes during upload. The final server
+      // condition closes the remaining race; never refresh it from the new tag.
+      oneDriveConditionTag(condition, await getItem(config, key, true))
+      const result = await graphRequest(config, `/me/drive/items/${encodeURIComponent(before.id)}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...conditionalHeaders({ version: etag }) },
+        body: JSON.stringify({ name, file: {}, '@microsoft.graph.conflictBehavior': 'replace', '@microsoft.graph.sourceUrl': session.uploadUrl }),
+      }, false, condition, {
+        beforeWrite,
+        reconcile: () => reconcileOneDriveUpload(config, key, content, before),
+      })
+      if (result) uploaded = await parseJson<OneDriveDriveItem>(result)
+    }
+    if (!uploaded?.id || !uploaded.file) throw new Error('OneDrive upload did not complete')
+    published = true
+    await store.delete(identity)
+    await store.save()
+    return uploaded
+  } finally {
+    if (!published) {
+      // If cancellation cannot be confirmed, retain the durable session record.
+      // The next write must close it before obtaining a new remote baseline.
+      await closePendingOneDriveUpload(config, key).catch(() => console.warn('OneDrive upload cancellation pending; retained the session for recovery'))
     }
   }
-  if (!uploaded) throw new Error('OneDrive upload did not complete')
-  return uploaded
 }
 
 export function isOneDriveConfig(config: CloudFolderConfig): boolean {
@@ -756,6 +1090,8 @@ export async function connectOneDrive(
   onCode: (code: OneDriveLoginCode) => void | Promise<void>,
   signal?: AbortSignal,
 ): Promise<CloudFolderConfig> {
+  const isIOS = platform() === 'ios'
+  const attempt = isIOS ? ++iosConnectionAttempt : 0
   const normalizedClientId = clientId.trim()
   if (!normalizedClientId) throw new Error('Microsoft Client ID is required')
   const { response, data } = await oauthRequest<OneDriveDeviceCodeResponse & OneDriveOAuthError>('devicecode', new URLSearchParams({
@@ -785,14 +1121,29 @@ export async function connectOneDrive(
       device_code: data.device_code,
     }))
     if (tokenResult.response.ok && tokenResult.data.access_token) {
-      await saveTokens(tokenResult.data)
       const draft: CloudFolderConfig = {
         path: ONE_DRIVE_APP_ROOT_PATH,
         provider: 'oneDrive',
         displayName: ONE_DRIVE_APP_ROOT_LABEL,
         oneDriveClientId: normalizedClientId,
       }
-      const root = await getAppRoot(draft)
+      let root: OneDriveDriveItem
+      if (isIOS) {
+        // Keep the new token private until its account is known. A saved
+        // binding may still be active for a different Microsoft account.
+        signal?.throwIfAborted()
+        root = await resolveNewIOSSessionRoot(tokenResult.data.access_token)
+        signal?.throwIfAborted()
+        await saveTokens(tokenResult.data, '', {
+          rootId: root.id,
+          clientId: normalizedClientId,
+          canPublish: () => iosConnectionAttempt === attempt && !signal?.aborted,
+        })
+        tokenRefreshPromise = null
+      } else {
+        await saveTokens(tokenResult.data)
+        root = await getAppRoot(draft)
+      }
       const connectedConfig: CloudFolderConfig = {
         ...draft,
         oneDriveRootId: root.id,
@@ -825,69 +1176,98 @@ export async function disconnectOneDrive(): Promise<void> {
   transferItemCache.clear()
   rootRequestCache.clear()
   itemRequestCache.clear()
-  tokenCacheVersion += 1
+  const retiredVersion = ++tokenCacheVersion
   cachedTokens = null
   tokenReadPromise = null
   tokenRefreshPromise = null
+  const currentPlatform = platform()
+  if (currentPlatform === 'ios') {
+    iosConnectionAttempt += 1
+    try {
+      await writeIOSSession(null)
+    } catch (error) {
+      if (tokenCacheVersion === retiredVersion) cachedTokens = undefined
+      throw error
+    }
+    await clearCloudFolderTreeCache()
+    return
+  }
   await clearCloudFolderTreeCache()
   const store = await Store.load('store.json')
-  const currentPlatform = platform()
-  if (currentPlatform === 'android' || currentPlatform === 'ios') {
-    await invoke(`delete_${currentPlatform}_secure_value`, { key: ONE_DRIVE_TOKEN_KEY })
+  if (currentPlatform === 'android') {
+    await invoke('delete_android_secure_value', { key: ONE_DRIVE_TOKEN_KEY })
   }
   await store.delete(ONE_DRIVE_TOKEN_KEY)
   await store.save()
 }
 
+export async function needsIOSOneDriveSignIn(): Promise<boolean> {
+  return platform() === 'ios' && !(await getStoredTokens())
+}
+
 export async function testOneDriveConnection(config: CloudFolderConfig): Promise<boolean> {
   const startedAt = Date.now()
-  if (!configuredClientId(config) || !await getStoredTokens()) return false
+  if (!configuredClientId(config)) return false
+  const tokens = await getStoredTokens()
+  if (!tokens || !tokensMatchConfig(tokens, config)) return false
   const connected = Boolean(await getAppRoot(config))
   logOneDriveTiming('connectionTest', startedAt, { connected })
   return connected
 }
 
 export async function oneDriveUpload(
+  config: CloudFolderConfig, key: string, content: string | Uint8Array,
+  condition?: RemoteWriteCondition, beforeWrite?: () => Promise<void>,
+): Promise<CloudFolderObject> {
+  return withOneDriveWriteLock(config, key, async () => {
+    await beforeWrite?.()
+    await closePendingOneDriveUpload(config, normalizeKey(key))
+    return uploadOneDriveConditionally(config, key, content, condition, beforeWrite)
+  })
+}
+
+async function uploadOneDriveConditionally(
   config: CloudFolderConfig,
   key: string,
   content: string | Uint8Array,
+  condition?: RemoteWriteCondition,
+  beforeWrite?: () => Promise<void>,
 ): Promise<CloudFolderObject> {
   const startedAt = Date.now()
   const normalized = normalizeKey(key)
-  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
-  let item: OneDriveDriveItem | null
-  if (bytes.byteLength <= SIMPLE_UPLOAD_LIMIT) {
-    let response = await graphRequest(
-      config,
-      `/me/drive/special/approot:/${encodePath(normalized)}:/content`,
-      { method: 'PUT', body: bytes },
-      true,
-    )
-    if (!response) {
-      const folderStartedAt = Date.now()
-      await ensureParentFolder(config, normalized)
-      logOneDriveTiming('uploadParentFallback', folderStartedAt, { mode: 'simple' })
-      response = await graphRequest(
-        config,
-        `/me/drive/special/approot:/${encodePath(normalized)}:/content`,
-        { method: 'PUT', body: bytes },
-      )
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : Uint8Array.from(content)
+  const before = await getItem(config, normalized, true)
+  const frozen = condition || { version: before ? itemEtag(before) : null }
+  const etag = oneDriveConditionTag(frozen, before)
+  const headers = { 'Content-Type': 'application/octet-stream', ...conditionalHeaders({ version: etag }) }
+  let item: OneDriveDriveItem | null = null
+  try {
+    if (bytes.byteLength <= CONDITIONAL_SIMPLE_UPLOAD_LIMIT) {
+      // Existing objects are addressed by immutable ID; new names use fail,
+      // never replace/rename. Freeze this condition across transport retries.
+      const parent = before ? null : await ensureParentFolder(config, normalized, beforeWrite)
+      const endpoint = before
+        ? `/me/drive/items/${encodeURIComponent(before.id)}/content`
+        : `/me/drive/items/${encodeURIComponent(parent!.id)}:/${encodeURIComponent(normalized.split('/').pop()!)}:/content?@microsoft.graph.conflictBehavior=fail`
+      const response = await graphRequest(config, endpoint, { method: 'PUT', headers, body: bytes }, false, frozen, {
+        beforeWrite,
+        reconcile: () => reconcileOneDriveUpload(config, normalized, bytes, before),
+      })
+      if (response) item = await parseJson<OneDriveDriveItem>(response)
+    } else {
+      item = await uploadConditionalLargeFile(config, normalized, bytes, frozen, before, etag, beforeWrite)
     }
-    if (!response) throw new Error('OneDrive upload failed')
-    item = await parseJson<OneDriveDriveItem>(response)
-  } else {
-    item = await uploadLargeFile(config, normalized, bytes, true)
-    if (!item) {
-      const folderStartedAt = Date.now()
-      await ensureParentFolder(config, normalized)
-      logOneDriveTiming('uploadParentFallback', folderStartedAt, { mode: 'large' })
-      item = await uploadLargeFile(config, normalized, bytes)
-    }
+    if (!item?.file || !item.id || !item.eTag) throw new Error('OneDrive upload returned invalid metadata')
+    const latest = await getItem(config, normalized, true)
+    if (!latest?.file || itemEtag(latest) !== itemEtag(item) || latest.size !== bytes.byteLength) throw new Error('SYNC_SWITCH_STALE')
+    cacheTransferItem(config, normalized, latest)
+    logOneDriveTiming('uploadFile', startedAt, { bytes: bytes.byteLength })
+    return toCloudFolderObject(normalized, latest)
+  } catch (error) {
+    clearCachedTransferItem(config, normalized)
+    folderCache.clear()
+    throw error
   }
-  if (!item) throw new Error('OneDrive upload failed')
-  cacheTransferItem(config, normalized, item)
-  logOneDriveTiming('uploadFile', startedAt, { bytes: bytes.byteLength })
-  return toCloudFolderObject(normalized, item)
 }
 
 export async function oneDriveDownloadBytes(
@@ -896,92 +1276,190 @@ export async function oneDriveDownloadBytes(
 ): Promise<{ content: Uint8Array; etag: string; size: number; lastModified: string } | null> {
   const startedAt = Date.now()
   const normalized = normalizeKey(key)
-  let cachedItem = getCachedTransferItem(config, normalized)
-  // Folder listings do not consistently include the short-lived
-  // @microsoft.graph.downloadUrl annotation. Treat that cache entry as
-  // metadata-only and use Graph's canonical :/content endpoint instead of
-  // failing every file in a workspace pull without issuing a download.
-  if (!cachedItem?.['@microsoft.graph.downloadUrl']) {
-    if (cachedItem) {
-      clearCachedTransferItem(config, normalized)
-      cachedItem = null
-    }
-    const directResult = await oneDriveContentRequest(config, normalized)
-    if (directResult === null) return null
-    if (directResult) {
-      const { response: directResponse, downloadUrl } = directResult
-      const content = new Uint8Array(await directResponse.arrayBuffer())
-      const result = {
-        content,
-        etag: directResponse.headers.get('etag') || normalized,
-        size: Number(directResponse.headers.get('content-length')) || content.byteLength,
-        lastModified: directResponse.headers.get('last-modified') || new Date(0).toISOString(),
-      }
-      if (downloadUrl) {
-        cacheTransferItem(config, normalized, {
-          id: normalized,
-          name: normalized.split('/').pop() || normalized,
-          size: result.size,
-          eTag: result.etag,
-          lastModifiedDateTime: result.lastModified,
-          file: {},
-          '@microsoft.graph.downloadUrl': downloadUrl,
-        })
-      }
-      logOneDriveTiming('downloadFile', startedAt, {
-        bytes: result.content.byteLength,
-        metadataCacheHit: false,
-        mode: 'graphContent',
-        downloadUrlCached: Boolean(downloadUrl),
-      })
-      return result
-    }
-    logOneDriveTiming('downloadContentFallback', startedAt, { reason: 'redirectUnsupported' })
+  const cached = getCachedTransferItem(config, normalized)
+  const item = await getItem(config, normalized, true)
+  if (!item?.file) { clearCachedTransferItem(config, normalized); return null }
+  let response: Response | undefined
+  const downloadUrl = item['@microsoft.graph.downloadUrl'] || (cached && itemEtag(cached) === itemEtag(item) ? cached['@microsoft.graph.downloadUrl'] : undefined)
+  if (downloadUrl) {
+    response = await scheduleOneDriveNetworkRequest('downloadContent',
+      () => fetchWithTransientRetry(() => fetch(downloadUrl), 'downloadContent'))
   }
-
-  let item = cachedItem || await getItem(config, normalized)
-  if (!item?.file) return null
-  let downloadUrl = item['@microsoft.graph.downloadUrl']
-  if (!downloadUrl) throw new Error('OneDrive download URL is unavailable')
-  // Graph's /content endpoint redirects to a pre-authenticated Microsoft
-  // download URL. Forwarding the Graph bearer token to that host makes
-  // personal OneDrive reject the request with 401, so download it directly.
-  const initialDownloadUrl = downloadUrl
-  let response = await scheduleOneDriveNetworkRequest(
-    'downloadContent',
-    () => fetchWithTransientRetry(() => fetch(initialDownloadUrl), 'downloadContent'),
-  )
-  if (!response.ok && cachedItem) {
+  if (!response?.ok) {
+    const result = await oneDriveContentRequest(config, normalized, item.id)
+    if (!result) throw new Error('OneDrive download URL is unavailable')
+    response = result.response
+  }
+  const content = new Uint8Array(await response.arrayBuffer())
+  const latest = await getItem(config, normalized, true)
+  if (!latest?.file || itemEtag(latest) !== itemEtag(item) || latest.size !== content.byteLength) {
     clearCachedTransferItem(config, normalized)
-    const refreshedItem = await getItem(config, normalized)
-    if (!refreshedItem?.file) return null
-    item = refreshedItem
-    downloadUrl = refreshedItem['@microsoft.graph.downloadUrl']
-    if (!downloadUrl) throw new Error('OneDrive download URL is unavailable')
-    const refreshedDownloadUrl = downloadUrl
-    response = await scheduleOneDriveNetworkRequest(
-      'downloadContentAfterRefresh',
-      () => fetchWithTransientRetry(
-        () => fetch(refreshedDownloadUrl),
-        'downloadContentAfterRefresh',
-      ),
-    )
+    throw new Error('SYNC_SWITCH_STALE')
   }
-  if (!response.ok) {
-    throw new Error(`OneDrive download failed (${response.status})`)
+  logOneDriveTiming('downloadFile', startedAt, { bytes: content.byteLength })
+  return { content, etag: itemEtag(latest), size: content.byteLength, lastModified: latest.lastModifiedDateTime || new Date(0).toISOString() }
+}
+
+interface OneDriveMoveSnapshot {
+  version: 1
+  id: string
+  etag: string
+  kind: 'file' | 'folder'
+  files: Array<{ path: string; id: string; version: string; hash: string }>
+}
+
+export interface OneDrivePathMoveOptions {
+  expected?: string
+  /** Only accepted paths need content verification for baseline rebinding.
+   * The native root move preserves every other remote child unchanged. */
+  acceptedVersions?: Record<string, string>
+  rememberSource: (snapshot: string) => Promise<void>
+  assertCurrent: () => Promise<boolean>
+}
+
+async function pathMoveHash(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+}
+
+function readMoveSnapshot(value: string): OneDriveMoveSnapshot {
+  const parsed = JSON.parse(value) as OneDriveMoveSnapshot
+  if (!parsed || parsed.version !== 1 || typeof parsed.id !== 'string' || !parsed.id
+    || typeof parsed.etag !== 'string' || !parsed.etag || /[\r\n]/.test(parsed.etag)
+    || /^W\//i.test(parsed.etag) || !['file', 'folder'].includes(parsed.kind) || !Array.isArray(parsed.files)
+    || parsed.files.some(file => !file || typeof file.id !== 'string' || !file.id
+      || typeof file.version !== 'string' || !file.version || typeof file.hash !== 'string'
+      || !/^[a-f0-9]{64}$/.test(file.hash) || typeof file.path !== 'string'
+      || normalizeKey(file.path) !== file.path)) throw new Error('Invalid OneDrive rename snapshot')
+  return parsed
+}
+
+/** Move the existing driveItem, preserving its contents, children and history.
+ * Local bytes are deliberately never uploaded by this operation. */
+export async function oneDriveMovePath(
+  config: CloudFolderConfig, source: string, target: string, options: OneDrivePathMoveOptions,
+): Promise<{ status: 'moved' | 'missing'; files?: PathMoveRemoteVersion[] }> {
+  const from = normalizeKey(source)
+  const to = normalizeKey(target)
+  if (from === to || from.startsWith(`${to}/`) || to.startsWith(`${from}/`)) throw new Error('Invalid OneDrive rename paths')
+  if (options.expected && readMoveSnapshot(options.expected).files.some(file => file.path !== from && !file.path.startsWith(`${from}/`))) {
+    throw new Error('Invalid OneDrive rename snapshot path')
   }
-  const result = {
-    content: new Uint8Array(await response.arrayBuffer()),
-    etag: itemEtag(item),
-    size: item.size || 0,
-    lastModified: item.lastModifiedDateTime || new Date(0).toISOString(),
-  }
-  logOneDriveTiming('downloadFile', startedAt, {
-    bytes: result.content.byteLength,
-    metadataCacheHit: Boolean(cachedItem),
-    mode: cachedItem ? 'cachedDownloadUrl' : 'metadataFallback',
+  return withRemotePathWriteLock(oneDriveWriteIdentity(config), [from.toLowerCase(), to.toLowerCase()], async () => {
+    if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+    await closeOverlappingOneDriveUploads(config, [from, to])
+    return moveOneDrivePathUnlocked(config, from, to, options)
   })
-  return result
+}
+
+async function moveOneDrivePathUnlocked(
+  config: CloudFolderConfig, source: string, target: string, options: OneDrivePathMoveOptions,
+): Promise<{ status: 'moved' | 'missing'; files?: PathMoveRemoteVersion[] }> {
+  const from = normalizeKey(source)
+  const to = normalizeKey(target)
+  if (from === to || from.startsWith(`${to}/`) || to.startsWith(`${from}/`)) throw new Error('Invalid OneDrive rename paths')
+  if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  let snapshot = options.expected ? readMoveSnapshot(options.expected) : undefined
+  if (snapshot?.files.some(file => file.path !== from && !file.path.startsWith(`${from}/`))) {
+    throw new Error('Invalid OneDrive rename snapshot path')
+  }
+  let sourceItem = await getItem(config, from, true)
+  const targetItem = await getItem(config, to, true)
+  if (snapshot && targetItem?.id === snapshot.id && targetItem.name === to.split('/').pop()
+    && from.toLocaleLowerCase() === to.toLocaleLowerCase()) sourceItem = null
+  if (!sourceItem) {
+    if (!snapshot) return { status: 'missing' }
+    if (!targetItem || targetItem.id !== snapshot.id) throw new Error('OneDrive rename source disappeared')
+  } else {
+    if (targetItem && targetItem.id !== sourceItem.id) throw new Error('OneDrive rename destination already exists')
+    if (snapshot && (sourceItem.id !== snapshot.id || sourceItem.eTag !== snapshot.etag)) {
+      throw new Error('OneDrive rename source changed; the original snapshot is preserved')
+    }
+    if (!snapshot) {
+      if (!(sourceItem.file || sourceItem.folder) || !sourceItem.id || !sourceItem.eTag
+        || /^W\//i.test(sourceItem.eTag) || /[\r\n]/.test(sourceItem.eTag)) throw new Error('OneDrive rename requires a strong entity tag')
+      const files: OneDriveMoveSnapshot['files'] = []
+      const candidates = options.acceptedVersions
+        ? Object.entries(options.acceptedVersions).filter(([path, version]) => version
+          && (path === from || path.startsWith(`${from}/`))).map(([key]) => ({ key }))
+        : await oneDriveListObjects(config, from)
+      for (const file of candidates) {
+        if (file.key.split('/').some(segment => segment.startsWith('.'))) continue
+        const item = await getItem(config, file.key, true)
+        if (options.acceptedVersions && !item?.file) continue
+        const content = await oneDriveDownloadBytes(config, file.key)
+        if (!item?.file || !content || itemEtag(item) !== content.etag) throw new Error('OneDrive rename source changed')
+        files.push({ path: file.key, id: item.id, version: content.etag, hash: await pathMoveHash(content.content) })
+      }
+      // Freeze after enumeration so a replaced/modified root cannot be moved
+      // under authority from the earlier lookup.
+      const latest = await getItem(config, from, true)
+      if (!latest || latest.id !== sourceItem.id || latest.eTag !== sourceItem.eTag) throw new Error('OneDrive rename source changed')
+      snapshot = { version: 1, id: sourceItem.id, etag: sourceItem.eTag, kind: sourceItem.folder ? 'folder' : 'file', files }
+      await options.rememberSource(JSON.stringify(snapshot))
+    }
+    const preparedParent = await ensureParentFolder(config, to, async () => {
+      if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+    })
+    const parentPath = to.split('/').slice(0, -1).join('/')
+    const parent = parentPath ? await getItem(config, parentPath, true) : preparedParent
+    if (!parent?.folder || parent.id !== preparedParent.id) throw new Error('OneDrive rename parent changed')
+    const name = to.split('/').pop()!
+    // ID addressing plus If-Match guards replacement at the source path. The
+    // fail policy also protects a destination created after our lookup.
+    if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+    const frozenSnapshot = snapshot
+    try {
+      const response = await graphRequest(config, `/me/drive/items/${encodeURIComponent(frozenSnapshot.id)}?@microsoft.graph.conflictBehavior=fail`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'If-Match': frozenSnapshot.etag },
+        body: JSON.stringify({ name, parentReference: { id: parent.id }, '@microsoft.graph.conflictBehavior': 'fail' }),
+      }, false, { version: frozenSnapshot.etag }, {
+        beforeWrite: async () => { if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE') },
+        reconcile: async () => {
+          const recovered = await getItem(config, to, true)
+          const old = await getItem(config, from, true)
+          const samePath = from.toLocaleLowerCase() === to.toLocaleLowerCase()
+          if (recovered?.id === frozenSnapshot.id && recovered.name === name && recovered.parentReference?.id === parent.id
+            && (!old || (samePath && old.id === recovered.id))) {
+            return { state: 'applied', value: recoveredOneDriveItemResponse(recovered) }
+          }
+          if (old?.id === frozenSnapshot.id && old.eTag === frozenSnapshot.etag
+            && (!recovered || (samePath && recovered.id === old.id))) return { state: 'unchanged' }
+          throw new Error('SYNC_SWITCH_STALE')
+        },
+      })
+      const moved = response ? await parseJson<OneDriveDriveItem>(response) : null
+      if (!moved || moved.id !== snapshot.id || moved.name !== name) throw new Error('OneDrive rename returned an unexpected item')
+    } finally {
+      // Descendant paths and parent child counts have all changed.
+      folderCache.clear()
+      transferItemCache.clear()
+      itemRequestCache.clear()
+      await clearCloudFolderTreeCache()
+    }
+    sourceItem = null
+  }
+  if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  const movedRoot = await getItem(config, to, true)
+  if (!snapshot || !movedRoot || movedRoot.id !== snapshot.id || movedRoot.name !== to.split('/').pop()) {
+    throw new Error('OneDrive rename could not be verified')
+  }
+  const files: PathMoveRemoteVersion[] = []
+  for (const file of snapshot.files) {
+    if (file.path !== from && !file.path.startsWith(`${from}/`)) throw new Error('Invalid OneDrive rename snapshot path')
+    const newPath = `${to}${file.path.slice(from.length)}`
+    const item = await getItem(config, newPath, true)
+    if (!item?.file || item.id !== file.id) continue
+    const content = await oneDriveDownloadBytes(config, newPath)
+    if (!content || itemEtag(item) !== content.etag) continue
+    const targetHash = await pathMoveHash(content.content)
+    if (targetHash !== file.hash) continue
+    files.push({ source: file.path, target: newPath, sourceVersion: file.version,
+      targetVersion: content.etag, sourceHash: file.hash, targetHash })
+  }
+  if (!await options.assertCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  return { status: 'moved', files }
 }
 
 export async function oneDriveHeadObject(
@@ -989,20 +1467,49 @@ export async function oneDriveHeadObject(
   key: string,
 ): Promise<CloudFolderObject | null> {
   const normalized = normalizeKey(key)
-  const item = getCachedTransferItem(config, normalized) || await getItem(config, normalized)
+  // HEAD is a freshness check, including changes made by another device.
+  const item = await getItem(config, normalized, true)
+  if (!item?.file) clearCachedTransferItem(config, normalized)
   return item?.file ? toCloudFolderObject(normalized, item) : null
 }
 
-export async function oneDriveDelete(config: CloudFolderConfig, key: string): Promise<boolean> {
+export async function oneDriveDelete(
+  config: CloudFolderConfig, key: string, condition?: RemoteWriteCondition, beforeWrite?: () => Promise<void>,
+): Promise<boolean> {
+  return withOneDriveWriteLock(config, key, async () => {
+    await beforeWrite?.()
+    await closePendingOneDriveUpload(config, normalizeKey(key))
+    return deleteOneDriveConditionally(config, key, condition, beforeWrite)
+  })
+}
+
+async function deleteOneDriveConditionally(
+  config: CloudFolderConfig, key: string, condition?: RemoteWriteCondition, beforeWrite?: () => Promise<void>,
+): Promise<boolean> {
   const normalized = normalizeKey(key)
-  await graphRequest(
-    config,
-    `/me/drive/special/approot:/${encodePath(normalized)}`,
-    { method: 'DELETE' },
-    true,
-  )
-  clearCachedTransferItem(config, normalized)
-  return true
+  const item = await getItem(config, normalized, true)
+  if (!item && !condition) return true
+  const frozen = condition || { version: item ? itemEtag(item) : null }
+  const etag = oneDriveConditionTag(frozen, item)
+  if (!item) return true
+  try {
+    await graphRequest(config, `/me/drive/items/${encodeURIComponent(item.id)}`,
+      { method: 'DELETE', headers: conditionalHeaders({ version: etag }) }, false, frozen, {
+        beforeWrite,
+        reconcile: async () => {
+          const current = await getItem(config, normalized, true)
+          if (!current) {
+            if (await getItemById(config, item.id)) throw new Error('SYNC_SWITCH_STALE')
+            return { state: 'applied', value: new Response(null, { status: 204 }) }
+          }
+          if (current.id === item.id && itemEtag(current) === itemEtag(item)) return { state: 'unchanged' }
+          throw new Error('SYNC_SWITCH_STALE')
+        },
+      })
+    // Another writer may already have created a replacement at the original path.
+    if (await getItem(config, normalized, true)) throw new Error('SYNC_SWITCH_STALE')
+    return true
+  } finally { clearCachedTransferItem(config, normalized) }
 }
 
 export async function oneDriveListObjects(

@@ -1,17 +1,23 @@
 mod ai;
 mod analytics;
+mod article_search;
 #[cfg(target_os = "android")]
 mod android_cloud_folder;
 #[cfg(target_os = "android")]
 mod android_ocr;
 mod backup;
 mod backup_manager;
+mod bm25_index;
 mod cloud_folder_sync;
 mod database_recovery;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod record_file;
 mod record_transaction;
+mod vector_search;
 mod device;
 mod document_parser;
 mod fonts;
+mod initial_setup;
 #[cfg(target_os = "ios")]
 mod ios_ocr;
 mod mcp;
@@ -29,6 +35,8 @@ mod remote_skills;
 mod self_hosted_crypto;
 mod self_hosted_files;
 mod self_hosted_security;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple_sync_credentials;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod skill_runtime;
 mod skills;
@@ -66,9 +74,9 @@ use plugins::{
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use plugins::{
-    plugin_confirm_activation, plugin_fetch_market, plugin_import_local, plugin_install_market,
-    plugin_list_installed, plugin_read_entry, plugin_read_locale, plugin_read_usage, plugin_rollback,
-    plugin_uninstall,
+    plugin_confirm_activation, plugin_fetch_market, plugin_fetch_market_statistics,
+    plugin_import_local, plugin_install_market, plugin_list_installed, plugin_read_entry,
+    plugin_read_locale, plugin_read_usage, plugin_rollback, plugin_uninstall,
 };
 use remote_skills::{
     cancel_remote_skill_download, inspect_remote_skill, install_remote_skill, search_remote_skills,
@@ -76,7 +84,8 @@ use remote_skills::{
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use skill_runtime::{
-    cancel_skill_script, inspect_skill_python, install_skill_python_dependencies, run_skill_script,
+    cancel_skill_script, inspect_skill_environment, inspect_skill_python,
+    install_skill_node_dependencies, install_skill_python_dependencies, run_skill_code, run_skill_script,
     SkillProcessManager,
 };
 use skills::{
@@ -113,6 +122,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(backup_manager::startup_plugin())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(McpServerManager::new())
         .manage(RuntimeInstallManager::new())
@@ -129,6 +139,8 @@ pub fn run() {
     let builder = builder.plugin(android_ocr::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(mobile_system_bars::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(record_file::init());
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(ios_ocr::init());
 
@@ -138,6 +150,17 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             system_permissions::request_screen_capture_permission,
             record_transaction::execute_record_transaction,
+            bm25_index::replace_bm25_source,
+            article_search::search_article_fuzzy,
+            vector_search::read_vector_documents,
+            vector_search::write_vector_documents,
+            vector_search::search_vector_documents,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            record_file::open_record_file,
+            #[cfg(target_os = "android")]
+            record_file::pick_android_record_file,
+            #[cfg(target_os = "android")]
+            record_file::take_android_markdown_files,
             start_mcp_stdio_server,
             stop_mcp_server,
             send_mcp_message,
@@ -187,6 +210,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_fetch_market,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            plugin_fetch_market_statistics,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_install_market,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_confirm_activation,
@@ -221,11 +246,17 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             run_skill_script,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            run_skill_code,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             cancel_skill_script,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             inspect_skill_python,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            inspect_skill_environment,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             install_skill_python_dependencies,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            install_skill_node_dependencies,
             ai_json_request,
             ai_binary_request,
             ai_multipart_request,
@@ -240,11 +271,9 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios_ocr::release_ios_sync_folder,
             #[cfg(target_os = "ios")]
-            ios_ocr::set_ios_secure_value,
+            microsoft_oauth::set_ios_one_drive_session,
             #[cfg(target_os = "ios")]
-            ios_ocr::get_ios_secure_value,
-            #[cfg(target_os = "ios")]
-            ios_ocr::delete_ios_secure_value,
+            microsoft_oauth::get_ios_one_drive_session,
             #[cfg(target_os = "android")]
             android_cloud_folder::set_android_secure_value,
             #[cfg(target_os = "android")]
@@ -267,6 +296,10 @@ pub fn run() {
             android_cloud_folder::delete_android_cloud_folder_file,
             #[cfg(target_os = "android")]
             android_cloud_folder::list_android_cloud_folder_files,
+            #[cfg(target_os = "android")]
+            android_cloud_folder::snapshot_android_cloud_folder_path,
+            #[cfg(target_os = "android")]
+            android_cloud_folder::move_android_cloud_folder_path,
             storefront::get_app_storefront_country_code,
             printing::print_webview,
             mobile_system_bars::set_mobile_system_bars,
@@ -291,20 +324,36 @@ pub fn run() {
             self_hosted_security::self_hosted_secure_set,
             self_hosted_security::self_hosted_secure_get,
             self_hosted_security::self_hosted_secure_delete,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            self_hosted_security::self_hosted_secure_store_session,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            self_hosted_security::self_hosted_secure_clear_session,
+            self_hosted_security::self_hosted_secure_retry_access,
             self_hosted_files::self_hosted_portable_path,
+            self_hosted_files::self_hosted_move_source_path,
             self_hosted_files::self_hosted_import_object_id,
+            self_hosted_files::self_hosted_structured_object_id,
             self_hosted_files::self_hosted_atomic_write,
             self_hosted_files::self_hosted_delete_file,
             self_hosted_files::self_hosted_create_directory,
             self_hosted_files::self_hosted_delete_directory,
             self_hosted_files::self_hosted_move_path,
             self_hosted_files::self_hosted_pending_file_journal,
+            self_hosted_files::self_hosted_flush_switch_data,
             self_hosted_files::self_hosted_recover_file_journal,
         ])
         .setup(|app| {
+            if let Err(error) = initial_setup::initialize(app.handle()) {
+                eprintln!("Failed to initialize first-use state: {error}");
+            }
             plugins::cleanup_plugin_artifacts(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Resumed = event {
+                let _ = tauri::Emitter::emit(app_handle, "self-hosted-app-resumed", ());
+            }
+        });
 }

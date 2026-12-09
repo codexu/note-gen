@@ -1,20 +1,28 @@
 'use client'
 
 import { Store } from '@tauri-apps/plugin-store'
-import { getSyncRepoName } from '@/lib/sync/repo-utils'
-import { getWorkspacePath, getFilePathOptions } from '@/lib/workspace'
-import { readTextFile } from '@tauri-apps/plugin-fs'
-import emitter from '@/lib/emitter'
-import { pullRemoteFile, setLocalRecordedSha, getLocalRecordedSha } from './auto-sync'
-import { getRemoteFileInfo } from './auto-sync'
+import { getFilePathOptions } from '@/lib/workspace'
+import { readFile } from '@tauri-apps/plugin-fs'
+import emitter, { type Events } from '@/lib/emitter'
+import { setLocalRecordedSha, getLocalRecordedSha } from './auto-sync'
 import { isSyncConfigured } from './sync-manager'
 import useSettingStore from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
-import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
+import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
+import { CloudFolderConfig } from '@/types/sync'
 import { debugSyncPerf } from './remote-file'
-import { generateGitSyncCommitMessage } from './commit-message'
+import { buildSyncCommitMessage, generateGitSyncCommitMessage } from './commit-message'
+import { decodeSyncText, sameFileBytes } from './file-content'
 import { getSyncMetadataKey } from './sync-context'
+import { captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { prepareWorkspacePathUpload, resumeWorkspacePathMoves } from './workspace-path-moves'
 import { supportsCloudFolderWorkspace } from './cloud-folder'
+import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
+import { readVersionedWorkspaceFile, uploadGuardedWorkspaceFile } from './guarded-workspace-upload'
+import { getRemoteFileMetadata } from './remote-library'
+import { normalizeRemoteVersion } from './remote-content-cache'
+import { isSyncStaleError, readSyncStaleDetails, syncStaleError } from './sync-stale-error'
+import { hasStrongWebDAVEtag } from './webdav'
 import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
 import {
   enqueueStaticAssetSync,
@@ -38,39 +46,6 @@ async function getCloudFolderWorkspaceConfig(): Promise<CloudFolderConfig | null
   return config && supportsCloudFolderWorkspace(config) ? config : null
 }
 
-/**
- * 获取 S3 配置
- */
-async function getS3Config(): Promise<S3Config | null> {
-  const store = await Store.load('store.json')
-  const config = await store.get<S3Config>('s3SyncConfig')
-  if (config && config.accessKeyId && config.secretAccessKey && config.region && config.bucket) {
-    return config
-  }
-  return null
-}
-
-/**
- * 获取 WebDAV 配置
- */
-async function getWebDAVConfig(): Promise<WebDAVConfig | null> {
-  const store = await Store.load('store.json')
-  const config = await store.get<WebDAVConfig>('webdavSyncConfig')
-  if (config && config.url && config.username && config.password) {
-    return config
-  }
-  return null
-}
-
-/**
- * 获取代理配置
- */
-async function getProxyConfig(): Promise<{ all: string } | undefined> {
-  const store = await Store.load('store.json')
-  const proxyUrl = await store.get<string>('proxy')
-  return proxyUrl ? { all: proxyUrl } : undefined
-}
-
 interface PushTask {
   path: string
   timestamp: number
@@ -86,7 +61,7 @@ function roundMs(value: number) {
   return Math.round(value)
 }
 
-// 使用模块级变量来跟踪初始化状态，避免 HMR 重复注册
+// 当前模块实例的监听器；跨热更新的清理由下方全局 dispose 回调负责。
 let initialized = false
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let articleSavedListener: any = null
@@ -99,12 +74,31 @@ let articleOpenedListener: any = null
 
 class SyncPushQueue {
   private queue: PushTask[] = []
+  private retired = false
+  private readonly ready: Promise<void>
   private isProcessing = false
+  private manualRetryPending = false
+  private flushPromise: Promise<void> | null = null
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private lastInputTime: number = Date.now()
   private generation = 0
   private workspaceSwitchPauseDepth = 0
+  private pausedPaths = new Set<string>()
+  private activePath: string | null = null
+  private fileDeletionUnsubscribe: (() => void) | null = null
   private readonly WORKSPACE_SWITCH_WAIT_TIMEOUT = 3_000
+
+  constructor(previousQueue: Promise<PushTask[]> = Promise.resolve([])) {
+    const generation = this.generation
+    this.ready = previousQueue.then(tasks => {
+      if (generation !== this.generation || this.workspaceSwitchPauseDepth > 0) return
+      const workspacePath = useSettingStore.getState().workspacePath
+      this.queue.push(...tasks
+        .filter(task => task.workspacePath === workspacePath)
+        .map(task => ({ ...task, generation })))
+      if (this.queue.length) this.scheduleFlush()
+    })
+  }
 
   private get IDLE_THRESHOLD(): number {
     // 动态读取 autoSync 设置
@@ -126,19 +120,27 @@ class SyncPushQueue {
    * 初始化监听器 - 只执行一次
    */
   init() {
-    if (initialized) return
+    if (initialized || this.retired) return
     initialized = true
     this.initListeners()
+    if (typeof window !== 'undefined') window.addEventListener('online', resumeWorkspacePathMoves)
   }
 
   private initListeners() {
     // 移除旧的监听器（如果有）
     this.removeListeners()
+    this.fileDeletionUnsubscribe = useFileDeletionStore.subscribe(state => {
+      if (!state.progress) return
+      this.queue = this.queue.filter(task => !isFileDeletionPending(task.path, task.workspacePath))
+      for (const path of this.pausedPaths) {
+        if (isFileDeletionPending(path)) this.pausedPaths.delete(path)
+      }
+    })
 
     // 监听文章保存事件
-    articleSavedListener = ((event: { path: string; content: string }) => {
-      this.addTask(event.path)
-    }) as any
+    articleSavedListener = (event: Events['article-saved']) => {
+      if (!event.wikiUploadTracked) this.addTask(event.path)
+    }
     emitter.on('article-saved', articleSavedListener)
 
     // 监听用户输入事件，重置计时器
@@ -161,6 +163,8 @@ class SyncPushQueue {
   }
 
   private removeListeners() {
+    this.fileDeletionUnsubscribe?.()
+    this.fileDeletionUnsubscribe = null
     if (articleSavedListener) {
       emitter.off('article-saved', articleSavedListener)
     }
@@ -180,11 +184,13 @@ class SyncPushQueue {
   }
 
   /**
-   * 添加任务到队列 - 只保留最新的任务
+   * 添加任务到队列 - 每个文件只保留最新的任务
    * 每次调用都会重新开始 10 秒计时
    */
   addTask(path: string) {
-    if (this.workspaceSwitchPauseDepth > 0) return
+    if (this.retired) return
+    if (isFileDeletionPending(path)) return
+    if (this.workspaceSwitchPauseDepth > 0) { this.pausedPaths.add(path); return }
     if (useSettingStore.getState().primaryBackupMethod === 'local') return
 
     const now = Date.now()
@@ -198,25 +204,43 @@ class SyncPushQueue {
     // 重置 lastInputTime，确保从现在开始计算 10 秒
     this.lastInputTime = now
 
-    // 如果当前有任务正在处理
-    if (this.isProcessing) {
-      // Bug fix: Instead of silently dropping, add the task to queue for processing
-      // This ensures all file changes are eventually synced
-      this.queue.push(task)
-      return
-    }
-
-    // 清空队列，只保留最新任务
-    this.queue = [task]
+    // AI may save several Wiki Markdown files in one batch. Deduplicate only
+    // this file so another note's pending upload is never discarded.
+    this.queue = this.queue.filter(pending => pending.path !== path || pending.workspacePath !== task.workspacePath)
+    this.queue.push(task)
+    if (this.isProcessing) return
 
     // 设置防抖定时器
     this.scheduleFlush()
   }
 
   /**
-   * 防抖调度 - 用户停止输入后执行推送
+   * 手动重试仍走正常推送和冲突检查，即使关闭自动同步也可执行。
    */
+  async retry(paths: string[]): Promise<void> {
+    if (this.retired) return
+    if (this.workspaceSwitchPauseDepth > 0) return
+    if (useSettingStore.getState().primaryBackupMethod === 'local') return
+    const workspacePath = useSettingStore.getState().workspacePath
+    for (const path of new Set(paths)) {
+      if (isFileDeletionPending(path, workspacePath)) continue
+      this.queue.push({ path, timestamp: Date.now(), workspacePath, generation: this.generation })
+    }
+    if (this.flushPromise) {
+      this.manualRetryPending = true
+      await this.flushPromise
+      return
+    }
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
+    await this.flush()
+  }
+
+  /** 防抖调度 - 用户停止输入后执行推送 */
   private scheduleFlush() {
+    if (this.retired) return
     // 如果自动同步被禁用，直接返回
     if (!this.IDLE_THRESHOLD) {
       return
@@ -246,8 +270,26 @@ class SyncPushQueue {
    * 清空队列并处理任务
    * Bug fix: Process all tasks in the queue, not just the last one
    */
-  private async flush() {
-    if (this.isProcessing || this.queue.length === 0) {
+  private async flush(): Promise<void> {
+    if (this.flushPromise) return this.flushPromise
+    const run = async (): Promise<void> => {
+      try {
+        await this.flushBatch()
+      } finally {
+        this.flushPromise = null
+      }
+      if (this.manualRetryPending && this.queue.length > 0) {
+        this.manualRetryPending = false
+        await this.flush()
+      }
+    }
+    this.flushPromise = run()
+    return this.flushPromise
+  }
+
+  private async flushBatch(): Promise<void> {
+    await this.ready
+    if (this.retired || this.isProcessing || this.queue.length === 0) {
       return
     }
 
@@ -281,7 +323,9 @@ class SyncPushQueue {
     for (const task of tasksToProcess) {
       if (task.generation !== this.generation) continue
       if (task.workspacePath !== useSettingStore.getState().workspacePath) continue
+      if (isFileDeletionPending(task.path, task.workspacePath)) continue
       this.isProcessing = true
+      this.activePath = task.path
 
       try {
         // Wait for file system to complete write
@@ -291,13 +335,15 @@ class SyncPushQueue {
         await this.pushToRemote(task.path, task)
       } catch (error) {
         console.error(`[SyncPushQueue] Failed to push ${task.path}:`, error)
+        if (this.isTaskCurrent(task)) emitter.emit('sync-push-completed', { path: task.path, success: false })
       } finally {
         this.isProcessing = false
+        this.activePath = null
       }
     }
 
     // Schedule if there are new tasks
-    if (this.queue.length > 0) {
+    if (this.queue.length > 0 && !this.manualRetryPending) {
       this.scheduleFlush()
     }
   }
@@ -309,9 +355,12 @@ class SyncPushQueue {
     return task.generation === this.generation
       && task.workspacePath === useSettingStore.getState().workspacePath
       && this.workspaceSwitchPauseDepth === 0
+      && !isFileDeletionPending(task.path, task.workspacePath)
   }
 
   private async pushToRemote(path: string, task: PushTask): Promise<{ success: boolean; sha?: string }> {
+    const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
+    const proofIsCurrent = () => proofWorkspaceIsCurrent() && this.isTaskCurrent(task)
     const maxRetries = 3
     const syncStartedAt = getPerfNow()
     let previousPerfAt = syncStartedAt
@@ -332,12 +381,14 @@ class SyncPushQueue {
       logPerf('skipped', { reason: 'sync-not-configured' })
       return { success: false }
     }
+    await prepareWorkspacePathUpload(path)
     const taskSyncMetadataKey = await getSyncMetadataKey(path)
+    let acceptedVersion = await getLocalRecordedSha(path, taskSyncMetadataKey)
     if (!this.isTaskCurrent(task)) return { success: false }
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        if (!this.isTaskCurrent(task)) return { success: false }
+        if (!this.isTaskCurrent(task) || await getSyncMetadataKey(path) !== taskSyncMetadataKey) return { success: false }
         logPerf('startAttempt', {
           attempt,
           maxRetries,
@@ -349,27 +400,23 @@ class SyncPushQueue {
           await enqueueSelfHostedFile(path)
           return { success: true }
         }
-        const repo = (provider !== 's3' && provider !== 'webdav' && provider !== 'cloudFolder')
-          ? await getSyncRepoName(provider)
-          : undefined
-        logPerf('loadConfig', {
-          attempt,
-          hasRepo: Boolean(repo),
-        })
+        logPerf('loadConfig', { attempt, provider })
 
         // 从磁盘读取最新内容，确保上传的是本地最新内容
-        const workspace = await getWorkspacePath()
         const pathOptions = await getFilePathOptions(path)
-        const content = workspace.isCustom
-          ? await readTextFile(pathOptions.path)
-          : await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+        const content = pathOptions.baseDir
+          ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+          : await readFile(pathOptions.path)
+        const textContent = decodeSyncText(path, content)
+        const proofKey = /^notegen-wiki-data:/m.test(textContent || '')
+          ? await getFileSyncProofKey(path, provider).catch(() => null) : null
         logPerf('readLocalFile', {
           attempt,
-          workspaceCustom: workspace.isCustom,
+          workspaceCustom: !pathOptions.baseDir,
           contentLength: content.length,
         })
 
-        const referencedImagePaths = collectLocalMarkdownImagePaths(content, path)
+        const referencedImagePaths = textContent === undefined ? [] : collectLocalMarkdownImagePaths(textContent, path)
         for (const imagePath of referencedImagePaths) {
           enqueueStaticAssetSync(imagePath)
         }
@@ -380,52 +427,40 @@ class SyncPushQueue {
           referencedImages: referencedImagePaths.length,
         })
 
-        // 检查本地内容是否与远程相同，如果相同则跳过推送
+        // Version-recording failures must not fall through to another upload.
+        let matchingVersion: string | undefined
         try {
-          const remoteContent = await pullRemoteFile(path)
+          const remoteFile = await readVersionedWorkspaceFile(path, provider)
+          const sameContent = sameFileBytes(remoteFile.content, content)
           logPerf('pullRemoteFile', {
             attempt,
-            remoteLength: remoteContent.length,
-            isSameContent: remoteContent === content,
+            remoteLength: remoteFile.content.length,
+            isSameContent: sameContent,
           })
-          if (remoteContent === content) {
-            if (!this.isTaskCurrent(task)) return { success: false }
-            // 获取远程 SHA 用于更新文件树
-            const remoteSha = await this.getRemoteSha(path)
-            if (!this.isTaskCurrent(task)) return { success: false }
-            logPerf('getRemoteShaWhenSame', {
-              attempt,
-              hasSha: Boolean(remoteSha),
-            })
-            // 更新本地记录的 SHA，这样下次推送时就会检测到 SHA 匹配而跳过
-            if (remoteSha) {
-              await setLocalRecordedSha(path, remoteSha, taskSyncMetadataKey)
-              logPerf('recordLocalSha', {
-                attempt,
-                hasSha: true,
-              })
-            }
-            // 发送完成事件
-            emitter.emit('sync-push-completed', { path, success: true, sha: remoteSha })
-            logPerf('completed', {
-              attempt,
-              skippedUpload: true,
-              success: true,
-              hasSha: Boolean(remoteSha),
-            })
-            return { success: true, sha: remoteSha }
-          }
+          if (sameContent) matchingVersion = remoteFile.version
         } catch (remoteError) {
-          // 远程文件不存在或获取失败，继续推送
           logPerf('pullRemoteFileFailed', {
             attempt,
             message: remoteError instanceof Error ? remoteError.message : String(remoteError),
           })
         }
+        if (matchingVersion) {
+          if (!this.isTaskCurrent(task) || await getSyncMetadataKey(path) !== taskSyncMetadataKey) return { success: false }
+          await setLocalRecordedSha(path, matchingVersion, taskSyncMetadataKey)
+          if (proofKey && proofIsCurrent() && proofKey === await getFileSyncProofKey(path, provider).catch(() => null)) {
+            await recordFileSyncProof(proofKey, content, matchingVersion, proofIsCurrent)
+              .catch(error => console.warn('Unable to record accepted upload:', error))
+          }
+          emitter.emit('sync-push-completed', { path, success: true, sha: matchingVersion })
+          logPerf('completed', { attempt, skippedUpload: true, success: true, hasSha: true })
+          return { success: true, sha: matchingVersion }
+        }
 
         const needsCommitMessage = provider !== 's3' && provider !== 'webdav' && provider !== 'cloudFolder'
         const commitMessage = needsCommitMessage
-          ? await generateGitSyncCommitMessage(path, content)
+          ? textContent === undefined
+            ? buildSyncCommitMessage(path)
+            : await generateGitSyncCommitMessage(path, textContent)
           : ''
         if (needsCommitMessage) {
           logPerf('generateCommitMessage', {
@@ -445,280 +480,24 @@ class SyncPushQueue {
         let success = false
         let uploadedSha: string | undefined
 
-        switch (provider) {
-          case 'github': {
-            const githubModule = await import('@/lib/sync/github') as any
-            logPerf('loadProviderModule', { attempt, module: 'github' })
-            // 每次尝试都重新获取远程 SHA，因为远程可能在变化
-            const fileInfo = await githubModule.getFiles({ path, repo })
-            logPerf('getRemoteFile', {
-              attempt,
-              isDirectory: Array.isArray(fileInfo),
-              hasRemoteSha: Boolean(fileInfo?.sha),
-            })
-
-            // 检查返回的是文件还是目录
-            // GitHub API 对文件返回对象，对目录返回数组
-            // 如果是数组（目录），则无法获取 sha，跳过推送
-            if (Array.isArray(fileInfo)) {
-              console.warn(`[SyncPushQueue] ${path} 是目录，无法推送`)
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'remote-is-directory',
-              })
-              return { success: false }
-            }
-
-            const result = await githubModule.uploadFile({
-              ext: path.split('.').pop() || 'md',
-              file: content,
-              filename: path.split('/').pop() || path,
-              sha: fileInfo?.sha,
-              message: commitMessage,
-              repo,
-              path
-            })
-            logPerf('uploadFile', {
-              attempt,
-              hasData: Boolean(result?.data),
-              hasResultSha: Boolean(result?.data?.content?.sha),
-            })
-            // 检查上传是否成功（result 必须存在且有 data）
-            if (result && result.data) {
-              success = true
-              uploadedSha = result?.data?.content?.sha || fileInfo?.sha
-            }
-            break
+        const cloudConfig = provider === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
+        if (provider === 'cloudFolder' && cloudConfig?.provider !== 'oneDrive') {
+          if (!cloudConfig) throw new Error('Cloud folder is not configured')
+          const { androidCloudFolderWorkspaceUpload } = await import('./cloud-folder')
+          const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
+          const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, undefined, beforeWrite)
+          success = true
+          uploadedSha = result.etag
+        } else {
+          if (provider === 'webdav' && acceptedVersion === null) {
+            acceptedVersion = await getLocalRecordedSha(path, taskSyncMetadataKey)
           }
-          case 'gitee': {
-            const giteeModule = await import('@/lib/sync/gitee') as any
-            logPerf('loadProviderModule', { attempt, module: 'gitee' })
-            // 每次尝试都重新获取远程 SHA
-            const fileInfo = await giteeModule.getFiles({ path, repo})
-            logPerf('getRemoteFile', {
-              attempt,
-              isDirectory: Array.isArray(fileInfo),
-              hasRemoteSha: Boolean(fileInfo?.sha),
-            })
-
-            // 检查返回的是文件还是目录
-            // Gitee API 对文件返回对象，对目录返回数组
-            // 如果是数组（目录），则无法获取 sha，跳过推送
-            if (Array.isArray(fileInfo)) {
-              console.warn(`[SyncPushQueue] ${path} 是目录，无法推送`)
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'remote-is-directory',
-              })
-              return { success: false }
-            }
-
-            const result = await giteeModule.uploadFile({
-              ext: path.split('.').pop() || 'md',
-              file: content,
-              filename: path.split('/').pop() || path,
-              sha: fileInfo?.sha,
-              message: commitMessage,
-              repo,
-              path
-            })
-            logPerf('uploadFile', {
-              attempt,
-              hasData: Boolean(result?.data),
-              hasResultSha: Boolean(result?.data?.content?.sha),
-            })
-            // 检查上传是否成功
-            if (result && result.data) {
-              success = true
-              // Gitee API 返回的是 result.data.content.sha
-              uploadedSha = result?.data?.content?.sha || fileInfo?.sha
-            }
-            break
-          }
-          case 'gitlab': {
-            const gitlabModule = await import('@/lib/sync/gitlab') as any
-            logPerf('loadProviderModule', { attempt, module: 'gitlab' })
-            // 先获取远程文件的 SHA（blob_id），uploadFile 会用它获取 last_commit_id
-            const fileInfo = await gitlabModule.getFiles({ path, repo })
-            logPerf('getRemoteFile', {
-              attempt,
-              isDirectory: Array.isArray(fileInfo),
-              hasRemoteSha: Boolean(fileInfo?.sha),
-            })
-            // GitLab getFiles 返回文件对象或文件数组，检查是否为数组（目录）
-            if (Array.isArray(fileInfo)) {
-              console.warn(`[SyncPushQueue] ${path} 是目录，无法推送`)
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'remote-is-directory',
-              })
-              return { success: false }
-            }
-            const result = await gitlabModule.uploadFile({
-              file: content,
-              filename: path.split('/').pop() || path,
-              sha: fileInfo?.sha, // GitLab 会用 sha 获取 last_commit_id
-              message: commitMessage,
-              repo,
-              path
-            })
-            logPerf('uploadFile', {
-              attempt,
-              hasData: Boolean(result?.data),
-            })
-            // 检查上传是否成功
-            if (result && result.data) {
-              success = true
-              // GitLab 上传成功后从 commit 获取 SHA
-              uploadedSha = await this.getRemoteSha(path)
-              logPerf('refreshUploadedSha', {
-                attempt,
-                hasSha: Boolean(uploadedSha),
-              })
-            }
-            break
-          }
-          case 'gitea': {
-            const giteaModule = await import('@/lib/sync/gitea') as any
-            logPerf('loadProviderModule', { attempt, module: 'gitea' })
-            // 先获取远程文件的 SHA
-            const fileInfo = await giteaModule.getFiles({ path, repo })
-            logPerf('getRemoteFile', {
-              attempt,
-              isDirectory: Array.isArray(fileInfo),
-              hasRemoteSha: Boolean(fileInfo?.sha),
-            })
-            // Gitea getFiles 返回文件对象或文件数组，检查是否为数组（目录）
-            if (Array.isArray(fileInfo)) {
-              console.warn(`[SyncPushQueue] ${path} 是目录，无法推送`)
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'remote-is-directory',
-              })
-              return { success: false }
-            }
-            const result = await giteaModule.uploadFile({
-              file: content,
-              filename: path.split('/').pop() || path,
-              sha: fileInfo?.sha, // 传递 SHA 以便 Gitea 进行冲突检测
-              message: commitMessage,
-              repo,
-              path
-            })
-            logPerf('uploadFile', {
-              attempt,
-              hasData: Boolean(result?.data),
-            })
-            // 检查上传是否成功
-            if (result && result.data) {
-              success = true
-              // Gitea 上传成功后从 commit 获取 SHA
-              uploadedSha = await this.getRemoteSha(path)
-              logPerf('refreshUploadedSha', {
-                attempt,
-                hasSha: Boolean(uploadedSha),
-              })
-            }
-            break
-          }
-          case 's3': {
-            const s3Module = await import('@/lib/sync/s3') as any
-            const s3Config = await getS3Config()
-            logPerf('loadProviderModule', { attempt, module: 's3', hasConfig: Boolean(s3Config) })
-            if (!s3Config) {
-              console.warn('[SyncPushQueue] S3 未配置')
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'missing-config',
-              })
-              return { success: false }
-            }
-
-            // 获取代理配置
-            const proxy = await getProxyConfig()
-            logPerf('loadProxyConfig', {
-              attempt,
-              hasProxy: Boolean(proxy),
-            })
-
-            // S3 不需要 SHA 检查，直接上传
-            const result = await s3Module.s3Upload(s3Config, path, content, proxy)
-            logPerf('uploadFile', {
-              attempt,
-              hasResult: Boolean(result),
-              hasEtag: Boolean(result?.etag),
-            })
-            if (result && result.etag) {
-              success = true
-              uploadedSha = result.etag // 使用 ETag 作为标识
-              // 更新本地记录的 ETag
-              if (this.isTaskCurrent(task)) {
-                useSyncStore.getState().updateS3FileEtag(path, result.etag)
-              }
-            }
-            break
-          }
-          case 'webdav': {
-            const webdavModule = await import('@/lib/sync/webdav') as any
-            const webdavConfig = await getWebDAVConfig()
-            logPerf('loadProviderModule', { attempt, module: 'webdav', hasConfig: Boolean(webdavConfig) })
-            if (!webdavConfig) {
-              console.warn('[SyncPushQueue] WebDAV 未配置')
-              emitter.emit('sync-push-completed', { path, success: false })
-              logPerf('completed', {
-                attempt,
-                success: false,
-                reason: 'missing-config',
-              })
-              return { success: false }
-            }
-
-            // 获取代理配置
-            const proxy = await getProxyConfig()
-            logPerf('loadProxyConfig', {
-              attempt,
-              hasProxy: Boolean(proxy),
-            })
-
-            // WebDAV 不需要 SHA 检查，直接上传
-            const result = await webdavModule.webdavUpload(webdavConfig, path, content, proxy)
-            logPerf('uploadFile', {
-              attempt,
-              hasResult: Boolean(result),
-              hasEtag: Boolean(result?.etag),
-            })
-            if (result) {
-              success = true
-              uploadedSha = result.etag || 'uploaded' // 使用 ETag 作为标识，空字符串使用默认值
-              // 更新本地记录的 ETag
-              if (this.isTaskCurrent(task)) {
-                useSyncStore.getState().updateWebDAVFileEtag(path, result.etag || '')
-              }
-            }
-            break
-          }
-          case 'cloudFolder': {
-            const config = await getCloudFolderWorkspaceConfig()
-            if (!config) {
-              emitter.emit('sync-push-completed', { path, success: false })
-              return { success: false }
-            }
-            const { androidCloudFolderWorkspaceUpload } = await import('@/lib/sync/cloud-folder')
-            const result = await androidCloudFolderWorkspaceUpload(config, path, content)
-            success = true
-            uploadedSha = result.etag
-            break
-          }
+          uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, acceptedVersion, commitMessage, taskSyncMetadataKey)
+          success = true
+        }
+        if (uploadedSha && this.isTaskCurrent(task)) {
+          if (provider === 's3') useSyncStore.getState().updateS3FileEtag(path, uploadedSha)
+          if (provider === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, uploadedSha)
         }
 
         if (success) {
@@ -729,6 +508,10 @@ class SyncPushQueue {
           // 推送成功后，保存远程 SHA 到本地 store
           if (uploadedSha) {
             await setLocalRecordedSha(path, uploadedSha, taskSyncMetadataKey)
+            if (proofKey && proofIsCurrent() && proofKey === await getFileSyncProofKey(path, provider).catch(() => null)) {
+              await recordFileSyncProof(proofKey, content, uploadedSha, proofIsCurrent)
+                .catch(error => console.warn('Unable to record accepted upload:', error))
+            }
             logPerf('recordLocalSha', {
               attempt,
               hasSha: true,
@@ -751,65 +534,69 @@ class SyncPushQueue {
           })
           return { success: false }
         }
-      } catch (error: any) {
+      } catch (error) {
         if (!this.isTaskCurrent(task)) return { success: false }
+        const errorRecord = error && typeof error === 'object' ? error as Record<string, unknown> : undefined
+        const errorMessage = typeof errorRecord?.message === 'string' ? errorRecord.message : String(error)
+        const errorStatus = typeof errorRecord?.status === 'number' ? errorRecord.status : 0
         logPerf('failedAttempt', {
           attempt,
-          message: error instanceof Error ? error.message : String(error),
-          status: error?.status,
+          message: errorMessage,
+          status: errorStatus,
         })
-        // 检查是否是 SHA 不匹配错误
-        const errorMessage = error?.message || ''
-        const errorStatus = error?.status || 0
+        const stale = isSyncStaleError(error)
+        const staleDetails = readSyncStaleDetails(error)
+        const concernsFile = !staleDetails?.path || staleDetails.path === path
+        // 本地继续保存只会使本次内容快照失效，重新读取后重试。
+        let shouldRetry = concernsFile && staleDetails?.source === 'local' && staleDetails.check === 'content'
+        const possibleRemoteConflict = stale
+          ? concernsFile && staleDetails?.source === 'remote' && staleDetails.check !== 'configuration'
+          : errorStatus === 409 || errorStatus === 412 || errorStatus === 422
+            || /does not match|sha|blob|conflict|out of date|已过时|冲突/i.test(errorMessage)
 
-        // SHA 不匹配错误的特征：
-        // 1. HTTP 状态码 422 (Unprocessable Entity) - GitHub/GitLab 常用
-        // 2. HTTP 状态码 409 (Conflict) - 文件冲突
-        // 3. 错误消息包含相关关键词
-        const isShaMismatch =
-          errorStatus === 422 ||
-          errorStatus === 409 ||
-          errorMessage.includes('does not match') ||
-          errorMessage.includes('sha') ||
-          errorMessage.includes('SHA') ||
-          errorMessage.includes('blob') ||
-          errorMessage.includes('conflict') ||
-          errorMessage.includes('out of date') ||
-          errorMessage.includes('已过时') ||
-          errorMessage.includes('冲突')
+        if (possibleRemoteConflict && providerForLog !== 'unknown' && providerForLog !== 'selfHosted') {
+          try {
+            if (await getSyncMetadataKey(path) !== taskSyncMetadataKey || !this.isTaskCurrent(task)) return { success: false }
+            // 使用文件版本，避免把 GitLab/Gitea 的提交 SHA 与 blob SHA 比较。
+            const remoteFile = await getRemoteFileMetadata(path, 'workspace', providerForLog)
+            const latestAcceptedVersion = await getLocalRecordedSha(path, taskSyncMetadataKey)
+            if (await getSyncMetadataKey(path) !== taskSyncMetadataKey || !this.isTaskCurrent(task)) return { success: false }
+            const remoteVersion = providerForLog === 'webdav' && !hasStrongWebDAVEtag(remoteFile?.version)
+              ? null : normalizeRemoteVersion(remoteFile?.version)
+            const expectedVersion = normalizeRemoteVersion(acceptedVersion || undefined)
 
-        // 如果是 SHA 不匹配错误且是首次尝试，显示确认对话框让用户选择
-        if (isShaMismatch && attempt === 1) {
-          // 获取本地记录的 SHA 和远程 SHA
-          const localRecordedSha = await getLocalRecordedSha(path)
-          const remoteFileInfo = await getRemoteFileInfo(path)
-          const remoteFileSha = remoteFileInfo.sha
-          logPerf('shaMismatchInfo', {
-            attempt,
-            hasLocalSha: Boolean(localRecordedSha),
-            hasRemoteSha: Boolean(remoteFileSha),
-          })
-
-          // 发射事件让 UI 显示确认对话框
-          emitter.emit('sync-sha-mismatch', {
-            path,
-            workspacePath: useSettingStore.getState().workspacePath,
-            localSha: localRecordedSha || undefined,
-            remoteSha: remoteFileSha || undefined,
-            force: false
-          })
-
-          // 不再自动重试，等待用户确认
-          emitter.emit('sync-push-completed', { path, success: false })
-          logPerf('completed', {
-            attempt,
-            success: false,
-            reason: 'sha-mismatch',
-          })
-          return { success: false }
+            // 查询失败或远端缺少可用版本都不能作为文件冲突的证据。
+            if (!remoteFile || remoteVersion) {
+              if (remoteVersion === expectedVersion) {
+                shouldRetry = true
+              } else if (remoteVersion && remoteVersion === normalizeRemoteVersion(latestAcceptedVersion || undefined)) {
+                // 使用本客户端并发同步已接受的新基准，下一次重新读取本地内容。
+                acceptedVersion = latestAcceptedVersion
+                shouldRetry = true
+              } else {
+                emitter.emit('sync-sha-mismatch', {
+                  path,
+                  workspacePath: task.workspacePath,
+                  localSha: acceptedVersion || undefined,
+                  remoteSha: remoteFile?.version || undefined,
+                  remoteSnapshot: providerForLog === 'webdav'
+                    ? { version: remoteFile?.version ?? null, metadataKey: taskSyncMetadataKey } : undefined,
+                  force: false,
+                })
+                emitter.emit('sync-push-completed', { path, success: false })
+                logPerf('completed', { attempt, success: false, reason: 'sha-mismatch' })
+                return { success: false }
+              }
+            }
+          } catch (metadataError) {
+            logPerf('shaMismatchInfoFailed', {
+              attempt,
+              message: metadataError instanceof Error ? metadataError.message : String(metadataError),
+            })
+          }
         }
 
-        if (isShaMismatch && attempt < maxRetries) {
+        if (shouldRetry && attempt < maxRetries) {
           // 等待一段时间后重试（指数退避）
           const waitTime = Math.pow(2, attempt - 1) * 500
           logPerf('retryWait', {
@@ -820,33 +607,18 @@ class SyncPushQueue {
           continue
         }
 
-        // 如果是最后一次尝试或不是 SHA 错误，打印错误日志
-        if (attempt === maxRetries || !isShaMismatch) {
-          console.error('[SyncPushQueue] 推送失败:', error)
-          emitter.emit('sync-push-completed', { path, success: false })
-          logPerf('completed', {
-            attempt,
-            success: false,
-            reason: 'error',
-          })
-          return { success: false }
-        }
+        console.error('[SyncPushQueue] 推送失败:', error)
+        emitter.emit('sync-push-completed', { path, success: false })
+        logPerf('completed', {
+          attempt,
+          success: false,
+          reason: 'error',
+        })
+        return { success: false }
       }
     }
 
     return { success: false }
-  }
-
-  /**
-   * 获取远程文件的 SHA
-   */
-  private async getRemoteSha(path: string): Promise<string | undefined> {
-    try {
-      const info = await getRemoteFileInfo(path)
-      return info.sha
-    } catch {
-      return undefined
-    }
   }
 
   /**
@@ -856,11 +628,16 @@ class SyncPushQueue {
   async forcePush(
     path: string,
     expectedWorkspacePath = useSettingStore.getState().workspacePath,
+    remoteSnapshot?: Events['sync-sha-mismatch']['remoteSnapshot'],
   ): Promise<{ success: boolean; sha?: string }> {
+    const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
     try {
+      await this.ready
       if (
-        this.workspaceSwitchPauseDepth > 0
+        this.retired
+        || this.workspaceSwitchPauseDepth > 0
         || expectedWorkspacePath !== useSettingStore.getState().workspacePath
+        || isFileDeletionPending(path, expectedWorkspacePath)
       ) {
         return { success: false }
       }
@@ -871,156 +648,62 @@ class SyncPushQueue {
 
       const store = await Store.load('store.json')
       const provider = (await store.get<string>('primaryBackupMethod') || 'github') as SyncProvider
+      if ((provider === 'webdav') !== Boolean(remoteSnapshot)) {
+        throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
+      }
       if (provider === 'selfHosted') {
         await enqueueSelfHostedFile(path)
         return { success: true }
       }
-      const repo = (provider !== 's3' && provider !== 'webdav' && provider !== 'cloudFolder')
-        ? await getSyncRepoName(provider)
-        : undefined
+      await prepareWorkspacePathUpload(path)
+      const forceMetadataKey = await getSyncMetadataKey(path, provider)
+      if (remoteSnapshot && remoteSnapshot.metadataKey !== forceMetadataKey) {
+        throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
+      }
+      const { getWorkspaceOverwriteVersion } = await import('./guarded-workspace-upload')
+      const overwriteVersion = remoteSnapshot ? remoteSnapshot.version : await getWorkspaceOverwriteVersion(path, provider)
 
       // 从磁盘读取最新内容
-      const workspace = await getWorkspacePath()
       const pathOptions = await getFilePathOptions(path)
-      const content = workspace.isCustom
-        ? await readTextFile(pathOptions.path)
-        : await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+      const content = pathOptions.baseDir
+        ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+        : await readFile(pathOptions.path)
+      const textContent = decodeSyncText(path, content)
+      const proofKey = /^notegen-wiki-data:/m.test(textContent || '')
+        ? await getFileSyncProofKey(path, provider).catch(() => null) : null
 
       const needsCommitMessage = provider !== 's3' && provider !== 'webdav' && provider !== 'cloudFolder'
       const commitMessage = needsCommitMessage
-        ? await generateGitSyncCommitMessage(path, content)
+        ? textContent === undefined
+          ? buildSyncCommitMessage(path)
+          : await generateGitSyncCommitMessage(path, textContent)
         : ''
 
       let success = false
       let uploadedSha: string | undefined
 
-      switch (provider) {
-        case 'github': {
-          const githubModule = await import('@/lib/sync/github') as any
-          // 强制上传：不带 sha 参数
-          const result = await githubModule.uploadFile({
-            ext: path.split('.').pop() || 'md',
-            file: content,
-            filename: path.split('/').pop() || path,
-            sha: undefined, // 强制上传，不带 sha
-            message: commitMessage,
-            repo,
-            path
-          })
-          if (result && result.data) {
-            success = true
-            uploadedSha = result?.data?.content?.sha
-          }
-          break
-        }
-        case 'gitee': {
-          const giteeModule = await import('@/lib/sync/gitee') as any
-          const result = await giteeModule.uploadFile({
-            ext: path.split('.').pop() || 'md',
-            file: content,
-            filename: path.split('/').pop() || path,
-            sha: undefined, // 强制上传
-            message: commitMessage,
-            repo,
-            path
-          })
-          if (result && result.data) {
-            success = true
-            // Gitee API 返回的是 result.data.content.sha
-            uploadedSha = result?.data?.content?.sha
-          }
-          break
-        }
-        case 'gitlab': {
-          const gitlabModule = await import('@/lib/sync/gitlab') as any
-          await gitlabModule.uploadFile({
-            file: content,
-            filename: path.split('/').pop() || path,
-            sha: undefined,
-            message: commitMessage,
-            repo,
-            path
-          })
-          success = true
-          uploadedSha = await this.getRemoteSha(path)
-          break
-        }
-        case 'gitea': {
-          const giteaModule = await import('@/lib/sync/gitea') as any
-          await giteaModule.uploadFile({
-            file: content,
-            filename: path.split('/').pop() || path,
-            sha: undefined,
-            message: commitMessage,
-            repo,
-            path
-          })
-          success = true
-          uploadedSha = await this.getRemoteSha(path)
-          break
-        }
-        case 's3': {
-          const s3Module = await import('@/lib/sync/s3') as any
-          const s3Config = await getS3Config()
-          if (!s3Config) {
-            console.warn('[SyncPushQueue] S3 未配置')
-            emitter.emit('sync-push-completed', { path, success: false })
-            return { success: false }
-          }
-
-          // 获取代理配置
-          const proxy = await getProxyConfig()
-
-          // S3 强制推送：直接上传，不检查 ETag
-          const result = await s3Module.s3Upload(s3Config, path, content, proxy)
-          if (result && result.etag) {
-            success = true
-            uploadedSha = result.etag
-            // 更新本地记录的 ETag
-            useSyncStore.getState().updateS3FileEtag(path, result.etag)
-          }
-          break
-        }
-        case 'webdav': {
-          const webdavModule = await import('@/lib/sync/webdav') as any
-          const webdavConfig = await getWebDAVConfig()
-          if (!webdavConfig) {
-            console.warn('[SyncPushQueue] WebDAV 未配置')
-            emitter.emit('sync-push-completed', { path, success: false })
-            return { success: false }
-          }
-
-          // 获取代理配置
-          const proxy = await getProxyConfig()
-
-          // WebDAV 强制推送：直接上传，不检查 ETag
-          const result = await webdavModule.webdavUpload(webdavConfig, path, content, proxy)
-          if (result && result.etag) {
-            success = true
-            uploadedSha = result.etag
-            // 更新本地记录的 ETag
-            useSyncStore.getState().updateWebDAVFileEtag(path, result.etag)
-          }
-          break
-        }
-        case 'cloudFolder': {
-          const config = await getCloudFolderWorkspaceConfig()
-          if (!config) {
-            emitter.emit('sync-push-completed', { path, success: false })
-            return { success: false }
-          }
-          const { androidCloudFolderWorkspaceUpload } = await import('@/lib/sync/cloud-folder')
-          const result = await androidCloudFolderWorkspaceUpload(config, path, content)
-          success = true
-          uploadedSha = result.etag
-          break
-        }
+      const cloudConfig = provider === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
+      if (provider === 'cloudFolder' && cloudConfig?.provider !== 'oneDrive') {
+        if (!cloudConfig) throw new Error('Cloud folder is not configured')
+        const { androidCloudFolderWorkspaceUpload } = await import('./cloud-folder')
+        const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
+        const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, undefined, beforeWrite)
+        uploadedSha = result.etag
+      } else {
+        uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, overwriteVersion, commitMessage, forceMetadataKey)
       }
+      success = true
+      if (provider === 's3') useSyncStore.getState().updateS3FileEtag(path, uploadedSha)
+      if (provider === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, uploadedSha)
 
       if (success) {
         // 保存新的 SHA
         if (uploadedSha) {
-          await setLocalRecordedSha(path, uploadedSha)
+          await setLocalRecordedSha(path, uploadedSha, forceMetadataKey)
+          if (proofKey && proofWorkspaceIsCurrent() && proofKey === await getFileSyncProofKey(path, provider).catch(() => null)) {
+            await recordFileSyncProof(proofKey, content, uploadedSha, proofWorkspaceIsCurrent)
+              .catch(error => console.warn('Unable to record accepted upload:', error))
+          }
         }
         emitter.emit('sync-push-completed', { path, success: true, sha: uploadedSha })
         return { success: true, sha: uploadedSha }
@@ -1041,14 +724,39 @@ class SyncPushQueue {
   clear() {
     this.generation += 1
     this.queue = []
+    this.manualRetryPending = false
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
     }
   }
 
+  async dispose(): Promise<PushTask[]> {
+    this.retired = true
+    this.manualRetryPending = false
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
+    this.removeListeners()
+    if (typeof window !== 'undefined') window.removeEventListener('online', resumeWorkspacePathMoves)
+    initialized = false
+    // 已进入传输层的写入先正常完成并记录版本，再移交尚未执行的任务。
+    try {
+      await this.ready
+      await this.flushPromise
+    } catch (error) {
+      console.error('[SyncPushQueue] 清理旧同步队列失败:', error)
+    }
+    const tasks = this.queue.filter(task => this.isTaskCurrent(task))
+    this.clear()
+    return tasks
+  }
+
   async prepareForWorkspaceSwitch() {
     this.workspaceSwitchPauseDepth += 1
+    for (const task of this.queue) this.pausedPaths.add(task.path)
+    if (this.activePath && this.isProcessing) this.pausedPaths.add(this.activePath)
     this.clear()
     await prepareStaticAssetSyncForWorkspaceSwitch()
     const deadline = Date.now() + this.WORKSPACE_SWITCH_WAIT_TIMEOUT
@@ -1061,20 +769,41 @@ class SyncPushQueue {
     }
   }
 
-  finishWorkspaceSwitch() {
+  finishWorkspaceSwitch(resumeCancelledTasks = false) {
     this.workspaceSwitchPauseDepth = Math.max(0, this.workspaceSwitchPauseDepth - 1)
     this.lastInputTime = Date.now()
     finishStaticAssetSyncWorkspaceSwitch()
+    if (this.workspaceSwitchPauseDepth === 0) {
+      if (resumeCancelledTasks && useSettingStore.getState().primaryBackupMethod !== 'local') {
+        const workspacePath = useSettingStore.getState().workspacePath
+        this.queue.push(...[...this.pausedPaths].map(path => ({ path, workspacePath, generation: this.generation, timestamp: Date.now() })))
+        if (this.queue.length) this.scheduleFlush()
+      }
+      resumeWorkspacePathMoves()
+      this.pausedPaths.clear()
+      this.activePath = null
+    }
   }
 }
 
-// 单例实例
+type SyncPushQueueGlobal = typeof globalThis & {
+  __noteGenSyncPushQueueDispose?: () => Promise<PushTask[]>
+}
+
+const syncPushQueueGlobal = globalThis as SyncPushQueueGlobal
+const previousQueueHandoff = syncPushQueueGlobal.__noteGenSyncPushQueueDispose?.() || Promise.resolve([])
+
+// 单例实例；新模块接管时先等待旧模块的在途写入结束。
 let syncPushQueue: SyncPushQueue | null = null
+syncPushQueueGlobal.__noteGenSyncPushQueueDispose = () => syncPushQueue
+  ? syncPushQueue.dispose()
+  : previousQueueHandoff
 
 export function getSyncPushQueue(): SyncPushQueue {
   if (!syncPushQueue) {
-    syncPushQueue = new SyncPushQueue()
-    syncPushQueue.init() // 确保只初始化一次事件监听器
+    const queue = new SyncPushQueue(previousQueueHandoff)
+    syncPushQueue = queue
+    queue.init()
   }
   return syncPushQueue
 }

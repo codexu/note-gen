@@ -24,28 +24,22 @@ import useClipboardStore from "@/stores/clipboard"
 import { cloneDeep } from "lodash-es"
 import { Files, FilePlus, FileSymlink, FolderPlus, Search, Upload, X } from "lucide-react"
 import { pasteIntoFolder } from "./folder-item/paste-into-folder"
-import { moveEntriesToSystemTrash } from './system-trash'
 import {
   flattenFileTree,
   getFileSelectionEntries,
-  getLocalDeletionEntries,
-  getRemoteDeletionEntries,
   getSiblingSelectionPaths,
   isInteractiveSelectionTarget,
   rectsIntersect,
-  type FileSelectionEntry,
   type SelectionBox,
 } from "./file-selection"
 import {
   clearFileManagerDragData,
   getFileManagerDragPaths,
-  getPathAfterMove,
   hasExternalFilesDragData,
   hasFileManagerDragData,
   moveFileManagerEntries,
 } from "./file-dnd"
 import {
-  activeEditorPathIsAffected,
   prepareActiveEditorPathMutationDurably,
 } from '@/lib/editor-deactivation'
 import {
@@ -60,6 +54,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { useMarkdownImport } from './use-markdown-import'
+import { useSelfHostedFileTreeStatus } from '@/hooks/use-self-hosted-file-tree-status'
 import { useShallow } from 'zustand/react/shallow'
 import {
   InputGroup,
@@ -81,17 +76,15 @@ import useSettingStore from '@/stores/setting'
 import { buildFileTreeSyncStatusMap } from './file-tree-action-policy'
 import { PluginFileMenuItems } from '@/components/plugins/plugin-file-menu-items'
 import { PluginFileActions } from '@/components/plugins/plugin-file-actions'
-import { deleteRemoteFile } from '@/lib/sync/remote-library'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
-import {
-  clearFolderRemoteState,
-  deleteRemoteFolder,
-} from './folder-item/delete-folder-utils'
+import { isWikiRootFolder } from '@/lib/wiki/path'
+import { computedParentPath } from '@/lib/path'
+import { useFileDeletion } from './use-file-deletion'
+import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
 type SearchPhase = 'idle' | 'local' | 'remote' | 'complete'
 
-// 搜索结果按“本地优先、远程补充”展示。同一来源内保持文件树原有顺序，
-// 避免远程结果到达后让已经展示的本地结果相互跳动。
+// Keep Wiki first; other search results remain local-first in their existing tree order.
 function prioritizeLocalSearchResults(tree: DirTree[]): DirTree[] {
   return tree
     .map(item => ({
@@ -100,8 +93,15 @@ function prioritizeLocalSearchResults(tree: DirTree[]): DirTree[] {
         ? prioritizeLocalSearchResults(item.children)
         : undefined,
     }))
-    .sort((left, right) => Number(right.isLocale) - Number(left.isLocale))
+    .sort((left, right) => {
+      const leftIsWiki = Boolean(left.isDirectory && isWikiRootFolder(computedParentPath(left)))
+      const rightIsWiki = Boolean(right.isDirectory && isWikiRootFolder(computedParentPath(right)))
+      return Number(rightIsWiki) - Number(leftIsWiki) || Number(right.isLocale) - Number(left.isLocale)
+    })
 }
+
+const FILE_TREE_ROW_HEIGHT = 28
+const FILE_REVEAL_TIMEOUT_MS = 2_000
 
 function getSelectionBox(startX: number, startY: number, currentX: number, currentY: number): SelectionBox {
   const left = Math.min(startX, currentX)
@@ -147,7 +147,13 @@ export function FileManager({
   const remoteSearchRootLoadedRef = useRef(false)
   const remoteSearchLoadedPathsRef = useRef(new Set<string>())
   const scrollSaveTimerRef = useRef<number | null>(null)
+  const hasStartedRevealRef = useRef(false)
   const workspacePath = useSettingStore(state => state.workspacePath)
+  const deleteEntries = useFileDeletion()
+  const pendingDeletionPaths = useFileDeletionStore(state => state.pendingPaths)
+  const deletionProgress = useFileDeletionStore(state => (
+    state.workspacePath === workspacePath ? state.progress : null
+  ))
   const assetsPath = useSettingStore(state => state.assetsPath)
   const primaryBackupMethod = useSettingStore(state => state.primaryBackupMethod)
   const assetsFolderName = getWritingAssetsFolderName(assetsPath)
@@ -171,18 +177,17 @@ export function FileManager({
 
   const {
     activeFilePath,
+    pendingFileTabOpenPath,
     pendingFileRevealPath,
     setPendingFileRevealPath,
     fileTree,
     loadFileTree,
-    setActiveFilePath,
     addFile,
     newFolder,
     setFileTree,
     showCloudFiles,
     showAssetsFolders,
     moveLocalEntry,
-    syncOpenTabsForPathChange,
     selectedFilePaths,
     setSelectedFilePaths,
     clearSelectedFilePaths,
@@ -196,18 +201,17 @@ export function FileManager({
     loadFolderRemoteFiles,
   } = useArticleStore(useShallow((state) => ({
     activeFilePath: state.activeFilePath,
+    pendingFileTabOpenPath: state.pendingFileTabOpenRequest?.path,
     pendingFileRevealPath: state.pendingFileRevealPath,
     setPendingFileRevealPath: state.setPendingFileRevealPath,
     fileTree: state.fileTree,
     loadFileTree: state.loadFileTree,
-    setActiveFilePath: state.setActiveFilePath,
     addFile: state.addFile,
     newFolder: state.newFolder,
     setFileTree: state.setFileTree,
     showCloudFiles: state.showCloudFiles,
     showAssetsFolders: state.showAssetsFolders,
     moveLocalEntry: state.moveLocalEntry,
-    syncOpenTabsForPathChange: state.syncOpenTabsForPathChange,
     selectedFilePaths: state.selectedFilePaths,
     setSelectedFilePaths: state.setSelectedFilePaths,
     clearSelectedFilePaths: state.clearSelectedFilePaths,
@@ -423,130 +427,12 @@ export function FileManager({
     }
   }
 
-  async function cleanDeletedLocalEntryTabs(entry: FileSelectionEntry) {
-    if (entry.isDirectory) {
-      await cleanTabsByDeletedFolder(entry.path)
-      return
-    }
-    await cleanTabsByDeletedFile(entry.path)
-  }
-
   async function handleDeleteSelectedEntries() {
-    const entries = getLocalDeletionEntries(selectedEntries)
-    if (entries.length === 0) {
-      return
-    }
-
-    const { ask } = await import('@tauri-apps/plugin-dialog')
-    const confirmed = await ask(tRecordToolbar('deleteSelected', { count: entries.length }), {
-      title: t('context.delete'),
-      kind: 'warning',
-    })
-
-    if (!confirmed) {
-      return
-    }
-
-    if (!await prepareActiveEditorPathMutationDurably(
-      activeFilePath,
-      entries.map(entry => entry.path),
-    )) return
-
-    try {
-      const trashedCount = await moveEntriesToSystemTrash(entries.map(entry => entry.path))
-      const cleanupEntries = [...entries].sort((left, right) => (
-        Number(activeEditorPathIsAffected(activeFilePath, left.path))
-        - Number(activeEditorPathIsAffected(activeFilePath, right.path))
-      ))
-      for (const entry of cleanupEntries) {
-        await cleanDeletedLocalEntryTabs(entry)
-      }
-
-      const nextVectorIndexedFiles = new Map(useArticleStore.getState().vectorIndexedFiles)
-      for (const path of nextVectorIndexedFiles.keys()) {
-        if (entries.some(entry => path === entry.path || path.startsWith(`${entry.path}/`))) {
-          nextVectorIndexedFiles.delete(path)
-        }
-      }
-      useArticleStore.setState({ vectorIndexedFiles: nextVectorIndexedFiles })
-
-      await loadFileTree({ skipRemoteSync: true })
-      clearSelectedFilePaths()
-      toast({
-        title: t('context.movedToTrash', { count: trashedCount }),
-      })
-    } catch (error) {
-      console.error('Delete selected entries failed:', error)
-      toast({
-        title: t('context.deleteFailed'),
-        variant: 'destructive',
-      })
-      await loadFileTree()
-    }
-  }
-
-  async function handleDeleteSelectedRemoteEntries() {
-    const entries = getRemoteDeletionEntries(selectedEntries)
-    if (entries.length === 0) {
-      return
-    }
-
-    const { ask } = await import('@tauri-apps/plugin-dialog')
-    const confirmed = await ask(t('context.confirmDeleteSelectedRemote', { count: entries.length }), {
-      title: t('context.delete'),
-      kind: 'warning',
-    })
-
-    if (!confirmed) {
-      return
-    }
-
-    const deletedEntries: FileSelectionEntry[] = []
-    let failedCount = 0
-
-    for (const entry of entries) {
-      try {
-        if (entry.isDirectory) {
-          const result = await deleteRemoteFolder(entry.item, false)
-          if (!result.attempted || result.failedPaths.length > 0) {
-            throw new Error(result.failedPaths.join(', ') || entry.path)
-          }
-        } else {
-          const deleted = await deleteRemoteFile(entry.path)
-          if (!deleted) {
-            throw new Error(entry.path)
-          }
-        }
-        deletedEntries.push(entry)
-      } catch (error) {
-        failedCount += 1
-        console.error(`Delete remote entry failed: ${entry.path}`, error)
-      }
-    }
-
-    if (deletedEntries.length > 0) {
-      const nextTree = cloneDeep(useArticleStore.getState().fileTree)
-      deletedEntries.forEach(entry => clearFolderRemoteState(nextTree, entry.path))
-      setFileTree(nextTree)
-      const remainingPaths = new Set(flattenFileTree(nextTree).map(entry => entry.path))
-      setSelectedFilePaths(selectedFilePaths.filter(path => remainingPaths.has(path)))
-    }
-
-    toast({
-      title: failedCount === 0
-        ? t('context.deleteSelectedRemoteSuccess', { count: deletedEntries.length })
-        : t('context.deleteSelectedRemoteResult', {
-            deleted: deletedEntries.length,
-            failed: failedCount,
-          }),
-      variant: failedCount > 0 ? 'destructive' : undefined,
-    })
+    await deleteEntries(selectedEntries)
   }
 
   async function moveEntriesToRoot(sourcePaths: string[]) {
-    const movesActiveFile = sourcePaths.some(sourcePath => (
-      activeEditorPathIsAffected(activeFilePath, sourcePath)
-    ))
+    if (sourcePaths.some(path => isFileDeletionPending(path, workspacePath))) return
     if (!await prepareActiveEditorPathMutationDurably(activeFilePath, sourcePaths)) return
 
     const batchResult = await moveFileManagerEntries(sourcePaths, '')
@@ -564,21 +450,11 @@ export function FileManager({
       return
     }
 
-    let nextActiveFilePath = activeFilePath
     let requiresReload = false
     for (const result of batchResult.moved) {
       requiresReload = !moveLocalEntry(result.sourcePath, result.targetPath) || requiresReload
-      nextActiveFilePath = getPathAfterMove(nextActiveFilePath, result.sourcePath, result.targetPath)
-      await syncOpenTabsForPathChange(result.sourcePath, result.targetPath)
     }
     if (requiresReload) await loadFileTree({ skipRemoteSync: true })
-    if (nextActiveFilePath !== activeFilePath) {
-      setActiveFilePath(
-        nextActiveFilePath,
-        true,
-        movesActiveFile ? { deactivationAlreadyPrepared: true } : undefined,
-      )
-    }
     setSelectedFilePaths(batchResult.moved.map(result => result.targetPath))
     if (batchResult.moved.length > 1) {
       toast({
@@ -755,12 +631,14 @@ export function FileManager({
     let disposed = false
     const key = `fileTreeScrollTop:${workspacePath || '__default__'}`
     const hasPendingReveal = Boolean(useArticleStore.getState().pendingFileRevealPath)
+    hasStartedRevealRef.current = false
     remoteSearchRootLoadedRef.current = false
     remoteSearchLoadedPathsRef.current.clear()
 
     void Store.load('store.json').then(async store => {
       const scrollTop = await store.get<number>(key) ?? 0
-      if (!disposed && !hasPendingReveal && !useArticleStore.getState().pendingFileRevealPath && containerRef.current) {
+      if (!disposed && !hasPendingReveal && !hasStartedRevealRef.current
+        && !useArticleStore.getState().pendingFileRevealPath && containerRef.current) {
         containerRef.current.scrollTop = scrollTop
       }
     })
@@ -840,7 +718,8 @@ export function FileManager({
       // 因此用户无需等待远程请求即可看到本地匹配结果。
       while (generation === searchLoadGenerationRef.current) {
         const folderPaths = flattenFileTree(useArticleStore.getState().fileTree)
-          .filter(entry => entry.isDirectory && !locallyLoadedPaths.has(entry.path))
+          .filter(entry => entry.isDirectory && !locallyLoadedPaths.has(entry.path)
+            && !isFileDeletionPending(entry.path, workspacePath))
           .map(entry => entry.path)
 
         if (folderPaths.length === 0) {
@@ -868,6 +747,7 @@ export function FileManager({
         showCloudFiles: false,
         showAssetsFolders,
         assetsFolderName,
+        isPathHidden: path => isFileDeletionPending(path, workspacePath),
       })
       const localIndex = buildFileTreeSearchIndex(localTree)
       const localMatchCount = getFileTreeSearchMatches(localIndex, query).size
@@ -902,7 +782,8 @@ export function FileManager({
         const remotelyLoadedPaths = remoteSearchLoadedPathsRef.current
         while (generation === searchLoadGenerationRef.current) {
           const folderPaths = flattenFileTree(useArticleStore.getState().fileTree)
-            .filter(entry => entry.isDirectory && !remotelyLoadedPaths.has(entry.path))
+            .filter(entry => entry.isDirectory && !remotelyLoadedPaths.has(entry.path)
+              && !isFileDeletionPending(entry.path, workspacePath))
             .map(entry => entry.path)
 
           if (folderPaths.length === 0) {
@@ -940,7 +821,7 @@ export function FileManager({
         searchLoadGenerationRef.current += 1
       }
     }
-  }, [assetsFolderName, filterQuery, loadFolderRemoteFiles, refreshSyncAvailability, searchRetryNonce, showAssetsFolders, showCloudFiles])
+  }, [assetsFolderName, filterQuery, loadFolderRemoteFiles, refreshSyncAvailability, searchRetryNonce, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath])
 
   useEffect(() => {
     function handleDeleteSelection() {
@@ -953,29 +834,21 @@ export function FileManager({
     }
   }, [handleDeleteSelectedEntries])
 
-  useEffect(() => {
-    function handleDeleteRemoteSelection() {
-      void handleDeleteSelectedRemoteEntries()
-    }
-
-    window.addEventListener('filemanager-delete-remote-selection', handleDeleteRemoteSelection)
-    return () => {
-      window.removeEventListener('filemanager-delete-remote-selection', handleDeleteRemoteSelection)
-    }
-  }, [handleDeleteSelectedRemoteEntries])
-
   // 根据开关状态过滤文件树 - 使用 useMemo 缓存结果
   const filteredFileTree = useMemo(
     () => filterFileTreeByVisibility(fileTree, {
       showCloudFiles,
       showAssetsFolders,
       assetsFolderName,
+      isPathHidden: pendingDeletionPaths.length > 0
+        ? path => isFileDeletionPending(path, workspacePath) : undefined,
     }),
-    [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles]
+    [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath]
   )
+  const officialFileStatus = useSelfHostedFileTreeStatus()
   const syncStatusByPath = useMemo(
-    () => buildFileTreeSyncStatusMap(fileTree),
-    [fileTree]
+    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus),
+    [fileTree, officialFileStatus]
   )
   const searchIndex = useMemo(
     () => buildFileTreeSearchIndex(filteredFileTree),
@@ -1019,28 +892,62 @@ export function FileManager({
   const rowVirtualizer = useVirtualizer({
     count: treeItems.length,
     getScrollElement: () => containerRef.current,
-    estimateSize: () => 28,
+    estimateSize: () => FILE_TREE_ROW_HEIGHT,
     getItemKey: index => treeItems[index]?.getId() ?? index,
     overscan: 12,
     scrollMargin: treeScrollMargin,
   })
+  const revealRowIndex = pendingFileRevealPath ? treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath) : -1
   useEffect(() => {
     if (!pendingFileRevealPath || pendingFileRevealPath !== activeFilePath) return
     if (filterQuery.trim()) {
       setFilterQuery('')
       return
     }
-    const index = treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath)
-    if (index === -1) return
+    if (revealRowIndex === -1 || pendingFileTabOpenPath === pendingFileRevealPath) return
 
-    const frame = requestAnimationFrame(() => {
-      if (useArticleStore.getState().pendingFileRevealPath !== pendingFileRevealPath) return
-      rowVirtualizer.scrollToIndex(index, { align: 'center' })
-      setSelectedFilePaths([pendingFileRevealPath])
-      setPendingFileRevealPath(null)
-    })
+    hasStartedRevealRef.current = true
+    const startedAt = performance.now()
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+    let requestedOffset: number | undefined
+    let frame: number
+    const reveal = () => {
+      const state = useArticleStore.getState()
+      if (state.pendingFileRevealPath !== pendingFileRevealPath || state.activeFilePath !== pendingFileRevealPath) return
+      const expired = performance.now() - startedAt >= FILE_REVEAL_TIMEOUT_MS
+      const container = containerRef.current
+      const list = treeContainerRef.current
+      if (container?.clientHeight && list) {
+        const viewportTop = container.getBoundingClientRect().top + container.clientTop
+        const viewportBottom = viewportTop + container.clientHeight
+        const stickyBottom = toolbarRef.current?.getBoundingClientRect().bottom ?? viewportTop
+        const visibleTop = Math.min(viewportBottom, Math.max(viewportTop, stickyBottom))
+        // Panels above the tree can shift its origin beyond the toolbar height.
+        const listTop = Math.round(list.getBoundingClientRect().top - viewportTop + container.scrollTop)
+        setTreeScrollMargin(listTop)
+        const rowCenter = listTop + (revealRowIndex + 0.5) * FILE_TREE_ROW_HEIGHT
+        const visibleCenter = (visibleTop + viewportBottom) / 2 - viewportTop
+        const maxOffset = container.scrollHeight - container.clientHeight
+        const offset = Math.max(0, Math.min(rowCenter - visibleCenter, maxOffset))
+
+        if (requestedOffset === undefined || Math.abs(offset - requestedOffset) > 1) {
+          requestedOffset = offset
+          container.scrollTo({ top: offset, behavior })
+        }
+        const row = list.querySelector(`[data-file-tree-row="${revealRowIndex}"]`)?.getBoundingClientRect()
+        const visible = row && row.top >= visibleTop - 1 && row.bottom <= viewportBottom + 1
+        if (visible && (expired || Math.abs(container.scrollTop - offset) <= 1)) {
+          setSelectedFilePaths([pendingFileRevealPath])
+          setPendingFileRevealPath(null)
+          return
+        }
+      }
+      if (expired) setPendingFileRevealPath(null)
+      else frame = requestAnimationFrame(reveal)
+    }
+    frame = requestAnimationFrame(reveal)
     return () => cancelAnimationFrame(frame)
-  }, [activeFilePath, filterQuery, pendingFileRevealPath, rowVirtualizer, setPendingFileRevealPath, setSelectedFilePaths, treeItems])
+  }, [activeFilePath, filterQuery, pendingFileRevealPath, pendingFileTabOpenPath, revealRowIndex, setPendingFileRevealPath, setSelectedFilePaths, workspacePath])
   const visibleResultCount = useMemo(
     () => filterQuery.trim()
       ? getFileTreeSearchMatches(searchIndex, filterQuery).size
@@ -1084,6 +991,13 @@ export function FileManager({
     >
       <div className="flex h-full min-h-full min-w-0 flex-col p-0">
         <PluginEmbeddedViews location="file-panel" />
+        {deletionProgress?.hasRemote ? (
+          <div role="status" aria-live="polite" className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
+            <Spinner aria-hidden="true" className="size-3.5 shrink-0 motion-reduce:animate-none" />
+            <span>{t('context.deleting')}</span>
+            <span className="ml-auto tabular-nums">{deletionProgress.completed}/{deletionProgress.total}</span>
+          </div>
+        ) : null}
         <PluginEmbeddedViews location="file-selection-panel" active={selectedEntries.length > 0} contextKey={selectedFilePaths.join('\u0000')} target={pluginSelectionTarget} />
         {isDragging && dragItemCount > 0 ? (
           <Badge variant="outline" className="pointer-events-none absolute right-2 top-12">
@@ -1195,6 +1109,7 @@ export function FileManager({
             return node.isFolder ? (
               <div
                 key={node.id}
+                data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
               >
@@ -1214,6 +1129,7 @@ export function FileManager({
             ) : (
               <div
                 key={node.id}
+                data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
               >

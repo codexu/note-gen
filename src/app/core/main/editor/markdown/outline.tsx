@@ -54,6 +54,7 @@ import {
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { useTranslations } from 'next-intl'
+import useSettingStore from '@/stores/setting'
 import type { EditorEvents } from '@tiptap/core'
 import { OutlineHeadingIndex, type HeadingItem } from './outline-index'
 
@@ -64,7 +65,7 @@ interface OutlineProps {
   isOpen: boolean
   position?: 'left' | 'right'
   floating?: boolean
-  variant?: 'panel' | 'drawer'
+  variant?: 'panel' | 'drawer' | 'sidebar'
   documentKey?: string
   width?: number
   onWidthChange?: (width: number) => void
@@ -128,7 +129,8 @@ function OutlineHeadingEditInput({
       value={value}
       placeholder={placeholder}
       aria-label={ariaLabel}
-      className="h-7 min-w-0 flex-1 bg-background px-2 py-1 text-sm font-normal text-foreground shadow-none"
+      className="h-7 min-w-0 flex-1 bg-background px-2 py-1 font-normal text-foreground shadow-none"
+      style={{ fontSize: 'inherit' }}
       onChange={(event) => onChange(event.target.value)}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -242,7 +244,7 @@ function SortableOutlineItem({
     >
       <div
         className={cn(
-          'group flex min-w-0 items-start rounded text-sm transition-colors',
+          'group flex min-w-0 items-start rounded transition-colors',
           isActive
             ? 'bg-accent text-accent-foreground'
             : 'hover:bg-muted',
@@ -373,6 +375,7 @@ function OutlineItems({
   onDragEnd: (event: DragEndEvent) => void
 }) {
   const t = useTranslations('editor')
+  const textSize = useSettingStore(state => state.fileManagerTextSize)
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -402,7 +405,7 @@ function OutlineItems({
         items={headings.map((heading) => heading.id)}
         strategy={verticalListSortingStrategy}
       >
-        <ul className="flex flex-col gap-1 p-2">
+        <ul className={cn('flex flex-col gap-1 p-2', `text-${textSize}`)}>
           {headings.map((heading) => (
             <SortableOutlineItem
               key={heading.id}
@@ -455,6 +458,9 @@ export function Outline({
   const headingIndexRef = useRef<OutlineHeadingIndex | null>(null)
   if (!headingIndexRef.current) headingIndexRef.current = new OutlineHeadingIndex()
   const outlineScrollContainerRef = useRef<HTMLDivElement>(null)
+  const activeHeadingSourceRef = useRef<'cursor' | 'viewport'>('viewport')
+  const headingScrollTargetRef = useRef<number | null>(null)
+  const headingScrollFrameRef = useRef<number | null>(null)
   const lastAutoExpandedActiveHeadingIdRef = useRef<string | null>(null)
   // Track if editor is ready - use both ref and state
   const isEditorReadyRef = useRef(false)
@@ -464,15 +470,27 @@ export function Outline({
   const getEditorScrollContainer = useCallback((): HTMLElement | null => {
     if (!editor || editor.isDestroyed) return null
 
-    const root = editor.view.dom.closest('.tiptap-editor')
-    const scrollContainer = root?.querySelector('.overflow-y-auto')
+    const scrollContainer = editor.view.dom.closest('[data-editor-viewport-root="true"]')
 
     if (scrollContainer instanceof HTMLElement) {
       return scrollContainer
     }
 
-    return editor.view.dom instanceof HTMLElement ? editor.view.dom : null
+    return null
   }, [editor])
+
+  useEffect(() => {
+    activeHeadingSourceRef.current = 'viewport'
+    headingScrollTargetRef.current = null
+
+    return () => {
+      if (headingScrollFrameRef.current !== null) {
+        window.cancelAnimationFrame(headingScrollFrameRef.current)
+        headingScrollFrameRef.current = null
+      }
+      headingScrollTargetRef.current = null
+    }
+  }, [editor, documentKey])
 
   // Check if editor is ready - wait for view to be available
   useEffect(() => {
@@ -900,7 +918,12 @@ export function Outline({
 
     const viewport = scrollContainer.getBoundingClientRect()
     const editorBounds = editor.view.dom.getBoundingClientRect()
-    const viewportTop = Math.min(viewport.top + 100, viewport.bottom - 1, editorBounds.bottom - 1)
+    // Match the reading anchor used by centered outline navigation.
+    const viewportTop = Math.min(
+      viewport.top + scrollContainer.clientTop + scrollContainer.clientHeight / 2,
+      viewport.bottom - 1,
+      editorBounds.bottom - 1,
+    )
     const hit = editor.view.posAtCoords({
       left: Math.max(viewport.left, editorBounds.left) + 8,
       top: Math.max(viewportTop, editorBounds.top + 1),
@@ -927,13 +950,19 @@ export function Outline({
   // Update active heading when selection or scroll changes
   useEffect(() => {
     // Check if editor is fully initialized
-    if (!isOpen || !editor || editor.isDestroyed) return
+    if (!isOpen || !isReady || !editor || editor.isDestroyed) return
 
     let scrollFrame: number | null = null
+    headingScrollTargetRef.current = null
 
     const updateActiveHeading = () => {
       if (editor.isDestroyed) return
-      // First try to get heading from cursor position
+      activeHeadingSourceRef.current = 'cursor'
+      headingScrollTargetRef.current = null
+      if (scrollFrame !== null) {
+        window.cancelAnimationFrame(scrollFrame)
+        scrollFrame = null
+      }
       const { from } = editor.state.selection
       const activeId = findActiveHeading(from)
       setActiveHeadingId(activeId)
@@ -945,23 +974,56 @@ export function Outline({
       scrollFrame = window.requestAnimationFrame(() => {
         scrollFrame = null
         if (editor.isDestroyed) return
+        const target = headingScrollTargetRef.current
+        if (target !== null) {
+          // Keep the clicked heading highlighted throughout smooth navigation.
+          if (scrollContainer && Math.abs(scrollContainer.scrollTop - target) <= 1) {
+            headingScrollTargetRef.current = null
+          }
+          return
+        }
+        activeHeadingSourceRef.current = 'viewport'
         const scrollActiveId = findActiveHeadingByScroll()
         if (scrollActiveId) setActiveHeadingId(scrollActiveId)
       })
     }
 
-    updateActiveHeading()
+    setActiveHeadingId(activeHeadingSourceRef.current === 'cursor'
+      ? findActiveHeading(editor.state.selection.from)
+      : findActiveHeadingByScroll())
     editor.on('selectionUpdate', updateActiveHeading)
-    editor.on('transaction', updateActiveHeading)
+
+    // Keep silent content changes in sync without returning to an old cursor
+    // position during reading. The heading index updates earlier in this event.
+    const handleTransaction = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => {
+      if (editor.isDestroyed || ![transaction, ...appendedTransactions].some(item => item.docChanged)) return
+      if (activeHeadingSourceRef.current === 'cursor') {
+        setActiveHeadingId(findActiveHeading(editor.state.selection.from))
+      } else {
+        handleScroll()
+      }
+    }
+    editor.on('transaction', handleTransaction)
 
     const scrollContainer = getEditorScrollContainer()
+    const interruptHeadingScroll = () => {
+      headingScrollTargetRef.current = null
+    }
     scrollContainer?.addEventListener('scroll', handleScroll, { passive: true })
+    scrollContainer?.addEventListener('wheel', interruptHeadingScroll, { passive: true })
+    scrollContainer?.addEventListener('touchstart', interruptHeadingScroll, { passive: true })
+    scrollContainer?.addEventListener('pointerdown', interruptHeadingScroll, { passive: true })
+    scrollContainer?.addEventListener('keydown', interruptHeadingScroll)
 
     return () => {
       if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame)
       editor.off('selectionUpdate', updateActiveHeading)
-      editor.off('transaction', updateActiveHeading)
+      editor.off('transaction', handleTransaction)
       scrollContainer?.removeEventListener('scroll', handleScroll)
+      scrollContainer?.removeEventListener('wheel', interruptHeadingScroll)
+      scrollContainer?.removeEventListener('touchstart', interruptHeadingScroll)
+      scrollContainer?.removeEventListener('pointerdown', interruptHeadingScroll)
+      scrollContainer?.removeEventListener('keydown', interruptHeadingScroll)
     }
   }, [documentKey, editor, findActiveHeading, findActiveHeadingByScroll, getEditorScrollContainer, isOpen, isReady])
 
@@ -974,29 +1036,40 @@ export function Outline({
       // Use stored position directly - it's calculated from current document
       const targetPos = heading.pos
 
-      // First, focus the editor to ensure it can receive commands
-      editor.commands.focus()
-
-      // Then set the selection to the heading position
-      editor.commands.setTextSelection(Math.min(targetPos + 1, editor.state.doc.content.size))
+      // Do not let focus schedule a competing scroll to the previous selection.
+      editor.chain()
+        .setTextSelection(Math.min(targetPos + 1, editor.state.doc.content.size))
+        .focus(undefined, { scrollIntoView: false })
+        .run()
+      activeHeadingSourceRef.current = 'cursor'
       setActiveHeadingId(id)
 
-      // Then scroll into view
-      // Use setTimeout to ensure the selection is applied first
+      if (headingScrollFrameRef.current !== null) {
+        window.cancelAnimationFrame(headingScrollFrameRef.current)
+      }
       const documentSnapshot = editor.state.doc
-      setTimeout(() => {
-        if (editor.isDestroyed || editor.state.doc !== documentSnapshot || targetPos > documentSnapshot.content.size) return
+      headingScrollFrameRef.current = window.requestAnimationFrame(() => {
+        headingScrollFrameRef.current = null
+        if (editor.isDestroyed || !editor.view.dom.isConnected || editor.state.doc !== documentSnapshot) return
+        if (targetPos >= documentSnapshot.content.size
+          || documentSnapshot.nodeAt(targetPos)?.type.name !== 'heading') return
         const domNode = editor.view.nodeDOM(targetPos)
-        if (domNode instanceof HTMLElement) {
-          domNode.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        } else {
-          editor.commands.scrollIntoView()
-        }
-      }, 0)
+        const scrollContainer = getEditorScrollContainer()
+        if (!(domNode instanceof HTMLElement) || !scrollContainer) return
+
+        const headingRect = domNode.getBoundingClientRect()
+        const viewportRect = scrollContainer.getBoundingClientRect()
+        const centeredTop = scrollContainer.scrollTop + headingRect.top + headingRect.height / 2
+          - viewportRect.top - scrollContainer.clientTop - scrollContainer.clientHeight / 2
+        const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight)
+        const top = Math.max(0, Math.min(maxScrollTop, centeredTop))
+        headingScrollTargetRef.current = Math.abs(scrollContainer.scrollTop - top) > 1 ? top : null
+        scrollContainer.scrollTo({ top, behavior: 'smooth' })
+      })
 
       onHeadingSelect?.()
     }
-  }, [editor, onHeadingSelect])
+  }, [editor, getEditorScrollContainer, onHeadingSelect])
 
   // Auto-scroll to keep active heading visible
   useEffect(() => {
@@ -1043,7 +1116,7 @@ export function Outline({
 
   const outlineContent = (
     <>
-      <div className="shrink-0 border-b border-border bg-background p-2">
+      <div className="shrink-0 bg-background p-2">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -1118,6 +1191,10 @@ export function Outline({
       onKeyDown={handleResizeKeyDown}
     />
   )
+
+  if (variant === 'sidebar') {
+    return <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{outlineContent}</div>
+  }
 
   if (variant === 'drawer') {
     return (

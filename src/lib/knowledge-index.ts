@@ -1,6 +1,11 @@
+import { invalidateKnowledgeLexicalCache } from '@/lib/knowledge-lexical-cache'
 import { Store } from '@tauri-apps/plugin-store'
 import {
+  acknowledgeStructuredKnowledgeChange,
   deleteKnowledgeSource,
+  listStructuredKnowledgeChanges,
+  removeDeletedStructuredKnowledgeSource,
+  getCanvasRegistryInventory,
   getKnowledgeSource,
   getKnowledgeSources,
   updateKnowledgeSourceIndexState,
@@ -8,11 +13,11 @@ import {
 } from '@/db/knowledge'
 import {
   deleteVectorDocumentsByFilename,
-  getVectorDocumentsByFilename,
+  checkVectorDocumentExists,
   replaceVectorDocumentsByFilename,
 } from '@/db/vector'
 import { fetchEmbeddings } from '@/lib/ai'
-import { getBM25Index } from '@/lib/bm25'
+import { invalidateWorkspaceBM25 } from '@/lib/bm25-workspace-index'
 import {
   collectCanvasKnowledgeDocuments,
   collectRecordKnowledgeDocuments,
@@ -26,7 +31,8 @@ let drainPromise: Promise<void> | null = null
 
 async function isAutoIndexEnabled() {
   const store = await Store.load('store.json')
-  return await store.get<boolean>('autoVectorEnabled') ?? true
+  return (await getKnowledgeSettings()).semanticSearchEnabled
+    && (await store.get<boolean>('autoVectorEnabled') ?? true)
 }
 
 async function hasStructuredIndexConsent() {
@@ -34,7 +40,7 @@ async function hasStructuredIndexConsent() {
   return await store.get<boolean>('ragStructuredKnowledgeConsent') ?? false
 }
 
-async function registerDocument(document: KnowledgeSourceDocument) {
+async function registerDocument(document: KnowledgeSourceDocument, sourceRevision?: string) {
   const existing = await getKnowledgeSource(document.sourceKey)
   const unchanged = existing?.contentHash === document.contentHash
     && existing.indexedHash === document.contentHash
@@ -44,12 +50,34 @@ async function registerDocument(document: KnowledgeSourceDocument) {
     indexedHash: unchanged ? existing.indexedHash : null,
     status: unchanged ? 'ready' : 'pending',
     error: null,
-  })
-  getBM25Index()?.replaceByFilename(
-    document.sourceKey,
-    document.chunks.map(chunk => chunk.content)
-  )
+  }, sourceRevision)
+  if (existing?.contentHash !== document.contentHash) invalidateWorkspaceBM25(document.sourceKey)
   return !unchanged
+}
+
+/** Refresh only saved changes requested by this search, without starting embeddings. */
+export async function refreshChangedKnowledgeRegistry(types: KnowledgeSourceType[], assertCurrent: () => Promise<void>) {
+  const first = await listStructuredKnowledgeChanges(types)
+  if (!first.length) return
+  const keys = new Set(first.map(change => change.sourceKey))
+  async function refresh(changes: typeof first) {
+    for (const { sourceKey, revision } of changes) {
+      await assertCurrent()
+      const document = await getKnowledgeSourceDocument(sourceKey)
+      await assertCurrent()
+      if (document) await registerDocument(document, revision)
+      else {
+        await removeDeletedStructuredKnowledgeSource(sourceKey)
+        await acknowledgeStructuredKnowledgeChange(sourceKey, revision)
+      }
+      invalidateKnowledgeLexicalCache(sourceKey)
+    }
+  }
+  await refresh(first)
+  // A source edited while being read gets one retry. A continuously changing
+  // document remains queued for the next search without holding up this one.
+  const remaining = await listStructuredKnowledgeChanges(types)
+  await refresh(remaining.filter(change => keys.has(change.sourceKey)))
 }
 
 export async function indexKnowledgeDocument(document: KnowledgeSourceDocument): Promise<boolean> {
@@ -82,10 +110,6 @@ export async function indexKnowledgeDocument(document: KnowledgeSourceDocument):
         }] : []
       })
     )
-    getBM25Index()?.replaceByFilename(
-      document.sourceKey,
-      document.chunks.map(chunk => chunk.content)
-    )
     await updateKnowledgeSourceIndexState(document.sourceKey, {
       status: 'ready',
       indexedHash: document.contentHash,
@@ -112,8 +136,12 @@ async function drainQueue() {
       pendingKeys.delete(sourceKey)
       const document = await getKnowledgeSourceDocument(sourceKey)
       if (!document) {
-        await deleteVectorDocumentsByFilename(sourceKey)
-        await deleteKnowledgeSource(sourceKey)
+        if (sourceKey.startsWith('article:')) {
+          await deleteVectorDocumentsByFilename(sourceKey)
+          await deleteKnowledgeSource(sourceKey)
+        } else {
+          await removeDeletedStructuredKnowledgeSource(sourceKey)
+        }
         continue
       }
       if (!isKnowledgeSourceEnabled(document, settings)) {
@@ -129,14 +157,19 @@ async function drainQueue() {
 }
 
 export function enqueueKnowledgeSourceIndex(sourceKey: string) {
+  invalidateKnowledgeLexicalCache(sourceKey)
+  void import('@/lib/wiki/queue').then(({ enqueueWikiSource }) => enqueueWikiSource(sourceKey))
+    .catch(error => console.error('Failed to schedule Wiki source:', error))
   pendingKeys.add(sourceKey)
   void drainQueue()
 }
 
-export async function removeKnowledgeSourceIndex(sourceKey: string) {
+export async function removeKnowledgeSourceIndex(sourceKey: string, wikiStableId?: string | null) {
+  invalidateKnowledgeLexicalCache(sourceKey)
   pendingKeys.delete(sourceKey)
-  await deleteVectorDocumentsByFilename(sourceKey)
-  await deleteKnowledgeSource(sourceKey)
+  const { removeWikiSource } = await import('@/lib/wiki/queue')
+  await removeWikiSource(sourceKey, 'deleted', undefined, wikiStableId)
+  await removeDeletedStructuredKnowledgeSource(sourceKey)
 }
 
 export async function resumeKnowledgeIndexQueue() {
@@ -175,30 +208,42 @@ export async function processStructuredKnowledgeSources(
   return { total: documents.length, success, failed, paused }
 }
 
+// Opening the workspace reads metadata for previously registered canvases. New or
+// changed bodies are hashed one at a time, without their undo and redo histories.
+async function registerCanvasSources(queuePending: boolean) {
+  const inventory = await getCanvasRegistryInventory()
+  for (const source of inventory) {
+    if (source.registered) {
+      if (queuePending && source.status !== 'ready') pendingKeys.add(source.sourceKey)
+      continue
+    }
+    const document = await getKnowledgeSourceDocument(source.sourceKey)
+    if (document && await registerDocument(document, source.revision) && queuePending) pendingKeys.add(source.sourceKey)
+  }
+  return inventory
+}
+
 export async function bootstrapStructuredKnowledgeRegistry() {
-  const documents = [
-    ...await collectRecordKnowledgeDocuments(),
-    ...await collectCanvasKnowledgeDocuments(),
-  ]
-  for (const document of documents) await registerDocument(document)
+  const records = await collectRecordKnowledgeDocuments()
+  for (const document of records) await registerDocument(document)
+  const canvases = await registerCanvasSources(false)
   const store = await Store.load('store.json')
   const consent = await store.get<boolean>('ragStructuredKnowledgeConsent')
   if (consent === undefined) {
-    await store.set('ragStructuredKnowledgeConsent', documents.length === 0)
+    await store.set('ragStructuredKnowledgeConsent', !records.length && !canvases.length)
   }
 }
 
 export async function reconcileStructuredKnowledgeSources() {
-  const documents = [
-    ...await collectRecordKnowledgeDocuments(),
-    ...await collectCanvasKnowledgeDocuments(),
-  ]
-  const currentKeys = new Set(documents.map(document => document.sourceKey))
+  invalidateKnowledgeLexicalCache()
+  const records = await collectRecordKnowledgeDocuments()
+  const canvases = await registerCanvasSources(true)
+  const currentKeys = new Set([...records, ...canvases].map(source => source.sourceKey))
   const registered = await getKnowledgeSources({ sourceTypes: ['record', 'canvas'] })
   for (const source of registered) {
     if (!currentKeys.has(source.sourceKey)) await removeKnowledgeSourceIndex(source.sourceKey)
   }
-  for (const document of documents) {
+  for (const document of records) {
     if (await registerDocument(document)) pendingKeys.add(document.sourceKey)
   }
   await drainQueue()
@@ -234,8 +279,7 @@ export async function getReadyKnowledgeVectorKeys(sourceTypes?: readonly Knowled
 export async function hydrateArticleKnowledgeRegistry() {
   const sources = await getKnowledgeSources({ sourceTypes: ['article'] })
   for (const source of sources) {
-    const docs = await getVectorDocumentsByFilename(source.sourceKey)
-    if (docs.length === 0 && source.status === 'ready') {
+    if (source.status === 'ready' && !await checkVectorDocumentExists(source.sourceKey)) {
       await updateKnowledgeSourceIndexState(source.sourceKey, { status: 'pending', indexedHash: null })
     }
   }

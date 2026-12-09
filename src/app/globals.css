@@ -38,6 +38,10 @@
   --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-warning: hsl(var(--warning));
   --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-info: hsl(var(--info));
+  --color-info-foreground: hsl(var(--info-foreground));
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
@@ -138,6 +142,40 @@
   animation: recordSearchBreathe 1.5s ease-in-out 2;
 }
 
+/* Preserve the bookcase silhouette while its books gently move during Wiki work. */
+@keyframes wikiBookLift {
+  0%, 42%, 100% { transform: translateY(0); }
+  18%, 26% { transform: translateY(-2px); }
+}
+
+@keyframes wikiBookSettle {
+  0%, 40%, 100% { transform: translateY(0) rotate(0deg); }
+  60%, 72% { transform: translateY(-1px) rotate(-5deg); }
+}
+
+@keyframes wikiWorkBreathe {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .notegen-wiki-icon[data-wiki-working="true"] {
+    animation: wikiWorkBreathe 1.8s ease-in-out infinite;
+  }
+
+  /* LibraryBig's rectangle and first path are one book, including its spine. */
+  .notegen-wiki-icon[data-wiki-working="true"] > rect,
+  .notegen-wiki-icon[data-wiki-working="true"] > path:first-of-type {
+    animation: wikiBookLift 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .notegen-wiki-icon[data-wiki-working="true"] > path:nth-of-type(2) {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: wikiBookSettle 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+}
+
 /* 基础样式 - 包含主题变量定义 */
 @layer base {
   :root {
@@ -161,6 +199,10 @@
     --destructive-foreground: 0 0% 98%;
     --warning: 38 92% 50%;
     --warning-foreground: 32 95% 25%;
+    --success: 142 71% 45%;
+    --success-foreground: 142 72% 24%;
+    --info: 217 91% 60%;
+    --info-foreground: 221 83% 35%;
     --promotion-gradient-start: 263 70% 50%;
     --promotion-gradient-middle: 330 75% 48%;
     --promotion-gradient-end: 24 90% 45%;
@@ -216,6 +258,10 @@
     --destructive-foreground: 0 0% 98%;
     --warning: 38 92% 50%;
     --warning-foreground: 48 96% 65%;
+    --success: 142 71% 45%;
+    --success-foreground: 142 69% 72%;
+    --info: 217 91% 60%;
+    --info-foreground: 213 94% 78%;
     --promotion-gradient-start: 263 90% 70%;
     --promotion-gradient-middle: 330 85% 68%;
     --promotion-gradient-end: 32 95% 62%;
@@ -462,6 +508,12 @@ html, body {
   }
 }
 
+/* The text settings use md for their 16px option. */
+.text-md {
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
 .file-manager-item {
   position: relative;
   display: flex;
@@ -488,6 +540,17 @@ html, body {
 
 .file-manager-item:focus-visible {
   box-shadow: inset 0 0 0 1px hsl(var(--sidebar-ring) / 0.65);
+}
+
+[data-file-manager-status] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.file-manager-item:hover [data-file-manager-status],
+[data-file-manager-status]:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .file-manager-item.active {
@@ -659,17 +722,28 @@ ol {
 
 .tab-scrollbar-track {
   position: absolute;
-  inset-inline: 2px;
+  inset-inline: 0;
   bottom: 0;
   height: 4px;
-  background-color: transparent;
-  opacity: 1;
-  transition: background-color 0.15s ease, opacity 0.2s ease;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
   pointer-events: none;
 }
 
 .tab-scrollbar-track.is-scrolling {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .tab-scrollbar-wrapper:hover > .tab-scrollbar-track {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-scrollbar-track {
+    transition: none;
+  }
 }
 
 .tab-scrollbar-thumb {
@@ -678,8 +752,6 @@ ol {
   height: 100%;
   border-radius: 9999px;
   background: var(--scrollbar-thumb);
-  min-width: 24px;
-  transition: transform 0.08s linear;
 }
 
 @layer base {
@@ -776,6 +848,13 @@ ol {
 .dark .search-result.is-current {
   background-color: #ea580c !important;
   color: #fff !important;
+}
+
+/* 错误提示出现时加宽桌面端消息栈，保持卡片对齐并留出窗口边距。 */
+@media (min-width: 640px) {
+  [data-sonner-toaster].toaster:has([data-sonner-toast][data-type="error"]) {
+    --width: min(560px, calc(100vw - 48px)) !important;
+  }
 }
 
 /* Photo preview should leave breathing room around large images. */

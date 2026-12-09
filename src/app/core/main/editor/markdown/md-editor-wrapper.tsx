@@ -4,16 +4,11 @@ import useArticleStore from '@/stores/article'
 import { useEffect, useState, useCallback, useRef, RefObject } from 'react'
 import { TipTapEditor } from './tiptap-editor'
 import { Outline } from './outline'
+import { useDesktopEditorOutline } from './use-desktop-editor-outline'
 import { Loader2, Download } from 'lucide-react'
 import { useTranslations } from 'next-intl'
+import { toast } from 'sonner'
 import emitter, { type Events } from '@/lib/emitter'
-import {
-  DEFAULT_OUTLINE_WIDTH,
-  getFileOutlineOpenStoreKey,
-  normalizeOutlineWidth,
-  OUTLINE_WIDTH_STORE_KEY,
-} from '@/lib/outline-preferences'
-import { Store } from '@tauri-apps/plugin-store'
 import { useShallow } from 'zustand/react/shallow'
 import useSettingStore from '@/stores/setting'
 import {
@@ -23,6 +18,7 @@ import {
   workspaceRootsReferToSameLocation,
 } from '@/lib/editor-deactivation'
 import { writeSelfHostedWorkspaceText } from '@/lib/self-hosted-sync/files'
+import type { EditorTextSaveState } from '@/lib/editor-text-save'
 
 interface MdEditorProps {
   tabContentsRef: RefObject<Record<string, string>>
@@ -49,15 +45,10 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     articleLoading: state.loading,
     setTabDisposition: state.setTabDisposition,
   })))
+  const workspacePath = useSettingStore(state => state.workspacePath)
   const {
-    enableOutline,
-    outlinePosition,
-    workspacePath,
-  } = useSettingStore(useShallow((state) => ({
-    enableOutline: state.enableOutline,
-    outlinePosition: state.outlinePosition,
-    workspacePath: state.workspacePath,
-  })))
+    outlineOpen, showPanel, outlinePosition, outlineWidth, toggleOutline, changeOutlineWidth, commitOutlineWidth,
+  } = useDesktopEditorOutline(filePath, isActive)
 
   const t = useTranslations('article.file.sync')
   const tEditor = useTranslations('editor')
@@ -65,15 +56,12 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   const isCreatingFileRef = useRef(false)
   // Track loaded state per file path - Bug fix: make this cleanup possible
   const loadedPathsRef = useRef<Set<string>>(new Set())
-  // Bug fix: Track which file's content is currently in currentArticle
-  const currentArticlePathRef = useRef<string | null>(null)
   // Bug fix: Track if editor content has been initialized to prevent saving empty content
   const contentInitializedRef = useRef(false)
   // Bug fix: Track expected content to detect if editor is behind
   const expectedContentRef = useRef<string | null>(null)
-  // Outline panel state
-  const [outlineOpen, setOutlineOpen] = useState(enableOutline)
-  const [outlineWidth, setOutlineWidth] = useState(DEFAULT_OUTLINE_WIDTH)
+  const diskStateRef = useRef<EditorTextSaveState | null>(null)
+  const savePathRef = useRef(filePath)
   // State for editor instance (to trigger re-render when ready)
   const [editorInstance, setEditorInstance] = useState<any>(null)
   // Track if editor has called onEditorReady (meaning it's fully initialized)
@@ -81,6 +69,39 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   // AI streaming state
   const [aiStreaming, setAiStreaming] = useState(false)
   const terminateRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    savePathRef.current = filePath
+    const handlePathMoved = ({ oldPath, newPath }: Events['editor-navigation-path-moved']) => {
+      const path = savePathRef.current
+      if (path === oldPath || path.startsWith(`${oldPath}/`)) {
+        savePathRef.current = `${newPath}${path.slice(oldPath.length)}`
+      }
+    }
+    emitter.on('editor-navigation-path-moved', handlePathMoved)
+    return () => emitter.off('editor-navigation-path-moved', handlePathMoved)
+  }, [filePath])
+
+  useEffect(() => {
+    const notify = ({ path, fileName }: Events['editor-external-change-preserved']) => {
+      if (path === savePathRef.current) {
+        toast.warning(tEditor('externalSave.title'), {
+          description: tEditor('externalSave.description', { fileName }),
+          duration: 12000,
+          id: `editor-external-save:${path}`,
+        })
+      }
+    }
+    const notifyFailed = ({ path }: Events['editor-save-failed']) => {
+      if (path === savePathRef.current) toast.error(tEditor('externalSave.failed'), { id: `editor-save-failed:${path}` })
+    }
+    emitter.on('editor-external-change-preserved', notify)
+    emitter.on('editor-save-failed', notifyFailed)
+    return () => {
+      emitter.off('editor-external-change-preserved', notify)
+      emitter.off('editor-save-failed', notifyFailed)
+    }
+  }, [tEditor])
 
   // Bug fix: Listen for file close events to clean up loaded state
   useEffect(() => {
@@ -94,22 +115,6 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       emitter.off('editor-file-close', handleFileClose as any)
       // Also clean up on component unmount
       loadedPathsRef.current.delete(filePath)
-    }
-  }, [filePath])
-
-  // Bug fix: Listen for article opened events to track which file currentArticle belongs to
-  useEffect(() => {
-    const handleArticleOpened = (event: { path: string; content: string }) => {
-      if (event.path === filePath) {
-        currentArticlePathRef.current = filePath
-      } else {
-        // Bug fix: If a different file was opened, clear the reference
-        currentArticlePathRef.current = null
-      }
-    }
-    emitter.on('article-opened', handleArticleOpened as any)
-    return () => {
-      emitter.off('article-opened', handleArticleOpened as any)
     }
   }, [filePath])
 
@@ -150,13 +155,13 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       }
 
       expectedContentRef.current = event.content
+      diskStateRef.current = { content: event.content }
       contentInitializedRef.current = true
       const targetIsActive = editorPathsReferToSameFile(
         useArticleStore.getState().activeFilePath,
         filePath,
         event.workspaceRoot,
       )
-      currentArticlePathRef.current = targetIsActive ? filePath : null
       if (tabContentsRef.current) {
         tabContentsRef.current[filePath] = event.content
       }
@@ -205,54 +210,6 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     }
   }, [filePath])
 
-  const loadOutlineWidth = useCallback(async () => {
-    const store = await Store.load('store.json')
-    setOutlineWidth(normalizeOutlineWidth(await store.get(OUTLINE_WIDTH_STORE_KEY)))
-  }, [])
-
-  useEffect(() => {
-    loadOutlineWidth()
-  }, [loadOutlineWidth])
-
-  useEffect(() => {
-    if (!isActive) return
-
-    loadOutlineWidth()
-  }, [isActive, loadOutlineWidth])
-
-  useEffect(() => {
-    let disposed = false
-    const loadOutlineOpen = async () => {
-      const store = await Store.load('store.json')
-      const storedValue = await store.get<boolean>(getFileOutlineOpenStoreKey(workspacePath, filePath))
-      if (!disposed) setOutlineOpen(typeof storedValue === 'boolean' ? storedValue : enableOutline)
-    }
-    void loadOutlineOpen()
-    return () => { disposed = true }
-  }, [enableOutline, filePath, workspacePath])
-
-  const handleToggleOutline = useCallback(() => {
-    setOutlineOpen(current => {
-      const next = !current
-      void Store.load('store.json').then(async store => {
-        await store.set(getFileOutlineOpenStoreKey(workspacePath, filePath), next)
-        await store.save()
-      })
-      return next
-    })
-  }, [filePath, workspacePath])
-
-  const handleOutlineWidthChange = useCallback((width: number) => {
-    setOutlineWidth(normalizeOutlineWidth(width))
-  }, [])
-
-  const handleOutlineWidthCommit = useCallback(async (width: number) => {
-    const normalizedWidth = normalizeOutlineWidth(width)
-    setOutlineWidth(normalizedWidth)
-    const store = await Store.load('store.json')
-    await store.set(OUTLINE_WIDTH_STORE_KEY, normalizedWidth)
-  }, [])
-
   // Resolve initial content from the shared tab cache, the store's active file,
   // or the file itself. Split groups can restore several files at once, while
   // the article store intentionally has only one globally active document.
@@ -262,15 +219,19 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
 
     // Bug fix: Check cache first
     if (tabContentsRef.current && tabContentsRef.current[filePath] !== undefined) {
-      setInitialContent(tabContentsRef.current[filePath])
+      const content = tabContentsRef.current[filePath]
+      diskStateRef.current = { content }
+      setInitialContent(content)
       loadedPathsRef.current.add(filePath)
       contentInitializedRef.current = true
       return
     }
 
-    const { activeFilePath: storeActivePath } = useArticleStore.getState()
-    if (storeActivePath === filePath) {
+    // Path and content must come from the same render snapshot. A tab switch
+    // can change the live store before this effect runs.
+    if (activeFilePath === filePath) {
       if (articleLoading) return
+      diskStateRef.current = { content: currentArticle }
       setInitialContent(currentArticle)
       if (tabContentsRef.current) {
         tabContentsRef.current[filePath] = currentArticle
@@ -289,6 +250,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         const pathOptions = await getFilePathOptions(filePath)
         const content = await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
         if (disposed || loadedPathsRef.current.has(filePath)) return
+        diskStateRef.current = { content }
         if (tabContentsRef.current) tabContentsRef.current[filePath] = content
         loadedPathsRef.current.add(filePath)
         contentInitializedRef.current = true
@@ -302,17 +264,13 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     return () => {
       disposed = true
     }
-  }, [articleLoading, currentArticle, filePath, tabContentsRef])
+  }, [activeFilePath, articleLoading, currentArticle, filePath, tabContentsRef])
 
-  // Subscribe to currentArticle changes (for remote file pull results)
-  // Bug fix: Only update if currentArticle belongs to this file
+  // Apply active-document updates only after that document has finished loading.
   useEffect(() => {
-    // Bug fix: Only process if currentArticle belongs to this file
-    // Also check against store's activeFilePath as fallback
-    const { activeFilePath: storeActivePath } = useArticleStore.getState()
-    const isThisFile = currentArticlePathRef.current === filePath || storeActivePath === filePath
+    if (activeFilePath !== filePath || articleLoading) return
 
-    if (currentArticle && currentArticle.length > 0 && currentArticle !== initialContent && isThisFile) {
+    if (currentArticle !== initialContent) {
       // Bug fix: Set expected content BEFORE updating initialContent
       // This ensures handleContentChange knows what to expect
       expectedContentRef.current = currentArticle
@@ -327,16 +285,17 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       // Fix cursor jump: Only trigger remote content update if this is a remote pull
       // This prevents unnecessary setContent during local saves
       if (justPulledFile) {
+        diskStateRef.current = { content: currentArticle }
         emitter.emit('editor-content-from-remote', { content: currentArticle })
       }
-    } else if (currentArticle === '' && isThisFile && initialContent === '') {
+    } else if (currentArticle === '' && initialContent === '') {
       // Genuinely empty file - hide loading and mark as initialized
       // Bug fix: Set expected content for empty file
       expectedContentRef.current = ''
       // Mark as initialized for empty files so user can start typing
       contentInitializedRef.current = true
     }
-  }, [currentArticle, filePath, tabContentsRef, initialContent, justPulledFile])
+  }, [activeFilePath, articleLoading, currentArticle, filePath, tabContentsRef, initialContent, justPulledFile])
 
   // Handle content changes for this editor's document. Split groups may edit a
   // document before the global active-file transition has finished, so always
@@ -363,25 +322,23 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     if (!contentInitializedRef.current) {
       contentInitializedRef.current = true
     }
-    // Update cache
-    if (filePath && tabContentsRef.current) {
-      tabContentsRef.current[filePath] = content
-    }
-
-    if (filePath) {
+    // TipTap can flush an edit as the old tab unmounts after a rename.
+    const savePath = savePathRef.current
+    if (savePath) {
+      if (tabContentsRef.current) tabContentsRef.current[savePath] = content
       const previewTab = useArticleStore.getState().openTabs.find(tab => (
-        tab.path === filePath && tab.preview
+        tab.path === savePath && tab.preview
       ))
       if (previewTab) void setTabDisposition(previewTab.id, 'regular')
-      saveCurrentArticle(content, filePath)
-    } else if (!filePath && !isCreatingFileRef.current) {
+      void saveCurrentArticle(content, savePath, diskStateRef.current ?? undefined)
+    } else if (!isCreatingFileRef.current) {
       // Auto-create untitled file
       isCreatingFileRef.current = true
       void createUntitledFile(content).finally(() => {
         isCreatingFileRef.current = false
       })
     }
-  }, [saveCurrentArticle, setTabDisposition, filePath, tabContentsRef])
+  }, [saveCurrentArticle, setTabDisposition, tabContentsRef])
 
   // Handle editor ready - store editor instance
   const handleEditorReady = useCallback((editor: any) => {
@@ -475,7 +432,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     )
   }
 
-  const showOutline = outlineOpen && !isThisEditorPulling && editorReady && editorInstance
+  const showOutline = showPanel && !isThisEditorPulling && editorReady && editorInstance
   const renderOutline = () => editorInstance ? (
     <Outline
       editor={editorInstance}
@@ -483,8 +440,8 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       position={outlinePosition}
       documentKey={filePath}
       width={outlineWidth}
-      onWidthChange={handleOutlineWidthChange}
-      onWidthCommit={handleOutlineWidthCommit}
+      onWidthChange={changeOutlineWidth}
+      onWidthCommit={commitOutlineWidth}
     />
   ) : null
 
@@ -516,11 +473,11 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         placeholder={tEditor('placeholder')}
         activeFilePath={filePath}
         onEditorReady={handleEditorReady}
-          outlineOpen={outlineOpen}
+        outlineOpen={outlineOpen}
         outlinePosition={outlinePosition}
         outlineWidth={outlineWidth}
         outlineInLayout
-        onToggleOutline={handleToggleOutline}
+        onToggleOutline={toggleOutline}
         applyLayoutPreferences
         isActive={isActive}
         editable={!disabled && !isThisEditorPulling && !aiStreaming}

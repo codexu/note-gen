@@ -96,6 +96,7 @@ import {
 import useCanvasStore from '@/stores/canvas'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
+import useSyncStore from '@/stores/sync'
 import useMarkStore from '@/stores/mark'
 import { useSidebarStore } from '@/stores/sidebar'
 import { insertMark, type Mark } from '@/db/marks'
@@ -163,7 +164,7 @@ import {
   CanvasToolsSidebar,
   type InsertableCanvasNodeType,
 } from './canvas-tools-sidebar'
-import { canvasDocumentToMermaid, mermaidToCanvasDocument } from '@/lib/canvas/mermaid'
+import { canvasDocumentToMermaid, MermaidCanvasParseError, mermaidToCanvasDocument } from '@/lib/canvas/mermaid'
 import { parseCanvasProjectFile, serializeCanvasProject } from '@/lib/canvas/file-format'
 import { cn } from '@/lib/utils'
 import {
@@ -328,7 +329,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const document = useCanvasStore(state => state.documents[canvasId])
   const updateDocument = useCanvasStore(state => state.updateDocument)
   const updateHistory = useCanvasStore(state => state.updateHistory)
-  const openProject = useCanvasStore(state => state.openProject)
+  const loadProject = useCanvasStore(state => state.loadProject)
   const projects = useCanvasStore(state => state.projects)
   const activeCanvasId = useCanvasStore(state => state.activeCanvasId)
   const setCanvasSelectionContext = useCanvasStore(state => state.setSelectionContext)
@@ -336,6 +337,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const fileTree = useArticleStore(state => state.fileTree)
   const loadFileTree = useArticleStore(state => state.loadFileTree)
   const canvasGridVisible = useSettingStore(state => state.canvasGridVisible)
+  const syncMethod = useSettingStore(state => state.primaryBackupMethod)
+  const selfHostedReady = useSyncStore(state => state.selfHostedRuntimeReady)
   const canvasSnapToGrid = useSettingStore(state => state.canvasSnapToGrid)
   const canvasMinimapVisible = useSettingStore(state => state.canvasMinimapVisible)
   const canvasGridStyle = useSettingStore(state => state.canvasGridStyle)
@@ -673,21 +676,35 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
 
   useEffect(() => {
     if (!document) {
-      void openProject(canvasId)
+      void loadProject(canvasId)
     }
-  }, [canvasId, document, openProject])
+  }, [canvasId, document, loadProject])
 
-  useEffect(() => () => {
-    endCanvasLocalInteraction(canvasId, 'drawing')
-    endCanvasLocalInteraction(canvasId, 'drag')
-    endCanvasLocalInteraction(canvasId, 'resize')
-    if (pendingDocumentTimerRef.current) clearTimeout(pendingDocumentTimerRef.current)
-    const pendingDocument = pendingDocumentRef.current
-    if (pendingDocument) {
-      useCanvasStore.getState().updateDocument(canvasId, pendingDocument)
-      pendingDocumentRef.current = null
+  const hasCanvasDocument = Boolean(document)
+  useEffect(() => {
+    if (!isActive || !hasCanvasDocument || syncMethod !== 'selfHosted' || !selfHostedReady) return
+    let cancelled = false
+    void import('@/lib/self-hosted-sync/canvas-collaboration').then(({ openCanvasCollaboration }) => {
+      const current = useCanvasStore.getState().documents[canvasId]
+      if (!cancelled && current) return openCanvasCollaboration(canvasId, current)
+    }).catch(error => console.warn('[self-hosted-sync] Unable to open canvas collaboration', { canvasId, error }))
+    return () => { cancelled = true }
+  }, [canvasId, hasCanvasDocument, isActive, syncMethod, selfHostedReady])
+
+  useEffect(() => {
+    const release = useCanvasStore.getState().retainEditor(canvasId)
+    return () => {
+      endCanvasLocalInteraction(canvasId, 'drawing')
+      endCanvasLocalInteraction(canvasId, 'drag')
+      endCanvasLocalInteraction(canvasId, 'resize')
+      if (pendingDocumentTimerRef.current) clearTimeout(pendingDocumentTimerRef.current)
+      const pendingDocument = pendingDocumentRef.current
+      if (pendingDocument) {
+        useCanvasStore.getState().updateDocument(canvasId, pendingDocument)
+        pendingDocumentRef.current = null
+      }
+      void release().catch(error => console.error('Failed to save canvas on close:', error))
     }
-    void useCanvasStore.getState().saveProject(canvasId)
   }, [canvasId])
 
   useEffect(() => {
@@ -1998,11 +2015,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     }
   }, [canvasId, getCurrentDocument, projects, t])
 
-  const applyImportedContent = useCallback((source: string) => {
-    const trimmedSource = source.trim()
-    const nextDocument = trimmedSource.startsWith('{')
-      ? parseCanvasProjectFile(trimmedSource).document
-      : mermaidToCanvasDocument(trimmedSource)
+  const applyImportedContent = useCallback((source: string, isMermaidFile = false) => {
+    const nextDocument = !isMermaidFile && source.trimStart().startsWith('{')
+      ? parseCanvasProjectFile(source.trim()).document
+      : mermaidToCanvasDocument(source)
     pushHistory()
     setNodes(nextDocument.nodes as FlowCanvasNode[])
     setEdges(nextDocument.edges as Edge[])
@@ -2018,10 +2034,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         filters: [{ name: t('import.fileType'), extensions: ['json', 'canvas', 'mmd', 'mermaid'] }],
       })
       if (!path || Array.isArray(path)) return
-      applyImportedContent(await readTextFile(path))
+      applyImportedContent(await readTextFile(path), /\.(mmd|mermaid)$/i.test(path))
     } catch (error) {
       console.error('Failed to import canvas:', error)
-      toast.error(t('import.error'))
+      toast.error(t('import.error'), {
+        description: error instanceof MermaidCanvasParseError
+          ? t(`import.mermaid.${error.reason}`, { line: error.lineNumber ?? '' })
+          : undefined,
+      })
     }
   }, [applyImportedContent, t])
 
@@ -2032,7 +2052,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       setImportContentDraft('')
     } catch (error) {
       console.error('Failed to import canvas content:', error)
-      toast.error(t('import.error'))
+      toast.error(t('import.error'), {
+        description: error instanceof MermaidCanvasParseError
+          ? t(`import.mermaid.${error.reason}`, { line: error.lineNumber ?? '' })
+          : undefined,
+      })
     }
   }, [applyImportedContent, importContentDraft, t])
 

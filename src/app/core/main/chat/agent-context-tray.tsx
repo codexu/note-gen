@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { usePathname, useRouter } from "next/navigation"
 import {
   ChevronRight,
   Database,
@@ -12,40 +11,22 @@ import {
   PanelsTopLeft,
   Sparkles,
 } from "lucide-react"
-import { createCanvasTab } from "@/app/core/main/canvas/canvas-tab"
-import useArticleStore from "@/stores/article"
-import useCanvasStore from "@/stores/canvas"
-import useMarkStore from "@/stores/mark"
-import { useSidebarStore } from "@/stores/sidebar"
-import useTagStore from "@/stores/tag"
 import type { AgentSkillSummary } from "@/lib/agent/types"
 import { cn } from "@/lib/utils"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
-
-export interface RagSourceDetail {
-  filepath: string
-  filename: string
-  content: string
-  sourceKey?: string
-  sourceType?: 'article' | 'record' | 'canvas'
-  sourceId?: string
-  locator?: {
-    filePath?: string
-    markId?: number
-    tagId?: number
-    canvasId?: string
-    nodeIds?: string[]
-  }
-  updatedAt?: number
-}
+import { KnowledgeSourceLink } from '@/components/chat-ui/knowledge-source-link'
+import { KnowledgeSourceEvidence } from './knowledge-source-evidence'
+import type { RagSourceDetail } from '@/types/knowledge'
 
 interface AgentContextTrayProps {
+  workspaceFingerprint?: string | null
   ragSources?: string[]
   ragSourceDetails?: RagSourceDetail[]
   loadedSkills?: AgentSkillSummary[]
 }
 
 export function AgentContextTray({
+  workspaceFingerprint,
   ragSources = [],
   ragSourceDetails = [],
   loadedSkills = [],
@@ -55,9 +36,6 @@ export function AgentContextTray({
   const [showRag, setShowRag] = React.useState(false)
   const [showSkills, setShowSkills] = React.useState(false)
   const [expandedSkillDescriptions, setExpandedSkillDescriptions] = React.useState<string[]>([])
-  const { setActiveFilePath } = useArticleStore()
-  const router = useRouter()
-  const pathname = usePathname()
 
   const detailMap = React.useMemo(
     () => new Map(ragSourceDetails.map((detail) => [detail.filename, detail])),
@@ -66,8 +44,10 @@ export function AgentContextTray({
 
   const sourceSummary = React.useMemo(() => {
     const counts = { article: 0, record: 0, canvas: 0, unknown: 0 }
-    ragSources.forEach((source) => {
-      const sourceType = detailMap.get(source)?.sourceType
+    ragSources.forEach((source, index) => {
+      const indexedDetail = ragSourceDetails[index]
+      const detail = indexedDetail?.filename === source ? indexedDetail : detailMap.get(source)
+      const sourceType = detail?.sourceType
       if (sourceType) counts[sourceType] += 1
       else counts.unknown += 1
     })
@@ -78,46 +58,7 @@ export function AgentContextTray({
       counts.unknown ? t('sourceCount', { count: counts.unknown }) : '',
     ].filter(Boolean)
     return new Intl.ListFormat(locale, { style: 'short', type: 'conjunction' }).format(parts)
-  }, [detailMap, locale, ragSources, t])
-
-  const openRagSource = async (detail: RagSourceDetail) => {
-    if (detail.sourceType === 'record' && detail.locator?.markId) {
-      if (detail.locator.tagId) {
-        await useTagStore.getState().setCurrentTagId(detail.locator.tagId)
-      }
-      await useSidebarStore.getState().setLeftSidebarTab('notes')
-      await useMarkStore.getState().fetchMarks()
-      useMarkStore.getState().setPendingScrollMarkId(detail.locator.markId)
-      useMarkStore.getState().setHighlightedMarkId(detail.locator.markId)
-      if (pathname.startsWith('/mobile')) router.push('/mobile/record')
-      return
-    }
-
-    if (detail.sourceType === 'canvas' && detail.locator?.canvasId) {
-      const canvasId = detail.locator.canvasId
-      useCanvasStore.getState().setPendingFocus({
-        canvasId,
-        nodeIds: detail.locator.nodeIds || [],
-      })
-      const project = await useCanvasStore.getState().openProject(canvasId)
-      if (!project) return
-      if (pathname.startsWith('/mobile')) {
-        router.push(`/mobile/canvas/editor?id=${encodeURIComponent(canvasId)}`)
-        return
-      }
-      await useArticleStore.getState().addTab(createCanvasTab(project))
-      await useSidebarStore.getState().setLeftSidebarTab('canvases')
-      return
-    }
-
-    const filepath = detail.locator?.filePath || detail.filepath
-    if (!filepath) return
-    await setActiveFilePath(
-      filepath,
-      true,
-      pathname.startsWith('/mobile') ? undefined : { tabOpenMode: 'preview' },
-    )
-  }
+  }, [detailMap, locale, ragSources, ragSourceDetails, t])
 
   const sourceIcon = (sourceType?: RagSourceDetail['sourceType']) => {
     if (sourceType === 'record') return <NotebookPen />
@@ -132,12 +73,6 @@ export function AgentContextTray({
     return t('typeSource')
   }
 
-  const openSourceLabel = (sourceType?: RagSourceDetail['sourceType']) => {
-    if (sourceType === 'record') return t('openRecord')
-    if (sourceType === 'canvas') return t('openCanvas')
-    if (sourceType === 'article') return t('openArticle')
-    return t('openSource')
-  }
 
   const toggleSkillDescription = (skillId: string) => {
     setExpandedSkillDescriptions((current) =>
@@ -159,6 +94,7 @@ export function AgentContextTray({
             <button
               type="button"
               className="group py-1.5 transition-colors hover:text-foreground"
+              aria-expanded={showRag}
               onClick={() => setShowRag((value) => !value)}
             >
               <MarkerIcon><Database /></MarkerIcon>
@@ -171,38 +107,28 @@ export function AgentContextTray({
 
           {showRag && (
             <div className="flex flex-col gap-1 pl-6">
-              {ragSources.map((source) => {
-                const detail = detailMap.get(source)
+              {ragSources.map((source, index) => {
+                const indexedDetail = ragSourceDetails[index]
+                const detail = indexedDetail?.filename === source ? indexedDetail : detailMap.get(source)
+                const sourceIdentity = detail?.sourceKey || `${source}:${index}`
                 return (
-                  <div key={source} className="flex flex-col gap-1 py-1 text-xs">
+                  <div key={sourceIdentity} className="flex flex-col gap-1 py-1 text-xs">
                     <Marker>
                       <MarkerIcon>{sourceIcon(detail?.sourceType)}</MarkerIcon>
                       <MarkerContent className="flex-1 truncate">{source}</MarkerContent>
-                      {detail && (
-                        <button
-                          type="button"
-                          className="shrink-0 text-primary hover:underline"
-                          onClick={() => void openRagSource(detail)}
-                        >
-                          {openSourceLabel(detail.sourceType)}
-                        </button>
-                      )}
+                      {detail && <KnowledgeSourceLink source={detail} articleWorkspace={workspaceFingerprint} revealInFileTree />}
                     </Marker>
+
                     {detail && (
                       <div className="truncate pl-6 text-[11px] text-muted-foreground">
                         {[
                           sourceTypeLabel(detail.sourceType),
                           detail.sourceType === 'article' ? (detail.locator?.filePath || detail.filepath) : undefined,
                           detail.sourceType === 'record' && detail.locator?.tagId ? t('tagLabel', { id: detail.locator.tagId }) : undefined,
-                          detail.updatedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(detail.updatedAt) : undefined,
                         ].filter(Boolean).join(' · ')}
                       </div>
                     )}
-                    {detail?.content && (
-                      <div className="truncate pl-6 text-muted-foreground">
-                        {detail.content}
-                      </div>
-                    )}
+                    {detail && <div className="pl-6"><KnowledgeSourceEvidence detail={detail} /></div>}
                   </div>
                 )
               })}

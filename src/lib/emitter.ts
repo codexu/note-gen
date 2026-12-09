@@ -1,10 +1,21 @@
 import mitt from 'mitt'
 import type { Editor } from '@tiptap/core'
-import type { OnboardingStepId } from '@/app/core/main/editor/onboarding-state'
 import type { CanvasDocument } from '@/types/canvas'
+import type { WikiRelatedFilesRequest } from '@/components/wiki/wiki-related-files'
 
 // 定义事件类型
 interface Events {
+  'wiki-show-related-files': WikiRelatedFilesRequest;
+  'workspace-file-changed': {
+    kind: 'created' | 'changed' | 'deleted' | 'moved' | 'rescan'
+    path: string
+    workspaceRoot: string
+    previousPath?: string
+  };
+  'self-hosted-workspaces-discovered': { profileId: string };
+  'self-hosted-conflicts-changed': undefined;
+  'self-hosted-conflict-resolved': { workspaceRoot: string; path: string };
+  'self-hosted-note-collaboration-reset': { workspaceRoot: string; path: string };
   'editor-reading-mode': {
     workspacePath: string
     path: string
@@ -21,6 +32,8 @@ interface Events {
   'editor-mode-changed': string;
   'external-content-update': string;
   'editor-content-from-remote': { content: string };
+  'editor-external-change-preserved': { path: string; fileName: string };
+  'editor-save-failed': { path: string };
   'editor-file-content-updated': { path: string; content: string };
   'editor-file-path-changed': { oldPath: string; newPath: string; content?: string };
   'editor-file-close': { path: string };
@@ -40,6 +53,7 @@ interface Events {
   'article-saved': {
     path: string
     content: string
+    wikiUploadTracked?: boolean
     pluginChangeType?: 'created' | 'changed'
     pluginNoteChangeAlreadyEmitted?: boolean
   };
@@ -47,8 +61,6 @@ interface Events {
   'toolbar-reset-selected-text': unknown;
   'quickRecordText': unknown;
   'quickRecordTextHandler': { prefillText?: string } | undefined;
-  'onboarding-record-prefill-changed': { prefillText?: string } | undefined;
-  'onboarding-step-complete': { step: OnboardingStepId; filePath?: string };
   'openWindow': unknown;
   'immediate-pull-needed': { type: string; path: string; hash: string; filePath: string } | { type: string; filePath: string } | { filePath: string; isRemoteFile: boolean };
   'getSettingModelList': unknown;
@@ -84,11 +96,16 @@ interface Events {
   'sync-content-updated': { path: string; content: string; workspaceRoot?: string };
   'sync-push-started': { path: string };
   'sync-push-completed': { path: string; success: boolean; sha?: string };
+  'sync-pulled': { path: string };
+  'sync-directory-completed': { path: string; workspacePath: string; provider: string; success: boolean; error?: string };
+  'sync-engine-completed': { provider: 'selfHosted'; errors: string[] };
+  'self-hosted-library-activity': { localRoot: string };
   'sync-sha-mismatch': {
     path: string
     workspacePath: string
     localSha?: string
     remoteSha?: string
+    remoteSnapshot?: { version: string | null; metadataKey: string }
     force?: boolean
   };
   'revertChat': unknown;
@@ -173,10 +190,22 @@ interface Events {
   // Agent 编辑器工具事件 - 内联定义避免重复
   'editor-get-selection': { resolve: (data: { text: string; from: number; to: number; html?: string; startLine?: number; endLine?: number }) => void };
   'editor-get-content': { resolve: (data: { markdown: string; text: string; wordCount: number; charCount: number; totalLines?: number; numberedLines?: string; version: number; selection?: { text: string; from: number; to: number; startLine: number; endLine: number } }) => void };
-  'editor-insert': { filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean }) => void };
+  'editor-insert': { isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void };
   'editor-undo': void;
   'editor-redo': void;
+  'editor-agent-restore': {
+    filePath: string
+    expectedContent: string
+    content: string
+    resolve: (result: { ok: boolean; reason?: 'changed' | 'unavailable' | 'failed' | 'busy' }) => void
+  };
+  'editor-agent-file-lock': { filePath: string; locked: boolean };
+  'editor-agent-diff-stale': { filePath: string; version?: number };
   'editor-agent-diff-preview': {
+    parseInlineMarkdown?: boolean
+    onSkipped?: () => void
+    version?: number
+    baseContent?: string
     originalContent: string;
     modifiedContent: string;
     filePath?: string;
@@ -185,7 +214,8 @@ interface Events {
   };
   'editor-agent-diff-clear': void;
   'mobile-editor-toggle-outline': void;
-  'editor-search-trigger': void;
+  'editor-search-trigger': void | { filePath: string };
+  'record-editor-save-requested': { markId: number };
   'editor-can-undo-redo': { resolve: (can: { undo: boolean; redo: boolean }) => void };
   'editor-prepare-deactivate': { resolve: (canDeactivate: boolean) => void };
   'editor-undo-redo-changed': { undo: boolean; redo: boolean };
@@ -199,6 +229,7 @@ interface Events {
   'canvas-agent-preview-clear': void;
   'canvas-auto-layout': { recordHistory?: boolean };
   'editor-replace': {
+    isCancelled?: () => boolean
     filePath: string;
     content?: string;
     range?: { from: number; to: number };

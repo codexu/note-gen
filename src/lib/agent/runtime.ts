@@ -1,4 +1,6 @@
+import { buildEditorTextEdits, EDITOR_EDIT_SKIPPED, EditorEditSkipped } from './editor-adapter'
 import type OpenAI from 'openai'
+import { takeToolDisplayTitle } from './tool-display'
 import { createAssistantToolCallMessage, createChatCompletionStreamWithToolChoiceFallback, createOpenAIClient, getAISettings, getChatTokenLimitParams, getSystemPromptContent, handleAIError, validateAIService, withFastAiRequestOptions } from '@/lib/ai/utils'
 import { estimateTokens } from '@/lib/ai/token-counter'
 import { AgentContextManager } from './context-manager'
@@ -9,11 +11,17 @@ import { memoryContextService } from '@/lib/context/loader'
 import { AgentRecoveryManager } from './recovery-manager'
 import { PendingMessageQueue } from './pending-message-queue'
 import { createAgentId, AgentTraceRecorder } from './trace-recorder'
-import { agentToolRegistry, buildEditorApprovalPreview } from './tool-registry'
+import { agentToolRegistry, buildEditorApprovalPreview, hasFileEditPreview, validateEditApprovalPreview, LOADED_SKILL_TOOL_NAMES } from './tool-registry'
 import { skillManager } from '@/lib/skills'
+import { getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
+import { getWorkspacePath } from '@/lib/workspace'
 import { buildMcpAgentToolCatalog } from '@/lib/mcp/agent-tools'
-import { agentDebugLog, previewText } from './debug-log'
+import { agentDebugLog, agentDebugText, isAgentDebugEnabled, previewText } from './debug-log'
 import { getRagAgentPolicy } from '@/lib/rag-agent-policy'
+import { WebSearchBudget } from './web-search-budget'
+import { parseKnowledgeSourceKey, type KnowledgeWikiPageGrant, type KnowledgeOriginalGrant, type KnowledgeWikiReadGrant } from '@/types/knowledge'
+import { getChatResponseText, parseChatResponseSpec } from '@/lib/chat-ui/response-catalog'
+import { createChatResponseStream } from '@/lib/chat-ui/response-stream'
 import type {
   AgentChange,
   AgentContextSnapshot,
@@ -57,10 +65,12 @@ async function executeAgentTool(
   runId: string,
   signal: AbortSignal | undefined,
   context: AgentContextSnapshot,
-  requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion']
+  requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion'],
+  workspaceIdentity?: string,
+  requestUserInteraction?: AgentToolExecutionContext['requestUserInteraction'],
 ): Promise<AgentToolResult> {
   try {
-    return await tool.execute(args, { runId, signal, context, requestUserQuestion })
+    return await tool.execute(args, { runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity })
   } catch (error) {
     if (isRequestAbortError(error)) {
       throw error
@@ -107,6 +117,9 @@ function stringifyToolResult(result: AgentToolResult) {
     data: result.data,
     error: result.error,
     changes: result.changes,
+    wikiPages: result.wikiPages?.map(page => ({ pageId: page.pageId, title: page.title,
+      excerpt: page.excerpt, sourceCount: page.sourceRefs.length,
+      relevanceScore: page.relevanceScore, updatedAt: page.updatedAt })),
   }
 
   return JSON.stringify(payload)
@@ -689,6 +702,10 @@ function isMutatingTool(tool: AgentTool) {
   return MUTATING_TOOL_RISKS.has(tool.risk)
 }
 
+function guardsFailedToolCall(tool: AgentTool) {
+  return isMutatingTool(tool) || tool.risk === 'script' || tool.risk === 'skill-install'
+}
+
 function getReadToolCallSignature(tool: AgentTool, args: Record<string, unknown>) {
   if (tool.risk !== 'read') {
     return undefined
@@ -752,6 +769,16 @@ export class AgentRuntime {
     const steps: AgentStep[] = []
     const toolCalls: ToolCall[] = []
     const changes: AgentChange[] = []
+    const runWorkspaceIdentity = getSkillWorkspaceIdentity(await getWorkspacePath())
+    const activeEditor = input.activeEditorOnly ? (await import('@/stores/article')).default : undefined
+    const assertRunContext = async () => {
+      if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== runWorkspaceIdentity) {
+        throw new Error('WORKSPACE_CHANGED: 工作区已切换，本次任务已停止。请在目标工作区重新发起请求。')
+      }
+      if (activeEditor && activeEditor.getState().activeFilePath !== input.activeFilePath) {
+        throw new Error('EDITOR_TARGET_CHANGED: 当前笔记已切换，请重新打开目标笔记。')
+      }
+    }
 
     const context: AgentContextSnapshot = {
       activeChatId: input.activeChatId,
@@ -806,6 +833,7 @@ export class AgentRuntime {
       .filter(tool =>
         (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
         && (aiConfig.enableWebSearch === true || tool.category !== 'web')
+        && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
       )
     const toolMap = new Map(allTools.map((tool) => [tool.name, tool]))
     let tools = selectToolsForContext(context, allTools, input.permissionMode)
@@ -865,6 +893,7 @@ export class AgentRuntime {
 
     const client = await createOpenAIClient(aiConfig)
     let editorStateReadLocked = hasInlineCurrentEditorState(context)
+    let lastLoggedEditorContext: string | undefined
     let editorSelectionReadLocked = hasInlineCurrentEditorSelection(context)
     let finalContent = ''
     let writeActionCompleted = false
@@ -878,17 +907,37 @@ export class AgentRuntime {
     }>()
     const successfulMutationCalls = new Set<string>()
     const toolResultEvidence = new Set<string>()
+    const webSearchBudget = new WebSearchBudget()
     let knowledgeSearchCount = 0
     const readKnowledgeSourceKeys = new Set<string>()
+    const originalSourceGrants = new Map<string, KnowledgeOriginalGrant[]>()
+    const readWikiPageIds = new Set<string>()
+    const readEvidenceSourceKeys = new Set<string>()
+    const readOriginalEvidence = new Map<string, KnowledgeOriginalGrant[]>()
+    const readWikiEvidence = new Map<string, KnowledgeWikiReadGrant>()
+    const wikiPageGrants = new Map<string, KnowledgeWikiPageGrant[]>()
     const knowledgeReadLimit = ragAgentPolicy.strategy === 'fast'
       ? 1
       : ragAgentPolicy.strategy === 'deep' ? 5 : 3
     let directAnswerEvidenceChecked = false
     let knowledgeCitationChecked = false
+    const isExplicitSource = (sourceKey: string) => {
+      const source = parseKnowledgeSourceKey(sourceKey)
+      if (source?.sourceType === 'canvas') return source.sourceId === context.activeCanvasId
+      if (source?.sourceType !== 'article') return false
+      const normalize = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/')
+      return [context.activeFilePath, context.currentQuote?.articlePath]
+        .some(path => typeof path === 'string' && normalize(path) === normalize(source.sourceId))
+    }
     const executeToolWithBudget = async (
       tool: AgentTool,
       args: Record<string, unknown>
     ): Promise<AgentToolResult> => {
+      await assertRunContext()
+      if (tool.name === 'web_search') {
+        const blockedResult = webSearchBudget.startSearch()
+        if (blockedResult) return blockedResult
+      }
       if (tool.name === 'knowledge_search') {
         if (knowledgeSearchCount >= ragAgentPolicy.maxSearchRounds) {
           return {
@@ -907,6 +956,10 @@ export class AgentRuntime {
           return typeof sourceKey === 'string' ? [sourceKey] : []
         })
         const nextKeys = requestedKeys.filter(sourceKey => !readKnowledgeSourceKeys.has(sourceKey))
+        if (requestedKeys.some(sourceKey => !originalSourceGrants.has(sourceKey) && !isExplicitSource(sourceKey))) {
+          return { ok: false, message: '请先使用 knowledge_search 搜索目标原文，再读取返回的来源候选；Wiki 页面证据不会自动授权读取所有原文。',
+            error: 'KNOWLEDGE_SEARCH_REQUIRED' }
+        }
         if (readKnowledgeSourceKeys.size + new Set(nextKeys).size > knowledgeReadLimit) {
           return {
             ok: false,
@@ -915,16 +968,88 @@ export class AgentRuntime {
           }
         }
         requestedKeys.forEach(sourceKey => readKnowledgeSourceKeys.add(sourceKey))
+        args = { ...args, sourceGrants: Object.fromEntries(requestedKeys.filter(key => !isExplicitSource(key))
+          .map(key => [key, originalSourceGrants.get(key)!])) }
+      }
+      if (tool.name === 'knowledge_read_wiki') {
+        const requests = Array.isArray(args.requests) ? args.requests : []
+        const pageIds = requests.flatMap(request => {
+          if (!request || typeof request !== 'object') return []
+          const pageId = (request as { pageId?: unknown }).pageId
+          return typeof pageId === 'string' ? [pageId] : []
+        })
+        if (pageIds.some(pageId => !wikiPageGrants.has(pageId))) return {
+          ok: false, message: '请先搜索并读取本次检索范围内的 Wiki 页面。', error: 'WIKI_SEARCH_REQUIRED',
+        }
+        const newPages = new Set(pageIds.filter(pageId => !readWikiPageIds.has(pageId)))
+        if (readWikiPageIds.size + newPages.size > knowledgeReadLimit) return {
+          ok: false, message: '已达到本次知识读取预算，请使用最相关的页面。', error: 'KNOWLEDGE_READ_BUDGET_EXHAUSTED',
+        }
+        pageIds.forEach(pageId => readWikiPageIds.add(pageId))
+        args = { ...args, wikiGrants: Object.fromEntries(pageIds.map(pageId => [pageId, wikiPageGrants.get(pageId)!])) }
+      }
+      if (tool.name === 'knowledge_cite_sources') {
+        const keys = Array.isArray(args.sourceKeys) ? args.sourceKeys : []
+        if (keys.some(key => typeof key !== 'string' || !readEvidenceSourceKeys.has(key))) return {
+          ok: false, message: '只能引用本次已读取的 Wiki 证据或原文来源。', error: 'KNOWLEDGE_EVIDENCE_NOT_READ',
+        }
+        const originals = [...readOriginalEvidence.keys()].filter(key => keys.includes(key))
+        args = { ...args,
+          explicitKeys: originals.filter(isExplicitSource),
+          sourceGrants: Object.fromEntries(originals.filter(key => !isExplicitSource(key)).map(key => [key, readOriginalEvidence.get(key)!])),
+          wikiCitations: [...readWikiEvidence.values()].filter(read => read.sourceRefs.some(ref => keys.includes(ref.sourceKey))),
+        }
       }
 
-      return executeAgentTool(
+      const result = await executeAgentTool(
         tool,
         args,
         runId,
         this.abortController?.signal,
         context,
-        callbacks.requestUserQuestion
+        callbacks.requestUserQuestion,
+        runWorkspaceIdentity,
+        callbacks.requestUserInteraction,
       )
+      // Do not discard a completed write if the workspace changed while it ran.
+      // The caller records its outcome before checking the workspace again.
+      if (tool.name === 'web_search') webSearchBudget.recordResult(result)
+      if (result.ok && tool.name === 'knowledge_search') {
+        for (const page of result.wikiPages ?? []) {
+          const previous = wikiPageGrants.get(page.pageId) ?? []
+          wikiPageGrants.set(page.pageId, [...previous, { contextId: page.contextId,
+            sourceRefs: page.sourceRefs, scope: page.scope }])
+        }
+        for (const [key, grant] of Object.entries(result.sourceGrants ?? {})) {
+          originalSourceGrants.set(key, [...(originalSourceGrants.get(key) ?? []), grant])
+        }
+      }
+      if (result.ok && Array.isArray(result.data)) {
+        for (const item of result.data) {
+          if (!item || typeof item !== 'object') continue
+          const value = item as { sourceKey?: unknown; stableId?: unknown; contentHash?: unknown; sourceRefs?: unknown; pageId?: unknown; viewHash?: unknown }
+          if (tool.name === 'knowledge_read_sources' && typeof value.sourceKey === 'string') {
+            const grants = originalSourceGrants.get(value.sourceKey) ?? []
+            const contentHash = typeof value.contentHash === 'string' ? value.contentHash : undefined
+            readOriginalEvidence.set(value.sourceKey, grants.filter(grant => grant.stableId === value.stableId)
+              .map(grant => ({ ...grant, contentHash })))
+            readEvidenceSourceKeys.add(value.sourceKey)
+          }
+          if (tool.name === 'knowledge_read_wiki' && typeof value.pageId === 'string' && typeof value.viewHash === 'string' && Array.isArray(value.sourceRefs)) {
+            const refs = value.sourceRefs.filter((ref): ref is KnowledgeWikiPageGrant['sourceRefs'][number] =>
+              ref && typeof ref.sourceKey === 'string' && typeof ref.stableId === 'string' && typeof ref.contentHash === 'string')
+            refs.forEach(ref => readEvidenceSourceKeys.add(ref.sourceKey))
+            const previous = readWikiEvidence.get(value.viewHash)
+            const sourceRefs = [...(previous?.sourceRefs ?? [])]
+            for (const ref of refs) {
+              if (!sourceRefs.some(read => read.sourceKey === ref.sourceKey && read.stableId === ref.stableId)) sourceRefs.push(ref)
+            }
+            readWikiEvidence.set(value.viewHash, { pageId: value.pageId, viewHash: value.viewHash, sourceRefs,
+              grants: [...(wikiPageGrants.get(value.pageId) ?? [])] })
+          }
+        }
+      }
+      return result
     }
     const appendToolResult = (
       toolCallId: string,
@@ -937,6 +1062,23 @@ export class AgentRuntime {
         tool_call_id: toolCallId,
         content: stringifyToolResult(result),
       })
+      if (!result.ok && hasFileEditPreview(toolName)
+        && !recorder.all().some(event => event.toolName === toolName && event.input === args)) {
+        const event = recorder.add({ type: 'tool_result', title: '改动未应用', status: 'error',
+          toolName, input: args, output: result, editSkipped: true,
+          editOutcome: /CHANGED|MISMATCH|STALE/.test(result.error || '') ? 'stale' : 'not-applied',
+          message: '本次改动未应用。',
+        })
+        callbacks.onTrace?.(event)
+      }
+      // Failed attempts may have fresh execution IDs, paths, or timings, but
+      // those do not establish progress. Keep the error in model context.
+      if (!result.ok) return
+      if (toolName === 'web_search') {
+        // Query/provider changes are not new evidence, and budget errors add none.
+        for (const key of webSearchBudget.evidenceKeys) toolResultEvidence.add(key)
+        return
+      }
       toolResultEvidence.add([
         toolName,
         JSON.stringify(args),
@@ -1044,6 +1186,11 @@ export class AgentRuntime {
     }
 
     const prepareFinalResponse = (reason: string) => {
+      agentDebugLog('final_response_mode_entered', {
+        runId,
+        consecutiveNoProgressRounds,
+        knowledgeSearchCount,
+      })
       callbacks.onCandidateAnswerClear?.()
       forceFinalResponseReason = reason
       consecutiveNoProgressRounds = 0
@@ -1055,6 +1202,87 @@ export class AgentRuntime {
           '请基于用户原始请求和已有工具结果，直接生成自然、完整的最终答复。说明已经完成的内容、未完成的内容及原因；不要再调用任何工具。',
         ].join('\n'),
       })
+    }
+
+    let responsePreviewDisplayed = false
+    const clearResponsePreview = () => {
+      if (!responsePreviewDisplayed) return
+      callbacks.onResponsePreview?.(undefined, runId)
+      responsePreviewDisplayed = false
+    }
+
+    // Markdown and rendered replies share the evidence checks for the tools offered this round.
+    const getFinalResponseReview = (draft: string, offeredToolNames: ReadonlySet<string>): string | undefined => {
+      if (
+        offeredToolNames.has('knowledge_cite_sources')
+        && knowledgeSearchCount > 0
+        && !knowledgeCitationChecked
+        && !toolCalls.some(call => call.toolName === 'knowledge_cite_sources' && call.status === 'success')
+      ) {
+        knowledgeCitationChecked = true
+        agentDebugLog('final_response_citation_review_requested', {
+          runId,
+          forcedFinalResponse: Boolean(forceFinalResponseReason),
+          citationToolOffered: offeredToolNames.has('knowledge_cite_sources'),
+          knowledgeSearchCount,
+          draftLength: draft.length,
+        })
+        return [
+          '## App Context',
+          'A knowledge search occurred, but the draft did not identify which retrieved sources were actually used.',
+          'If the draft relies on any retrieved source, call knowledge_cite_sources with only those source keys, then return the final answer.',
+          'Do not cite sources that were merely retrieved, rejected, or left unread. If no retrieved source supports the draft, return the answer without claiming support from the knowledge base.',
+          'Do not mention this internal citation check.',
+        ].join('\n')
+      }
+      if (
+        !forceFinalResponseReason
+        && !directAnswerEvidenceChecked
+        && knowledgeSearchCount === 0
+        && offeredToolNames.has('knowledge_search')
+        && (
+          claimsUserNoteEvidence(draft)
+          || explicitlyRequestsKnowledgeLookup(context.userInput)
+          || requestsSavedPersonalFact(context.userInput)
+        )
+      ) {
+        directAnswerEvidenceChecked = true
+        return [
+          '## App Context',
+          'The draft above answers a request that may depend on the user\'s saved knowledge, but no unified knowledge search occurred in this run. Calls to memory_list, tag_list, mark_list, or other tools do not replace knowledge_search.',
+          'Verify that attribution semantically, without relying on required keywords or fixed business fields. Do not treat the draft itself as evidence.',
+          'If the claimed fact is not already supported by the conversation, current editor context, current canvas, or saved memory context, call knowledge_search now. If the existing context really supports it, return the final answer directly.',
+          'Do not mention this internal evidence-attribution check.',
+        ].join('\n')
+      }
+      return undefined
+    }
+
+    const appendFinalResponseReview = (draft: string, review: string) => {
+      clearResponsePreview()
+      callbacks.onCandidateAnswerClear?.()
+      messages.push({ role: 'assistant', content: draft }, { role: 'user', content: review })
+    }
+
+    const completeFinalResponse = (content: string, renderedToolCallId?: string): AgentRuntimeResult => {
+      agentDebugLog('final_answer', {
+        runId,
+        format: renderedToolCallId ? 'json-render' : 'markdown',
+        contentLength: content.length,
+        preview: previewText(content),
+      })
+      const finalTrace = recorder.add({
+        type: 'final',
+        title: '完成',
+        status: 'success',
+        message: content,
+        ...(renderedToolCallId ? { output: { format: 'json-render', toolCallId: renderedToolCallId } } : {}),
+      })
+      callbacks.onTrace?.(finalTrace)
+      callbacks.onStatus?.('completed')
+      callbacks.onFinalAnswerRender?.(content)
+      clearResponsePreview()
+      return { runId, content, stopped: false, steps, toolCalls, changes, trace: recorder.all() }
     }
 
     const drainSteering = async () => {
@@ -1149,7 +1377,7 @@ export class AgentRuntime {
     const finalizeInterruptedModelTrace = (
       status: 'success' | 'error',
       title: string,
-      isIntermediateResponse = false
+      isIntermediateResponse = true
     ) => {
       if (!activeModelTraceId) {
         return
@@ -1162,7 +1390,8 @@ export class AgentRuntime {
         duration: Date.now() - activeModelStartedAt,
         output: activeModelContent || undefined,
         reasoning: activeModelReasoning || undefined,
-        isIntermediateResponse: isIntermediateResponse && Boolean(activeModelContent),
+        isIntermediateResponse: isIntermediateResponse && Boolean(activeModelContent)
+          && activeModelContent !== finalContent,
         streamedTokenCount: activeModelStreamedTokenCount,
       })
       if (interruptedTrace) callbacks.onTrace?.(interruptedTrace)
@@ -1176,6 +1405,7 @@ export class AgentRuntime {
 
     try {
       agentLoop: for (let iteration = 1; iteration <= ABSOLUTE_MAX_MODEL_ROUNDS + 1; iteration += 1) {
+        clearResponsePreview()
         if (iteration > ABSOLUTE_MAX_MODEL_ROUNDS && !forceFinalResponseReason) {
           break
         }
@@ -1223,6 +1453,9 @@ export class AgentRuntime {
         callbacks.onTrace?.(modelTrace)
 
         const offeredTools = forceFinalResponseReason ? [] : tools.filter((tool) => {
+          if (tool.name === 'web_search' && !webSearchBudget.canSearch) {
+            return false
+          }
           if (editorStateReadLocked && tool.name === 'editor_get_state') {
             return false
           }
@@ -1233,7 +1466,43 @@ export class AgentRuntime {
         })
         const offeredToolNames = new Set(offeredTools.map((tool) => tool.name))
         const openAITools = agentToolRegistry.toOpenAITools(offeredTools, loadedSkillIds)
-        const requestMessages = this.contextManager.prepareMessages(messages)
+        const requestMessages = this.contextManager.prepareMessages([
+          {
+            role: 'system',
+            content: toolMap.has('web_search')
+              ? `${systemPrompt}\n\n${webSearchBudget.formatInstructions()}`
+              : systemPrompt,
+          },
+          ...messages.slice(1),
+        ])
+        if (isAgentDebugEnabled()) {
+          const requestSystemContent = requestMessages[0]?.content
+          const prompt = typeof requestSystemContent === 'string' ? requestSystemContent : ''
+          const openingTag = '<current_editor_content>\n'
+          const contentStart = prompt.indexOf(openingTag)
+          const contentEnd = contentStart < 0 ? -1 : prompt.indexOf('\n</current_editor_content>', contentStart + openingTag.length)
+          const injectedContent = contentStart >= 0 && contentEnd >= 0
+            ? prompt.slice(contentStart + openingTag.length, contentEnd)
+            : ''
+          agentDebugLog('model_editor_context', {
+            runId,
+            iteration,
+            activeFilePath: context.activeFilePath,
+            hasSnapshot: Boolean(context.currentEditorState),
+            inlineEligible: hasInlineCurrentEditorState(context),
+            inlinePresentInRequest: contentStart >= 0 && contentEnd >= 0,
+            snapshotVersion: context.currentEditorState?.version,
+            snapshotCharCount: context.currentEditorState?.markdown.length,
+            snapshotTotalLines: context.currentEditorState?.totalLines,
+            matchesNumberedSnapshot: injectedContent === context.currentEditorState?.numberedLines,
+            editorStateToolOffered: offeredToolNames.has('editor_get_state'),
+            editorStateReadLocked,
+          })
+          if (injectedContent !== lastLoggedEditorContext) {
+            agentDebugText('model_editor_context_content', injectedContent, { runId, iteration })
+            lastLoggedEditorContext = injectedContent
+          }
+        }
         const messageTextTokens = requestMessages.reduce(
           (sum, message) => sum + estimateMessageTextTokens(message),
           0
@@ -1245,6 +1514,8 @@ export class AgentRuntime {
           messageCount: requestMessages.length,
           messageTextTokens,
           offeredToolCount: offeredTools.length,
+          forcedFinalResponse: Boolean(forceFinalResponseReason),
+          citationToolOffered: offeredToolNames.has('knowledge_cite_sources'),
           toolSchemaTokens,
           estimatedTextAndToolTokens: messageTextTokens + toolSchemaTokens,
           imageCount: input.imageUrls?.length || 0,
@@ -1270,6 +1541,11 @@ export class AgentRuntime {
         )
         let assistantContent = ''
         let finishReason: string | null | undefined
+        let streamChunkCount = 0
+        let choiceChunkCount = 0
+        let deltaChunkCount = 0
+        let refusalLength = 0
+        let streamUsage: OpenAI.Chat.ChatCompletionChunk['usage']
         let toolCallsStarted = false
         let candidateAnswerRendered = false
         let lastCandidateAnswerRenderAt: number | null = null
@@ -1281,6 +1557,34 @@ export class AgentRuntime {
         let streamedTokenCount = 0
         let lastModelProgressTraceAt = 0
         const streamedToolCalls = new Map<number, StreamingToolCallAccumulator>()
+        let responseStream: ReturnType<typeof createChatResponseStream> | undefined
+        let responseArgumentOffset = 0
+        let lastResponsePreviewAt = 0
+
+        const renderResponsePreview = (force = false) => {
+          const call = streamedToolCalls.size === 1 ? streamedToolCalls.values().next().value : undefined
+          if (this.stopped || this.steeringRequested || !offeredToolNames.has('render_response')
+            || !call || call.function.name !== 'render_response') {
+            clearResponsePreview()
+            responseStream = undefined
+            responseArgumentOffset = 0
+            return
+          }
+          responseStream ??= createChatResponseStream()
+          const fragment = call.function.arguments.slice(responseArgumentOffset)
+          responseArgumentOffset = call.function.arguments.length
+          responseStream.push(fragment)
+          const now = Date.now()
+          if (!force && now - lastResponsePreviewAt < STREAM_RENDER_INTERVAL_MS) return
+          lastResponsePreviewAt = now
+          const snapshot = responseStream.snapshot()
+          if (snapshot === undefined) return
+          if (!snapshot) { clearResponsePreview(); return }
+          callbacks.onResponsePreview?.({ ...snapshot, runId,
+            toolCallId: call.id || modelTrace.id, workspaceIdentity: runWorkspaceIdentity,
+          }, runId)
+          responsePreviewDisplayed = true
+        }
 
         const renderCandidateAnswer = (force = false) => {
           if (toolCallsStarted || !assistantContent.trim() || assistantContent === lastCandidateAnswerContent) {
@@ -1300,16 +1604,21 @@ export class AgentRuntime {
           if (this.stopped) {
             throw new Error('USER_STOPPED')
           }
+          streamChunkCount += 1
+          if (chunk.usage) streamUsage = chunk.usage
           const choice = chunk.choices?.[0]
           if (!choice) {
             continue
           }
+          choiceChunkCount += 1
 
           finishReason = choice.finish_reason ?? finishReason
           const delta = choice.delta
           if (!delta) {
             continue
           }
+          deltaChunkCount += 1
+          if (typeof delta.refusal === 'string') refusalLength += delta.refusal.length
           const extendedDelta = delta as typeof delta & {
             reasoning?: string
             reasoning_content?: string
@@ -1365,6 +1674,8 @@ export class AgentRuntime {
             streamedToolCalls.set(index, current)
           }
 
+          renderResponsePreview()
+
           const now = Date.now()
           if (streamedText && now - lastModelProgressTraceAt >= 100) {
             streamedTokenCount = estimateTokens(streamedText)
@@ -1385,6 +1696,7 @@ export class AgentRuntime {
             lastStreamYieldAt = Date.now()
             if (this.stopped) throw new Error('USER_STOPPED')
             renderCandidateAnswer()
+            renderResponsePreview()
           }
         }
         if (this.stopped) throw new Error('USER_STOPPED')
@@ -1392,8 +1704,10 @@ export class AgentRuntime {
         // All callbacks stay inside this run's try/catch; no render timer can
         // write stale content after a stop, a new round, or a failed request.
         renderCandidateAnswer(true)
+        renderResponsePreview(true)
         streamedTokenCount = estimateTokens(streamedText)
         activeModelStreamedTokenCount = streamedTokenCount
+        const rawContentLength = assistantContent.length
         assistantContent = assistantContent.trim() ? assistantContent : ''
         const rawToolUses = toToolCallList(streamedToolCalls)
         const toolUses = rawToolUses.map((toolCall) => {
@@ -1414,7 +1728,16 @@ export class AgentRuntime {
           runId,
           iteration,
           finishReason,
+          streamChunkCount,
+          choiceChunkCount,
+          deltaChunkCount,
+          rawContentLength,
           assistantContentLength: assistantContent.length,
+          reasoningLength: assistantReasoning.length,
+          reasoningDetailCount: assistantReasoningDetails.length,
+          refusalLength,
+          completionTokens: streamUsage?.completion_tokens,
+          reasoningTokens: streamUsage?.completion_tokens_details?.reasoning_tokens,
           assistantPreview: previewText(assistantContent),
           toolCalls: toolUses.map((toolCall) => ({
             id: toolCall.id,
@@ -1441,7 +1764,9 @@ export class AgentRuntime {
           duration: Date.now() - modelTrace.timestamp,
           output: modelTraceOutput,
           reasoning: assistantReasoning || undefined,
-          isIntermediateResponse: (toolUses.length > 0 || this.steeringRequested) && Boolean(assistantContent),
+          // Keep every emitted paragraph until this response is accepted as
+          // the final reply. A review, steering, or stop can still follow.
+          isIntermediateResponse: Boolean(assistantContent),
           streamedTokenCount,
         })
         if (responseTrace) callbacks.onTrace?.(responseTrace)
@@ -1454,6 +1779,7 @@ export class AgentRuntime {
           callbacks.onCandidateAnswerClear?.()
         }
         await agentEventBus.emit('after-model-call', { runId, content: assistantContent })
+        if (this.stopped) throw new Error('USER_STOPPED')
 
         if (toolUses.length === 0) {
           const resolvedContent = assistantContent || finalContent
@@ -1466,82 +1792,22 @@ export class AgentRuntime {
             continue
           }
           if (!resolvedContent) {
+            agentDebugLog('model_empty_response', {
+              runId,
+              iteration,
+              forcedFinalResponse: Boolean(forceFinalResponseReason),
+              knowledgeCitationChecked,
+            })
             throw new Error('AI response did not include a message')
           }
-          if (
-            knowledgeSearchCount > 0
-            && !knowledgeCitationChecked
-            && !toolCalls.some(call => call.toolName === 'knowledge_cite_sources' && call.status === 'success')
-          ) {
-            knowledgeCitationChecked = true
-            callbacks.onCandidateAnswerClear?.()
-            messages.push(
-              { role: 'assistant', content: resolvedContent },
-              {
-                role: 'user',
-                content: [
-                  '## App Context',
-                  'A knowledge search occurred, but the draft did not identify which retrieved sources were actually used.',
-                  'If the draft relies on any retrieved source, call knowledge_cite_sources with only those source keys, then return the final answer.',
-                  'Do not cite sources that were merely retrieved, rejected, or left unread. If no retrieved source supports the draft, return the answer without claiming support from the knowledge base.',
-                  'Do not mention this internal citation check.',
-                ].join('\n'),
-              }
-            )
+          const review = getFinalResponseReview(resolvedContent, offeredToolNames)
+          if (review) {
+            appendFinalResponseReview(resolvedContent, review)
             continue
           }
-          if (
-            !forceFinalResponseReason
-            && !directAnswerEvidenceChecked
-            && knowledgeSearchCount === 0
-            && offeredToolNames.has('knowledge_search')
-            && (
-              claimsUserNoteEvidence(resolvedContent)
-              || explicitlyRequestsKnowledgeLookup(context.userInput)
-              || requestsSavedPersonalFact(context.userInput)
-            )
-          ) {
-            directAnswerEvidenceChecked = true
-            callbacks.onCandidateAnswerClear?.()
-            messages.push(
-              { role: 'assistant', content: resolvedContent },
-              {
-                role: 'user',
-                content: [
-                  '## App Context',
-                  'The draft above answers a request that may depend on the user\'s saved knowledge, but no unified knowledge search occurred in this run. Calls to memory_list, tag_list, mark_list, or other tools do not replace knowledge_search.',
-                  'Verify that attribution semantically, without relying on required keywords or fixed business fields. Do not treat the draft itself as evidence.',
-                  'If the claimed fact is not already supported by the conversation, current editor context, current canvas, or saved memory context, call knowledge_search now. If the existing context really supports it, return the final answer directly.',
-                  'Do not mention this internal evidence-attribution check.',
-                ].join('\n'),
-              }
-            )
-            continue
-          }
-          agentDebugLog('final_answer', {
-            runId,
-            contentLength: resolvedContent.length,
-            preview: previewText(resolvedContent),
-          })
-          callbacks.onStatus?.('completed')
-          callbacks.onFinalAnswerRender?.(resolvedContent)
-          const finalTrace = recorder.add({
-            type: 'final',
-            title: '完成',
-            status: 'success',
-            message: resolvedContent,
-          })
-          callbacks.onTrace?.(finalTrace)
-
-          return {
-            runId,
-            content: resolvedContent,
-            stopped: false,
-            steps,
-            toolCalls,
-            changes,
-            trace: recorder.all(),
-          }
+          const finalModelTrace = recorder.update(modelTrace.id, { isIntermediateResponse: false })
+          if (finalModelTrace) callbacks.onTrace?.(finalModelTrace)
+          return completeFinalResponse(resolvedContent)
         }
 
         messages.push(createAssistantToolCallMessage(
@@ -1566,12 +1832,16 @@ export class AgentRuntime {
           if (this.stopped) {
             throw new Error('USER_STOPPED')
           }
+          await assertRunContext()
           const toolName = toolUse.function.name
           const tool = toolMap.get(toolName)
           let args: Record<string, unknown>
+          let displayTitle: string | undefined
           try {
             args = parseToolArguments(toolUse.function.arguments)
+            displayTitle = takeToolDisplayTitle(args)
           } catch (error) {
+            if (toolName === 'render_response') clearResponsePreview()
             const parseErrorResult: AgentToolResult = {
               ok: false,
               message: `工具参数 JSON 无效：${error instanceof Error ? error.message : String(error)}。请重新发起同一个工具调用，并返回合法 JSON 参数。`,
@@ -1647,6 +1917,7 @@ export class AgentRuntime {
           const toolCall: ToolCall = {
             id: toolUse.id || createAgentId('tool-call'),
             toolName,
+            displayTitle,
             params: args,
             status: 'pending',
             timestamp: Date.now(),
@@ -1673,8 +1944,22 @@ export class AgentRuntime {
             continue
           }
 
+          if (tool.name === 'render_response' && toolUses.length !== 1) {
+            const batchResult: AgentToolResult = {
+              ok: false,
+              error: 'INVALID_TOOL_BATCH',
+              message: 'render_response must be the only tool call in its model response. Complete the other requested operations first, then choose a normal Markdown reply or call render_response alone with the complete final answer.',
+            }
+            toolCall.status = 'error'
+            toolCall.result = toolResultToLegacy(batchResult)
+            callbacks.onToolCall?.(toolCall)
+            appendToolResult(toolUse.id, toolName, args, batchResult)
+            continue
+          }
+
           const invalidToolInput = validateToolInputShape(tool, args)
           if (invalidToolInput) {
+            if (tool.name === 'render_response') clearResponsePreview()
             toolCall.status = 'error'
             toolCall.result = toolResultToLegacy(invalidToolInput)
             callbacks.onToolCall?.(toolCall)
@@ -1682,8 +1967,45 @@ export class AgentRuntime {
             continue
           }
 
+          if (tool.name === 'render_response') {
+            if (this.steeringRequested) {
+              const supersededResult: AgentToolResult = {
+                ok: false,
+                error: 'SUPERSEDED_BY_STEERING',
+                message: 'A newer user instruction superseded this final reply. Apply it before choosing the final answer.',
+              }
+              toolCall.status = 'error'
+              toolCall.result = toolResultToLegacy(supersededResult)
+              callbacks.onToolCall?.(toolCall)
+              appendToolResult(toolUse.id, toolName, args, supersededResult)
+              continue agentLoop
+            }
+            let draft: string | undefined
+            try {
+              draft = getChatResponseText(parseChatResponseSpec(args.spec))
+            } catch {
+              // Let the tool return its normal actionable spec-validation error.
+            }
+            if (draft !== undefined) {
+              const review = getFinalResponseReview(draft, offeredToolNames)
+              if (review) {
+                const reviewResult: AgentToolResult = {
+                  ok: false,
+                  error: 'FINAL_RESPONSE_REQUIRES_EVIDENCE',
+                  message: 'The final reply has not been published. Review the following app feedback, complete any necessary knowledge lookup or source citation, then choose the final reply format again.',
+                }
+                toolCall.status = 'error'
+                toolCall.result = toolResultToLegacy(reviewResult)
+                callbacks.onToolCall?.(toolCall)
+                appendToolResult(toolUse.id, toolName, args, reviewResult)
+                appendFinalResponseReview(draft, review)
+                continue agentLoop
+              }
+            }
+          }
+
           if (
-            (toolName === 'skill_execute_script' || toolName === 'skill_read_resource')
+            LOADED_SKILL_TOOL_NAMES.has(toolName)
             && (
               typeof args.skill_id !== 'string'
               || !loadedSkillIds.has(args.skill_id)
@@ -1716,7 +2038,7 @@ export class AgentRuntime {
                 message: [
                   `Invalid script_id for loaded Skill "${args.skill_id}": ${String(args.script_id || '')}.`,
                   `Choose one exact registered ID: ${availableScripts.join(', ') || '(none)'}.`,
-                  'Do not invent, abbreviate, or recreate a script.',
+                  'Do not invent or abbreviate a registered script ID. Use skill_run_code for approved inline or task-specific source.',
                 ].join('\n'),
                 error: 'INVALID_REGISTERED_SCRIPT_ID',
               }
@@ -1818,6 +2140,44 @@ export class AgentRuntime {
             continue
           }
 
+          let approvalPreview: Awaited<ReturnType<typeof buildEditorApprovalPreview>>
+          let previewFailure: AgentToolResult | undefined
+          if (hasFileEditPreview(tool.name)) {
+            try {
+              approvalPreview = await buildEditorApprovalPreview(tool.name, args)
+              if (approvalPreview) {
+                args = approvalPreview.previewParams
+                toolCall.params = args
+                if (approvalPreview.kind === 'editor' && approvalPreview.from === undefined && approvalPreview.to === undefined) {
+                  buildEditorTextEdits(approvalPreview.originalContent, approvalPreview.modifiedContent)
+                  if (approvalPreview.originalContent === approvalPreview.modifiedContent) {
+                    previewFailure = { ok: false, error: 'EDITOR_NO_CHANGES', message: '内容没有变化，本次未应用新的改动。' }
+                  }
+                }
+                previewFailure ??= await validateEditApprovalPreview(approvalPreview)
+              }
+            } catch (error) {
+              previewFailure = { ok: false,
+                error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : 'EDIT_PREVIEW_UNAVAILABLE',
+                message: '本次改动未应用。可以保留当前内容，并根据拟议差异调整修改范围。',
+              }
+              agentDebugLog('edit_preview_unavailable', { runId, toolName, error: String(error) })
+            }
+          }
+          if (previewFailure) {
+            toolCall.status = 'error'
+            toolCall.result = toolResultToLegacy(previewFailure)
+            callbacks.onToolCall?.(toolCall)
+            const skipped = recorder.add({ type: 'tool_result', title: '改动未应用', status: 'error', toolName,
+              editOutcome: /CHANGED|MISMATCH|STALE/.test(previewFailure.error || '') ? 'stale' : 'not-applied',
+              editSkipped: true, approvalPreview, input: args, output: previewFailure,
+              message: previewFailure.message,
+            })
+            callbacks.onTrace?.(skipped)
+            appendToolResult(toolUse.id, toolName, args, previewFailure)
+            return completeFinalResponse(approvalPreview
+              ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用，原有内容保持不变。')
+          }
           if (permission.requiresApproval) {
             callbacks.onStatus?.('waiting_approval')
             agentDebugLog('approval_request', {
@@ -1834,7 +2194,10 @@ export class AgentRuntime {
             })
             callbacks.onTrace?.(approvalTrace)
 
-            const approvalPreview = await buildEditorApprovalPreview(tool.name, args)
+            if (approvalPreview) {
+              const previewTrace = recorder.update(approvalTrace.id, { approvalPreview })
+              if (previewTrace) callbacks.onTrace?.(previewTrace)
+            }
             if (this.stopped) {
               throw new Error('USER_STOPPED')
             }
@@ -1870,6 +2233,8 @@ export class AgentRuntime {
               toolCall.result = toolResultToLegacy(supersededResult)
               callbacks.onToolCall?.(toolCall)
               const updatedApprovalTrace = recorder.update(approvalTrace.id, {
+                approvalDecision: 'steered',
+                editOutcome: 'cancelled',
                 status: 'error',
                 message: supersededResult.message,
                 output: supersededResult,
@@ -1889,6 +2254,8 @@ export class AgentRuntime {
               toolCall.result = toolResultToLegacy(deniedResult)
               callbacks.onToolCall?.(toolCall)
               const updatedApprovalTrace = recorder.update(approvalTrace.id, {
+                approvalDecision: 'denied',
+                editOutcome: 'cancelled',
                 status: 'error',
                 message: deniedResult.message,
                 output: deniedResult,
@@ -1925,12 +2292,16 @@ export class AgentRuntime {
             }
 
             const updatedApprovalTrace = recorder.update(approvalTrace.id, {
+              approvalDecision: 'approved',
               status: 'success',
               message: '用户已确认操作。',
             })
             if (updatedApprovalTrace) callbacks.onTrace?.(updatedApprovalTrace)
           }
 
+          // Approval can remain open while the user switches workspaces.
+          // Recheck its original workspace immediately before any tool executes.
+          await assertRunContext()
           callbacks.onStatus?.(
             ['editor-write', 'file-create', 'file-update', 'delete', 'medium'].includes(tool.risk)
               ? 'applying_change'
@@ -1939,10 +2310,12 @@ export class AgentRuntime {
 
           const trace = recorder.add({
             type: 'tool_call',
-            title: tool.title,
+            title: displayTitle || tool.title,
+            displayTitle,
             status: 'running',
             toolName,
             input: args,
+            approvalPreview,
           })
           callbacks.onTrace?.(trace)
           toolCall.status = 'running'
@@ -1956,8 +2329,11 @@ export class AgentRuntime {
           const mutationCallSignature = isMutatingTool(tool)
             ? `${tool.name}:${JSON.stringify(args)}`
             : undefined
+          const failedCallSignature = guardsFailedToolCall(tool)
+            ? `${tool.name}:${JSON.stringify(args)}`
+            : undefined
           const repeatedFailedMutation = Boolean(
-            mutationCallSignature && failedToolResultHistory.has(mutationCallSignature)
+            failedCallSignature && failedToolResultHistory.has(failedCallSignature)
           )
           const repeatedSuccessfulMutation = Boolean(
             mutationCallSignature && successfulMutationCalls.has(mutationCallSignature)
@@ -1971,7 +2347,13 @@ export class AgentRuntime {
             repeatedFailedMutation,
             repeatedSuccessfulMutation,
           })
-          const result: AgentToolResult = repeatedSuccessfulMutation
+          const proposalConflict = approvalPreview
+            ? await validateEditApprovalPreview(approvalPreview).catch((): AgentToolResult => ({
+                ok: false, error: 'EDIT_SNAPSHOT_UNAVAILABLE', message: '暂时无法核对文件内容，本次改动未应用。',
+              }))
+            : undefined
+          if (this.stopped) throw new Error('USER_STOPPED')
+          const result: AgentToolResult = proposalConflict ?? (repeatedSuccessfulMutation
             ? {
                 ok: true,
                 message: '相同的写入操作已在本次任务中成功执行，本次重复调用已忽略。请直接完成回答。',
@@ -1980,7 +2362,7 @@ export class AgentRuntime {
             : repeatedFailedMutation
             ? {
                 ok: false,
-                message: '相同的写入操作此前已经失败，本次重复执行已被阻止。请调整参数、改用其他工具，或向用户说明失败原因。',
+                message: '相同的操作此前已经失败，本次重复执行已被阻止。请调整参数、改用其他工具，或向用户说明失败原因。',
                 error: 'REPEATED_FAILED_MUTATION_BLOCKED',
               }
             : reusableEditorStateResult
@@ -1991,9 +2373,16 @@ export class AgentRuntime {
                   '本轮已经读取过相同的编辑器状态，请直接使用此前返回的内容，不要再次读取。',
                 ].join('\n\n'),
               }
-            : await executeToolWithBudget(tool, args)
+            : await executeToolWithBudget(tool, args))
+          const actualChange = result.changes?.at(-1)
+          if (result.ok && approvalPreview && actualChange?.after !== undefined
+            && approvalPreview.from === undefined && approvalPreview.to === undefined
+            && approvalPreview.operation !== 'delete' && actualChange.after !== approvalPreview.modifiedContent) {
+            result.ok = false
+            result.error = 'EDITOR_RESULT_DIFFERS'
+            result.message = '内容已更新，实际结果与拟议差异不同，请核对已应用的改动。'
+          }
           const folderAttachmentProgress = getFolderAttachmentProgress(tool.name, args, result)
-          if (this.stopped) throw new Error('USER_STOPPED')
           const duration = Date.now() - startedAt
           agentDebugLog('tool_execute_end', {
             runId,
@@ -2008,6 +2397,9 @@ export class AgentRuntime {
 
           if (result.changes) {
             for (const change of result.changes) {
+              change.workspacePath = runWorkspaceIdentity
+              change.outcome = /(?:EDITOR|FILE)_CHANGE_VERIFICATION_FAILED|EDITOR_RESULT_DIFFERS/.test(result.error || '')
+                ? 'unverified' : 'applied'
               changes.push(change)
               callbacks.onChange?.(change)
               const changeTrace = recorder.add({
@@ -2030,23 +2422,53 @@ export class AgentRuntime {
           steps.push(step)
           callbacks.onStep?.(step)
 
+          const editOutcome = hasFileEditPreview(tool.name)
+            ? /(?:EDITOR|FILE)_CHANGE_VERIFICATION_FAILED|EDITOR_RESULT_DIFFERS/.test(result.error || '') ? 'unverified' as const
+              : result.ok ? 'applied' as const
+              : /CHANGED|MISMATCH|STALE/.test(result.error || '') ? 'stale' as const : 'not-applied' as const
+            : undefined
           const updatedTrace = recorder.update(trace.id, {
             status: result.ok ? 'success' : 'error',
             duration,
             output: result,
-            message: [result.message, folderAttachmentProgress].filter(Boolean).join('\n\n'),
+            editOutcome,
+            editSkipped: editOutcome === 'not-applied' || editOutcome === 'stale',
+            approvalPreview,
+            message: editOutcome === 'unverified' ? result.message : editOutcome === 'stale'
+              ? '内容或编辑位置已变化，本次改动未应用。'
+              : editOutcome === 'not-applied' ? '本次改动未应用。'
+                : [result.message, folderAttachmentProgress].filter(Boolean).join('\n\n'),
           })
           if (updatedTrace) callbacks.onTrace?.(updatedTrace)
+          // An in-flight write can finish after Stop. Record its actual result first.
+          if (this.stopped) throw new Error('USER_STOPPED')
+          await assertRunContext()
+          if (editOutcome === 'unverified') {
+            appendToolResult(toolUse.id, toolName, args, result)
+            return completeFinalResponse(result.message)
+          }
+          if (editOutcome === 'not-applied' || editOutcome === 'stale') {
+            appendToolResult(toolUse.id, toolName, args, result)
+            return completeFinalResponse(approvalPreview
+              ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用。')
+          }
 
-          // Cancelling a question ends this turn, rather than letting later
-          // tools in the same batch act on information the user did not supply.
-          if (tool.name === 'ask_user_question' && result.error === 'USER_CANCELLED_QUESTION' && !this.steeringRequested) {
+          if (tool.name === 'render_response' && !result.ok) clearResponsePreview()
+
+          // An unanswered interaction must not let the remaining batch act on guessed input.
+          const cancelledQuestion = tool.name === 'ask_user_question' && result.error === 'USER_CANCELLED_QUESTION'
+          const cancelledUi = tool.name === 'show_ui' && result.error === 'USER_CANCELLED_UI'
+          if (cancelledQuestion || cancelledUi) {
+            appendToolResult(toolUse.id, tool.name, args, result)
+            cancelRemainingToolCalls(toolIndex, '用户交互已取消或被新指令取代。')
+            if (this.steeringRequested) continue agentLoop
+            const cancellationTitle = tool.name === 'show_ui' ? '已取消交互' : '已取消提问'
             finalContent = changes.length > 0
-              ? `已取消提问，本轮不再继续执行；此前已有 ${changes.length} 项改动，请以改动记录为准。`
-              : '已取消提问，本轮不再继续执行。'
+              ? `${cancellationTitle}，本轮不再继续执行；此前已有 ${changes.length} 项改动，请以改动记录为准。`
+              : `${cancellationTitle}，本轮不再继续执行。`
             callbacks.onStatus?.('completed')
             callbacks.onFinalAnswerRender?.(finalContent)
-            const finalTrace = recorder.add({ type: 'final', title: '已取消提问', status: 'success', message: finalContent })
+            const finalTrace = recorder.add({ type: 'final', title: cancellationTitle, status: 'success', message: finalContent })
             callbacks.onTrace?.(finalTrace)
             return { runId, content: finalContent, stopped: false, steps, toolCalls, changes, trace: recorder.all() }
           }
@@ -2057,6 +2479,23 @@ export class AgentRuntime {
             input: args,
             result,
           })
+
+          if (tool.name === 'render_response' && result.ok) {
+            const data = result.data && typeof result.data === 'object' && !Array.isArray(result.data)
+              ? result.data as Record<string, unknown>
+              : undefined
+            const content = typeof data?.content === 'string' ? data.content : ''
+            if (content.trim()) {
+              appendToolResult(toolUse.id, tool.name, args, result)
+              await assertRunContext()
+              if (this.stopped) throw new Error('USER_STOPPED')
+              if (this.steeringRequested) {
+                callbacks.onCandidateAnswerClear?.()
+                continue agentLoop
+              }
+              return completeFinalResponse(content, toolCall.id)
+            }
+          }
 
           let modelFacingResult = result
           let identicalReadResultRepeatCount = 0
@@ -2101,7 +2540,7 @@ export class AgentRuntime {
               ...result,
               message: [
                 result.message || result.error || '工具未返回可确认的成功结果。',
-                isMutatingTool(tool)
+                guardsFailedToolCall(tool)
                   ? '该操作未确认成功。不要用相同参数重复执行；请调整方案、改用其他工具，或向用户说明情况。'
                   : '请根据该结果调整参数、改用其他工具，或直接向用户说明情况；不要无视错误结束对话。',
               ].join('\n\n'),
@@ -2134,13 +2573,32 @@ export class AgentRuntime {
             successfulMutationCalls.add(mutationCallSignature)
           }
 
+          if (result.ok && typeof args.skill_id === 'string'
+            && (tool.name === 'skill_install_node_dependencies' || tool.name === 'skill_install_python_dependencies')) {
+            // Installing a missing dependency changes this Skill's execution
+            // environment, so its exact previously failed source may be retried.
+            for (const signature of failedToolResultHistory.keys()) {
+              const separator = signature.indexOf(':')
+              const failedToolName = signature.slice(0, separator)
+              if (failedToolName !== 'skill_run_code' && failedToolName !== 'skill_execute_script') continue
+              try {
+                const failedArgs: unknown = JSON.parse(signature.slice(separator + 1))
+                if (failedArgs && typeof failedArgs === 'object' && !Array.isArray(failedArgs)
+                  && (failedArgs as Record<string, unknown>).skill_id === args.skill_id) {
+                  failedToolResultHistory.delete(signature)
+                }
+              } catch {
+                // An unrecognized signature must not reset unrelated failures.
+                continue
+              }
+            }
+          }
+
           if (!result.ok) {
             const failedCallSignature = `${tool.name}:${JSON.stringify(args)}`
             const serializedResult = stringifyToolResult(result)
             const previousFailure = failedToolResultHistory.get(failedCallSignature)
-            const repeatCount = previousFailure?.result === serializedResult
-              ? previousFailure.repeatCount + 1
-              : 0
+            const repeatCount = previousFailure ? previousFailure.repeatCount + 1 : 0
             failedToolResultHistory.set(failedCallSignature, {
               result: serializedResult,
               repeatCount,
@@ -2235,6 +2693,17 @@ export class AgentRuntime {
         trace: recorder.all(),
       }
     } catch (error) {
+      clearResponsePreview()
+      if (error instanceof Error && error.message.startsWith('WORKSPACE_CHANGED:')) {
+        this.abortController?.abort()
+        finalContent = '工作区已切换，本次任务已停止。请在目标工作区重新发起请求。'
+        finalizeInterruptedModelTrace('error', '工作区已切换')
+        const trace = recorder.add({ type: 'error', title: '工作区已切换', status: 'error', message: finalContent, output: { error: 'WORKSPACE_CHANGED' } })
+        callbacks.onTrace?.(trace)
+        callbacks.onStatus?.('stopped')
+        callbacks.onFinalAnswerRender?.(finalContent)
+        return { runId, content: finalContent, stopped: true, steps, toolCalls, changes, trace: recorder.all() }
+      }
       if (
         this.stopped
         || (error instanceof Error && error.message === 'USER_STOPPED')

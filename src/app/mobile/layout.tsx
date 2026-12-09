@@ -29,6 +29,8 @@ import AppStatus from "@/components/app-status"
 import useMarkStore from "@/stores/mark"
 import useCanvasStore from "@/stores/canvas"
 import { PluginHostBridge } from "@/components/plugins/plugin-host-bridge"
+import { InitialSetupScreen } from '@/components/initial-setup/initial-setup-screen'
+import { useInitialSetupStore } from '@/stores/initial-setup'
 
 const WritingScreen = dynamic(
   () => import('./writing/writing-screen').then(module => module.WritingScreen),
@@ -101,9 +103,9 @@ export default function RootLayout({
   const routeCanvasId = searchParams.get('id') || ''
   const activeMarkId = useMarkStore(state => state.activeMarkId)
   const activeCanvasId = useCanvasStore(state => state.activeCanvasId)
-  const cachedMarkId = activeMarkId ?? (
-    isRecordDetailRoute && Number.isFinite(routeMarkId) ? routeMarkId : null
-  )
+  const cachedMarkId = isRecordDetailRoute && Number.isSafeInteger(routeMarkId) && routeMarkId > 0
+    ? routeMarkId
+    : activeMarkId
   const cachedCanvasId = activeCanvasId || (isCanvasEditorRoute ? routeCanvasId : '')
   const [hasWritingCache, setHasWritingCache] = useState(isWritingRoute)
   const { initSettingData, customThemeColors, appFontFamily } = useSettingStore()
@@ -112,6 +114,9 @@ export default function RootLayout({
   const { initVectorDb } = useVectorStore()
   const { currentLocale } = useI18n()
   const [pluginsReady, setPluginsReady] = useState(false)
+  const setupHydrated = useInitialSetupStore(state => state.hydrated)
+  const setupVisible = useInitialSetupStore(state => state.visible)
+  const showSetup = pluginsReady && setupVisible
   useEffect(() => {
     if (isWritingRoute) {
       setHasWritingCache(true)
@@ -150,6 +155,7 @@ export default function RootLayout({
 
   useEffect(() => {
     let cancelled = false
+    let stopWiki: (() => void) | undefined
 
     void import('@/lib/event-report').then(({ reportAppStart }) => reportAppStart())
 
@@ -180,6 +186,8 @@ export default function RootLayout({
         initMainHosting()
         await initAllDatabases()
         if (cancelled) return
+        const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
+        resumeWorkspacePathMoves()
         setPluginsReady(true)
         const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
         await refreshSelfHostedSyncRuntime()
@@ -195,6 +203,10 @@ export default function RootLayout({
         if (cancelled) return
         await initAutoDataSyncRuntime()
         if (cancelled) return
+        const { initWikiRuntime } = await import('@/lib/wiki/runtime')
+        const cleanupWiki = await initWikiRuntime()
+        if (cancelled) { cleanupWiki(); return }
+        stopWiki = cleanupWiki
         await initVectorDb()
         if (cancelled) return
         await useArticleStore.getState().initVectorIndexedFiles()
@@ -209,6 +221,7 @@ export default function RootLayout({
 
     return () => {
       cancelled = true
+      stopWiki?.()
     }
   }, [])
 
@@ -245,7 +258,7 @@ export default function RootLayout({
   }, [appFontFamily])
 
   const hideFootbar =
-    pathname.startsWith('/mobile/setting/pages')
+    pathname.startsWith('/mobile/setting/pages') || isRecordDetailRoute
 
   const usesCachedRoute = isWritingRoute
     || (isRecordDetailRoute && cachedMarkId !== null)
@@ -264,7 +277,7 @@ export default function RootLayout({
           <MobileStatusBar />
           <AppStatus />
           <TooltipProvider>
-            <div className="mobile-app-shell flex flex-col">
+            <div inert={showSetup} aria-hidden={showSetup} className="mobile-app-shell flex flex-col">
               <main className="mobile-app-main flex flex-1 w-full overflow-clip">
                 {hasWritingCache ? (
                   <div
@@ -299,16 +312,17 @@ export default function RootLayout({
               ) : null}
             </div>
             {/* 隐藏的记录工具组件，用于监听事件 */}
-            <div className="absolute opacity-0 pointer-events-none -z-50">
-              <ControlText />
+            <div inert={showSetup} className="absolute opacity-0 pointer-events-none -z-50">
+              <ControlText setupCapturePath="/mobile/record" showTrigger={false} />
               <ControlRecording />
               <ControlImage />
               <ControlLink />
-              <ControlFile />
+              <ControlFile androidImportReady={pluginsReady && setupHydrated && !setupVisible} />
               <ControlTodo />
             </div>
           </TooltipProvider>
           <SyncConfirmDialog />
+          <InitialSetupScreen ready={pluginsReady} />
           <MobileUpdateChecker />
           <MemoryAutoNotifications />
           <PluginHostBridge ready={pluginsReady} locale={currentLocale} />

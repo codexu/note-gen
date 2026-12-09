@@ -1,16 +1,20 @@
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
+import { WikiFolderIcon } from '@/components/wiki/wiki-folder-icon'
+import { isWikiFolderPath } from '@/lib/wiki/path'
 import { ContextMenu, ContextMenuContent, ContextMenuSeparator, ContextMenuTrigger, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent } from "@/components/ui/enhanced-context-menu";
 import { Input } from "@/components/ui/input";
 import useArticleStore, { beginDeferredFileActivation, DirTree } from "@/stores/article";
 import { BaseDirectory, exists, mkdir, rename } from "@tauri-apps/plugin-fs";
 import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
-import { Folder, FolderDot, FolderOpen, FolderOpenDot, LoaderCircle, Database, Sparkles } from "lucide-react"
+import { withWorkspacePathMove } from '@/lib/sync/workspace-path-moves'
+import { Folder, FolderOpen, Database, PackageOpen, Sparkles } from "lucide-react"
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { toast } from "@/hooks/use-toast";
 import { cloneDeep } from "lodash-es";
 import { computedParentPath, getCurrentFolder, joinRelativePath } from "@/lib/path";
+import { cn } from '@/lib/utils'
 import useSettingStore from '@/stores/setting'
-import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
+import { isWritingAssetsFolder } from '@/lib/writing-assets-path'
 import { isSkillsFolder } from "@/lib/skills/utils"
 import DownloadFolder from './sync-folder'
 import { UploadFolder } from './upload-folder'
@@ -33,29 +37,28 @@ import emitter from '@/lib/emitter'
 import { LinkedFolder } from '@/lib/files'
 import {
   getFileManagerDragPaths,
-  getPathAfterMove,
   hasFileManagerDragData,
   moveFileManagerEntries,
   setFileManagerDragData,
 } from '../file-dnd'
 import { debugSyncPath } from "@/lib/sync/remote-file";
-import { appDataDir } from '@tauri-apps/api/path'
+import { appDataDir, join } from '@tauri-apps/api/path'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { BatchSelectionContextMenu } from "../batch-selection-context-menu";
-import { getTopLevelSelectionEntries, type FileSelectionEntry } from "../file-selection";
+import { getTopLevelSelectionEntries, toFileSelectionEntry, type FileSelectionEntry } from "../file-selection";
 import { useShallow } from 'zustand/react/shallow';
-import { FileTreeRow, type FileTreeItemProps } from "../file-tree-row";
+import { FileTreeRenameProgress, FileTreeRow, type FileTreeItemProps } from "../file-tree-row";
 import { Badge } from '@/components/ui/badge'
 import { getFileTreeSyncStatus, validateFileTreeName, type FileTreeSyncStatus } from "../file-tree-action-policy";
-import { FileTreeDecorations } from "../file-tree-decorations";
-import { moveEntryToSystemTrash } from '../system-trash'
+import { FileTreeDecorations, type FileTreeRagStatus } from "../file-tree-decorations";
 import { rewriteWorkspaceMarkdownMediaPaths } from '@/lib/markdown-media-path'
 import {
-  activeEditorPathIsAffected,
   prepareActiveEditorPathMutationDurably,
 } from '@/lib/editor-deactivation'
 import { PluginFileMenuItems } from '@/components/plugins/plugin-file-menu-items'
 import { FileTreeExpansionMenu } from '../file-tree-expansion-menu'
+import { useFileDeletion } from '../use-file-deletion'
+import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
 export function FolderItem({
   item,
@@ -83,16 +86,21 @@ export function FolderItem({
   const [isEditing, setIsEditing] = useState(item.isEditing)
   const [name, setName] = useState(item.name)
   const [renameError, setRenameError] = useState<string | null>(null)
+  const [isRenaming, setIsRenaming] = useState(false)
+  const renameInProgressRef = useRef(false)
+  const renameCancelledRef = useRef(false)
   const [, setIsComposing] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [dragItemCount, setDragItemCount] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const dragExpandTimeoutRef = useRef<number | null>(null)
 
-  const { assetsPath, fileManagerTextSize } = useSettingStore()
-  const assetsFolderName = getWritingAssetsFolderName(assetsPath)
+  const { assetsPath, fileManagerTextSize, workspacePath } = useSettingStore()
+  const deleteEntries = useFileDeletion()
+  const pendingDeletionPaths = useFileDeletionStore(state => state.pendingPaths)
   const isMobile = useIsMobile()
   const t = useTranslations('article.file')
+  const tCommon = useTranslations('common')
 
   // 检查路径是否在 skills 文件夹下
   const isInSkillsFolder = (itemPath: string): boolean => {
@@ -132,6 +140,7 @@ export function FolderItem({
     cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder,
     setSelectedFilePaths,
+    pendingFileTreeRenames,
   } = useArticleStore(useShallow((state) => ({
     activeFilePath: state.activeFilePath,
     loadFileTree: state.loadFileTree,
@@ -148,10 +157,20 @@ export function FolderItem({
     cleanTabsByDeletedFile: state.cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder: state.cleanTabsByDeletedFolder,
     setSelectedFilePaths: state.setSelectedFilePaths,
+    pendingFileTreeRenames: state.pendingFileTreeRenames,
   })))
   const { setClipboardItem, clipboardItem, clipboardItems, clipboardOperation } = useClipboardStore()
 
   const path = computedParentPath(item)
+  const isWikiFolder = isWikiFolderPath(path)
+  const isAssetsFolder = isWritingAssetsFolder(path, assetsPath)
+  const FolderIdentityIcon = isWikiFolder ? WikiFolderIcon : isAssetsFolder ? PackageOpen : Folder
+  const folderIdentityClassName = cn(iconSize, 'shrink-0', (isWikiFolder || isAssetsFolder) && 'text-primary')
+  const pendingRenameTarget = Object.entries(pendingFileTreeRenames)
+    .find(([source, target]) => source === path || target === path)?.[1]
+  const renamePending = isRenaming || Boolean(pendingRenameTarget)
+  const deletionPending = pendingDeletionPaths.length > 0 && isFileDeletionPending(path, workspacePath)
+  const operationPending = renamePending || deletionPending
   const cacheTree = cloneDeep(fileTree)
   const currentFolder = getCurrentFolder(path, cacheTree)
   const parentFolder = currentFolder?.parent
@@ -163,77 +182,25 @@ export function FolderItem({
 
   // 计算文件夹的向量状态
   const folderVectorStatus = useMemo(() => {
-    let totalCount = 0
-    let loadedIndexedCount = 0
-
-    function countFiles(node: DirTree) {
-      if (!node.children) {
-        // 如果是文件（没有 children）
-        if (node.name.endsWith('.md')) {
-          totalCount++
-          if (vectorIndexedFiles.has(computedParentPath(node))) {
-            loadedIndexedCount++
-          }
-        }
-        return
-      }
-
-      // 递归计算子节点
-      node.children.forEach(child => countFiles(child))
+    function hasCalculation(node: DirTree): boolean {
+      return node.vectorCalcStatus === 'calculating' || Boolean(node.children?.some(hasCalculation))
     }
-
-    countFiles(item)
     const pathPrefix = `${path}/`
     const indexedCount = Array.from(vectorIndexedFiles.keys())
       .filter(filePath => filePath.startsWith(pathPrefix))
       .length
-
-    return {
-      totalCount,
-      indexedCount: totalCount > 0 ? loadedIndexedCount : indexedCount,
-      hasVector: indexedCount > 0 || loadedIndexedCount > 0,
-      isComplete: totalCount > 0 && loadedIndexedCount === totalCount
+    return { indexedCount, calculating: hasCalculation(item) }
+  }, [item, path, vectorIndexedFiles, fileTree])
+  const ragStatus: FileTreeRagStatus | undefined = showKnowledgeBaseStatus && !isInSkillsFolder(path)
+    ? {
+      status: folderVectorStatus.calculating ? 'calculating' : folderVectorStatus.indexedCount > 0 ? 'indexed' : 'idle',
+      indexedCount: folderVectorStatus.indexedCount,
     }
-  }, [item, path, vectorIndexedFiles])
-
-  // 渲染文件夹的向量状态图标
-  const renderFolderVectorIcon = () => {
-    if (!showKnowledgeBaseStatus || isInSkillsFolder(path)) return null
-
-    const status = item.vectorCalcStatus
-    const vectorStatus = folderVectorStatus
-
-    if (status === 'calculating') {
-      return (
-        <span
-          className="inline-flex shrink-0 items-center"
-          title={t('context.knowledgeBase')}
-          aria-label={t('context.knowledgeBase')}
-        >
-          <LoaderCircle className={`${iconSize} shrink-0 animate-spin text-muted-foreground`} />
-        </span>
-      )
-    } else if (status === 'completed' || vectorStatus.hasVector) {
-      return (
-        <span
-          className="flex shrink-0 items-center"
-          title={t('context.knowledgeBase')}
-          aria-label={t('context.knowledgeBase')}
-        >
-          <span className={`text-xs text-muted-foreground ${vectorStatus.isComplete ? 'opacity-100' : 'opacity-60'}`}>
-            {vectorStatus.totalCount > 0
-              ? `${vectorStatus.indexedCount}/${vectorStatus.totalCount}`
-              : vectorStatus.indexedCount}
-          </span>
-          <Database className={`${iconSize} ml-1 shrink-0 text-muted-foreground ${vectorStatus.isComplete ? 'opacity-100' : 'opacity-60'}`} />
-        </span>
-      )
-    }
-    return null
-  }
+    : undefined
 
   // 移动端处理函数
   function handleNewFile() {
+    if (isFileDeletionPending(path, workspacePath)) return
     // 创建临时文件节点，并将其设为编辑状态
     const cacheTree = cloneDeep(fileTree);
     const currentFolder = getCurrentFolder(path, cacheTree);
@@ -267,6 +234,7 @@ export function FolderItem({
   }
 
   function handleNewFolder() {
+    if (isFileDeletionPending(path, workspacePath)) return
     // 创建临时文件夹节点
     const cacheTree = cloneDeep(fileTree);
     const currentFolder = getCurrentFolder(path, cacheTree);
@@ -299,8 +267,10 @@ export function FolderItem({
   }
 
   function handleStartRename() {
+    if (operationPending) return
     // 延迟执行，确保上下文菜单完全关闭
     setTimeout(() => {
+      renameCancelledRef.current = false
       setIsEditing(true)
       setRenameError(null)
       setTimeout(() => {
@@ -321,6 +291,7 @@ export function FolderItem({
 
   // 粘贴到文件夹
   async function handlePasteInFolder() {
+    if (isFileDeletionPending(path, workspacePath)) return
     await pasteIntoFolder({
       clipboardItem,
       clipboardItems,
@@ -344,10 +315,11 @@ export function FolderItem({
       await openPath(pathOptions.path)
       return
     }
-    await openPath(`${await appDataDir()}/article/${path}`)
+    await openPath(await join(await appDataDir(), 'article', path))
   }
 
   function handleCutFolder() {
+    if (isFileDeletionPending(path, workspacePath)) return
     setClipboardItem({
       path,
       name: item.name,
@@ -358,6 +330,7 @@ export function FolderItem({
   }
 
   function handleCopyFolder() {
+    if (isFileDeletionPending(path, workspacePath)) return
     setClipboardItem({
       path,
       name: item.name,
@@ -367,47 +340,9 @@ export function FolderItem({
     toast({ title: t('clipboard.copied') })
   }
 
-  // 删除文件夹
   async function handleDeleteFolder() {
-    if (!item.isLocale) return
-
-    try {
-      const { ask } = await import('@tauri-apps/plugin-dialog')
-
-      // 确认删除操作
-      const confirmed = await ask(t('context.confirmDelete', { name: item.name }), {
-        title: item.name,
-        kind: 'warning',
-      })
-
-      if (!confirmed) return
-
-      if (!await prepareActiveEditorPathMutationDurably(activeFilePath, [path])) return
-
-      const trashed = await moveEntryToSystemTrash(path)
-      const removedVectorEntries = new Map(
-        Array.from(vectorIndexedFiles.entries())
-          .filter(([vectorPath]) => vectorPath === path || vectorPath.startsWith(`${path}/`))
-      )
-
-      await cleanTabsByDeletedFolder(path)
-      if (removedVectorEntries.size > 0) {
-        const nextVectorIndexedFiles = new Map(useArticleStore.getState().vectorIndexedFiles)
-        removedVectorEntries.forEach((_, vectorPath) => nextVectorIndexedFiles.delete(vectorPath))
-        useArticleStore.setState({ vectorIndexedFiles: nextVectorIndexedFiles })
-      }
-      await loadFileTree({ skipRemoteSync: true })
-
-      toast({
-        title: t('context.movedToTrash', { count: trashed ? 1 : 0 }),
-      })
-    } catch (error) {
-      console.error('Delete folder failed:', error)
-      toast({
-        title: t('context.deleteFailed'),
-        variant: 'destructive'
-      })
-    }
+    if (operationPending || item.loading || item.name === '') return
+    await deleteEntries([toFileSelectionEntry(item)])
   }
 
   // 优化的输入处理，支持输入法
@@ -429,6 +364,21 @@ export function FolderItem({
 
   // 创建或修改文件夹名称
   async function handleRename() {
+    if (renameInProgressRef.current || renameCancelledRef.current || pendingRenameTarget) return
+    renameInProgressRef.current = true
+    setIsRenaming(true)
+    try {
+      await commitRename()
+    } catch (error) {
+      setRenameError(error instanceof Error ? error.message : String(error))
+    } finally {
+      renameInProgressRef.current = false
+      setIsRenaming(false)
+      setTimeout(() => inputRef.current?.focus(), 0)
+    }
+  }
+
+  async function commitRename() {
     const nextName = name
     setName(nextName)
     if (nextName && validateFileTreeName(nextName)) {
@@ -443,19 +393,6 @@ export function FolderItem({
 
     // 修改文件夹名称
     if (nextName && nextName !== item.name && item.name !== '') {
-      // 更新缓存树中的名称
-      if (parentFolder && parentFolder.children) {
-        const folderIndex = parentFolder?.children?.findIndex(folder => folder.name === item.name)
-        if (folderIndex !== undefined && folderIndex !== -1) {
-          parentFolder.children[folderIndex].name = nextName
-          parentFolder.children[folderIndex].isEditing = false
-        }
-      } else {
-        const folderIndex = cacheTree.findIndex(folder => folder.name === item.name)
-        cacheTree[folderIndex].name = nextName
-        cacheTree[folderIndex].isEditing = false
-      }
-      
       // 获取源路径和目标路径
       const oldPathOptions = await getFilePathOptions(path)
       const parentPath = path.split('/').slice(0, -1).join('/')
@@ -475,59 +412,62 @@ export function FolderItem({
         sourcePath: path,
         targetRelativePath,
       })
-      const movesActiveFile = activeEditorPathIsAffected(activeFilePath, path)
       if (!await prepareActiveEditorPathMutationDurably(activeFilePath, [path])) {
         setTimeout(() => inputRef.current?.focus(), 0)
         return
       }
       
       // 根据工作区类型执行重命名操作
+      const renameOperationId = useArticleStore.getState().beginFileTreeRename(path, targetRelativePath)
+      if (!renameOperationId) {
+        setRenameError(tCommon('loading'))
+        return
+      }
       try {
-        if (await moveSelfHostedWorkspacePath(path, targetRelativePath)) {
-          // Rust journal already completed the atomic move.
-        } else if (workspace.isCustom) {
-          await rename(oldPathOptions.path, newPathOptions.path)
-        } else {
-          await rename(oldPathOptions.path, newPathOptions.path, {
-            newPathBaseDir: BaseDirectory.AppData,
-            oldPathBaseDir: BaseDirectory.AppData
-          })
-        }
-        await syncOpenTabsForPathChange(path, targetRelativePath)
-        try {
-          await rewriteWorkspaceMarkdownMediaPaths([{
-            sourcePath: path,
-            targetPath: targetRelativePath,
-          }])
-        } catch (error) {
-          if (await moveSelfHostedWorkspacePath(targetRelativePath, path)) {
-            // Rust journal already completed the rollback.
+        await withWorkspacePathMove(path, targetRelativePath, async () => {
+          if (await moveSelfHostedWorkspacePath(path, targetRelativePath)) {
+            // Rust journal already completed the atomic move.
           } else if (workspace.isCustom) {
-            await rename(newPathOptions.path, oldPathOptions.path)
+            await rename(oldPathOptions.path, newPathOptions.path)
           } else {
-            await rename(newPathOptions.path, oldPathOptions.path, {
+            await rename(oldPathOptions.path, newPathOptions.path, {
               newPathBaseDir: BaseDirectory.AppData,
-              oldPathBaseDir: BaseDirectory.AppData,
+              oldPathBaseDir: BaseDirectory.AppData
             })
           }
-          await syncOpenTabsForPathChange(targetRelativePath, path)
-          throw error
-        }
+          await syncOpenTabsForPathChange(path, targetRelativePath, false)
+          try {
+            await rewriteWorkspaceMarkdownMediaPaths([{
+              sourcePath: path,
+              targetPath: targetRelativePath,
+            }])
+          } catch (error) {
+            if (await moveSelfHostedWorkspacePath(targetRelativePath, path)) {
+              // Rust journal already completed the rollback.
+            } else if (workspace.isCustom) {
+              await rename(newPathOptions.path, oldPathOptions.path)
+            } else {
+              await rename(newPathOptions.path, oldPathOptions.path, {
+                newPathBaseDir: BaseDirectory.AppData,
+                oldPathBaseDir: BaseDirectory.AppData,
+              })
+            }
+            await syncOpenTabsForPathChange(targetRelativePath, path, false)
+            throw error
+          }
+          useArticleStore.getState().completeFileTreeRename(path, targetRelativePath, renameOperationId)
+          setIsEditing(false)
+        })
+        const { renameVectorDocumentsByPrefix } = await import('@/db/vector')
+        await renameVectorDocumentsByPrefix(path, targetRelativePath)
       } catch (error) {
         setRenameError(error instanceof Error ? error.message : String(error))
         setTimeout(() => inputRef.current?.focus(), 0)
         return
+      } finally {
+        useArticleStore.getState().finishFileTreeRename(path, targetRelativePath, renameOperationId)
       }
-      const nextActiveFilePath = getPathAfterMove(activeFilePath, path, targetRelativePath)
-      const { renameVectorDocumentsByPrefix } = await import('@/db/vector')
-      await renameVectorDocumentsByPrefix(path, targetRelativePath)
-      if (nextActiveFilePath !== activeFilePath) {
-        await setActiveFilePath(
-          nextActiveFilePath,
-          true,
-          movesActiveFile ? { deactivationAlreadyPrepared: true } : undefined,
-        )
-      }
+      return
     } else {
       // 已有文件夹但名称未改变，直接取消编辑
       if (item.name !== '' && nextName === item.name) {
@@ -622,10 +562,12 @@ export function FolderItem({
     e.stopPropagation()
     clearDragExpandTimer()
     const renamePaths = getFileManagerDragPaths(e.dataTransfer)
-    const movesActiveFile = renamePaths.some(sourcePath => (
-      activeEditorPathIsAffected(activeFilePath, sourcePath)
-    ))
-
+    if (isFileDeletionPending(path, workspacePath)
+      || renamePaths.some(sourcePath => isFileDeletionPending(sourcePath, workspacePath))) {
+      setIsDragging(false)
+      setDragItemCount(0)
+      return
+    }
     if (!await prepareActiveEditorPathMutationDurably(activeFilePath, renamePaths)) {
       setIsDragging(false)
       setDragItemCount(0)
@@ -653,21 +595,11 @@ export function FolderItem({
       }
 
       let requiresReload = false
-      let nextActiveFilePath = activeFilePath
       for (const result of batchResult.moved) {
         requiresReload = !moveLocalEntry(result.sourcePath, result.targetPath) || requiresReload
-        nextActiveFilePath = getPathAfterMove(nextActiveFilePath, result.sourcePath, result.targetPath)
-        await syncOpenTabsForPathChange(result.sourcePath, result.targetPath)
       }
       if (requiresReload) await loadFileTree({ skipRemoteSync: true })
       if (!collapsibleList.includes(path)) await setCollapsibleList(path, true)
-      if (nextActiveFilePath !== activeFilePath) {
-        setActiveFilePath(
-          nextActiveFilePath,
-          true,
-          movesActiveFile ? { deactivationAlreadyPrepared: true } : undefined,
-        )
-      }
       setSelectedFilePaths(batchResult.moved.map(result => result.targetPath))
       if (batchResult.moved.length > 1) {
         toast({
@@ -692,6 +624,12 @@ export function FolderItem({
   }
 
   function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (deletionPending) {
+      e.preventDefault()
+      e.stopPropagation()
+      e.dataTransfer.dropEffect = 'none'
+      return
+    }
     if (!hasFileManagerDragData(e.dataTransfer)) {
       return
     }
@@ -730,7 +668,7 @@ export function FolderItem({
   }
 
   function handleDragStart(ev: React.DragEvent<HTMLDivElement>) {
-    if (!item.isLocale || isEditing) {
+    if (operationPending || !item.isLocale || isEditing) {
       ev.preventDefault()
       return
     }
@@ -749,6 +687,7 @@ export function FolderItem({
   }
 
   async function handleSelectFolder() {
+    if (isFileDeletionPending(path, workspacePath)) return
     // 检查是否真的是目录（防止误将文件当作目录处理）
     if (!item.isDirectory) {
       return
@@ -846,6 +785,8 @@ export function FolderItem({
 
 
   function handleEditEnd() {
+    if (renameInProgressRef.current || pendingRenameTarget) return
+    renameCancelledRef.current = true
     if (currentFolder?.parent) {
       const index = currentFolder?.parent?.children?.findIndex(item => item.name === '')
       if (index !== undefined && index !== -1 && currentFolder?.parent?.children) {
@@ -863,11 +804,12 @@ export function FolderItem({
 
   useEffect(() => {
     if (item.isEditing) {
+      renameCancelledRef.current = false
       setIsEditing(true)
       setName(item.name)
       setTimeout(() => inputRef.current?.focus(), 300);
     }
-  }, [item])
+  }, [item.isEditing, item.name])
 
   useEffect(() => {
     return () => {
@@ -949,13 +891,15 @@ export function FolderItem({
           level={level}
           active={path === activeFilePath}
           selected={isSelected}
+          aria-busy={operationPending}
+          className={renamePending ? 'pointer-events-none' : undefined}
           dropTarget={isDragging}
           dropLabel={isDragging
             ? t('context.dropTarget', { name: item.name, count: dragItemCount })
             : undefined}
           expanded={isExpanded}
           expandable={expandable}
-          expansionLocked={expansionLocked}
+          expansionLocked={expansionLocked || operationPending}
           expandLabel={t('expandFolder')}
           collapseLabel={t('collapseFolder')}
           treeItemProps={treeItemProps}
@@ -963,11 +907,19 @@ export function FolderItem({
           onDrop={(e) => handleDrop(e)}
           onDragOver={e => handleDragOver(e)}
           onDragLeave={(e) => handleDragleave(e)}
-          onActivate={handleFolderClick}
-          onContextMenu={handleFolderContextMenu}
+          onActivate={operationPending ? undefined : handleFolderClick}
+          onContextMenu={event => {
+            if (operationPending) event.preventDefault()
+            else handleFolderContextMenu(event)
+          }}
+          onKeyDownCapture={event => {
+            if (!operationPending) return
+            event.preventDefault()
+            event.stopPropagation()
+          }}
           onToggle={async (event) => {
             event.stopPropagation()
-            if (expansionLocked) return
+            if (expansionLocked || operationPending) return
             const nextExpanded = !isExpanded
             await setCollapsibleList(path, nextExpanded)
             if (nextExpanded) {
@@ -976,12 +928,17 @@ export function FolderItem({
           }}
         >
             {
-              isEditing ?
+              renamePending ? (
+                <FileTreeRenameProgress
+                  name={pendingRenameTarget?.split('/').pop() || name || item.name}
+                  label={tCommon('loading')}
+                  icon={<FolderIdentityIcon className={folderIdentityClassName} />}
+                  className={`text-${fileManagerTextSize}`}
+                />
+              ) : isEditing ?
                 <>
                   {
-                    item.isLocale ?
-                      <Folder className={`${iconSize} shrink-0`} /> :
-                      <Folder className={`${iconSize} shrink-0`} />
+                    <FolderIdentityIcon className={folderIdentityClassName} />
                   }
                   <Input
                     ref={inputRef}
@@ -1000,8 +957,12 @@ export function FolderItem({
                         e.stopPropagation()
                       }
                       if (e.code === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        e.stopPropagation()
                         handleRename()
                       } else if (e.code === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
                         handleEditEnd()
                       }
                     }}
@@ -1021,22 +982,20 @@ export function FolderItem({
                     onDragStart={handleDragStart}
                     className="relative flex min-w-0 flex-1 cursor-default select-none items-center gap-1 overflow-hidden"
                   >
-                    <PluginFileIcon path={path} kind="folder" className={`${iconSize} shrink-0`} fallback={isSkillsFolder(item.name) ? (
+                    {isWikiFolder || isAssetsFolder ? <FolderIdentityIcon className={folderIdentityClassName} /> : <PluginFileIcon path={path} kind="folder" className={`${iconSize} shrink-0`} fallback={isSkillsFolder(item.name) ? (
                       <Sparkles className={`${iconSize} shrink-0 text-primary`} />
                     ) : collapsibleList.includes(path) ? (
-                      assetsFolderName === item.name
-                        ? <FolderOpenDot className={`${iconSize} shrink-0`} />
-                        : <FolderOpen className={`${iconSize} shrink-0`} />
+                      <FolderOpen className={`${iconSize} shrink-0`} />
                     ) : (
-                      assetsFolderName === item.name
-                        ? <FolderDot className={`${iconSize} shrink-0`} />
-                        : <Folder className={`${iconSize} shrink-0`} />
-                    )} />
+                      <Folder className={`${iconSize} shrink-0`} />
+                    )} />}
                     <span className={`text-${fileManagerTextSize} min-w-0 flex-1 truncate ${item.loading ? 'text-muted-foreground' : ''}`}>{item.name}</span>
                   </div>
                   <FileTreeDecorations
+                    path={path}
+                    kind="folder"
                     iconSize={iconSize}
-                    knowledge={renderFolderVectorIcon()}
+                    rag={ragStatus}
                     syncStatus={syncStatus}
                     syncTitle={syncStatusTitle}
                   />
@@ -1072,8 +1031,8 @@ export function FolderItem({
                         {t('context.rename')}
                       </MobileMenuItem>
                       <MobileMenuItem
-                        disabled={!item.isLocale}
-                        className="text-red-600"
+                        disabled={operationPending || item.loading || item.name === ''}
+                        className="text-destructive"
                         onClick={() => void handleDeleteFolder()}
                       >
                         {t('context.delete')}
@@ -1084,7 +1043,18 @@ export function FolderItem({
             }
         </FileTreeRow>
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent
+        onClickCapture={event => {
+          if (!operationPending) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+        onKeyDownCapture={event => {
+          if (!operationPending) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
         {useSelectionMenu ? (
           <BatchSelectionContextMenu entries={selectionEntries} modKey={modKey} deleteKey={deleteKey} />
         ) : (

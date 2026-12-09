@@ -1,27 +1,22 @@
 'use client'
 
-import { NOTEGEN_FREE_MODEL, NOTEGEN_LIMITED_MODEL } from '@/lib/ai/sponsored-model-limits'
-import { getNoteGenModelPolicy } from '@/lib/ai/notegen-model-policy'
 import { useTranslations } from 'next-intl'
+import { Badge } from '@/components/ui/badge'
+import { NOTEGEN_FREE_MODEL, NOTEGEN_LIMITED_MODEL } from '@/lib/ai/sponsored-model-limits'
 
-export function noteGenModelDisplayName(model: string, builtin: boolean, limitedName?: string): string {
-  if (!builtin) return model
-  const policy = getNoteGenModelPolicy()
-  if (model === NOTEGEN_LIMITED_MODEL) return limitedName ?? policy.limited.displayName
-  if (model === NOTEGEN_FREE_MODEL) return policy.free.displayName
+export function noteGenModelDisplayName(model: string, builtin: boolean): string {
+  if (builtin && (model === NOTEGEN_LIMITED_MODEL || model === NOTEGEN_FREE_MODEL)) return 'NoteGen AI'
   return model
 }
 
-export function NoteGenModelLabel({ model, limitedDetail, limitedName, builtin = false }: { model: string; limitedDetail: string; limitedName?: string; builtin?: boolean }) {
-  const t = useTranslations('common.noteGenLimited')
-  const detail = !builtin ? undefined : model === NOTEGEN_LIMITED_MODEL
-    ? limitedDetail
-    : model === NOTEGEN_FREE_MODEL ? t('unlimited') : undefined
+export function NoteGenModelLabel({ model, builtin = false, showFree = false }: { model: string; builtin?: boolean; showFree?: boolean }) {
+  const t = useTranslations('common')
+  const isNoteGenChat = builtin && (model === NOTEGEN_LIMITED_MODEL || model === NOTEGEN_FREE_MODEL)
 
   return (
-    <>
-      <span>{noteGenModelDisplayName(model, builtin, limitedName)}</span>
-      {detail && <span className="ml-1 text-xs font-normal text-muted-foreground">（{detail}）</span>}
-    </>
+    <span className="inline-flex min-w-0 items-center gap-2">
+      <span className="truncate">{noteGenModelDisplayName(model, builtin)}</span>
+      {showFree && isNoteGenChat && <Badge variant="secondary">{t('noteGenFree')}</Badge>}
+    </span>
   )
 }

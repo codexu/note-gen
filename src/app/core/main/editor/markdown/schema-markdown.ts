@@ -1,8 +1,9 @@
 import { flattenExtensions, getExtensionField, type Editor, type JSONContent, type MarkdownTokenizer, type RawCommands } from '@tiptap/core'
 import { Markdown, type MarkdownExtensionOptions } from '@tiptap/markdown'
-import { Fragment, type Node as ProseMirrorNode, type Schema } from '@tiptap/pm/model'
+import { Fragment, Mark, type Node as ProseMirrorNode, type Schema } from '@tiptap/pm/model'
 import { createIsolatedMarkdownLexer, MARKDOWN_TOKENIZER_NAMES } from './markdown-tokenizers'
 import type { PreparedMarkdownTokens } from './markdown-lexer-async'
+import { WIKI_METADATA_REPLACE_DOCUMENT } from './wiki-metadata-tokenizer'
 
 /** Reuse background tokens through the public lexer boundary. Keep Tiptap's
  * extension handlers, DOM-dependent HTML parsing and schema normalization.
@@ -40,7 +41,12 @@ function normalizeMarkdownNode(json: JSONContent, schema: Schema): ProseMirrorNo
     throw new Error(`Unknown Markdown node type: ${json.type ?? '(missing)'}`)
   }
 
-  const marks = json.marks?.map(mark => schema.markFromJSON(mark)) ?? []
+  // Markdown can nest mutually exclusive marks (for example, italic around
+  // inline code). Apply schema exclusions and deduplicate before doc.check().
+  const marks = (json.marks ?? []).reduce<readonly Mark[]>(
+    (set, mark) => schema.markFromJSON(mark).addToSet(set),
+    Mark.none,
+  )
   if (type.isText) {
     if (typeof json.text !== 'string' || json.content?.length) {
       throw new Error('Invalid Markdown text node')
@@ -137,6 +143,12 @@ export const SchemaMarkdown = Markdown.extend({
     const commands = this.parent?.() ?? {}
     return {
       ...commands,
+      // Loading another file, receiving sync content, and accepting source-mode
+      // edits replace metadata explicitly. Rich-text selections preserve it.
+      setContent: (...args: Parameters<RawCommands['setContent']>) => props => {
+        props.tr.setMeta(WIKI_METADATA_REPLACE_DOCUMENT, true)
+        return commands.setContent?.(...args)(props) ?? false
+      },
       // A complete empty document needs a paragraph, but an empty insertion
       // should leave the document and the current selection unchanged.
       insertContent: (...args: Parameters<RawCommands['insertContent']>) => {

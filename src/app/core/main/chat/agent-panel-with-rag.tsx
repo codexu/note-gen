@@ -1,37 +1,20 @@
 "use client"
 import * as React from "react"
 import { AgentPlan } from "@/components/ui/agent-plan"
-import { FileText, ChevronRight, Database, ExternalLink, NotebookPen, PanelsTopLeft } from "lucide-react"
+import { FileText, ChevronRight, Database, NotebookPen, PanelsTopLeft } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
-import { usePathname, useRouter } from "next/navigation"
 import { useState } from "react"
-import { createCanvasTab } from "@/app/core/main/canvas/canvas-tab"
-import useArticleStore from "@/stores/article"
-import useCanvasStore from "@/stores/canvas"
-import useMarkStore from "@/stores/mark"
-import { useSidebarStore } from "@/stores/sidebar"
-import useTagStore from "@/stores/tag"
 import { AgentRunTimeline } from "./agent-run-timeline"
-import type { AgentRunStatus, AgentSkillSummary, AgentTraceEvent, ToolCall } from "@/lib/agent/types"
-
-interface RagSourceDetail {
-  filepath: string
-  filename: string
-  content: string
-  sourceKey?: string
-  sourceType?: 'article' | 'record' | 'canvas'
-  sourceId?: string
-  locator?: {
-    filePath?: string
-    markId?: number
-    tagId?: number
-    canvasId?: string
-    nodeIds?: string[]
-  }
-  updatedAt?: number
-}
+import type { AgentChange, AgentRunStatus, AgentSkillSummary, AgentTraceEvent, ToolCall } from "@/lib/agent/types"
+import type { Chat } from "@/db/chats"
+import { ChatUiMessages } from "@/components/chat-ui/chat-ui-messages"
+import { getChatResponseWorkspaceFingerprint } from '@/lib/chat-ui/response-host'
+import { KnowledgeSourceLink } from '@/components/chat-ui/knowledge-source-link'
+import { KnowledgeSourceEvidence } from './knowledge-source-evidence'
+import type { RagSourceDetail } from '@/types/knowledge'
 
 interface AgentPanelWithRagProps {
+  chat?: Chat
   // RAG 相关
   ragSources?: string[]
   ragSourceDetails?: RagSourceDetail[]
@@ -87,6 +70,7 @@ interface AgentPanelWithRagProps {
 }
 
 interface StructuredAgentHistory {
+  changes?: AgentChange[]
   modelName?: string
   runId?: string
   status?: AgentRunStatus
@@ -99,6 +83,7 @@ interface StructuredAgentHistory {
  * Agent 面板组件 - 将知识库检索和 Agent 执行合并在一起
  */
 export function AgentPanelWithRag({
+  chat,
   ragSources = [],
   ragSourceDetails = [],
   agentHistoryJson,
@@ -118,11 +103,8 @@ export function AgentPanelWithRag({
 }: AgentPanelWithRagProps) {
   const t = useTranslations()
   const locale = useLocale()
-  const router = useRouter()
-  const pathname = usePathname()
   const [isRagExpanded, setIsRagExpanded] = useState(false)
   const [expandedFiles, setExpandedFiles] = useState<string[]>([])
-  const { setActiveFilePath } = useArticleStore()
 
   const structuredHistory = React.useMemo<StructuredAgentHistory | null>(() => {
     if (!agentHistoryJson) {
@@ -137,10 +119,11 @@ export function AgentPanelWithRag({
     }
   }, [agentHistoryJson])
 
+  const workspaceFingerprint = getChatResponseWorkspaceFingerprint(structuredHistory)
   const hasStructuredHistory = Boolean(
     structuredHistory?.runId ||
     structuredHistory?.status ||
-    structuredHistory?.traceEvents?.length
+    structuredHistory?.traceEvents?.length || structuredHistory?.changes?.length
   )
 
   // 创建文件名到详情的映射
@@ -151,8 +134,10 @@ export function AgentPanelWithRag({
 
   const sourceSummary = React.useMemo(() => {
     const counts = { article: 0, record: 0, canvas: 0, unknown: 0 }
-    ragSources.forEach((source) => {
-      const sourceType = detailMap.get(source)?.sourceType
+    ragSources.forEach((source, index) => {
+      const indexedDetail = ragSourceDetails[index]
+      const detail = indexedDetail?.filename === source ? indexedDetail : detailMap.get(source)
+      const sourceType = detail?.sourceType
       if (sourceType) counts[sourceType] += 1
       else counts.unknown += 1
     })
@@ -163,40 +148,7 @@ export function AgentPanelWithRag({
       counts.unknown ? t('record.chat.ragSources.sourceCount', { count: counts.unknown }) : '',
     ].filter(Boolean)
     return new Intl.ListFormat(locale, { style: 'short', type: 'conjunction' }).format(parts)
-  }, [detailMap, locale, ragSources, t])
-
-  const handleOpenSource = async (e: React.MouseEvent, detail: RagSourceDetail) => {
-    e.stopPropagation()
-    if (detail.sourceType === 'record' && detail.locator?.markId) {
-      if (detail.locator.tagId) await useTagStore.getState().setCurrentTagId(detail.locator.tagId)
-      await useSidebarStore.getState().setLeftSidebarTab('notes')
-      await useMarkStore.getState().fetchMarks()
-      useMarkStore.getState().setPendingScrollMarkId(detail.locator.markId)
-      useMarkStore.getState().setHighlightedMarkId(detail.locator.markId)
-      if (pathname.startsWith('/mobile')) router.push('/mobile/record')
-      return
-    }
-    if (detail.sourceType === 'canvas' && detail.locator?.canvasId) {
-      const canvasId = detail.locator.canvasId
-      useCanvasStore.getState().setPendingFocus({ canvasId, nodeIds: detail.locator.nodeIds || [] })
-      const project = await useCanvasStore.getState().openProject(canvasId)
-      if (!project) return
-      if (pathname.startsWith('/mobile')) {
-        router.push(`/mobile/canvas/editor?id=${encodeURIComponent(canvasId)}`)
-        return
-      }
-      await useArticleStore.getState().addTab(createCanvasTab(project))
-      await useSidebarStore.getState().setLeftSidebarTab('canvases')
-      return
-    }
-    const filepath = detail.locator?.filePath || detail.filepath
-    if (!filepath) return
-    await setActiveFilePath(
-      filepath,
-      true,
-      pathname.startsWith('/mobile') ? undefined : { tabOpenMode: 'preview' },
-    )
-  }
+  }, [detailMap, locale, ragSources, ragSourceDetails, t])
 
   const sourceIcon = (sourceType?: RagSourceDetail['sourceType']) => {
     if (sourceType === 'record') return <NotebookPen className="size-4 text-muted-foreground" />
@@ -204,19 +156,13 @@ export function AgentPanelWithRag({
     return <FileText className="size-4 text-muted-foreground" />
   }
 
-  const openSourceLabel = (sourceType?: RagSourceDetail['sourceType']) => {
-    if (sourceType === 'record') return t('record.chat.ragSources.openRecord')
-    if (sourceType === 'canvas') return t('record.chat.ragSources.openCanvas')
-    if (sourceType === 'article') return t('record.chat.ragSources.openArticle')
-    return t('record.chat.ragSources.openSource')
-  }
 
   // 切换单个文件的展开状态
-  const toggleFileExpansion = (filename: string) => {
+  const toggleFileExpansion = (sourceIdentity: string) => {
     setExpandedFiles((prev) =>
-      prev.includes(filename)
-        ? prev.filter((f) => f !== filename)
-        : [...prev, filename]
+      prev.includes(sourceIdentity)
+        ? prev.filter((f) => f !== sourceIdentity)
+        : [...prev, sourceIdentity]
     )
   }
 
@@ -234,10 +180,12 @@ export function AgentPanelWithRag({
   if (hasStructuredHistory) {
     return (
       <AgentRunTimeline
+        chat={chat}
         modelName={structuredHistory?.modelName}
         status={structuredHistory?.status || "completed"}
         isRunning={false}
         traceEvents={structuredHistory?.traceEvents || []}
+        changes={structuredHistory?.changes || []}
         toolCalls={structuredHistory?.toolCalls || []}
         ragSources={ragSources}
         ragSourceDetails={ragSourceDetails}
@@ -277,17 +225,19 @@ export function AgentPanelWithRag({
               </li>
 
               {/* 文件列表 */}
-              {isRagExpanded && ragSources.map((source) => {
-                const hasDetail = detailMap.has(source)
-                const detail = detailMap.get(source)
-                const isFileExpanded = expandedFiles.includes(source)
+              {isRagExpanded && ragSources.map((source, index) => {
+                const indexedDetail = ragSourceDetails[index]
+                const detail = indexedDetail?.filename === source ? indexedDetail : detailMap.get(source)
+                const sourceIdentity = detail?.sourceKey || `${source}:${index}`
+                const hasDetail = Boolean(detail)
+                const isFileExpanded = expandedFiles.includes(sourceIdentity)
 
                 return (
-                  <li key={source} className="mt-1">
+                  <li key={sourceIdentity} className="mt-1">
                     <button
                       type="button"
                       className="group flex min-h-11 w-full items-center gap-2 py-1 text-left disabled:cursor-default"
-                      onClick={() => hasDetail && toggleFileExpansion(source)}
+                      onClick={() => hasDetail && toggleFileExpansion(sourceIdentity)}
                       disabled={!hasDetail}
                       aria-expanded={hasDetail ? isFileExpanded : undefined}
                     >
@@ -317,8 +267,10 @@ export function AgentPanelWithRag({
                       </div>
                     </button>
 
+
+
                     {/* 展开的详情内容 */}
-                    {isFileExpanded && hasDetail && detail?.content && (
+                    {isFileExpanded && detail && (
                       <div className="border-muted mt-1 mr-2 mb-1.5 ml-10">
                         <div className="text-muted-foreground border-foreground/20 border-l border-dashed pl-3 text-xs">
                           <div className="flex items-center justify-between gap-2 py-1">
@@ -326,20 +278,13 @@ export function AgentPanelWithRag({
                               <Database className="size-3.5 text-blue-500 shrink-0" />
                               <span className="font-medium text-xs">{t('record.chat.input.agent.observation')}</span>
                             </div>
-                            {detail && (
-                              <button
-                                onClick={(e) => void handleOpenSource(e, detail)}
-                                className="shrink-0 flex items-center gap-1 text-xs text-primary hover:underline"
-                                title={openSourceLabel(detail.sourceType)}
-                              >
-                                <ExternalLink className="size-3" />
-                                <span>{openSourceLabel(detail.sourceType)}</span>
-                              </button>
-                            )}
+                            <KnowledgeSourceLink
+                              source={detail}
+                              articleWorkspace={workspaceFingerprint ?? (chat || agentHistoryJson ? null : undefined)}
+                              revealInFileTree
+                            />
                           </div>
-                          <p className="whitespace-pre-wrap wrap-break-word py-1 text-xs leading-relaxed">
-                            {detail.content}
-                          </p>
+                          <KnowledgeSourceEvidence detail={detail} />
                         </div>
                       </div>
                     )}
@@ -372,6 +317,7 @@ export function AgentPanelWithRag({
           )}
         </ul>
       </div>
+      {chat && <ChatUiMessages chat={chat} />}
     </div>
   )
 }

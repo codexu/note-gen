@@ -2,14 +2,20 @@
 import { Send, Square } from "lucide-react"
 import useSettingStore from "@/stores/setting"
 import useChatStore from "@/stores/chat"
+import { getDesktopOnboardingWorkspaceIdentity, useDesktopOnboardingStore, type AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import useTagStore from "@/stores/tag"
 import { TooltipButton } from "@/components/tooltip-button"
 import { useEffect, useImperativeHandle, forwardRef, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { LinkedResource, isLinkedFolder, type MarkdownFile } from "@/lib/files"
-import { readTextFile } from "@tauri-apps/plugin-fs"
+import { exists, readTextFile } from "@tauri-apps/plugin-fs"
 import { getFilePathOptions, getWorkspacePath } from "@/lib/workspace"
+import { editorPathsReferToSameFile, getCurrentEditorWorkspaceRoot } from '@/lib/editor-deactivation'
 import { AgentHandler } from "@/lib/agent/agent-handler"
+import { requestChatUiInteraction } from '@/lib/chat-ui/interaction'
+import { getChatResponseCompletion } from '@/lib/chat-ui/serialization'
+import { fingerprintWorkspaceIdentity } from '@/lib/chat-ui/workspace'
+import { getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
 import { agentSessionManager } from '@/lib/agent/agent-session-manager'
 import { isRequestAbortError } from "@/lib/agent/runtime"
 import { agentDebugLog, previewText } from "@/lib/agent/debug-log"
@@ -18,10 +24,11 @@ import { getToolByName } from "@/lib/agent/tools"
 import { getSessionApprovalScope, matchesSessionApproval } from "@/lib/agent/session-approval"
 import { ImageAttachment } from "./image-attachments"
 import { cn } from "@/lib/utils"
-import type { AgentTraceEvent } from "@/lib/agent/types"
+import type { AgentChange, AgentEditPreview, AgentTraceEvent, ConfirmationRecord } from "@/lib/agent/types"
 import type { AgentApprovalDecision, AgentSteeringPayload } from "@/lib/agent/types"
 import { serializeChatAttachments, type RuntimeChatAttachment } from '@/lib/chat-attachments'
 import { retainCompletedAgentTraceEvents } from '@/lib/agent/trace-retention'
+import { noteGenModelDisplayName } from '@/components/notegen-model-label'
 import { getAISettingsByModelId } from '@/lib/ai/utils'
 import { applyChatReasoningOverride } from '@/lib/ai/chat-reasoning'
 import type { AiConfig } from '@/app/core/setting/config'
@@ -54,6 +61,44 @@ import {
   type AgentRequestSnapshot,
 } from './agent-session-context'
 import { useChatAgentSession } from './use-chat-agent-session'
+
+function resolveRecordedApprovalEvent(event: AgentTraceEvent, records: ConfirmationRecord[]): AgentTraceEvent {
+  if (event.type !== 'approval' || event.approvalDecision) return event
+  const record = records.findLast(item => item.traceEventId === event.id && item.runId === event.runId)
+  if (!record || record.status === 'pending') return event
+  const approved = record.status === 'confirmed'
+  return {
+    ...event,
+    approvalDecision: approved ? 'approved' : record.status === 'superseded' ? 'steered' : 'denied',
+    editOutcome: !approved && event.approvalPreview ? 'cancelled' : event.editOutcome,
+    status: approved ? 'success' : 'error',
+    message: approved ? '用户已确认操作。' : '本次确认已取消。',
+  }
+}
+
+function finalizeInterruptedAgentEvent(event: AgentTraceEvent, finishedAt: number): AgentTraceEvent {
+  if (event.status !== 'running' && event.status !== 'pending') return event
+  if (event.type === 'approval') {
+    return {
+      ...event,
+      approvalDecision: 'denied',
+      editOutcome: event.approvalPreview ? 'cancelled' : event.editOutcome,
+      status: 'success',
+      message: '本次确认已取消。',
+      duration: event.duration ?? Math.max(0, finishedAt - event.timestamp),
+    }
+  }
+  if (event.approvalPreview && (event.type === 'tool_call' || event.type === 'tool_result')) {
+    return {
+      ...event,
+      editOutcome: event.status === 'pending' ? 'cancelled' : 'unverified',
+      status: 'error',
+      message: event.status === 'pending' ? '改动已取消。' : '应用结果待核对，请查看当前文件。',
+      duration: event.duration ?? Math.max(0, finishedAt - event.timestamp),
+    }
+  }
+  return event
+}
 
 function getLastDisplayableAgentContent(
   liveContent: string | undefined,
@@ -89,8 +134,40 @@ function isUnknownProviderError(error: unknown) {
     && /Unknown error/i.test(text)
 }
 
+async function isOnboardingTargetActive(attempt: AgentOnboardingAttempt) {
+  const article = (await import('@/stores/article')).default
+  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
+  const workspaceId = await getDesktopOnboardingWorkspaceIdentity()
+  return workspaceId === attempt.workspaceId
+    && useDesktopOnboardingStore.getState().attempt?.id === attempt.id
+    && editorPathsReferToSameFile(article.getState().activeFilePath, attempt.notePath, workspaceRoot)
+}
+
+function hasVerifiedOnboardingEdit(
+  attempt: AgentOnboardingAttempt,
+  workspaceRoot: string,
+  changes: AgentChange[],
+) {
+  const targetChanges = changes.filter(change =>
+    (change.type === 'editor' || change.type === 'file')
+    && change.workspacePath === attempt.workspaceId
+    && editorPathsReferToSameFile(change.target, attempt.notePath, workspaceRoot)
+  )
+  const before = targetChanges[0]?.before
+  const after = targetChanges.at(-1)?.after
+  return typeof before === 'string'
+    && Boolean(after?.trim())
+    && before !== after
+    && targetChanges.every(change => change.outcome === 'applied')
+}
+
 interface ChatSendProps {
   inputValue: string;
+  guidedSend?: {
+    attempt: AgentOnboardingAttempt
+    onSent: () => void
+    onFailure: (reason: 'unavailable' | 'retry') => void
+  } | null;
   preparingAttachments?: boolean;
   onSent?: () => void;
   linkedResource?: LinkedResource | null;
@@ -115,6 +192,7 @@ export interface ChatSendHandle {
 
 export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   inputValue,
+  guidedSend,
   preparingAttachments = false,
   onSent,
   linkedResource,
@@ -145,6 +223,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   const imageAnalysisAbortControllerRef = useRef<AbortController | null>(null)
   const steeringImageAnalysisAbortControllerRef = useRef<AbortController | null>(null)
   const manualStopRequestedRef = useRef(false)
+  const onboardingRunRef = useRef(false)
   const repeatedScriptApprovalRef = useRef<{ signature: string; count: number }>({ signature: '', count: 0 })
   const contextOverflowRetryRef = useRef(0)
   const t = useTranslations()
@@ -273,14 +352,8 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   const requestConfirmation = (
     toolName: string,
     params: Record<string, any>,
-    context?: {
-      previewParams?: Record<string, any>
-      originalContent?: string
-      modifiedContent?: string
-      filePath?: string
-      from?: number
-      to?: number
-    }
+    context?: AgentEditPreview,
+    target?: { chatId: number; conversationId?: number; workspacePath: string },
   ): Promise<AgentApprovalDecision> => {
     const tool = getToolByName(toolName)
     const sessionApprovalScope = getSessionApprovalScope(toolName, tool, params)
@@ -299,7 +372,11 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     }
 
     const currentChatState = useChatStore.getState()
-    const activeConversationId = currentChatState.currentConversationId
+    const activeConversationId = target ? target.conversationId ?? null : currentChatState.currentConversationId
+    const activeState = currentChatState.agentState
+    const workspacePath = target?.workspacePath ?? useSettingStore.getState().workspacePath
+    if ((target && activeState.activeChatId !== target.chatId)
+      || useSettingStore.getState().workspacePath !== workspacePath) return Promise.resolve('denied')
     const autoApproveConversationId = currentChatState.agentAutoApproveConversationId
     const autoApproveRuntimeScriptKey = currentChatState.agentAutoApproveRuntimeScriptKey
 
@@ -319,59 +396,55 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     }
 
     return new Promise((resolve) => {
-      agentDebugLog('approval_pending_set', {
-        toolName,
-        params,
-        context,
-        canApproveForSession,
-        sessionApprovalScope,
-      })
-
-      // 将确认请求保存到 store，在对话中显示
+      const id = crypto.randomUUID()
+      const runId = activeState.runId
+      const chatId = target?.chatId ?? activeState.activeChatId
+      const traceEventId = activeState.traceEvents?.findLast(event =>
+        event.runId === runId && event.type === 'approval' && event.toolName === toolName && event.status === 'running'
+      )?.id
+      let settled = false
+      let unsubscribeChat = () => {}
+      let unsubscribeSettings = () => {}
+      const finish = (decision: AgentApprovalDecision) => {
+        if (settled) return
+        settled = true
+        unsubscribeChat()
+        unsubscribeSettings()
+        const latest = useChatStore.getState()
+        if (latest.agentState.pendingConfirmation?.id === id) {
+          latest.setAgentState({ pendingConfirmation: undefined })
+        }
+        resolve(decision)
+      }
+      agentDebugLog('approval_pending_set', { id, toolName, params, context, canApproveForSession, sessionApprovalScope })
       setAgentState({
         pendingConfirmation: {
-          toolName,
-          params,
-          previewParams: context?.previewParams,
           ...context,
+          id, runId, chatId, conversationId: activeConversationId ?? undefined,
+          traceEventId, workspacePath, toolName, params,
+          previewParams: context?.previewParams,
           canApproveForSession,
           sessionApprovalType: sessionApprovalScope?.type,
           sessionApprovalKey: sessionApprovalScope?.permissionKey,
+        },
+      })
+      unsubscribeChat = useChatStore.subscribe(state => {
+        if (state.agentState.pendingConfirmation?.id !== id) {
+          const record = state.agentState.confirmationHistory.findLast(item => item.id === id)
+          finish(record?.status === 'confirmed' ? 'approved' : record?.status === 'superseded' ? 'steered' : 'denied')
+        } else if (state.agentState.runId !== runId || state.agentState.activeChatId !== chatId
+          || !state.agentState.isRunning
+          || (chatId !== undefined && chatId < 0 && (!state.isTemporaryConversation || !state.chats.some(chat => chat.id === chatId)))) {
+          finish('denied')
         }
+      })
+      unsubscribeSettings = useSettingStore.subscribe(state => {
+        if (state.workspacePath !== workspacePath) finish('denied')
       })
       void notifyPendingAgentApproval({
-        title: t("record.chat.input.agent.confirmation.notification.title"),
-        body: t("record.chat.input.agent.confirmation.notification.description"),
+        title: t('record.chat.input.agent.confirmation.notification.title'),
+        body: t('record.chat.input.agent.confirmation.notification.description'),
       })
-      
-      // 轮询检查用户是否已确认或取消
-      const checkInterval = setInterval(() => {
-        const currentState = useChatStore.getState()
-        
-        // 如果 pendingConfirmation 被清除，说明用户已操作
-        if (!currentState.agentState.pendingConfirmation) {
-          clearInterval(checkInterval)
-          const latestRecord = [...currentState.agentState.confirmationHistory]
-            .reverse()
-            .find((record) =>
-              record.toolName === toolName &&
-              JSON.stringify(record.params) === JSON.stringify(params)
-            )
-
-          agentDebugLog('approval_pending_resolved', {
-            toolName,
-            params,
-            latestRecord,
-            resolved: latestRecord?.status === 'confirmed',
-          })
-
-          resolve(latestRecord?.status === 'confirmed'
-            ? 'approved'
-            : latestRecord?.status === 'superseded'
-              ? 'steered'
-              : 'denied')
-        }
-      }, 100)
     })
   }
 
@@ -380,25 +453,35 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     if (signal?.aborted) return Promise.resolve(null)
     return new Promise((resolve) => {
       const id = crypto.randomUUID()
+      const source = useChatStore.getState().agentState
+      const chatId = source.activeChatId
+      const runId = source.runId
+      const workspacePath = useSettingStore.getState().workspacePath
+      const traceEventId = source.traceEvents?.findLast(event => event.runId === runId && event.toolName === 'ask_user_question' && event.type === 'tool_call' && event.status === 'running')?.id
+      const toolCallId = source.toolCalls.findLast(call => call.toolName === 'ask_user_question' && call.status === 'running')?.id
       let settled = false
       let unsubscribe = () => {}
+      let unsubscribeSettings = () => {}
       const finish = (answers: import('@/lib/agent/types').AgentUserAnswer[] | null) => {
         if (settled) return
         settled = true
         unsubscribe()
+        unsubscribeSettings()
         signal?.removeEventListener('abort', abort)
         if (useChatStore.getState().agentState.pendingQuestion?.id === id) {
-          setAgentState({ pendingQuestion: undefined, status: 'calling_tool' })
+          setAgentState({ pendingQuestion: undefined, ...(useChatStore.getState().agentState.runId === runId && useChatStore.getState().agentState.isRunning ? { status: 'calling_tool' as const } : {}) })
         }
         resolve(answers)
       }
       const abort = () => finish(null)
-      setAgentState({ pendingQuestion: { id, conversationId, questions }, status: 'waiting_answer', isThinking: false })
+      setAgentState({ pendingQuestion: { id, conversationId, chatId, runId, traceEventId, toolCallId, workspacePath, questions }, status: 'waiting_answer', isThinking: false })
       unsubscribe = useChatStore.subscribe((state) => {
         const pending = state.agentState.pendingQuestion
-        if (pending?.id !== id) finish(null)
+        if (pending?.id !== id || state.agentState.runId !== runId || !state.agentState.isRunning
+          || (chatId !== undefined && chatId < 0 && (!state.isTemporaryConversation || !state.chats.some(chat => chat.id === chatId)))) finish(null)
         else if (pending.response !== undefined) finish(pending.response)
       })
+      unsubscribeSettings = useSettingStore.subscribe(state => { if (state.workspacePath !== workspacePath) finish(null) })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
       void notifyPendingAgentApproval({
@@ -413,6 +496,11 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     userMessage: Chat,
     modelSnapshot: { id: string; name: string; config?: AiConfig }
   ) {
+    const onboardingAttempt = request.onboardingAttempt
+    const onboardingWorkspaceRoot = onboardingAttempt ? await getCurrentEditorWorkspaceRoot() : undefined
+    if (onboardingAttempt && (!await isOnboardingTargetActive(onboardingAttempt) || manualStopRequestedRef.current)) return
+    let onboardingRunWasSteered = false
+    let onboardingTargetUnavailable = false
     // 先创建一个占位的 AI 消息
     const placeholderMessage = await insert({
       tagId: currentTagId,
@@ -434,13 +522,13 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     const useCanvasStore = (await import('@/stores/canvas')).default
     const canvasStore = useCanvasStore.getState()
     const mobileContexts = useChatStore.getState().mobileActiveContexts
-    const activeCanvasId = !isMobile || mobileContexts.canvasId
+    const activeCanvasId = !onboardingAttempt && (!isMobile || mobileContexts.canvasId)
       ? canvasStore.activeCanvasId
       : null
     let pendingCapacityProbe: { contextWindow: number } | undefined
     let deferredOverflowError: string | undefined
     let contextCapacityProbeActive = false
-    const agentImageAttachments = collectAgentImageAttachments(
+    const agentImageAttachments = onboardingAttempt ? [] : collectAgentImageAttachments(
       useChatStore.getState().chats.filter(chat => chat.id !== userMessage.id)
     )
 
@@ -459,7 +547,10 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         currentState.agentState.traceEvents || []
       )
       const stoppedAt = Date.now()
-      const completedTraceEvents = (currentState.agentState.traceEvents || []).map(event => {
+      const completedTraceEvents = (currentState.agentState.traceEvents || []).map(rawEvent => {
+        const event = finalizeInterruptedAgentEvent(
+          resolveRecordedApprovalEvent(rawEvent, currentState.agentState.confirmationHistory), stoppedAt
+        )
         if (event.status !== 'running') {
           return event
         }
@@ -479,6 +570,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         traceEvents,
         changes: currentState.agentState.changes || [],
         runId: currentState.agentState.runId,
+        workspaceFingerprint,
         status: aborted ? 'stopped' : 'failed',
         loadedSkills: currentState.agentState.loadedSkills || [],
         selectedSkills: currentState.agentState.selectedSkills || [],
@@ -513,21 +605,46 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     }
 
     // 每次都创建新的 AgentHandler，使用当前的 placeholderMessage
+    const agentWorkspacePath = useSettingStore.getState().workspacePath
+    const workspaceFingerprint = await fingerprintWorkspaceIdentity(getSkillWorkspaceIdentity(await getWorkspacePath()))
+    if (useSettingStore.getState().workspacePath !== agentWorkspacePath) throw new Error('WORKSPACE_CHANGED')
     const agentHandler = new AgentHandler({
       stateAdapter: chatAgentStateAdapter,
-      resourceAdapter: chatAgentResourceAdapter,
+      resourceAdapter: onboardingAttempt ? {
+        ...chatAgentResourceAdapter,
+        initializeMcp: async () => {},
+        getSelectedMcpServerIds: () => [],
+        getSkillsInfo: async () => [],
+        getCurrentEditorState: async () => {
+          try {
+            if (await isOnboardingTargetActive(onboardingAttempt)) {
+              const state = await chatAgentResourceAdapter.getCurrentEditorState(onboardingAttempt.notePath)
+              if (state && await isOnboardingTargetActive(onboardingAttempt)) return { ...state, selection: undefined }
+            }
+          } catch (error) {
+            console.error('Failed to read the onboarding note:', error)
+          }
+          onboardingTargetUnavailable = true
+          throw new Error(t('article.emptyState.onboarding.agentPrompt.unavailable'))
+        },
+      } : chatAgentResourceAdapter,
       activeChatId: placeholderMessage.id,
       modelId: modelSnapshot.id,
       modelName: modelSnapshot.name,
       aiConfig: modelSnapshot.config,
       conversationId: placeholderMessage.conversationId,
       workspaceId: useSettingStore.getState().workspacePath.trim().replace(/\\/g, '/').replace(/\/+$/, '') || 'default',
-      useMemories: !useChatStore.getState().isTemporaryConversation,
-      activeFilePath: activeArticle.activeFilePath,
+      useMemories: !onboardingAttempt && !useChatStore.getState().isTemporaryConversation,
+      activeFilePath: onboardingAttempt?.notePath ?? activeArticle.activeFilePath,
+      activeEditorOnly: Boolean(onboardingAttempt),
       activeCanvasId: activeCanvasId || undefined,
       permissionMode: agentPermissionMode,
-      requestConfirmation,
+      requestConfirmation: (toolName, params, context) => requestConfirmation(toolName, params, context, { chatId: placeholderMessage.id, conversationId: placeholderMessage.conversationId, workspacePath: agentWorkspacePath }),
       requestUserQuestion: (questions, signal) => requestUserQuestion(questions, signal, placeholderMessage.conversationId),
+      requestUserInteraction: (uiRequest, context) => requestChatUiInteraction(uiRequest, context, {
+        chatId: placeholderMessage.id,
+        conversationId: placeholderMessage.conversationId,
+      }),
       currentQuote: request.quoteData
         ? {
             fileName: request.quoteData.fileName,
@@ -543,7 +660,10 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       attachments: request.fileAttachments,
       imageAttachments: agentImageAttachments,
       selectedSkills: request.selectedSkillIds,
-      onSteeringDelivered: sequences => agentSession.acknowledgeSteering(sequences),
+      onSteeringDelivered: sequences => {
+        onboardingRunWasSteered ||= sequences.length > 0
+        agentSession.acknowledgeSteering(sequences)
+      },
       onFinalAnswerRender: (markdownContent) => {
         // 检测到 Final Answer 时触发渲染
         setAgentState({
@@ -557,9 +677,21 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         deferredOverflowError = undefined
         // 获取 Agent 执行历史，保存结构化运行轨迹
         const { agentState } = useChatStore.getState()
+        const agentTrace = agentState.traceEvents ?? []
+        const renderedResponseCompleted = Boolean(getChatResponseCompletion(agentState))
         const effectivelyStopped = Boolean(stopped)
           || manualStopRequestedRef.current
-          || isRequestAbortError(result)
+          || (!renderedResponseCompleted && isRequestAbortError(result))
+        if (onboardingAttempt && onboardingWorkspaceRoot && !effectivelyStopped && !onboardingRunWasSteered
+          && agentState.status === 'completed' && agentState.activeChatId === placeholderMessage.id
+          && useSettingStore.getState().workspacePath === agentWorkspacePath
+          && agentTrace.findLast(event => event.type === 'final')?.status === 'success'
+          && !agentTrace.some(event => event.approvalDecision === 'denied'
+            || event.editOutcome === 'cancelled' || event.editOutcome === 'unverified'
+            || event.editOutcome === 'stale' || event.editOutcome === 'not-applied')
+          && hasVerifiedOnboardingEdit(onboardingAttempt, onboardingWorkspaceRoot, agentState.changes ?? [])) {
+          useDesktopOnboardingStore.getState().completeAgent(onboardingAttempt.id)
+        }
         if (!effectivelyStopped && pendingCapacityProbe) {
           const aiConfig = modelSnapshot.config
           if (aiConfig) {
@@ -571,7 +703,9 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           pendingCapacityProbe = undefined
         }
         const completedAt = Date.now()
-        const completedTraceEvents = (agentState.traceEvents || []).map(event => {
+        const completedTraceEvents = agentTrace.map(rawEvent => {
+          const recordedEvent = resolveRecordedApprovalEvent(rawEvent, agentState.confirmationHistory)
+          const event = effectivelyStopped ? finalizeInterruptedAgentEvent(recordedEvent, completedAt) : recordedEvent
           if (event.status !== 'running') {
             return event
           }
@@ -592,6 +726,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           traceEvents,
           changes: agentState.changes || [],
           runId: agentState.runId,
+          workspaceFingerprint,
           status: effectivelyStopped ? 'stopped' : agentState.status,
           loadedSkills: agentState.loadedSkills || [],
           selectedSkills: agentState.selectedSkills || [],
@@ -615,14 +750,16 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           finalContent = t('record.chat.input.stopped')
         }
 
-        if (!effectivelyStopped) {
+        if (!effectivelyStopped && !renderedResponseCompleted) {
           const partialSuccessContent = buildPartialSuccessContent(result, agentState.toolCalls)
           if (partialSuccessContent && /^工具 .+执行失败：|^工具 .+执行出错：|^Error:/.test(finalContent.trim())) {
             finalContent = partialSuccessContent
           }
         }
 
-        finalContent = sanitizeAgentFinalContent(finalContent)
+        if (!renderedResponseCompleted || effectivelyStopped) {
+          finalContent = sanitizeAgentFinalContent(finalContent)
+        }
 
         const currentState = useChatStore.getState()
         const currentMessage = currentState.chats.find(c => c.id === placeholderMessage.id)
@@ -657,7 +794,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           traceEvents,
         })
 
-        if (!effectivelyStopped) {
+        if (!effectivelyStopped && !onboardingAttempt) {
           startProactiveCompaction()
           const { scheduleConversationMemoryExtraction } = await import('@/lib/memory/auto-memory')
           scheduleConversationMemoryExtraction(placeholderMessage.conversationId)
@@ -692,7 +829,8 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
 
         const currentState = useChatStore.getState()
         const canRecoverFromOverflow =
-          overflow.detected
+          !onboardingAttempt
+          && overflow.detected
           && contextOverflowRetryRef.current === 0
           && currentState.agentState.toolCalls.length === 0
           && !currentState.isTemporaryConversation
@@ -710,6 +848,11 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         await persistAgentError(error)
       },
     })
+
+    if (onboardingAttempt && manualStopRequestedRef.current) {
+      await persistAgentError(t('record.chat.input.stopped'))
+      return
+    }
 
     agentSession.setActiveRunner(agentHandler)
 
@@ -775,7 +918,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         })
       }
 
-      const historicalImageContext = buildHistoricalImageContext(
+      const historicalImageContext = onboardingAttempt ? '' : buildHistoricalImageContext(
         useChatStore.getState().chats.filter(chat => chat.id !== userMessage.id)
       )
       if (historicalImageContext) {
@@ -953,13 +1096,13 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         activeArticle.activeFilePath ? activeArticle.currentArticle : '',
       ].filter(Boolean).join('\n\n')
       const chatState = useChatStore.getState()
-      const { chats } = chatState
+      const chats = onboardingAttempt ? [] : chatState.chats
       const {
         buildMessagesWithHistory,
         prepareConversationHistory,
       } = await import('@/lib/ai/condense')
       let preparedHistory: Awaited<ReturnType<typeof prepareConversationHistory>> | null = null
-      if (!chatState.isTemporaryConversation && chatState.currentConversationId) {
+      if (!onboardingAttempt && !chatState.isTemporaryConversation && chatState.currentConversationId) {
         try {
           preparedHistory = await prepareConversationHistory({
             conversationId: chatState.currentConversationId,
@@ -1023,7 +1166,8 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
             ? { detected: true }
             : parsedOverflow
         const canRetry =
-          overflow.detected
+          !onboardingAttempt
+          && overflow.detected
           && contextOverflowRetryRef.current === 0
           && useChatStore.getState().agentState.toolCalls.length === 0
           && !chatState.isTemporaryConversation
@@ -1067,6 +1211,9 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         await agentHandler.execute(request.requestText, messages)
       }
     } catch (error) {
+      if (onboardingTargetUnavailable) {
+        await persistAgentError(t('article.emptyState.onboarding.agentPrompt.unavailable'))
+      }
       if (deferredOverflowError) {
         await persistAgentError(deferredOverflowError)
         deferredOverflowError = undefined
@@ -1152,9 +1299,12 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
       const aiConfig = applyChatReasoningOverride(
         await getAISettingsByModelId(modelId), modelId, request.reasoningOverride ?? null,
       )
+      if (request.onboardingAttempt && (!aiConfig
+        || !await isOnboardingTargetActive(request.onboardingAttempt)
+        || manualStopRequestedRef.current)) return
       const modelSnapshot = {
         id: modelId,
-        name: aiConfig?.model || modelId,
+        name: noteGenModelDisplayName(aiConfig?.model || modelId, aiConfig?.key === 'note-gen-free'),
         config: aiConfig,
       }
       setAgentState({
@@ -1178,11 +1328,18 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
 
   // 对话（Agent 模式）
   async function handleSubmit(overrideText?: string) {
-    if (preparingAttachments) return
+    if (preparingAttachments || onboardingRunRef.current) return
+    if (overrideText === undefined && guidedSend !== undefined) {
+      if (!guidedSend) return
+      const result = await handleOnboardingSubmit(inputValue, guidedSend)
+      if (result) guidedSend.onFailure(result)
+      return
+    }
     const request = createRequestSnapshot(overrideText)
     if (!request.inputValue.trim() && request.images.length === 0 && request.fileAttachments.length === 0) return
     const wasStreaming = agentSession.isStreaming
-    const isReplacingPendingApproval = Boolean(useChatStore.getState().agentState.pendingConfirmation || useChatStore.getState().agentState.pendingQuestion)
+    const waitingState = useChatStore.getState().agentState
+    const isReplacingPendingApproval = Boolean(waitingState.pendingConfirmation || waitingState.pendingQuestion || waitingState.pendingUiInteraction)
     if (!wasStreaming) {
       manualStopRequestedRef.current = false
       contextOverflowRetryRef.current = 0
@@ -1208,6 +1365,51 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     }
   }
 
+  async function handleOnboardingSubmit(
+    prompt: string,
+    { attempt, onSent: onGuidedSent }: NonNullable<ChatSendProps['guidedSend']>,
+  ): Promise<'unavailable' | 'retry' | undefined> {
+    if (onboardingRunRef.current || agentSession.isStreaming || useChatStore.getState().loading) return
+    onboardingRunRef.current = true
+    let started = false
+    try {
+      const { path, baseDir } = await getFilePathOptions(attempt.notePath)
+      if (!await exists(path, { baseDir }) || !await isOnboardingTargetActive(attempt)) return 'unavailable'
+      if (agentSession.isStreaming || useChatStore.getState().loading) return
+
+      const request: AgentRequestSnapshot = {
+        onboardingAttempt: attempt,
+        reasoningOverride: useChatStore.getState().reasoningOverride,
+        inputValue: prompt,
+        requestText: prompt,
+        images: [],
+        fileAttachments: [],
+        quoteData: null,
+        canvasSelectionContext: null,
+        selectedSkillIds: [],
+        mentionedFiles: [],
+        mentionedRecords: [],
+        mentionedCanvases: [],
+        browserTabId: null,
+        browserPageContext: '',
+      }
+      manualStopRequestedRef.current = false
+      contextOverflowRetryRef.current = 0
+      repeatedScriptApprovalRef.current = { signature: '', count: 0 }
+      started = true
+      setLoading(true)
+      onGuidedSent()
+      await agentSession.prompt(request)
+      if (useDesktopOnboardingStore.getState().attempt?.id === attempt.id) return 'retry'
+    } catch (error) {
+      console.error('Failed to run the onboarding Agent prompt:', error)
+      return started ? 'retry' : 'unavailable'
+    } finally {
+      onboardingRunRef.current = false
+      if (started) setLoading(false)
+    }
+  }
+
   const handleStop = async () => {
     manualStopRequestedRef.current = true
     imageAnalysisAbortControllerRef.current?.abort()
@@ -1228,7 +1430,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
   }
 
   const hasInput = Boolean(inputValue.trim() || attachedImages.length > 0 || fileAttachments.length > 0)
-  const showStop = loading && !hasInput
+  const showStop = loading && (!hasInput || onboardingRunRef.current)
 
   return (
     <span className="relative inline-flex">
@@ -1236,7 +1438,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         variant={dockStyle ? "ghost" : showStop ? "destructive" : "default"}
         size={dockStyle ? "icon" : "sm"}
         icon={showStop ? <Square className="fill-current" /> : <Send />}
-        disabled={!showStop && (preparingAttachments || !primaryModel || !hasInput)}
+        disabled={!showStop && (preparingAttachments || guidedSend === null || !primaryModel || !hasInput)}
         tooltipText={showStop
           ? t('record.chat.input.stop')
           : preparingAttachments

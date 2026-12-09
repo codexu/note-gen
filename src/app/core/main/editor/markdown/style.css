@@ -1,5 +1,72 @@
 /* Markdown Editor Styles */
 
+.tiptap-editor .heading-fold-control {
+  /* Keep the end-of-heading anchor in the text flow without a layout box.
+     Only the absolutely positioned button has dimensions. */
+  display: inline;
+  position: relative;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.tiptap-editor .heading-fold-toggle {
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tiptap-editor .heading-foldable:hover .heading-fold-toggle,
+.tiptap-editor .heading-fold-toggle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tiptap-editor .heading-fold-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tiptap-editor .heading-fold-toggle:hover,
+.tiptap-editor .heading-fold-toggle[aria-expanded='false'] {
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
+}
+
+.tiptap-editor .heading-fold-toggle:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  border-radius: 3px;
+}
+
+.tiptap-editor .heading-fold-hidden {
+  display: none !important;
+}
+
+@media print {
+  .tiptap-editor .heading-fold-hidden {
+    display: revert !important;
+  }
+  .tiptap-editor .heading-fold-control {
+    display: none;
+  }
+}
+
 /* ========================
    Tiptap 编辑器核心样式
    ======================== */
@@ -50,10 +117,16 @@
   background-color: var(--scrollbar-thumb-active);
 }
 
+.tiptap-editor .ProseMirror,
+.tiptap-editor-content-header {
+  padding-block-start: 24px;
+  padding-inline: 16px;
+}
+
 .tiptap-editor .ProseMirror {
   outline: none;
   min-height: 100%;
-  padding: 24px 16px;
+  padding-block-end: 24px;
   font-size: var(--editor-font-size, 16px);
   line-height: var(--editor-line-height);
   color: hsl(var(--foreground));
@@ -78,6 +151,79 @@
   background: color-mix(in srgb, #22c55e 18%, transparent);
   color: #15803d;
   white-space: normal;
+  text-decoration: none;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-table-row {
+  display: table-row;
+  width: auto;
+  overflow: visible;
+  margin: 0;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-table-row > td,
+.tiptap-editor .ProseMirror .agent-diff-preview-table-row > th {
+  background: color-mix(in srgb, #22c55e 18%, transparent);
+}
+
+.tiptap-editor .ProseMirror tr.agent-diff-preview-removed > td,
+.tiptap-editor .ProseMirror tr.agent-diff-preview-removed > th {
+  background: color-mix(in srgb, hsl(var(--destructive)) 18%, transparent);
+}
+
+.tiptap-editor .ProseMirror .agent-diff-attributes {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-width: 100%;
+  margin: 0.25rem 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.3rem;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: var(--font-geist-sans), sans-serif;
+  font-size: 0.75rem;
+  font-weight: normal;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-attribute del {
+  color: hsl(var(--destructive));
+}
+
+.tiptap-editor .ProseMirror .agent-diff-attribute ins {
+  color: #15803d;
+  text-decoration: none;
+}
+
+.dark .tiptap-editor .ProseMirror .agent-diff-attribute ins {
+  color: #86efac;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-image {
+  display: inline-flex;
+  max-width: 100%;
+  flex-direction: column;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-image img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.3rem;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-image-status {
+  padding: 0.35rem;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-image-status[hidden] {
+  display: none;
 }
 
 .tiptap-editor .ProseMirror .agent-diff-preview-inserted > :first-child {
@@ -88,6 +234,51 @@
   margin-bottom: 0;
 }
 
+.tiptap-editor .ProseMirror .agent-diff-preview-inline {
+  display: inline;
+  width: auto;
+  overflow: visible;
+  margin: 0;
+  white-space: inherit;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-list-item {
+  list-style: none;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-mermaid {
+  padding: 0.75rem;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-mermaid-preview {
+  overflow-x: auto;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-mermaid summary {
+  cursor: pointer;
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-removed .mermaid-preview {
+  background: transparent;
+  border-color: hsl(var(--destructive));
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-list-aligned {
+  margin-left: calc(0px - var(--agent-diff-list-gutter, 0px));
+  width: calc(100% + var(--agent-diff-list-gutter, 0px));
+  box-sizing: border-box;
+  padding-left: var(--agent-diff-list-gutter, 0px);
+}
+
+.tiptap-editor .ProseMirror .agent-diff-preview-list-aligned > ol,
+.tiptap-editor .ProseMirror .agent-diff-preview-list-aligned > ul {
+  margin-left: calc(0px - var(--agent-diff-root-list-gutter, 0px));
+  width: calc(100% + var(--agent-diff-root-list-gutter, 0px));
+  box-sizing: border-box;
+}
+
 .tiptap-editor .ProseMirror .agent-diff-preview-inserted [data-type="block-math"] {
   overflow-x: auto;
 }
@@ -96,21 +287,22 @@
   color: #86efac;
 }
 
-.tiptap-editor.tiptap-editor-no-inset .ProseMirror {
-  padding: 0;
-}
-
 .record-detail-markdown-editor .ProseMirror,
 .record-detail-markdown-editor .ProseMirror a {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
-.record-detail-markdown-editor .tiptap-editor,
-.record-detail-markdown-editor .tiptap-editor > div,
-.record-detail-markdown-editor .tiptap,
-.record-detail-markdown-editor .ProseMirror {
-  min-height: inherit;
+.record-detail-markdown-editor .tiptap-editor-content-header {
+  padding-block-start: 16px;
+}
+
+.record-detail-markdown-editor[data-record-has-header] .ProseMirror {
+  padding-block-start: 12px;
+}
+
+.record-detail-markdown-editor[data-record-mode="read"] .editor-scroll-container {
+  overscroll-behavior-y: auto;
 }
 
 .tiptap-editor .ProseMirror p.is-empty::before {
@@ -676,9 +868,23 @@
    ======================== */
 
 /* 表格容器 */
+.editor-table-scrollbar {
+  z-index: 30;
+  border-radius: 4px;
+  background-color: hsl(var(--background) / 0.95);
+  box-shadow: 0 0 0 1px hsl(var(--border)), 0 2px 6px hsl(var(--foreground) / 0.08);
+}
+
+.editor-table-scrollbar:focus-within {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
 .tiptap-editor .ProseMirror .tableWrapper {
   margin: 1em 0;
   overflow-x: auto;
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -1348,6 +1554,17 @@
   display: none;
 }
 
+.mobile-record-editor-scroll {
+  scroll-padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.mobile-keyboard-open .mobile-record-editor-scroll,
+[data-record-audio-player] .mobile-record-editor-scroll {
+  scroll-padding-bottom: 0.5rem;
+  padding-bottom: 0;
+}
+
 /* 移动端工具栏支持左右滑动 */
 @media (max-width: 768px) {
   .tiptap-drag-handle {
@@ -1780,4 +1997,65 @@
   margin: 0 auto;
   border: 0;
   border-radius: 0;
+}
+
+/* A narrow overview beside the scrollbar remains clickable without blocking its thumb. */
+.tiptap-editor .agent-diff-map-removed {
+  background: hsl(var(--destructive));
+}
+
+.tiptap-editor .agent-diff-map-inserted {
+  background: #22c55e;
+}
+
+.tiptap-editor .agent-diff-map-marker {
+  opacity: 0.75;
+  padding: 0;
+  border: 0;
+}
+
+.tiptap-editor .agent-diff-map-marker[aria-current="location"] {
+  opacity: 1;
+  box-shadow: 0 0 0 1px hsl(var(--foreground) / 0.35);
+}
+
+.tiptap-editor .ProseMirror .agent-diff-navigation-target {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.tiptap-editor:has(.agent-diff-navigation-bar) .ProseMirror {
+  padding-top: 4.5rem;
+}
+
+.tiptap-editor:has(.agent-diff-overview) .editor-custom-scrollbar {
+  border-left: 1px solid hsl(var(--border) / 0.5);
+  background: hsl(var(--muted) / 0.15);
+}
+
+.tiptap-editor:has(.agent-diff-overview) .editor-custom-scrollbar-thumb {
+  border: 0;
+  border-radius: 0;
+  background: hsl(var(--foreground) / 0.18);
+}
+
+.tiptap-editor:has(.agent-diff-overview) .editor-custom-scrollbar:hover .editor-custom-scrollbar-thumb,
+.tiptap-editor:has(.agent-diff-overview) .editor-custom-scrollbar:focus-visible .editor-custom-scrollbar-thumb {
+  background: hsl(var(--foreground) / 0.3);
+}
+
+.tiptap-editor .agent-diff-navigation-bar {
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  border-color: hsl(var(--foreground));
+}
+
+.tiptap-editor .agent-diff-navigation-bar [data-slot="button"] {
+  color: inherit;
+  background: transparent;
+}
+
+.tiptap-editor .agent-diff-navigation-bar [data-slot="button"]:hover {
+  color: inherit;
+  background: hsl(var(--background) / 0.2);
 }

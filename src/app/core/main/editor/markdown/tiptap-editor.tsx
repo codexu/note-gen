@@ -7,10 +7,11 @@ import StarterKit from '@tiptap/starter-kit'
 import { CurrentNodePlaceholder } from './current-node-placeholder'
 import { PendingEditorUploads, createUploadPlaceholder, trackEditorRange } from './async-editor-operations'
 import Link from '@tiptap/extension-link'
-import TaskList from '@tiptap/extension-task-list'
-import TaskItem from '@tiptap/extension-task-item'
+import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
+import { MarkdownOrderedList } from './markdown-ordered-list'
+import { MarkdownTaskList } from './markdown-task-list'
 import CharacterCount from '@tiptap/extension-character-count'
-import Highlight from '@tiptap/extension-highlight'
+import { ColorHighlight, TextColor, normalizeTextColor } from './color-marks'
 import Underline from '@tiptap/extension-underline'
 import TextAlign from '@tiptap/extension-text-align'
 import Typography from '@tiptap/extension-typography'
@@ -28,18 +29,22 @@ import { Extension, nodeInputRule, type Editor as CoreEditor, type JSONContent, 
 import { Fragment, Slice, type Node as ProseMirrorNode, type NodeType } from '@tiptap/pm/model'
 import { AllSelection, EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { closeHistory, redoDepth, undoDepth } from '@tiptap/pm/history'
+import { StepMap } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import 'katex/dist/katex.min.css'
 import { InlineMath, BlockMath } from './math-extension'
 import { MermaidDiagram } from './mermaid-extension'
+import { WikiMetadata } from './wiki-metadata-extension'
+import { WikiCitations } from './wiki-citation-extension'
+import type { WikiTopicCitation } from '@/types/wiki'
 import { SearchReplacePanel } from './search-replace-panel'
-import { useEffect, useId, useLayoutEffect, useRef, useCallback, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent, type WheelEvent as ReactWheelEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useCallback, useMemo, useState, type CSSProperties, type ReactNode, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent, type WheelEvent as ReactWheelEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { openPath, openUrl } from '@tauri-apps/plugin-opener'
 import { open } from '@tauri-apps/plugin-dialog'
 import { BaseDirectory, readFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, join } from '@tauri-apps/api/path'
-import { handleImageUpload, saveImageToWorkspace } from '@/lib/image-handler'
+import { handleImageUpload, saveImageToEditor } from '@/lib/image-handler'
 import useArticleStore from '@/stores/article'
 import { cn, convertImage, convertImageByWorkspace } from '@/lib/utils'
 import { resolveImagePathFromMarkdown } from '@/lib/markdown-image-path'
@@ -54,12 +59,18 @@ import { isMobileDevice } from '@/lib/check'
 import { pickImagesFromPhotoLibrary } from '@/lib/image-picker'
 import { useTranslations } from 'next-intl'
 import { replaceLinesInRange } from '@/lib/agent/react-diff-helpers'
+import { agentDebugLog } from '@/lib/agent/debug-log'
+import { buildEditorTextEdits, EDITOR_EDIT_SKIPPED, EditorEditSkipped } from '@/lib/agent/editor-adapter'
+import { buildAgentMarkdownEdit, buildAgentRangeEdit, buildAgentRangeMarkdown, applyAgentDocumentEdit, applyAgentSnapshotRestore, assertAgentMarkdownChangeLocal } from './agent-markdown-edit'
 import { BubbleMenu as BubbleMenuComponent } from './bubble-menu'
 import { ImageBubbleMenu } from './image-bubble-menu'
 import { toast } from '@/hooks/use-toast'
 import { TableContextToolbar } from './table-context-toolbar'
+import { TableScrollbar } from './table-scrollbar'
+import { AgentDiffNavigation } from './agent-diff-navigation'
 import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-views'
 import { FooterBar } from './footer-bar/index'
+import { MobileRecordEditorTools, RecordEditorHistory } from './footer-bar/record-editor-tools'
 import { Outline } from './outline'
 import { SlashCommand, suggestionOptions } from './slash-command'
 import { SlashCommandPortal } from './slash-command/slash-command-portal'
@@ -77,6 +88,9 @@ import { AISuggestion } from './ai-suggestion'
 import { AISuggestionFloating } from './ai-suggestion-floating'
 import { AiSuggestionHighlight } from './ai-suggestion-highlight'
 import { AgentDiffPreview, agentDiffPreviewPluginKey } from './agent-diff-preview-extension'
+import { buildTextEdits } from '@/lib/agent/text-diff'
+import { cancelPendingAgentAction } from '../../chat/agent-approval-actions'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import emitter, { type Events } from '@/lib/emitter'
 import { registerPluginEditor } from '@/lib/plugins/editor-bridge'
 import {
@@ -95,6 +109,7 @@ import { GitHubAlertBlockquoteEditor } from './github-alert-blockquote-view'
 import { StableCodeBlockLowlight } from './code-block-extension'
 import { shouldTransformImageSrcToWorkspaceAsset } from './image-src'
 import useSettingStore from '@/stores/setting'
+import { useEditorOutlineStore } from '@/stores/editor-outline'
 import useSyncStore from '@/stores/sync'
 import useChatStore, { type PendingQuote } from '@/stores/chat'
 import { ArrowUp, Eye, Loader2, X } from 'lucide-react'
@@ -126,6 +141,7 @@ import {
   type OutlinePosition,
 } from '@/lib/outline-preferences'
 import { EditorShortcutsExtension } from './editor-shortcuts-extension'
+import { HeadingFolding, setHeadingsFolded } from './heading-folding'
 import useEditorShortcutStore from '@/stores/editor-shortcut'
 import type { EditorShortcutCommandId } from '@/config/editor-shortcuts'
 import { isAiSuggestionShortcutVisible } from '@/lib/ai-suggestion-shortcut-state'
@@ -152,10 +168,15 @@ import {
 } from '@/lib/self-hosted-sync/markdown-collaboration'
 import './style.css'
 import { MainStatusBarPortal } from '../../main-status-bar'
+import { SelfHostedNoteConflicts } from './sync/self-hosted-note-conflicts'
 import { PluginEditorContextMenu } from '@/components/plugins/plugin-editor-context-menu'
 
 const MathEditorDialog = dynamic(
   () => import('./math-editor-dialog').then((module) => module.MathEditorDialog),
+  { ssr: false }
+)
+const WikiCitationDialog = dynamic(
+  () => import('@/components/wiki/wiki-citation-dialog').then(module => module.WikiCitationDialog),
   { ssr: false }
 )
 const SourceMarkdownEditor = dynamic(
@@ -1408,18 +1429,19 @@ async function getWorkspaceRelativePathForAbsolutePath(path: string): Promise<st
 
 async function getMarkdownHrefForDroppedPath(path: string, currentFilePath: string): Promise<string> {
   const normalizedPath = normalizeLocalFilePath(path)
+  const markdownPath = isRecordTabPath(currentFilePath) ? '' : currentFilePath
 
   if (isAbsoluteFsPath(normalizedPath)) {
     const workspaceRelativePath = await getWorkspaceRelativePathForAbsolutePath(normalizedPath)
 
     if (workspaceRelativePath !== null) {
-      return encodeLocalLinkHref(toMarkdownRelativePath(currentFilePath, workspaceRelativePath))
+      return encodeLocalLinkHref(toMarkdownRelativePath(markdownPath, workspaceRelativePath))
     }
 
     return toFileUrl(normalizedPath)
   }
 
-  return encodeLocalLinkHref(toMarkdownRelativePath(currentFilePath, normalizedPath))
+  return encodeLocalLinkHref(toMarkdownRelativePath(markdownPath, normalizedPath))
 }
 
 async function createMarkdownLinksForDroppedPaths(files: DroppedFileLink[], currentFilePath: string): Promise<string[]> {
@@ -1609,7 +1631,16 @@ const MarkdownTable = Table.extend({
   },
   renderMarkdown: (node, helpers) => {
     const promotedNode = promoteFirstTableRowInMarkdown(node)
-    const markdown = renderTableToMarkdown(promotedNode, helpers)
+    // Preserve cell breaks before the table renderer collapses whitespace.
+    const markdown = renderTableToMarkdown(promotedNode, {
+      ...helpers,
+      renderChildren: (children, separator) => {
+        if (!Array.isArray(children) && children.type === 'paragraph' && !children.content?.length) {
+          return ''
+        }
+        return helpers.renderChildren(children, separator).replace(/ {2}\n|\n/g, '<br>')
+      },
+    }, { cellLineSeparator: '<br>' })
     const columnCount = Math.max(0, ...(promotedNode.content ?? []).map(row => row.content?.length ?? 0))
     if (columnCount === 0) return markdown
 
@@ -2312,16 +2343,22 @@ function runDeferredEditorCommand(onSuccess: () => void, onError: (error: unknow
     try {
       onSuccess()
     } catch (error) {
-      console.error('[TipTap Editor] Deferred editor command failed:', error)
+      if (!(error instanceof EditorEditSkipped)) {
+        console.error('[TipTap Editor] Deferred editor command failed:', error)
+      }
       onError(error)
     }
   }, 0)
 }
 
+export type MarkdownFlushRef = RefObject<(() => boolean) | null>
+export type MarkdownChangeHandler = (content: string) => void
+
 interface TipTapEditorProps {
   initialContent: string
-  onChange?: (content: string) => void
+  onChange?: MarkdownChangeHandler
   onContentDirty?: () => void
+  markdownFlushRef?: MarkdownFlushRef
   placeholder?: string
   editable?: boolean
   readOnly?: boolean
@@ -2329,6 +2366,7 @@ interface TipTapEditorProps {
   standalone?: boolean
   onReady?: () => void
   onEditorReady?: (editor: TipTapReactEditor) => void
+  onVisualEditorChange?: (editor: TipTapReactEditor | null) => void
   outlineOpen?: boolean
   outlinePosition?: OutlinePosition
   outlineWidth?: number
@@ -2337,7 +2375,10 @@ interface TipTapEditorProps {
   autoScroll?: boolean
   showOverlay?: boolean
   showFooterBar?: boolean
-  contentInset?: boolean
+  contentHeader?: ReactNode
+  recordExportName?: string
+  recordToolsTarget?: HTMLElement | null
+  recordMobileFormatTarget?: HTMLDivElement | null
   scrollable?: boolean
   mobileMode?: boolean
   applyLayoutPreferences?: boolean
@@ -2432,25 +2473,11 @@ function resetEditorHistory(editor: CoreEditor): void {
   editor.view.updateState(nextState)
 }
 
-function setEditorContentWithoutUndo(editor: CoreEditor, content: string | JSONContent): void {
-  editor
-    .chain()
-    .command(({ tr }) => {
-      closeHistory(tr)
-      return true
-    })
-    .setMeta('addToHistory', false)
-    .setContent(content, { contentType: typeof content === 'string' ? 'markdown' : 'json' })
-    .run()
-
-  resetEditorHistory(editor)
-  emitEditorUndoRedoState(editor)
-}
-
 export function TipTapEditor({
   initialContent,
   onChange,
   onContentDirty,
+  markdownFlushRef,
   placeholder,
   editable: editingAllowed = true,
   readOnly: inheritedReadOnly = false,
@@ -2458,6 +2485,7 @@ export function TipTapEditor({
   standalone = false,
   onReady,
   onEditorReady,
+  onVisualEditorChange,
   outlineOpen,
   outlinePosition = 'right',
   outlineWidth = DEFAULT_OUTLINE_WIDTH,
@@ -2466,7 +2494,10 @@ export function TipTapEditor({
   autoScroll = false,
   showOverlay = false,
   showFooterBar = true,
-  contentInset = true,
+  contentHeader,
+  recordExportName,
+  recordToolsTarget,
+  recordMobileFormatTarget,
   scrollable = true,
   mobileMode,
   applyLayoutPreferences = false,
@@ -2475,36 +2506,54 @@ export function TipTapEditor({
   exposeToPluginHost = true,
   onTerminate,
 }: TipTapEditorProps) {
+  const isRecordDocument = isRecordTabPath(activeFilePath)
   const editorRenderStartedAtRef = useRef(
     typeof performance === 'undefined' ? Date.now() : performance.now(),
   )
   const [editorRenderDurationMs, setEditorRenderDurationMs] = useState<number | null>(null)
   const t = useTranslations('editor')
+  const tSelfHosted = useTranslations('settings.sync.selfHosted')
   const tMermaid = useTranslations('editor.mermaid.templates')
   const tImage = useTranslations('editor.image')
   const tSourceMode = useTranslations('settings.editor.sourceMode')
+  const tAgentDiff = useTranslations('agentDiffNavigation')
+  const tCitation = useTranslations('wiki.citation')
+  const [wikiCitation, setWikiCitation] = useState<{
+    citation: WikiTopicCitation; filePath: string; trigger: HTMLElement
+  } | null>(null)
   const pendingQuote = useChatStore((state) => state.pendingQuote)
   const pendingSearchKeyword = useArticleStore((state) => state.pendingSearchKeyword)
   const setPendingSearchKeyword = useArticleStore((state) => state.setPendingSearchKeyword)
   const setEditorViewState = useArticleStore((state) => state.setEditorViewState)
   const getEditorViewState = useArticleStore((state) => state.getEditorViewState)
+  const recordEditorMode = useArticleStore((state) => (
+    recordToolsTarget !== undefined ? state.editorViewStates[activeFilePath]?.recordEditorMode : undefined
+  ))
   // This is an editor-session reading preference, not a filesystem permission.
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
+  useEffect(() => { setWikiCitation(null) }, [activeFilePath, isActive, readingWorkspacePath])
   const fileReadOnly = useEditorReadingStore(state => Boolean(
     state.readOnlyFiles[readingKey(readingWorkspacePath, activeFilePath)],
   ))
   const readOnly = inheritedReadOnly || fileReadOnly
+  const [agentReviewActive, setAgentReviewActive] = useState(false)
+  const agentReviewActiveRef = useRef(false)
+  const [agentFileMutationPath, setAgentFileMutationPath] = useState<string>()
+  const agentFileMutationActive = Boolean(agentFileMutationPath
+    && normalizePathForCompare(agentFileMutationPath) === normalizePathForCompare(activeFilePath))
   const readOnlyRef = useRef(readOnly)
-  readOnlyRef.current = readOnly
-  const editable = editingAllowed && !readOnly
+  readOnlyRef.current = readOnly || agentFileMutationActive
+  const editable = editingAllowed && !readOnly && !agentReviewActive && !agentFileMutationActive
   const applyingReadOnlySnapshotRef = useRef(false)
   const isEditorUnmountingRef = useRef(false)
+
   const initialEditorViewState = activeFilePath
     ? getEditorViewState(activeFilePath)
     : null
 
   const placeholderText = placeholder || t('placeholder')
   const isMobile = mobileMode ?? isMobileDevice()
+  const hasMobileRecordFormat = isMobile && recordMobileFormatTarget !== undefined
   const [isRestoringMobileView, setIsRestoringMobileView] = useState(isMobile)
   const [sourceMarkdown, setSourceMarkdown] = useState(initialContent)
   const sourceMarkdownRef = useRef(initialContent)
@@ -2560,6 +2609,7 @@ export function TipTapEditor({
     showEditorUndoRedo,
     showMobileEditorToolbar,
     enableOutline,
+    outlinePlacement,
     primaryBackupMethod,
     workspacePath,
     setEditorViewMode,
@@ -2567,9 +2617,24 @@ export function TipTapEditor({
     developerPerformanceInfo,
   } = useSettingStore()
   const selfHostedRuntimeReady = useSyncStore((state) => state.selfHostedRuntimeReady)
-  const viewMode: EditorViewMode = applyLayoutPreferences
-    ? editorViewMode
-    : 'visual'
+  const hasRecordTools = recordToolsTarget !== undefined && recordExportName !== undefined
+  const [recordUndoRedo, setRecordUndoRedo] = useState({ undo: false, redo: false })
+  const publishUndoRedoState = useCallback((state: ReturnType<typeof getEditorUndoRedoState>) => {
+    if (hasRecordTools) {
+      setRecordUndoRedo(current => current.undo === state.undo && current.redo === state.redo ? current : state)
+    }
+    emitter.emit('editor-undo-redo-changed', state)
+  }, [hasRecordTools])
+  const viewMode: EditorViewMode = hasRecordTools
+    ? recordEditorMode ?? 'visual'
+    : applyLayoutPreferences ? editorViewMode : 'visual'
+  const changeViewMode = useCallback((mode: EditorViewMode) => {
+    if (hasRecordTools) {
+      setEditorViewState(activeFilePath, { recordEditorMode: mode })
+    } else if (applyLayoutPreferences) {
+      void setEditorViewMode(mode)
+    }
+  }, [activeFilePath, applyLayoutPreferences, hasRecordTools, setEditorViewMode, setEditorViewState])
   const useLargeDocumentSourceFallback = ENABLE_LARGE_DOCUMENT_SOURCE_FALLBACK && isLargeDocument
   const shouldDeferVisualParsing = useLargeDocumentSourceFallback && !largeDocumentVisualOverride
   const shouldDeferVisualParsingRef = useRef(shouldDeferVisualParsing)
@@ -2615,7 +2680,15 @@ export function TipTapEditor({
   }, [])
   const [mobileContext, setMobileContext] = useState<MobileSelectionContext>(null)
   const [mobileSheetMode, setMobileSheetMode] = useState<MobileSheetMode>(null)
-  const [mobileOutlineOpen, setMobileOutlineOpen] = useState(isMobile && enableOutline)
+  const mobileColorSelectionRef = useRef<{ from: number; to: number; doc: CoreEditor['state']['doc'] } | null>(null)
+  const [mobileOutlineOpen, setMobileOutlineOpen] = useState(isMobile && !hasMobileRecordFormat && enableOutline)
+  useEffect(() => {
+    if (hasMobileRecordFormat && (!isActive || isSourceView)) {
+      setMobileSheetMode(null)
+      setMobileOutlineOpen(false)
+      setSearchReplaceOpen(false)
+    }
+  }, [hasMobileRecordFormat, isActive, isSourceView])
   const [showMobileScrollTop, setShowMobileScrollTop] = useState(false)
   const [imageSrcDraft, setImageSrcDraft] = useState('')
   const [imageAltDraft, setImageAltDraft] = useState('')
@@ -2623,6 +2696,7 @@ export function TipTapEditor({
   const [isCanvasDragOver, setIsCanvasDragOver] = useState(false)
   const [isCanvasDropPending, setIsCanvasDropPending] = useState(false)
   const [selfHostedCollaborators, setSelfHostedCollaborators] = useState<SelfHostedRemoteCursor[]>([])
+  const [selfHostedSessionRevision, setSelfHostedSessionRevision] = useState(0)
   const aiActionHandlersRef = useRef({
     polish: async () => {},
     concise: async () => {},
@@ -2656,6 +2730,13 @@ export function TipTapEditor({
 
   // Content version ref for race condition prevention between editor and agent
   const contentVersionRef = useRef(0)
+  const agentCoordinateModeRef = useRef(isSourceView)
+  useEffect(() => {
+    if (agentCoordinateModeRef.current !== isSourceView) {
+      contentVersionRef.current++
+      agentCoordinateModeRef.current = isSourceView
+    }
+  }, [isSourceView])
   const sourceSelectionQuoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const markdownChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const collaborationChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -2809,9 +2890,14 @@ export function TipTapEditor({
         getShortcuts: () => editorShortcutsRef.current,
         runCommand: runEditorShortcutCommand,
       }),
+      HeadingFolding.configure({
+        label: (collapsed) => t(collapsed ? 'headingFolding.expand' : 'headingFolding.collapse'),
+      }),
       GitHubAlertBlockquoteEditor,
       StarterKit.configure({
         blockquote: false,
+        listItem: false,
+        orderedList: false,
         heading: {
           levels: [1, 2, 3, 4, 5, 6],
         },
@@ -2822,6 +2908,8 @@ export function TipTapEditor({
         dropcursor: false,
       }),
       MarkdownParagraph,
+      MarkdownListItem,
+      MarkdownOrderedList,
       PendingEditorUploads,
       CurrentNodePlaceholder.configure({
         placeholder: placeholderText,
@@ -2831,17 +2919,18 @@ export function TipTapEditor({
         openOnClick: false,
         protocols: ['file'],
       }),
-      TaskList,
-      TaskItem.configure({
+      MarkdownTaskList,
+      MarkdownTaskItem.configure({
         nested: true,
       }),
       StableCodeBlockLowlight.configure({
         shouldHighlight: () => !isSourceViewRef.current,
       }),
       CharacterCount,
-      Highlight.configure({
+      ColorHighlight.configure({
         multicolor: true,
       }),
+      TextColor,
       Underline,
       TextAlign.configure({
         types: ['heading', 'paragraph'],
@@ -2851,6 +2940,7 @@ export function TipTapEditor({
       Dropcursor,
       MarkdownTable.configure({
         resizable: true,
+        renderWrapper: true,
       }),
       TableRow,
       MarkdownTableHeader,
@@ -2867,10 +2957,34 @@ export function TipTapEditor({
       QuoteMark,
       AISuggestion,
       AiSuggestionHighlight,
-      AgentDiffPreview,
+      AgentDiffPreview.configure({
+        resolveImageSource: async (source: string) => {
+          const filePath = activeFilePathRef.current || useArticleStore.getState().activeFilePath
+          if (!filePath) throw new Error('Image context unavailable')
+          if (isRecordTabPath(filePath)) return convertImage(source.replace(/^\.?\//, ''))
+          const relativePath = resolveImagePathFromMarkdown(filePath, source)
+          if (await ensureLocalLibraryFile(relativePath)) useArticleStore.getState().markFileLocal(relativePath)
+          return convertImageByWorkspace(relativePath)
+        },
+        labels: {
+          inserted: tAgentDiff('inserted'), removed: tAgentDiff('removed'),
+          attributes: tAgentDiff('attributes'), before: tAgentDiff('before'), after: tAgentDiff('after'),
+          imageLoading: tAgentDiff('imageLoading'), imageError: tAgentDiff('imageError'),
+          linkUrl: tAgentDiff('linkUrl'), imageSource: tAgentDiff('imageSource'),
+          imageDescription: tAgentDiff('imageDescription'), title: tAgentDiff('title'),
+        },
+      }),
       InlineMath,
       BlockMath,
       MermaidDiagram,
+      WikiMetadata,
+      WikiCitations.configure({
+        label: number => tCitation('title', { number }),
+        open: (citation, trigger) => {
+          const filePath = activeFilePathRef.current
+          if (filePath && isActiveRef.current) setWikiCitation({ citation, filePath, trigger })
+        },
+      }),
       Image.extend({
         addAttributes() {
           return {
@@ -3089,6 +3203,7 @@ export function TipTapEditor({
   const editorOperationEpochRef = useRef(0)
   const editorRequestsRef = useRef(new Set<AbortController>())
   const editorOperationCleanupsRef = useRef(new Set<() => void>())
+
   useEffect(() => {
     editorOperationEpochRef.current += 1
     setIsCanvasDropPending(false)
@@ -3152,22 +3267,84 @@ export function TipTapEditor({
   const trySetMarkdownContent = useCallback((
     targetEditor: CoreEditor,
     content: string,
-    options: { emitUpdate?: boolean; resetHistory?: boolean; preparedTokens?: PreparedMarkdownTokens | null } = {}
+    options: { emitUpdate?: boolean; resetHistory?: boolean; preserveViewState?: boolean; preparedTokens?: PreparedMarkdownTokens | null } = {}
   ): boolean => {
+    const previousState = options.preserveViewState ? targetEditor.state : null
+    const scrollPositions = options.preserveViewState
+      ? [scrollContainerRef.current, targetEditor.view.dom]
+        .filter((element): element is HTMLElement => element !== null)
+        .map(element => ({ element, top: element.scrollTop, left: element.scrollLeft }))
+      : []
     applyingReadOnlySnapshotRef.current = true
     try {
+      if (agentReviewActiveRef.current) {
+        const pending = useChatStore.getState().agentState.pendingConfirmation
+        emitter.emit('editor-agent-diff-stale', { filePath: activeFilePathRef.current, version: pending?.version })
+        emitter.emit('editor-agent-diff-clear')
+        // This also covers updates arriving while event listeners are rebinding.
+        targetEditor.view.dispatch(targetEditor.state.tr.setMeta(agentDiffPreviewPluginKey, { type: 'clear' }))
+        agentReviewActiveRef.current = false
+        setAgentReviewActive(false)
+      }
       const parsedContent = options.preparedTokens?.source === content
         ? parsePreparedMarkdown(targetEditor, options.preparedTokens)
         : null
       const editorContent = parsedContent ?? content
+      const chain = targetEditor.chain()
+      let contentTransaction: Transaction | undefined
       if (options.resetHistory) {
-        setEditorContentWithoutUndo(targetEditor, editorContent)
-      } else {
-        targetEditor.commands.setContent(editorContent, {
+        chain.command(({ tr }) => {
+          closeHistory(tr)
+          return true
+        }).setMeta('addToHistory', false)
+      }
+      chain
+        .setContent(editorContent, {
           contentType: typeof editorContent === 'string' ? 'markdown' : 'json',
           emitUpdate: options.emitUpdate,
         })
+        .command(({ tr }) => {
+          contentTransaction = tr
+          if (!previousState) return true
+          const start = previousState.doc.content.findDiffStart(tr.doc.content)
+          const end = previousState.doc.content.findDiffEnd(tr.doc.content)
+          let mapping = StepMap.empty
+          if (start !== null && end) {
+            // Repeated text can make the common prefix and suffix overlap.
+            const overlap = Math.max(0, start - Math.min(end.a, end.b))
+            mapping = new StepMap([start, end.a + overlap - start, end.b + overlap - start])
+          }
+          // Restore in the same transaction so no listener sees a cursor
+          // temporarily mapped to the end by the full-document replacement.
+          tr.setSelection(previousState.selection.getBookmark().map(mapping).resolve(tr.doc))
+          return true
+        })
+
+      // Plugins may append valid changes, such as a trailing paragraph after
+      // a list. Observe acceptance of the root transaction instead of comparing
+      // its document with the final, normalized document. Filtered transactions
+      // do not emit Tiptap's transaction event.
+      let contentApplied = false
+      const handleContentTransaction = ({ transaction }: { transaction: Transaction }) => {
+        if (transaction === contentTransaction) contentApplied = true
       }
+      let commandsSucceeded = false
+      targetEditor.on('transaction', handleContentTransaction)
+      try {
+        commandsSucceeded = chain.run()
+      } finally {
+        targetEditor.off('transaction', handleContentTransaction)
+      }
+      if (!commandsSucceeded || !contentApplied) {
+        throw new Error('The editor did not accept the Markdown content')
+      }
+      if (options.resetHistory) {
+        resetEditorHistory(targetEditor)
+        emitEditorUndoRedoState(targetEditor)
+      }
+      // An unchanged visual document must retain its original source, including
+      // syntax that the visual schema can only partially represent.
+      visualMarkdownSnapshotRef.current = { doc: targetEditor.state.doc, markdown: content }
       setMarkdownParseError(null)
       setHasUnparsedSourceChanges(false)
       return true
@@ -3180,6 +3357,10 @@ export function TipTapEditor({
       setHasUnparsedSourceChanges(true)
       return false
     } finally {
+      for (const { element, top, left } of scrollPositions) {
+        element.scrollTop = top
+        element.scrollLeft = left
+      }
       applyingReadOnlySnapshotRef.current = false
     }
   }, [])
@@ -3209,7 +3390,7 @@ export function TipTapEditor({
   classifyCanonicalMarkdownRef.current = classifyCanonicalMarkdown
 
   const handleSourceMarkdownChange = useCallback((value: string) => {
-    if (readOnlyRef.current) return
+    if (readOnlyRef.current || agentReviewActiveRef.current) return
     const normalizedValue = stripUnsupportedMarkdownControlCharacters(value)
     markEditorPathMutation(activeFilePathRef.current)
     selfHostedCollaborationRef.current?.markLocalActivity()
@@ -3222,10 +3403,27 @@ export function TipTapEditor({
   }, [])
 
   useEffect(() => {
+    let disposed = false
+    const rootPromise = getCurrentEditorWorkspaceRoot().catch(() => null)
+    const resetSession = async (event: Events['self-hosted-note-collaboration-reset']) => {
+      if (!editorPathsReferToSameFile(activeFilePath, event.path, event.workspaceRoot)) return
+      const root = await rootPromise
+      if (!disposed && root && workspaceRootsReferToSameLocation(root, event.workspaceRoot)) {
+        setSelfHostedSessionRevision(value => value + 1)
+      }
+    }
+    emitter.on('self-hosted-note-collaboration-reset', resetSession)
+    return () => {
+      disposed = true
+      emitter.off('self-hosted-note-collaboration-reset', resetSession)
+    }
+  }, [activeFilePath, workspacePath])
+
+  useEffect(() => {
     let cancelled = false
     let stopPresence: (() => void) | null = null
     const setup = async () => {
-      if (standalone || primaryBackupMethod !== 'selfHosted' || !selfHostedRuntimeReady
+      if (standalone || isRecordDocument || primaryBackupMethod !== 'selfHosted' || !selfHostedRuntimeReady
         || !isActive || !activeFilePath || !editor) return
       const workspace = await getWorkspacePath()
       const workspaceRoot = workspace.isCustom
@@ -3241,12 +3439,15 @@ export function TipTapEditor({
       let setupMergeBaseMarkdown = setupBaseMarkdown
       let setupAuthoritativeMarkdown = setupBaseMarkdown
       let controllerReady = false
+      let setupFailed = false
+      let pendingController: MarkdownCollaborationController | null = null
+      let preservingConflict = false
       const applyAuthoritativeMarkdown = (markdown: string) => {
         externalUpdateCounterRef.current++
         sourceMarkdownRef.current = markdown
         setSourceMarkdown(markdown)
         if (!isSourceViewRef.current && !isInitializingVisualContentRef.current) {
-          trySetMarkdownContent(editor, markdown, { resetHistory: true })
+          trySetMarkdownContent(editor, markdown, { resetHistory: true, preserveViewState: true })
         }
         onChangeRef.current?.(markdown)
         queueMicrotask(() => {
@@ -3263,41 +3464,61 @@ export function TipTapEditor({
             if (!controllerReady && contentVersionRef.current === setupContentVersion) {
               setupMergeBaseMarkdown = markdown
             }
-            if (cancelled || markdown === sourceMarkdownRef.current) return
+            if (cancelled || setupFailed || markdown === sourceMarkdownRef.current) return
             if (!controllerReady && contentVersionRef.current !== setupContentVersion) return
             applyAuthoritativeMarkdown(markdown)
           },
         )
-        controllerReady = true
-        if (cancelled) controller.close()
+        pendingController = controller
+        if (cancelled) await controller.close()
         else {
-          selfHostedCollaborationRef.current = controller
           // Rebase edits made while the asynchronous session was opening onto
           // the authoritative baseline. Never replace that baseline wholesale
           // with the stale source ref captured before visual-editor debounce.
           if (contentVersionRef.current !== setupContentVersion) {
-            const setupLocalMarkdown = isSourceViewRef.current
-              ? sourceMarkdownRef.current
-              : normalizeMarkdownPlaceholders(editor.getMarkdown())
-            const mergedMarkdown = mergeCollaborationSetupMarkdown(
-              setupMergeBaseMarkdown,
-              setupLocalMarkdown,
-              setupAuthoritativeMarkdown,
-            )
-            const nextMarkdown = mergedMarkdown ?? setupAuthoritativeMarkdown
-            if (mergedMarkdown === null) {
-              console.warn('[self-hosted-sync] Concurrent setup edits overlapped; kept the authoritative document')
-            } else if (mergedMarkdown !== setupAuthoritativeMarkdown) {
-              controller.applyLocal(mergedMarkdown)
+            let conflictCopy: string | null = null
+            for (;;) {
+              const localVersion = contentVersionRef.current
+              const remoteMarkdown = setupAuthoritativeMarkdown
+              const setupLocalMarkdown = isSourceViewRef.current
+                ? sourceMarkdownRef.current
+                : normalizeMarkdownPlaceholders(editor.getMarkdown())
+              const mergedMarkdown = mergeCollaborationSetupMarkdown(
+                setupMergeBaseMarkdown,
+                setupLocalMarkdown,
+                remoteMarkdown,
+              )
+              if (mergedMarkdown === null) {
+                preservingConflict = true
+                conflictCopy = await controller.preserveLocalConflict(setupLocalMarkdown, setupMergeBaseMarkdown)
+                preservingConflict = false
+                if (cancelled) { await controller.close(); return }
+                // Editing and remote polling continue while the copy is saved.
+                // Update the same durable copy until both candidates are stable;
+                // never replace text entered during that asynchronous save.
+                if (contentVersionRef.current !== localVersion || setupAuthoritativeMarkdown !== remoteMarkdown) continue
+              } else if (mergedMarkdown !== remoteMarkdown) {
+                controller.applyLocal(mergedMarkdown)
+              }
+              const nextMarkdown = mergedMarkdown ?? remoteMarkdown
+              if (nextMarkdown !== setupLocalMarkdown) {
+                applyAuthoritativeMarkdown(nextMarkdown)
+              } else if (sourceMarkdownRef.current !== nextMarkdown) {
+                sourceMarkdownRef.current = nextMarkdown
+                setSourceMarkdown(nextMarkdown)
+                onChangeRef.current?.(nextMarkdown)
+              }
+              break
             }
-            if (nextMarkdown !== setupLocalMarkdown) {
-              applyAuthoritativeMarkdown(nextMarkdown)
-            } else if (sourceMarkdownRef.current !== nextMarkdown) {
-              sourceMarkdownRef.current = nextMarkdown
-              setSourceMarkdown(nextMarkdown)
-              onChangeRef.current?.(nextMarkdown)
+            if (conflictCopy) {
+              toast({ title: tSelfHosted('keepLocalCopy'), description: conflictCopy })
+              void useArticleStore.getState().loadFileTree({ skipRemoteSync: true }).catch(error => {
+                console.warn('[self-hosted-sync] Unable to refresh preserved conflict copy:', error)
+              })
             }
           }
+          controllerReady = true
+          selfHostedCollaborationRef.current = controller
           stopPresence = controller.subscribePresence(message => {
             const deviceId = typeof message.deviceId === 'string' ? message.deviceId : null
             if (!deviceId) return
@@ -3336,6 +3557,17 @@ export function TipTapEditor({
           }
         }
       } catch (error) {
+        setupFailed = true
+        if (pendingController) {
+          if (selfHostedCollaborationRef.current === pendingController) selfHostedCollaborationRef.current = null
+          await pendingController.close().catch(closeError => {
+            console.warn('[self-hosted-sync] Unable to close failed document setup:', closeError)
+          })
+        }
+        if (preservingConflict && !cancelled) {
+          toast({ title: tSelfHosted('conflictsTitle'),
+            description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        }
         console.warn('[self-hosted-sync] Collaborative document is unavailable:', error)
       }
     }
@@ -3345,7 +3577,9 @@ export function TipTapEditor({
       stopPresence?.()
       setSelfHostedCollaborators([])
       flushCollaborationChange()
-      selfHostedCollaborationRef.current?.close()
+      void selfHostedCollaborationRef.current?.close().catch(error => {
+        console.warn('[self-hosted-sync] Unable to persist closing collaborative document:', error)
+      })
       selfHostedCollaborationRef.current = null
     }
   }, [
@@ -3356,7 +3590,10 @@ export function TipTapEditor({
     isMobile,
     primaryBackupMethod,
     selfHostedRuntimeReady,
+    isRecordDocument,
+    selfHostedSessionRevision,
     standalone,
+    tSelfHosted,
     trySetMarkdownContent,
   ])
 
@@ -3430,6 +3667,24 @@ export function TipTapEditor({
     return getVisualMarkdownSnapshot(editor)
   }, [editor, flushMarkdownChange, getVisualMarkdownSnapshot, isSourceView])
 
+  useLayoutEffect(() => {
+    if (!markdownFlushRef) return
+    const flush = () => {
+      if (sourceEditorControllerRef.current?.isComposing() || (editor && !editor.isDestroyed && editor.view.composing)) return false
+      try {
+        getCurrentMarkdownSnapshot()
+        return true
+      } catch (error) {
+        console.error('Failed to flush Markdown:', error)
+        return false
+      }
+    }
+    markdownFlushRef.current = flush
+    return () => {
+      if (markdownFlushRef.current === flush) markdownFlushRef.current = null
+    }
+  }, [editor, getCurrentMarkdownSnapshot, markdownFlushRef])
+
   useEffect(() => {
     if (!isActive) return
 
@@ -3476,8 +3731,9 @@ export function TipTapEditor({
         }
         return
       }
-      readOnlyRef.current = event.readOnly
-      editor?.setEditable(editingAllowed && !event.readOnly && !isInitializingVisualContentRef.current, false)
+      readOnlyRef.current = inheritedReadOnly || event.readOnly || agentFileMutationActive
+      editor?.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current && !isInitializingVisualContentRef.current, false)
+      sourceEditorControllerRef.current?.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current)
       if (event.readOnly) {
         editor?.commands.blur()
         setMobileSheetMode(null)
@@ -3487,7 +3743,7 @@ export function TipTapEditor({
     emitter.on('editor-reading-mode', handleReadingMode)
     return () => emitter.off('editor-reading-mode', handleReadingMode)
   }, [activeFilePath, editingAllowed, editor, getCurrentMarkdownSnapshot,
-    hasPendingSuggestion, readingWorkspacePath])
+    hasPendingSuggestion, readingWorkspacePath, inheritedReadOnly, agentFileMutationActive])
 
   const handleSourceSelectionChange = useCallback((selection: { from: number; to: number }) => {
     sourceSelectionRef.current = selection
@@ -3560,8 +3816,9 @@ export function TipTapEditor({
   const handleSourceControllerChange = useCallback((controller: SourceMarkdownEditorController | null) => {
     sourceEditorControllerRef.current = controller
     if (!controller) return
+    controller.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current)
 
-    const pendingKeyword = useArticleStore.getState().pendingSearchKeyword.trim()
+    const pendingKeyword = hasMobileRecordFormat ? '' : useArticleStore.getState().pendingSearchKeyword.trim()
     if (pendingKeyword) {
       controller.find(pendingKeyword)
       setPendingSearchKeyword('')
@@ -3578,12 +3835,12 @@ export function TipTapEditor({
         || path !== activeFilePathRef.current || sourceEditorControllerRef.current !== controller) return
       controller.openSearch()
     })
-  }, [setPendingSearchKeyword])
+  }, [editingAllowed, hasMobileRecordFormat, setPendingSearchKeyword])
 
   const handleSourceUndoRedoChange = useCallback((state: { undo: boolean; redo: boolean }) => {
     if (!isActive) return
-    emitter.emit('editor-undo-redo-changed', readOnlyRef.current ? { undo: false, redo: false } : state)
-  }, [isActive])
+    publishUndoRedoState(readOnlyRef.current ? { undo: false, redo: false } : state)
+  }, [isActive, publishUndoRedoState])
 
   const handleSourceViewStateChange = useCallback((state: SourceMarkdownEditorViewState) => {
     sourceSelectionRef.current = state.selection
@@ -3674,15 +3931,13 @@ export function TipTapEditor({
       setLargeDocumentVisualOverride(true)
       setEditorViewState(currentPath, { largeDocumentVisualOverride: true })
       previousViewModeRef.current = 'visual'
-      if (applyLayoutPreferences) {
-        void setEditorViewMode('visual')
-      }
+      changeViewMode('visual')
     }, 0)
 
     return () => window.clearTimeout(parseTimer)
   }, [
     activeFilePath,
-    applyLayoutPreferences,
+    changeViewMode,
     classifyCanonicalMarkdown,
     editor,
     isActive,
@@ -3690,7 +3945,6 @@ export function TipTapEditor({
     isPreparingLargeDocumentVisual,
     onEditorReady,
     onReady,
-    setEditorViewMode,
     setEditorViewState,
     trySetMarkdownContent,
   ])
@@ -3746,7 +4000,7 @@ export function TipTapEditor({
       return
     }
     previousViewModeRef.current = 'source'
-    void setEditorViewMode('source')
+    changeViewMode('source')
   }, [
     activeFilePath,
     editor,
@@ -3754,7 +4008,7 @@ export function TipTapEditor({
     handleEnterVisualMode,
     useLargeDocumentSourceFallback,
     isSourceView,
-    setEditorViewMode,
+    changeViewMode,
     setEditorViewState,
   ])
 
@@ -3820,12 +4074,23 @@ export function TipTapEditor({
       }
       const controls = editorDragHandleElementRef.current
       if (!controls || editorBlockMenuOpenRef.current || editorBlockPointerDragStateRef.current) return
-      if (event.target instanceof Node && controls.contains(event.target)) return
 
+      const viewport = scrollContainerRef.current
+      const viewportBounds = viewport?.getBoundingClientRect()
       const editorBounds = editor.view.dom.getBoundingClientRect()
-      if (editorBounds.width <= 0 || editorBounds.height <= 0
-        || event.clientX < editorBounds.left - 64 || event.clientX > editorBounds.right
-        || event.clientY < editorBounds.top || event.clientY > editorBounds.bottom) {
+      // The document can extend behind the footer; only its visible viewport
+      // may activate the fixed-position block controls.
+      if (!viewport || !viewportBounds || viewportBounds.width <= 0 || viewportBounds.height <= 0
+        || editorBounds.width <= 0 || editorBounds.height <= 0
+        || event.clientX < Math.max(editorBounds.left - 64, viewportBounds.left)
+        || event.clientX >= Math.min(editorBounds.right, viewportBounds.right)
+        || event.clientY < Math.max(editorBounds.top, viewportBounds.top)
+        || event.clientY >= Math.min(editorBounds.bottom, viewportBounds.bottom)) {
+        hideControls()
+        return
+      }
+      if (event.target instanceof Node && controls.contains(event.target)) return
+      if (!(event.target instanceof Node) || !viewport.contains(event.target)) {
         hideControls()
         return
       }
@@ -3847,6 +4112,11 @@ export function TipTapEditor({
         return
       }
       const bounds = getEditorBlockHandleGeometry(editor, target.from, dom)
+      if (bounds.handleTop < viewportBounds.top
+        || bounds.handleTop + controls.offsetHeight > viewportBounds.bottom) {
+        hideControls()
+        return
+      }
       editorDragHandleTargetRef.current = target
       controls.dataset.gutterHover = 'true'
       Object.assign(controls.style, {
@@ -4367,7 +4637,7 @@ export function TipTapEditor({
   }, [activeFilePath, isActive, isSourceView, restoreEditorViewState])
 
   const scrollMobileSelectionIntoView = useCallback(() => {
-    if (!isMobile || !editor || editor.isDestroyed || !scrollContainerRef.current) {
+    if (!isMobile || !editor || editor.isDestroyed || !editor.isFocused || !scrollContainerRef.current) {
       return
     }
 
@@ -4425,6 +4695,9 @@ export function TipTapEditor({
     const isCurrentOperation = captureEditorOperation()
 
     const scheduleSelectionScroll = (minimumDelay = 0) => {
+      if (!editor.isFocused || externalUpdateCounterRef.current > 0 || applyingReadOnlySnapshotRef.current) {
+        return
+      }
       if (scrollTimer !== null) {
         window.clearTimeout(scrollTimer)
       }
@@ -4515,7 +4788,8 @@ export function TipTapEditor({
         return
       }
 
-      const localPath = resolveLocalLinkPath(href, useArticleStore.getState().activeFilePath)
+      const filePath = isRecordTabPath(activeFilePathRef.current) ? '' : useArticleStore.getState().activeFilePath
+      const localPath = resolveLocalLinkPath(href, filePath)
 
       if (!localPath) return
 
@@ -4532,7 +4806,9 @@ export function TipTapEditor({
     const handleModifiedMouseDown = (event: MouseEvent) => {
       if (event.button !== 0 || (!event.metaKey && !event.ctrlKey)) return
 
-      const href = (event.target as HTMLElement).closest<HTMLAnchorElement>('a')?.getAttribute('href')?.trim()
+      const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>('a')
+      if (!anchor || !editor.view.dom.contains(anchor)) return
+      const href = anchor.getAttribute('href')?.trim()
       if (!href || href.startsWith('#')) return
 
       event.preventDefault()
@@ -4543,11 +4819,14 @@ export function TipTapEditor({
 
     const handleClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement
+      const anchor = target.closest<HTMLAnchorElement>('a')
+      if (!anchor || !editor.view.dom.contains(anchor)) return
+      const href = anchor.getAttribute('href')?.trim()
+      if (!href) return
       const modifiedClick = event.metaKey || event.ctrlKey
 
       if (modifiedClick) {
-        const href = target.closest<HTMLAnchorElement>('a')?.getAttribute('href')?.trim()
-        if (!href || href.startsWith('#')) return
+        if (href.startsWith('#')) return
 
         event.preventDefault()
         event.stopPropagation()
@@ -4559,16 +4838,13 @@ export function TipTapEditor({
         return
       }
 
-      const anchor = target.closest<HTMLAnchorElement>('a')
-      const href = anchor?.getAttribute('href')?.trim()
-      if (!anchor || !href) return
-
-      if (isMobile && href.startsWith('#')) return
+      const opensLink = isMobile || !editor.isEditable
+      if (opensLink && href.startsWith('#')) return
 
       event.preventDefault()
       event.stopPropagation()
 
-      if (isMobile) {
+      if (opensLink) {
         void openLink(href).catch(() => {})
       } else {
         editLink(anchor, href)
@@ -4672,6 +4948,10 @@ export function TipTapEditor({
 
     const closeSheet = () => setMobileSheetMode(null)
     const openSheet = (mode: Exclude<MobileSheetMode, null>) => {
+      if (mode === 'format') {
+        const { from, to } = editor.state.selection
+        mobileColorSelectionRef.current = { from, to, doc: editor.state.doc }
+      }
       window.setTimeout(() => {
         setMobileSheetMode(mode)
       }, 0)
@@ -4680,6 +4960,20 @@ export function TipTapEditor({
       command()
       closeSheet()
       updateMobileContext()
+    }
+
+    const colorAction = /^(text-color|highlight-color):(.+)$/.exec(action)
+    if (colorAction) {
+      const mark = colorAction[1] === 'text-color' ? 'textColor' : 'highlight'
+      const color = normalizeTextColor(colorAction[2])
+      if (colorAction[2] !== 'clear' && !color) return
+      const saved = mobileColorSelectionRef.current
+      if (!saved || saved.doc !== editor.state.doc) { closeSheet(); return }
+      runCommand(() => {
+        const chain = editor.chain().focus().setTextSelection({ from: saved.from, to: saved.to })
+        return color ? chain.setMark(mark, { color }).run() : chain.unsetMark(mark).run()
+      })
+      return
     }
 
     switch (action) {
@@ -4699,10 +4993,10 @@ export function TipTapEditor({
         openSheet('format')
         return
       case 'undo':
-        runCommand(() => editor.chain().focus().undo().run())
+        runCommand(() => hasMobileRecordFormat ? editor.commands.undo() : editor.chain().focus().undo().run())
         return
       case 'redo':
-        runCommand(() => editor.chain().focus().redo().run())
+        runCommand(() => hasMobileRecordFormat ? editor.commands.redo() : editor.chain().focus().redo().run())
         return
       case 'toggle-heading-2':
       case 'insert-heading-2':
@@ -4829,6 +5123,7 @@ export function TipTapEditor({
   }, [
     customAiInstruction,
     editor,
+    hasMobileRecordFormat,
     openSearchReplace,
     updateMobileContext,
   ])
@@ -4854,11 +5149,12 @@ export function TipTapEditor({
 
   const runMobileEditorAction = useCallback((action: string) => {
     if (!editor) return
+    if (hasMobileRecordFormat && isSourceViewRef.current) return
 
     if (!mobileContext) {
       switch (action) {
         case 'ai':
-          setMobileSheetMode('ai-write')
+          if (!hasMobileRecordFormat) setMobileSheetMode('ai-write')
           return
         case 'bold':
           runMobileWritingAction('format-bold')
@@ -5024,6 +5320,7 @@ export function TipTapEditor({
     }
   }, [
     editor,
+    hasMobileRecordFormat,
     mobileContext,
     runMobileWritingAction,
     restoreMobileContextSelection,
@@ -5131,6 +5428,10 @@ export function TipTapEditor({
         frame = null
         try {
           if (!isCurrentOperation()) return
+          const scrollContainer = scrollContainerRef.current
+          if (scrollContainer) {
+            scrollContainer.scrollTop = scrollContainer.scrollHeight
+          }
           if (editorContainerRef.current) {
             const proseMirror = editorContainerRef.current.querySelector('.ProseMirror') as HTMLElement
             if (proseMirror) {
@@ -5258,7 +5559,7 @@ export function TipTapEditor({
           const safeTitle = project.title.replace(/[\\/:*?"<>|]/g, '-').trim() || 'NoteGen-Canvas'
           const imageFile = await canvasDocumentToPngFile(project.document, `${safeTitle}.png`)
           if (!isCurrentOperation()) return
-          const result = await saveImageToWorkspace(imageFile, activeFilePath)
+          const result = await saveImageToEditor(imageFile, activeFilePath)
           if (!isCurrentOperation()) return
           const position = placeholder.position()
           if (position === undefined) return
@@ -5493,7 +5794,6 @@ export function TipTapEditor({
         originalText: selectedText, suggestedText: accumulatedResult, type,
         position: getEditorPositionRect(editor, generatedRange.to), generatedRange,
       })
-      if (type !== 'translate') emitter.emit('onboarding-step-complete', { step: 'ai-polish' })
     } catch (error) {
       if (isCurrentOperation() && !controller.signal.aborted) console.error('Selection AI request failed:', error)
     } finally {
@@ -5626,6 +5926,8 @@ export function TipTapEditor({
         }
         return true
       },
+      collapseAllHeadings: (targetEditor) => setHeadingsFolded(targetEditor, true),
+      expandAllHeadings: (targetEditor) => setHeadingsFolded(targetEditor, false),
       toggleBold: (targetEditor) => targetEditor.chain().focus().toggleBold().run(),
       toggleItalic: (targetEditor) => targetEditor.chain().focus().toggleItalic().run(),
       toggleStrike: (targetEditor) => targetEditor.chain().focus().toggleStrike().run(),
@@ -5833,14 +6135,32 @@ export function TipTapEditor({
     viewMode,
   ])
 
+  // Only the active desktop Markdown pane supplies the shared sidebar outline.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !isActive || isMobile || isSourceView
+      || !onToggleOutline || !activeFilePath || outlinePlacement !== 'sidebar') return
+
+    const unregister = useEditorOutlineStore.getState().register({
+      editor,
+      documentKey: `${workspacePath}:${activeFilePath}`,
+    })
+    editor.on('destroy', unregister)
+    editor.on('unmount', unregister)
+    return () => {
+      editor.off('destroy', unregister)
+      editor.off('unmount', unregister)
+      unregister()
+    }
+  }, [activeFilePath, editor, isActive, isMobile, isSourceView, onToggleOutline, outlinePlacement, workspacePath])
+
   // Listen to editor transactions and notify header/tab bar about undo/redo state
   useEffect(() => {
-    if (!editor || !isActive) return
+    if (!editor || !isActive || isSourceView) return
 
     let frameId: number | null = null
 
     const emitUndoRedoState = () => {
-      emitEditorUndoRedoState(editor)
+      publishUndoRedoState(getEditorUndoRedoState(editor))
     }
 
     emitUndoRedoState()
@@ -5862,35 +6182,47 @@ export function TipTapEditor({
       }
       editor.off('transaction', handleTransaction)
     }
-  }, [activeFilePath, editor, isActive])
+  }, [activeFilePath, editor, isActive, isSourceView, publishUndoRedoState])
+
+  const openEditorSearch = useCallback(() => {
+    if (isSourceView) {
+      const sourceController = sourceEditorControllerRef.current
+      if (sourceController) {
+        sourceController.openSearch()
+      } else {
+        pendingSourceSearchRef.current = true
+      }
+      return
+    }
+
+    openSearchReplace()
+  }, [isSourceView, openSearchReplace])
+
+  useEffect(() => {
+    if (!onVisualEditorChange) return
+    onVisualEditorChange(isSourceView ? null : editor)
+    return () => onVisualEditorChange(null)
+  }, [editor, isSourceView, onVisualEditorChange])
 
   // Listen for search trigger from layout (Ctrl+F / Cmd+F)
   useEffect(() => {
     if (!isActive) return
 
-    const handleSearchTrigger = () => {
-      if (isSourceView) {
-        const sourceController = sourceEditorControllerRef.current
-        if (sourceController) {
-          sourceController.openSearch()
-        } else {
-          pendingSourceSearchRef.current = true
-        }
-        return
-      }
-
-      openSearchReplace()
+    const handleSearchTrigger = (target: void | { filePath: string }) => {
+      if (target && target.filePath !== activeFilePathRef.current) return
+      openEditorSearch()
     }
 
-    emitter.on('editor-search-trigger' as any, handleSearchTrigger)
+    emitter.on('editor-search-trigger', handleSearchTrigger)
     return () => {
-      emitter.off('editor-search-trigger' as any, handleSearchTrigger)
+      emitter.off('editor-search-trigger', handleSearchTrigger)
     }
-  }, [isActive, isSourceView, openSearchReplace])
+  }, [isActive, openEditorSearch])
 
   useEffect(() => {
     if (
       !isActive
+      || hasMobileRecordFormat
       || !activeFilePath
       || !pendingSearchKeyword.trim()
     ) {
@@ -5987,6 +6319,7 @@ export function TipTapEditor({
     pendingSearchKeyword,
     setPendingSearchKeyword,
     initialContent,
+    hasMobileRecordFormat,
     isActive,
     isSourceView,
     openSearchReplace,
@@ -5996,7 +6329,7 @@ export function TipTapEditor({
   // All canonical update channels share a sequence so a delayed older event
   // can never overwrite a newer Agent or sync result.
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || hasMobileRecordFormat) return
 
     const handleRemoteContentUpdate = (event: { content: string }) => {
       if (!editor || typeof event?.content !== 'string') return
@@ -6026,7 +6359,7 @@ export function TipTapEditor({
             if (sequence !== canonicalExternalUpdateSequenceRef.current) {
               return
             }
-            trySetMarkdownContent(editor, newContent)
+            trySetMarkdownContent(editor, newContent, { preserveViewState: true })
           } finally {
             isReadyRef.current = true
             externalUpdateCounterRef.current = Math.max(0, externalUpdateCounterRef.current - 1)
@@ -6044,6 +6377,7 @@ export function TipTapEditor({
     editor,
     activeFilePath,
     classifyCanonicalMarkdown,
+    hasMobileRecordFormat,
     isActive,
     trySetMarkdownContent,
   ])
@@ -6112,7 +6446,7 @@ export function TipTapEditor({
           if (sequence !== canonicalExternalUpdateSequenceRef.current) {
             return
           }
-          trySetMarkdownContent(editor, event.content)
+          trySetMarkdownContent(editor, event.content, { preserveViewState: true })
         } finally {
           isReadyRef.current = true
           if (pendingSyncUpdateRef.current === event) {
@@ -6139,7 +6473,7 @@ export function TipTapEditor({
 
   // Handle external content updates (e.g., from Agent tools).
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || hasMobileRecordFormat) return
     let retryTimer: number | null = null
 
     const handleExternalUpdate = (newContent: string) => {
@@ -6196,6 +6530,7 @@ export function TipTapEditor({
   }, [
     classifyCanonicalMarkdown,
     editor,
+    hasMobileRecordFormat,
     isActive,
     trySetMarkdownContent,
   ])
@@ -6211,12 +6546,15 @@ export function TipTapEditor({
         : editor
           ? getEditorUndoRedoState(editor)
           : { undo: false, redo: false }
-    emitter.emit('editor-undo-redo-changed', historyState)
-  }, [editable, editor, isActive, isInitializingVisualContent, isSourceView])
+    publishUndoRedoState(historyState)
+  }, [editable, editor, isActive, isInitializingVisualContent, isSourceView, publishUndoRedoState])
 
   // Handle AI continue writing
   useEffect(() => {
-    if (!isActive) return
+    // These writing actions insert temporary text while streaming. Record
+    // detail saves body transactions automatically, so only finished AI
+    // changes from selection actions go there.
+    if (!isActive || hasMobileRecordFormat) return
 
     let abortController: AbortController | null = null
 
@@ -6347,11 +6685,11 @@ export function TipTapEditor({
       document.removeEventListener('tiptap-ai-continue', handleAIContinue)
       abortController?.abort()
     }
-  }, [captureEditorOperation, editor, isActive, isMobile])
+  }, [captureEditorOperation, editor, hasMobileRecordFormat, isActive, isMobile])
 
   // Handle slash-command AI generation actions that operate without selected text.
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || hasMobileRecordFormat) return
 
     let abortController: AbortController | null = null
 
@@ -6522,7 +6860,7 @@ export function TipTapEditor({
       document.removeEventListener('tiptap-ai-generate', handleAIGenerate)
       abortController?.abort()
     }
-  }, [captureEditorOperation, editor, isActive, isMobile])
+  }, [captureEditorOperation, editor, hasMobileRecordFormat, isActive, isMobile])
 
   // Handle drag and drop from marks
   const handleEditorDrop = useCallback((e: React.DragEvent) => {
@@ -6881,6 +7219,14 @@ export function TipTapEditor({
 
       const markdown = getCurrentMarkdownSnapshot()
       const text = isSourceView ? markdown : editor.getText()
+      agentDebugLog('editor_snapshot_emitted', {
+        filePath: activeFilePath,
+        sourceView: isSourceView,
+        ready: isReadyRef.current,
+        version: contentVersionRef.current,
+        charCount: markdown.length,
+        markdownTail: markdown.slice(-1000),
+      })
       const markdownLines = markdown.split('\n')
       const totalLines = markdownLines.length
       const lineNumberWidth = String(totalLines).length
@@ -6902,6 +7248,7 @@ export function TipTapEditor({
 
     // Insert content at cursor
     const handleInsert = ({
+      isCancelled,
       filePath,
       content,
       position,
@@ -6910,13 +7257,14 @@ export function TipTapEditor({
       expectedSelection,
       resolve,
     }: {
+      isCancelled?: () => boolean;
       filePath: string;
       content: string;
       position?: number;
       replaceSelection?: boolean;
       expectedVersion?: number;
       expectedSelection?: string;
-      resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean }) => void;
+      resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void;
     }) => {
       if (
         !editor
@@ -6953,17 +7301,23 @@ export function TipTapEditor({
           resolve({ success: false, insertedLength: 0 })
           return
         }
-        const nextMarkdown = `${markdown.slice(0, insertFrom)}${content}${markdown.slice(insertTo)}`
         const nextSelection = {
           from: insertFrom + content.length,
           to: insertFrom + content.length,
         }
         const sourceController = sourceEditorControllerRef.current
-        if (sourceController) {
-          sourceController.replaceValue(nextMarkdown, nextSelection)
-        } else {
-          handleSourceMarkdownChange(nextMarkdown)
+        try {
+          if (!sourceController) throw new Error('源码编辑器未就绪，已取消写入。')
+          if (insertFrom === 0 && insertTo === markdown.length && markdown.length > 0) {
+            throw new EditorEditSkipped('本次源码编辑会替换全文，已拒绝执行；请拆分为局部修改。')
+          }
+          if (isCancelled?.()) throw new Error('编辑操作已取消，未写入。')
+          sourceController.applyEdits([{ from: insertFrom, to: insertTo, text: content }])
+          sourceController.setSelection(nextSelection.from, nextSelection.to)
           sourceSelectionRef.current = nextSelection
+        } catch (error) {
+          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
+          return
         }
         resolve({
           success: true,
@@ -6978,6 +7332,7 @@ export function TipTapEditor({
         // Wrap in setTimeout to avoid React lifecycle flushSync conflict
         const isCurrentOperation = captureEditorOperation()
         runDeferredEditorCommand(() => {
+          if (isCancelled?.()) throw new Error('The editor operation was cancelled before the edit')
           if (!isCurrentOperation()) throw new Error('The editor context changed before the edit')
           if (readOnlyRef.current) throw new Error('Editor is read-only')
           if (isInitializingVisualContentRef.current) throw new Error('The editor is not ready')
@@ -6985,9 +7340,8 @@ export function TipTapEditor({
             throw new Error('The editor revision changed before the edit')
           }
           if (replaceSelection && typeof position !== 'number' && expectedSelection !== undefined) {
-            const { from, to } = editor.state.selection
-            const quote = buildQuoteDataFromRange(from, to)
-            if (!quote || (expectedSelection !== quote.quote && expectedSelection !== quote.fullContent)) {
+            const selection = getCurrentEditorSelection()
+            if (expectedSelection !== selection.text) {
               throw new Error('The editor selection changed before the edit')
             }
           }
@@ -6998,7 +7352,15 @@ export function TipTapEditor({
             editor.commands.setTextSelection(editor.state.selection.to)
           }
 
-          editor.commands.insertContent(content, { contentType: 'markdown' })
+          const currentMarkdown = getCurrentMarkdownSnapshot()
+          const insertionScope = { from: editor.state.selection.from, to: editor.state.selection.to }
+          const transaction = buildAgentRangeEdit(editor, content, insertionScope, true)
+          const updatedMarkdown = buildAgentRangeMarkdown(editor, currentMarkdown, transaction.doc)
+          editor.view.dispatch(transaction)
+          if (!editor.state.doc.eq(transaction.doc)) throw new EditorEditSkipped('改动未应用。')
+          visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
+          if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
+          flushMarkdownChange(editor)
 
           // Use the actual cursor position after transaction
           const newPosition = editor.state.selection.from
@@ -7009,7 +7371,7 @@ export function TipTapEditor({
             newCursorPosition: newPosition,
           })
         }, (error) => {
-          resolve({ success: false, insertedLength: 0, versionMismatch: String(error).includes('revision changed') })
+          resolve({ success: false, insertedLength: 0, versionMismatch: String(error).includes('revision changed'), error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : undefined })
         })
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       } catch (error) {
@@ -7019,6 +7381,7 @@ export function TipTapEditor({
 
     // Replace content in range
     const handleReplace = ({
+      isCancelled,
       filePath,
       content,
       range,
@@ -7029,6 +7392,7 @@ export function TipTapEditor({
       expectedVersion,
       resolve,
     }: {
+      isCancelled?: () => boolean
       filePath: string
       content?: string
       range?: { from: number; to: number }
@@ -7080,6 +7444,9 @@ export function TipTapEditor({
             }
             const from = range.from
             const to = range.to
+            if (from === 0 && to === markdown.length && markdown.length > 0) {
+              throw new EditorEditSkipped('本次源码编辑会替换全文，已拒绝执行；请拆分为局部修改。')
+            }
             nextMarkdown = `${markdown.slice(0, from)}${newContent}${markdown.slice(to)}`
             replacedLength = to - from
             newCursorPosition = from + newContent.length
@@ -7123,22 +7490,19 @@ export function TipTapEditor({
             return
           }
 
+          if (!range) assertAgentMarkdownChangeLocal(editor, markdown, nextMarkdown)
           const sourceController = sourceEditorControllerRef.current
+          if (!sourceController) throw new Error('源码编辑器未就绪，已取消写入。')
+          if (isCancelled?.()) throw new Error('编辑操作已取消，未写入。')
+          const sourceEdits = buildEditorTextEdits(markdown, nextMarkdown)
+          if (sourceEdits.length > 0) sourceController.applyEdits(sourceEdits)
           if (newCursorPosition !== undefined) {
             const nextSelection = {
               from: newCursorPosition,
               to: newCursorPosition,
             }
-            if (sourceController) {
-              sourceController.replaceValue(nextMarkdown, nextSelection)
-            } else {
-              handleSourceMarkdownChange(nextMarkdown)
-              sourceSelectionRef.current = nextSelection
-            }
-          } else if (sourceController) {
-            sourceController.replaceValue(nextMarkdown)
-          } else {
-            handleSourceMarkdownChange(nextMarkdown)
+            sourceController.setSelection(nextSelection.from, nextSelection.to)
+            sourceSelectionRef.current = nextSelection
           }
           resolve({
             success: true,
@@ -7147,7 +7511,7 @@ export function TipTapEditor({
             newCursorPosition,
           })
         } catch (error) {
-          resolve({ success: false, insertedLength: 0, error: String(error) })
+          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
         }
         return
       }
@@ -7229,11 +7593,15 @@ export function TipTapEditor({
         // Wrap in setTimeout to avoid React lifecycle flushSync conflict
         const isCurrentOperation = captureEditorOperation()
         runDeferredEditorCommand(() => {
+          if (isCancelled?.()) throw new Error('The editor operation was cancelled before the edit')
           if (!isCurrentOperation()) throw new Error('The editor context changed before the edit')
           if (readOnlyRef.current) throw new Error('Editor is read-only')
           if (isInitializingVisualContentRef.current) throw new Error('The editor is not ready')
+          if (expectedVersion !== undefined && expectedVersion !== contentVersionRef.current) {
+            throw new Error('The editor revision changed before the edit')
+          }
           if (replacementMode === 'line' && startLine !== undefined && endLine !== undefined) {
-            const currentMarkdown = normalizeMarkdownPlaceholders(editor.getMarkdown())
+            const currentMarkdown = getCurrentMarkdownSnapshot()
             const updatedMarkdown = replaceLinesInRange(
               currentMarkdown,
               startLine,
@@ -7241,6 +7609,7 @@ export function TipTapEditor({
               newContent.split('\n')
             )
 
+            assertAgentMarkdownChangeLocal(editor, currentMarkdown, updatedMarkdown)
             classifyCanonicalMarkdown(updatedMarkdown)
             if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
               sourceMarkdownRef.current = updatedMarkdown
@@ -7256,29 +7625,26 @@ export function TipTapEditor({
               return
             }
 
-            editor.commands.setContent(updatedMarkdown, { contentType: 'markdown' })
-          } else {
-            const $from = editor.state.doc.resolve(from)
-            const $to = editor.state.doc.resolve(to)
-            const isInlineTextReplacement = !newContent.includes('\n')
-              && $from.sameParent($to)
-              && $from.parent.isTextblock
-
-            if (isInlineTextReplacement) {
-              editor.chain()
-                .focus()
-                .command(({ tr }) => {
-                  tr.insertText(newContent, from, to)
-                  return true
-                })
-                .run()
-            } else {
-              editor.chain()
-                .focus()
-                .deleteRange({ from, to })
-                .insertContent(newContent, { contentType: 'markdown' })
-                .run()
+            const updatedDoc = buildAgentMarkdownEdit(editor, currentMarkdown, updatedMarkdown)
+            const documentChanged = !editor.state.doc.eq(updatedDoc)
+            applyAgentDocumentEdit(editor, updatedDoc)
+            visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
+            if (!documentChanged) {
+              // Equivalent Markdown (including EOF whitespace) still changes
+              // the file even when ProseMirror has no document transaction.
+              sourceMarkdownRef.current = updatedMarkdown
+              setSourceMarkdown(updatedMarkdown)
+              onChangeRef.current?.(updatedMarkdown)
             }
+          } else {
+            const currentMarkdown = getCurrentMarkdownSnapshot()
+            const transaction = buildAgentRangeEdit(editor, newContent, { from, to })
+            const updatedMarkdown = buildAgentRangeMarkdown(editor, currentMarkdown, transaction.doc)
+            editor.view.dispatch(transaction)
+            if (!editor.state.doc.eq(transaction.doc)) throw new EditorEditSkipped('改动未应用。')
+            visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
+            if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
+            flushMarkdownChange(editor)
           }
 
           // Increment version after successful replacement
@@ -7288,13 +7654,13 @@ export function TipTapEditor({
             success: true,
             insertedLength: newContent.length,
             message: `成功替换 ${to - from} 个字符为 ${newContent.length} 个字符`,
-            newCursorPosition: from + newContent.length,
+            newCursorPosition: editor.state.selection.from,
           })
         }, (error) => {
-          resolve({ success: false, insertedLength: 0, error: String(error) })
+          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
         })
       } catch (error) {
-        resolve({ success: false, insertedLength: 0, error: String(error) })
+        resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
       }
     }
 
@@ -7332,7 +7698,7 @@ export function TipTapEditor({
 
     // Handle undo/redo from TabBar buttons
     const handleUndo = () => {
-      if (readOnlyRef.current) return
+      if (readOnlyRef.current || agentReviewActiveRef.current) return
       if (isSourceView) {
         sourceEditorControllerRef.current?.undo()
         return
@@ -7342,7 +7708,7 @@ export function TipTapEditor({
     }
 
     const handleRedo = () => {
-      if (readOnlyRef.current) return
+      if (readOnlyRef.current || agentReviewActiveRef.current) return
       if (isSourceView) {
         sourceEditorControllerRef.current?.redo()
         return
@@ -7357,21 +7723,54 @@ export function TipTapEditor({
       filePath,
       from,
       to,
+      onSkipped,
+      version,
+      baseContent,
+      parseInlineMarkdown,
     }: {
       originalContent: string
       modifiedContent: string
       filePath?: string
       from?: number
       to?: number
+      onSkipped?: () => void
+      version?: number
+      baseContent?: string
+      parseInlineMarkdown?: boolean
     }) => {
+      agentDebugLog('editor_diff_event_received', {
+        filePath,
+        activeFilePath,
+        hasEditor: Boolean(editor),
+        isSourceView,
+      })
       if (!editor || (filePath && activeFilePath && filePath !== activeFilePath)) {
         return
       }
 
-      editor.view.dispatch(editor.state.tr.setMeta(agentDiffPreviewPluginKey, {
-        type: 'show',
-        payload: { originalContent, modifiedContent, from, to },
-      }))
+      if ((version !== undefined && version !== contentVersionRef.current)
+        || (baseContent !== undefined && baseContent !== getCurrentMarkdownSnapshot())) {
+        emitter.emit('editor-agent-diff-stale', { filePath: activeFilePath, version })
+        onSkipped?.()
+        return
+      }
+      agentReviewActiveRef.current = true
+      setAgentReviewActive(true)
+      editor.setEditable(false, false)
+      sourceEditorControllerRef.current?.setEditable(false)
+      if (isSourceView) return // The same source diff is always available in the chat card.
+
+      try {
+        editor.view.dispatch(editor.state.tr.setMeta(agentDiffPreviewPluginKey, {
+          type: 'show',
+          payload: { originalContent, modifiedContent, from, to, parseInlineMarkdown },
+        }))
+      } catch (error) {
+        agentDebugLog('editor_diff_preview_failed', { filePath, error: String(error) })
+        // A rendering problem is reported in the review card, never as a red toast.
+        onSkipped?.()
+        return
+      }
 
       window.requestAnimationFrame(() => {
         if (editor.isDestroyed || !scrollContainerRef.current) return
@@ -7410,8 +7809,55 @@ export function TipTapEditor({
     }
 
     const handleAgentDiffClear = () => {
-      if (!editor) return
+      agentReviewActiveRef.current = false
+      setAgentReviewActive(false)
+      if (!editor || editor.isDestroyed) return
       editor.view.dispatch(editor.state.tr.setMeta(agentDiffPreviewPluginKey, { type: 'clear' }))
+      editor.setEditable(editingAllowed && !readOnlyRef.current && !isInitializingVisualContentRef.current, false)
+      sourceEditorControllerRef.current?.setEditable(editingAllowed && !readOnlyRef.current)
+    }
+
+    const handleAgentFileLock = ({ filePath, locked }: { filePath: string; locked: boolean }) => {
+      if (normalizePathForCompare(filePath) !== normalizePathForCompare(activeFilePath)) return
+      readOnlyRef.current = inheritedReadOnly || useEditorReadingStore.getState().readOnlyFiles[readingKey(readingWorkspacePath, activeFilePath)] === true || locked
+      setAgentFileMutationPath(locked ? filePath : undefined)
+      editor?.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current && !isInitializingVisualContentRef.current, false)
+      sourceEditorControllerRef.current?.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current)
+    }
+
+    const handleAgentRestore = ({ filePath, expectedContent, content, resolve }: {
+      filePath: string
+      expectedContent: string
+      content: string
+      resolve: (result: { ok: boolean; reason?: 'changed' | 'unavailable' | 'failed' | 'busy' }) => void
+    }) => {
+      if (!editor || editor.isDestroyed || normalizePathForCompare(filePath) !== normalizePathForCompare(activeFilePath)) return
+      if (readOnlyRef.current || agentReviewActiveRef.current || (!isSourceView && isInitializingVisualContentRef.current)) {
+        resolve({ ok: false, reason: 'busy' })
+        return
+      }
+      try {
+        if (getCurrentMarkdownSnapshot() !== expectedContent) {
+          resolve({ ok: false, reason: 'changed' })
+          return
+        }
+        if (isSourceView) {
+          const controller = sourceEditorControllerRef.current
+          if (!controller) { resolve({ ok: false, reason: 'unavailable' }); return }
+          controller.applyEdits(buildTextEdits(expectedContent, content))
+        } else {
+          applyAgentSnapshotRestore(editor, content)
+          visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: content }
+          flushMarkdownChange(editor)
+          sourceMarkdownRef.current = content
+          setSourceMarkdown(content)
+          contentVersionRef.current++
+          onChangeRef.current?.(content)
+        }
+        resolve({ ok: getCurrentMarkdownSnapshot() === content, reason: 'failed' })
+      } catch {
+        resolve({ ok: false, reason: 'unavailable' })
+      }
     }
 
     const handleMobileToggleOutline = () => {
@@ -7421,7 +7867,7 @@ export function TipTapEditor({
 
     // Handle query for undo/redo capability
     const handleCanUndoRedo = ({ resolve }: { resolve: (can: { undo: boolean; redo: boolean }) => void }) => {
-      if (readOnlyRef.current) {
+      if (readOnlyRef.current || agentReviewActiveRef.current) {
         resolve({ undo: false, redo: false })
         return
       }
@@ -7439,9 +7885,18 @@ export function TipTapEditor({
     // Defer emitter and document listener registration to avoid flushSync conflict during React render
     const setupListeners = () => {
       // Check if editor is initialized before registering listeners
-      if (!editor || !isActive) return
+      if (!editor || !isActive || !activeFilePath) return
 
-      if (!activeFilePath || !exposeToPluginHost) return
+      emitter.on('editor-undo', handleUndo)
+      emitter.on('editor-redo', handleRedo)
+      emitter.on('editor-can-undo-redo', handleCanUndoRedo)
+      if (!isSourceView) {
+        emitter.on('mobile-editor-toggle-outline', handleMobileToggleOutline)
+        document.addEventListener('tiptap-insert-mermaid', handleInsertMermaid as EventListener)
+        listenersSetup = true
+      }
+
+      if (!exposeToPluginHost) return
 
       const pluginRegistration = registerPluginEditor({
         path: activeFilePath,
@@ -7479,18 +7934,23 @@ export function TipTapEditor({
       })
       disposePluginEditor = pluginRegistration.dispose
 
+      emitter.on('editor-agent-restore', handleAgentRestore)
+      emitter.on('editor-agent-file-lock', handleAgentFileLock)
+      emitter.on('editor-agent-diff-preview', handleAgentDiffPreview)
+      emitter.on('editor-agent-diff-clear', handleAgentDiffClear)
+      const pending = useChatStore.getState().agentState.pendingConfirmation
+      if (pending?.kind !== 'file' && pending?.filePath === activeFilePath
+        && pending.originalContent !== undefined && pending.modifiedContent !== undefined) {
+        handleAgentDiffPreview({ ...pending, originalContent: pending.originalContent, modifiedContent: pending.modifiedContent })
+      }
+
       if (isSourceView) {
-        // Keep the Markdown-aware Agent bridge active, while leaving commands that
-        // target the hidden ProseMirror view (history, diffs and node insertion)
-        // disabled.
+        // Keep the Markdown-aware Agent bridge active in source mode.
         emitter.on('editor-get-selection', handleGetSelection)
         emitter.on('editor-get-content', handleGetContent)
         emitter.on('editor-insert', handleInsert)
         emitter.on('editor-replace', handleReplace)
         emitter.on('get-quote-from-editor', handleGetQuote)
-        emitter.on('editor-undo', handleUndo)
-        emitter.on('editor-redo', handleRedo)
-        emitter.on('editor-can-undo-redo', handleCanUndoRedo)
         editorListenersRegistered = true
         return
       }
@@ -7500,19 +7960,11 @@ export function TipTapEditor({
       emitter.on('editor-insert', handleInsert)
       emitter.on('editor-replace', handleReplace)
       emitter.on('get-quote-from-editor', handleGetQuote)
-      emitter.on('editor-undo', handleUndo)
-      emitter.on('editor-redo', handleRedo)
-      emitter.on('editor-agent-diff-preview', handleAgentDiffPreview)
-      emitter.on('editor-agent-diff-clear', handleAgentDiffClear)
-      emitter.on('mobile-editor-toggle-outline', handleMobileToggleOutline)
-      emitter.on('editor-can-undo-redo', handleCanUndoRedo)
       editor.on('selectionUpdate', scheduleSelectionQuote)
       document.addEventListener('pointerup', flushSelectionQuote)
       editor.view.dom.addEventListener('keyup', flushSelectionQuote)
-      document.addEventListener('tiptap-insert-mermaid', handleInsertMermaid as EventListener)
       syncEditorSelectionQuote()
       editorListenersRegistered = true
-      listenersSetup = true
     }
 
     const cleanupListeners = () => {
@@ -7527,6 +7979,9 @@ export function TipTapEditor({
       emitter.off('editor-redo', handleRedo)
       emitter.off('editor-agent-diff-preview', handleAgentDiffPreview)
       emitter.off('editor-agent-diff-clear', handleAgentDiffClear)
+      emitter.off('editor-agent-restore', handleAgentRestore)
+      emitter.off('editor-agent-file-lock', handleAgentFileLock)
+      handleAgentDiffClear()
       emitter.off('mobile-editor-toggle-outline', handleMobileToggleOutline)
       emitter.off('editor-can-undo-redo', handleCanUndoRedo)
       if (quoteSyncTimer !== null) clearTimeout(quoteSyncTimer)
@@ -7558,6 +8013,10 @@ export function TipTapEditor({
     exposeToPluginHost,
     getCurrentMarkdownSnapshot,
     handleSourceMarkdownChange,
+    flushMarkdownChange,
+    editingAllowed,
+    inheritedReadOnly,
+    readingWorkspacePath,
     isActive,
     isSourceView,
     trySetMarkdownContent,
@@ -7569,6 +8028,10 @@ export function TipTapEditor({
 
   const effectiveOutlineOpen = isMobile ? mobileOutlineOpen : outlineOpen
   const outlineContentPadding = `${getOutlineContentPadding(outlineWidth)}px`
+  const contentColumnClassName = getEditorContentContainerClass({
+    contentWidth: applyLayoutPreferences ? editorContentWidth : DEFAULT_EDITOR_CONTENT_WIDTH,
+    isMobile,
+  })
   const handleOutlineToggle = () => {
     if (isMobile) {
       setMobileOutlineOpen((prev) => !prev)
@@ -7606,20 +8069,56 @@ export function TipTapEditor({
     await useSidebarStore.getState().setLeftSidebarTab('canvases')
     if (!useSidebarStore.getState().rightSidebarVisible) await useSidebarStore.getState().toggleRightSidebar()
     const instruction = t(`bubbleMenu.canvasPrompts.${type}`)
-    useChatStore.getState().setOnboardingPromptDraft(
+    useChatStore.getState().setCanvasPromptDraft(
       `${instruction}\n\n${t('bubbleMenu.canvasSource')}\n---\n${selectedText.slice(0, 12000)}\n---\n${t('bubbleMenu.canvasPromptSuffix')}`
     )
   }
+
+  function runRecordHistoryAction(action: 'undo' | 'redo') {
+    if (!isActiveRef.current || readOnlyRef.current || agentReviewActiveRef.current) return
+
+    if (isSourceViewRef.current) {
+      const controller = sourceEditorControllerRef.current
+      if (controller && !controller.isComposing()) controller[action](!hasMobileRecordFormat)
+      return
+    }
+
+    if (!editor || editor.isDestroyed || !editor.isEditable || editor.view.composing) return
+    if (hasMobileRecordFormat) editor.commands[action]()
+    else editor.chain().focus()[action]().run()
+  }
+
+  const showMobileFormat = editable && isMobile && !isSourceView
+  const mobileContextActions = mobileContext?.actions
+    ?? (hasMobileRecordFormat ? ['bold', 'italic', 'highlight'] : getMobileContextPrimaryActions('text'))
+  const mobileContextToolbar = showMobileFormat ? (
+    <MobileEditorContextBar
+      mode={mobileContext?.mode ?? 'text'}
+      previewText={mobileContext?.mode === 'text' ? mobileContext.previewText : undefined}
+      activeActions={[...(showEditorUndoRedo && !hasMobileRecordFormat ? ['undo', 'redo'] : []), ...mobileContextActions]}
+      onAction={runMobileEditorAction}
+      recordHost={hasMobileRecordFormat}
+    />
+  ) : null
+  const mobileWritingToolbar = showMobileFormat && showMobileEditorToolbar && !mobileContext ? (
+    <MobileWritingToolbar
+      activeActions={mobileWritingActiveActions}
+      onAction={runMobileWritingAction}
+      recordHost={hasMobileRecordFormat}
+    />
+  ) : null
 
   return (
     <PluginEditorContextMenu enabled={exposeToPluginHost} editor={effectiveViewMode === 'visual' ? editor : null}>
       <div
         ref={editorContainerRef}
         id="aritcle-md-editor"
+        data-editor-document-path={activeFilePath || undefined}
+        data-mobile-record-editor={hasMobileRecordFormat || undefined}
         className={cn(
           "tiptap-editor relative flex select-none flex-col",
           scrollable ? "h-full" : "h-auto min-h-full",
-          !contentInset && "tiptap-editor-no-inset"
+          hasMobileRecordFormat && 'mobile-record-editor',
         )}
         data-editor-line-height={applyLayoutPreferences ? editorLineHeight : undefined}
         style={{
@@ -7629,6 +8128,23 @@ export function TipTapEditor({
           } : {}),
         } as CSSProperties}
       >
+      {isActive && wikiCitation && wikiCitation.filePath === activeFilePath && (
+        <WikiCitationDialog
+          citation={wikiCitation.citation}
+          filePath={wikiCitation.filePath}
+          trigger={wikiCitation.trigger}
+          standalone={standalone}
+          onClose={() => setWikiCitation(null)}
+        />
+      )}
+      {!standalone && !isRecordDocument && primaryBackupMethod === 'selfHosted' && (
+        <SelfHostedNoteConflicts
+          activeFilePath={activeFilePath}
+          isActive={isActive}
+          getMarkdown={getCurrentMarkdownSnapshot}
+          disabled={readOnly || !editable || isInitializingVisualContent}
+        />
+      )}
       {developerMode && developerPerformanceInfo ? (
         <div className="pointer-events-none absolute left-3 top-3 z-40 rounded-md border bg-background/90 px-2.5 py-2 font-mono text-[11px] leading-5 text-muted-foreground shadow-sm backdrop-blur">
           <div>{t('developerPerformance.documentSize')}: {formatDeveloperDocumentSize(sourceMarkdown)}</div>
@@ -7647,23 +8163,33 @@ export function TipTapEditor({
           <span className="text-xs text-muted-foreground">{selfHostedCollaborators.length}</span>
         </div>
       ) : null}
-      {!readOnly && isMobile && effectiveViewMode === 'visual' && (
-        <MobileEditorContextBar
-          mode={mobileContext?.mode ?? 'text'}
-          previewText={mobileContext?.mode === 'text' ? mobileContext.previewText : undefined}
-          activeActions={[
-            ...(showEditorUndoRedo ? ['undo', 'redo'] : []),
-            ...(mobileContext?.actions ?? getMobileContextPrimaryActions('text')),
-          ]}
-          onAction={runMobileEditorAction}
-        />
-      )}
+      {hasMobileRecordFormat ? (
+        recordMobileFormatTarget && isActive && showMobileFormat ? createPortal(
+          <div
+            data-swipe-back-ignore
+            className="flex min-w-0 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain border-t bg-background px-1 scrollbar-hide"
+          >
+            {mobileContextToolbar}
+            {mobileWritingToolbar}
+          </div>,
+          recordMobileFormatTarget,
+        ) : null
+      ) : mobileContextToolbar}
 
       {!isMobile && isActive && editable && effectiveViewMode === 'visual' && (
         <TableContextToolbar editor={editor} pluginsEnabled={exposeToPluginHost} />
       )}
 
       {/* Editor content - scrollable area */}
+      {agentReviewActive && <Alert className="shrink-0 rounded-none border-x-0">
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>{tAgentDiff('reviewing')}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={() => {
+            cancelPendingAgentAction(useChatStore.getState().agentState.pendingConfirmation?.id)
+            emitter.emit('editor-agent-diff-clear')
+          }}>{tAgentDiff('returnToEditing')}</Button>
+        </AlertDescription>
+      </Alert>}
       <div className={cn('relative min-h-0', scrollable ? 'flex-1' : 'min-h-full')}>
         <div
           ref={scrollContainerRef}
@@ -7677,7 +8203,8 @@ export function TipTapEditor({
                 ? "h-full overflow-x-hidden overflow-y-auto overscroll-y-contain"
                 : "overflow-x-clip overflow-y-visible",
             scrollable && !isMobile && "editor-scroll-container-custom",
-            isMobile && "mobile-under-dock-scroll mobile-writing-editor-scroll",
+            contentHeader && isSourceView && "flex flex-col",
+            isMobile && (isRecordDocument ? 'mobile-record-editor-scroll' : 'mobile-under-dock-scroll mobile-writing-editor-scroll'),
             isMobile && activeFilePath && isRestoringMobileView && "opacity-0"
           )}
           onScroll={handleEditorScroll}
@@ -7686,6 +8213,13 @@ export function TipTapEditor({
           onDragLeave={effectiveViewMode === 'visual' ? handleEditorDragLeave : undefined}
           onDropCapture={effectiveViewMode === 'visual' ? handleEditorDrop : undefined}
         >
+        {isSourceView && contentHeader ? (
+          <div className="max-h-[40%] shrink-0 overflow-y-auto overscroll-contain">
+            <div className={contentColumnClassName}>
+              <div className="tiptap-editor-content-header pb-4">{contentHeader}</div>
+            </div>
+          </div>
+        ) : null}
         {(isCanvasDragOver || isCanvasDropPending) && (
           <div className={cn(
             'pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-primary/60 bg-primary/5 transition-colors duration-150',
@@ -7699,19 +8233,10 @@ export function TipTapEditor({
         )}
         <div
           className={cn(
-            effectiveViewMode === 'source'
-              ? 'w-full'
-              : getEditorContentContainerClass({
-                contentWidth: applyLayoutPreferences
-                  ? editorContentWidth
-                  : DEFAULT_EDITOR_CONTENT_WIDTH,
-                isMobile,
-                outlineOpen: !!outlineOpen,
-                outlinePosition,
-                contentInset,
-              }),
-            scrollable && effectiveViewMode !== 'source' && 'h-full',
-            effectiveViewMode === 'source' && 'h-full min-h-0'
+            isSourceView ? 'w-full' : contentColumnClassName,
+            !isSourceView && contentHeader && 'flex flex-col',
+            scrollable && !isSourceView && (contentHeader ? 'min-h-full' : 'h-full'),
+            isSourceView && (contentHeader ? 'min-h-0 flex-1' : 'h-full min-h-0')
           )}
           style={
             !isMobile
@@ -7724,6 +8249,9 @@ export function TipTapEditor({
               : undefined
           }
         >
+        {!isSourceView && contentHeader ? (
+          <div className="tiptap-editor-content-header shrink-0">{contentHeader}</div>
+        ) : null}
         {effectiveViewMode === 'source' ? (
           <div className="flex h-full min-h-0 w-full flex-col">
             {markdownParseError ? (
@@ -7799,7 +8327,7 @@ export function TipTapEditor({
           </div>
         ) : (
           <>
-            {!readOnly && editorDragHandleElement ? createPortal(
+            {editable && editorDragHandleElement ? createPortal(
               <BlockHandleControls
                 editor={editor}
                 pluginsEnabled={exposeToPluginHost}
@@ -7841,20 +8369,23 @@ export function TipTapEditor({
               />,
               editorDragHandleElement,
             ) : null}
-            <EditorContent editor={editor} className={cn("relative select-text", scrollable && "h-full")}>
+            <EditorContent editor={editor} className={cn(
+              "relative select-text",
+              scrollable && (contentHeader ? "flex flex-1 flex-col [&>.tiptap]:flex-1" : "h-full"),
+            )}>
               <SmartFileLink editor={editor} activeFilePath={activeFilePath} />
 
-              {!readOnly && !isMobile && <ImageBubbleMenu editor={editor} pluginsEnabled={exposeToPluginHost} />}
+              {editable && !isMobile && <ImageBubbleMenu editor={editor} pluginsEnabled={exposeToPluginHost} />}
 
-              {!readOnly && isActive && <AISuggestionFloating
+              {editable && isActive && <AISuggestionFloating
                 key={activeFilePath}
                 editor={editor}
                 onPendingChange={handleAiSuggestionPendingChange}
               />}
 
-              {!readOnly && !isMobile && exposeToPluginHost && <PluginEditorInlineViews editor={editor} />}
+              {editable && !isMobile && exposeToPluginHost && <PluginEditorInlineViews editor={editor} />}
 
-              {!readOnly && !isMobile && (
+              {editable && !isMobile && (
                 <BubbleMenuComponent
                   pluginsEnabled={exposeToPluginHost}
                   editor={editor}
@@ -7872,7 +8403,7 @@ export function TipTapEditor({
 
             <SearchReplacePanel
               editor={editor}
-              readOnly={readOnly}
+              readOnly={!editable}
               open={searchReplaceOpen}
               focusRequest={searchFocusRequest}
               onOpenChange={setSearchReplaceOpen}
@@ -7881,6 +8412,9 @@ export function TipTapEditor({
         )}
         </div>
         </div>
+        {isActive && scrollable && effectiveViewMode === 'visual' ? (
+          <AgentDiffNavigation editor={editor} scrollContainerRef={scrollContainerRef} />
+        ) : null}
         {scrollable && !isMobile && effectiveViewMode === 'visual' ? (
           <EditorScrollbar
             refreshKey={viewMode}
@@ -7888,9 +8422,12 @@ export function TipTapEditor({
             scrollContainerRef={scrollContainerRef}
           />
         ) : null}
+        {isActive && effectiveViewMode === 'visual' ? (
+          <TableScrollbar editor={editor} scrollContainerRef={scrollContainerRef} />
+        ) : null}
       </div>
 
-      {isMobile && showMobileScrollTop && (
+      {isMobile && !hasMobileRecordFormat && showMobileScrollTop && (
         <Button
           type="button"
           variant="outline"
@@ -7904,14 +8441,9 @@ export function TipTapEditor({
         </Button>
       )}
 
-      {!readOnly && isMobile && effectiveViewMode === 'visual' && showMobileEditorToolbar && !mobileContext && (
-        <MobileWritingToolbar
-          activeActions={mobileWritingActiveActions}
-          onAction={runMobileWritingAction}
-        />
-      )}
+      {!hasMobileRecordFormat ? mobileWritingToolbar : null}
 
-      {!readOnly && isMobile && (
+      {editable && isMobile && (!hasMobileRecordFormat || isActive && !isSourceView) && (
         <MobileEditorMoreSheet
           editor={editor}
           pluginsEnabled={exposeToPluginHost}
@@ -7935,7 +8467,7 @@ export function TipTapEditor({
         />
       )}
 
-      {isMobile && (
+      {isMobile && (!hasMobileRecordFormat || isActive && !isSourceView) && (
         <Outline
           editor={editor}
           isOpen={mobileOutlineOpen}
@@ -7964,24 +8496,46 @@ export function TipTapEditor({
         </div>
       )}
 
-      {showFooterBar ? (
+      {isActive && recordToolsTarget && recordExportName !== undefined ? createPortal(
+        <>
+          {editable && showEditorUndoRedo ? (
+            <RecordEditorHistory {...recordUndoRedo} onAction={runRecordHistoryAction} mobile={hasMobileRecordFormat} />
+          ) : null}
+          {hasMobileRecordFormat ? (
+            <MobileRecordEditorTools
+              editor={editor}
+              exportName={recordExportName}
+              viewMode={effectiveViewMode}
+              onToggleViewMode={handleToggleViewMode}
+              outlineOpen={effectiveOutlineOpen}
+              onToggleOutline={isSourceView ? undefined : handleOutlineToggle}
+              onScrollToTop={!isSourceView && showMobileScrollTop ? handleMobileScrollTop : undefined}
+              getMarkdown={getCurrentMarkdownSnapshot}
+            />
+          ) : null}
+        </>,
+        recordToolsTarget,
+      ) : null}
+
+      {showFooterBar && (!hasRecordTools || !isMobile) ? (
         <MainStatusBarPortal active={isActive} inline={isMobile || standalone}>
           <FooterBar
             editor={editor}
-            readOnly={readOnly}
+            readOnly={!editable}
             outlineOpen={effectiveOutlineOpen}
-            onToggleOutline={handleOutlineToggle}
+            onToggleOutline={isRecordDocument && isSourceView ? undefined : handleOutlineToggle}
             viewMode={effectiveViewMode}
             onToggleViewMode={applyLayoutPreferences ? handleToggleViewMode : undefined}
             sourceMarkdown={isSourceView ? sourceMarkdown : undefined}
             getMarkdown={getCurrentMarkdownSnapshot}
             onMarkdownChange={isSourceView ? handleSourceMarkdownChange : undefined}
             embedded={!isMobile && !standalone}
+            recordExportName={recordExportName}
           />
         </MainStatusBarPortal>
       ) : null}
 
-      {!readOnly && isActive ? <SlashCommandPortal editor={editor} /> : null}
+      {editable && isActive ? <SlashCommandPortal editor={editor} /> : null}
 
       {mathDialogOpen ? (
         <MathEditorDialog

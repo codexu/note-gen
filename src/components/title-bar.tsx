@@ -5,9 +5,10 @@ import { platform } from '@tauri-apps/plugin-os'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { isMobileDevice } from '@/lib/check'
-import { Settings, Minus, Square, Copy, X, PanelLeft, PanelRight, SquarePen, Cog } from 'lucide-react'
+import { Settings, Minus, Square, Copy, X, PanelLeft, PanelRight, SquarePen, Cog, BookOpen } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useSidebarStore } from '@/stores/sidebar'
+import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
 import { PluginTitleBar } from './plugins/plugin-title-bar'
 import { PinToggle } from './pin-toggle'
 import AppStatus from './app-status'
@@ -38,10 +39,12 @@ import {
 import { DraggableToolbarItem } from './draggable-toolbar-item'
 import { useToolbarShortcuts } from '@/hooks/use-toolbar-shortcuts'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
+import { useWikiNavigation } from '@/components/wiki/use-wiki-navigation'
 
 type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
-export function TitleBar() {
+export function TitleBar({ minimal = false }: { minimal?: boolean }) {
+  const { openFolder: openWikiFolder } = useWikiNavigation()
   const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
   const [isMobile, setIsMobile] = useState(true)
   const [isMaximized, setIsMaximized] = useState(false)
@@ -67,6 +70,7 @@ export function TitleBar() {
     return false
   }
   const { recordToolbarConfig, setRecordToolbarConfig } = useSettingStore()
+  const showPracticeRecordTrigger = useDesktopOnboardingStore(state => state.attempt?.step === 'create-record')
   const { hasUpdate } = useUpdateStore()
   const t = useTranslations()
   const { isModifierPressed } = useToolbarShortcuts()
@@ -209,8 +213,12 @@ export function TitleBar() {
         }}
         data-tauri-drag-region
       >
+        {!minimal && <>
         {/* 左侧记录工具栏按钮 */}
-        <div id="onboarding-target-record-toolbar" className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
+        <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
+          {!recordToolbarConfig.some(item => item.id === 'text' && item.enabled) && (
+            <ControlText setupCapturePath="/core/main" showTrigger={showPracticeRecordTrigger} />
+          )}
           <TooltipProvider>
             <DndContext
               sensors={sensors}
@@ -229,7 +237,7 @@ export function TitleBar() {
                       const renderToolbarItem = () => {
                         switch (item.id) {
                           case 'text':
-                            return <ControlText />
+                            return <ControlText setupCapturePath="/core/main" />
                           case 'recording':
                             return <ControlRecording />
                           case 'scan':
@@ -265,14 +273,19 @@ export function TitleBar() {
         </div>
 
         <PluginTitleBar location="title-bar-left" />
+        </>}
 
         <div className="flex min-w-[120px] flex-1 items-center justify-center self-stretch px-[60px]" data-tauri-drag-region>
-          <PluginTitleBar location="title-bar-center" />
+          {!minimal && <PluginTitleBar location="title-bar-center" />}
         </div>
 
         {/* 右侧按钮 */}
-        <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
+        {!minimal && <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
           <PluginTitleBar location="title-bar-right" />
+          <Tooltip>
+            <TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-8" aria-label={t('wiki.open')} onClick={() => void openWikiFolder()}><BookOpen /></Button></TooltipTrigger>
+            <TooltipContent side="bottom">{t('wiki.title')}</TooltipContent>
+          </Tooltip>
           {/* 左侧边栏切换按钮 */}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -362,7 +375,7 @@ export function TitleBar() {
           </Tooltip>
           
           <AppStatus />
-        </div>
+        </div>}
 
         {/* Windows 控制按钮 */}
         {!isMacOS && (

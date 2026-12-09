@@ -61,3 +61,14 @@ export function ShineBorder({
     />
   )
 }
+
+export function ActivityShineBorder() {
+  return (
+    <ShineBorder
+      aria-hidden="true"
+      borderWidth={1}
+      duration={5}
+      shineColor={["#FF6B6B", "#4ECDC4", "#45B7D1", "#FFA07A"]}
+    />
+  )
+}

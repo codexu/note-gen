@@ -3,11 +3,15 @@
 
 mod ai;
 mod analytics;
+mod article_search;
 #[cfg(target_os = "android")]
 mod android_ocr;
 mod app_setup;
+#[cfg(target_os = "macos")]
+mod apple_sync_credentials;
 mod backup;
 mod backup_manager;
+mod bm25_index;
 mod browser;
 mod cloud_folder_sync;
 mod database_recovery;
@@ -17,6 +21,7 @@ mod document_parser;
 mod file_open;
 mod fonts;
 mod fuzzy_search;
+mod initial_setup;
 mod local_mcp;
 mod mcp;
 mod mcp_runtime;
@@ -24,6 +29,7 @@ mod notion_import;
 mod ocr_packages;
 mod printing;
 mod record_transaction;
+mod vector_search;
 mod quick_record;
 mod plugins;
 mod plugin_terminal;
@@ -41,7 +47,7 @@ mod system_permissions;
 mod tray;
 mod web_clipper;
 mod window;
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[cfg(target_os = "windows")]
 mod windows_installer;
 
 use ai::{
@@ -74,7 +80,8 @@ use mcp_runtime::{
 use notion_import::import_notion_zip;
 use ocr_packages::{list_ocr_providers, run_ocr_provider};
 use plugins::{
-    plugin_commit_host_state, plugin_confirm_activation, plugin_fetch_market, plugin_import_local,
+    plugin_commit_host_state, plugin_confirm_activation, plugin_fetch_market,
+    plugin_fetch_market_statistics, plugin_import_local,
     plugin_install_market, plugin_list_installed, plugin_read_host_state,
     plugin_delete_workspace_note, plugin_list_workspace_notes, plugin_move_workspace_note,
     plugin_network_fetch, plugin_open_or_create_note, plugin_read_entry, plugin_read_locale,
@@ -88,7 +95,8 @@ use remote_skills::{
 };
 use screenshot::cleanup_temp_screenshot_dir;
 use skill_runtime::{
-    cancel_skill_script, inspect_skill_python, install_skill_python_dependencies, run_skill_script,
+    cancel_skill_script, inspect_skill_environment, inspect_skill_python,
+    install_skill_node_dependencies, install_skill_python_dependencies, run_skill_code, run_skill_script,
     SkillProcessManager,
 };
 use skills::{
@@ -116,6 +124,19 @@ fn is_developer_tools_open(window: tauri::WebviewWindow) -> bool {
     window.is_devtools_open()
 }
 
+#[tauri::command]
+fn get_desktop_update_target(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_installer::update_target(&app.package_info().version.to_string()).map(Some)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // 单实例插件必须最先加载，避免 Windows 文件关联二次启动时继续初始化托盘等资源。
@@ -131,6 +152,7 @@ fn main() {
         // 核心插件
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(backup_manager::startup_plugin())
         .plugin(tauri_plugin_sql::Builder::default().build())
         // MCP 服务器管理器
         .manage(file_open::PendingOpenFiles::default())
@@ -163,6 +185,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 注册命令处理器
         .invoke_handler(tauri::generate_handler![
+            get_desktop_update_target,
             browser::browser_create,
             browser::browser_set_theme,
             browser::browser_set_bounds,
@@ -180,6 +203,11 @@ fn main() {
             #[cfg(target_os = "macos")]
             system_permissions::request_screen_capture_permission,
             record_transaction::execute_record_transaction,
+            bm25_index::replace_bm25_source,
+            article_search::search_article_fuzzy,
+            vector_search::read_vector_documents,
+            vector_search::write_vector_documents,
+            vector_search::search_vector_documents,
             quick_record::remember_quick_record_foreground,
             quick_record::hide_quick_record_window,
             open_developer_tools,
@@ -231,6 +259,7 @@ fn main() {
             plugin_storage_remove,
             plugin_list_installed,
             plugin_fetch_market,
+            plugin_fetch_market_statistics,
             plugin_install_market,
             plugin_confirm_activation,
             plugin_import_local,
@@ -260,9 +289,12 @@ fn main() {
             install_remote_skill,
             cancel_remote_skill_download,
             run_skill_script,
+            run_skill_code,
             cancel_skill_script,
             inspect_skill_python,
+            inspect_skill_environment,
             install_skill_python_dependencies,
+            install_skill_node_dependencies,
             start_mcp_stdio_server,
             stop_mcp_server,
             send_mcp_message,
@@ -321,18 +353,29 @@ fn main() {
             self_hosted_security::self_hosted_secure_set,
             self_hosted_security::self_hosted_secure_get,
             self_hosted_security::self_hosted_secure_delete,
+            #[cfg(target_os = "macos")]
+            self_hosted_security::self_hosted_secure_store_session,
+            #[cfg(target_os = "macos")]
+            self_hosted_security::self_hosted_secure_clear_session,
+            self_hosted_security::self_hosted_secure_retry_access,
             self_hosted_files::self_hosted_portable_path,
+            self_hosted_files::self_hosted_move_source_path,
             self_hosted_files::self_hosted_import_object_id,
+            self_hosted_files::self_hosted_structured_object_id,
             self_hosted_files::self_hosted_atomic_write,
             self_hosted_files::self_hosted_delete_file,
             self_hosted_files::self_hosted_create_directory,
             self_hosted_files::self_hosted_delete_directory,
             self_hosted_files::self_hosted_move_path,
             self_hosted_files::self_hosted_pending_file_journal,
+            self_hosted_files::self_hosted_flush_switch_data,
             self_hosted_files::self_hosted_recover_file_journal,
         ])
         // 应用设置 - 在所有插件和命令注册后
         .setup(|app| {
+            if let Err(error) = initial_setup::initialize(app.handle()) {
+                eprintln!("Failed to initialize first-use state: {error}");
+            }
             screenshot::cleanup_temp_screenshot_dir(app.handle());
             screenshot::cleanup_desktop_screenshot_captures(app.handle());
             screenshot::cleanup_pinned_screenshot_cache(app.handle());

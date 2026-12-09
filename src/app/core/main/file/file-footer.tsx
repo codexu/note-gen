@@ -3,20 +3,25 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import {
+  ArrowRight,
   ChevronsUpDown,
-  FolderCheck,
+  CircleAlert,
+  Cloud,
   FolderOpen,
   FolderPlus,
+  GitBranch,
+  Settings2,
   Trash2,
 } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
 import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Separator } from '@/components/ui/separator'
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
-  CommandInput,
   CommandItem,
   CommandList,
   CommandSeparator,
@@ -27,6 +32,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Tooltip,
   TooltipContent,
@@ -35,19 +41,32 @@ import {
 import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { getDefaultArticleAbsolutePath } from '@/lib/workspace'
-import { getWorkspaceDisplayName } from '@/lib/workspace-name'
+import { useWorkspaceDisplayName } from '@/hooks/use-workspace-display-name'
+import { RepoNames } from '@/lib/sync/github.types'
 import useArticleStore from '@/stores/article'
-import useSettingStore from '@/stores/setting'
+import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
+import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import { useSkillsStore } from '@/stores/skills'
+import { SYNC_PLATFORM_INFO } from '@/types/sync'
 
 import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivation'
 
 export function FileFooter() {
+  const settingsStatus = useSettingsHydrationStore(state => state.status)
   const {
     workspacePath,
     workspaceHistory,
     setWorkspacePath,
     removeWorkspaceHistory,
+    primaryBackupMethod,
+    githubCustomSyncRepo,
+    giteeCustomSyncRepo,
+    gitlabCustomSyncRepo,
+    giteaCustomSyncRepo,
+    accessToken,
+    giteeAccessToken,
+    gitlabAccessToken,
+    giteaAccessToken,
   } = useSettingStore()
   const { refreshSkills } = useSkillsStore()
   const {
@@ -56,18 +75,57 @@ export function FileFooter() {
     setActiveFilePath,
   } = useArticleStore()
   const tFile = useTranslations('settings.file')
+  const t = useTranslations('settings.sync.workspaceConnection')
+  const tSync = useTranslations('settings.sync')
+  const tOverview = useTranslations('syncOverview')
+  const tCommon = useTranslations('common')
   const [open, setOpen] = useState(false)
   const [switchingWorkspace, setSwitchingWorkspace] = useState(false)
   const [defaultWorkspacePath, setDefaultWorkspacePath] = useState('')
 
+  const getWorkspaceDisplayName = useWorkspaceDisplayName()
   const defaultWorkspaceName = tFile('workspace.defaultPath')
   const currentWorkspaceName = useMemo(
     () => getWorkspaceDisplayName(workspacePath, defaultWorkspaceName),
-    [defaultWorkspaceName, workspacePath]
+    [defaultWorkspaceName, workspacePath, getWorkspaceDisplayName]
   )
   const currentWorkspacePath = workspacePath
     || defaultWorkspacePath
     || defaultWorkspaceName
+  const repositoryConfiguration = (() => {
+    switch (primaryBackupMethod) {
+      case 'github': return { repo: githubCustomSyncRepo, token: accessToken }
+      case 'gitee': return { repo: giteeCustomSyncRepo, token: giteeAccessToken }
+      case 'gitlab': return { repo: gitlabCustomSyncRepo, token: gitlabAccessToken }
+      case 'gitea': return { repo: giteaCustomSyncRepo, token: giteaAccessToken }
+      default: return null
+    }
+  })()
+  const repository = repositoryConfiguration
+    ? repositoryConfiguration.repo.trim() || (workspacePath ? '' : RepoNames.sync)
+    : ''
+  const missingRepository = repositoryConfiguration !== null && !repository
+  const missingConnection = repositoryConfiguration !== null && !repositoryConfiguration.token.trim()
+  const localOnly = primaryBackupMethod === 'local'
+  const platformName = primaryBackupMethod === 'cloudFolder'
+    ? tSync('cloudFolder.title')
+    : primaryBackupMethod === 'selfHosted'
+      ? tSync('selfHosted.title')
+      : SYNC_PLATFORM_INFO[primaryBackupMethod].name
+  const targetName = missingRepository ? t('unbound') : repository || platformName
+  const targetDescription = missingRepository ? t('unboundDescription')
+    : missingConnection ? t('setupDescription')
+      : repository ? t(workspacePath ? 'filesScope' : 'defaultScope') : platformName
+  const needsAttention = missingRepository || missingConnection
+  const PlatformIcon = repositoryConfiguration ? GitBranch : Cloud
+  const TargetIcon = needsAttention ? CircleAlert : PlatformIcon
+  const workspaceOptions = Array.from(new Set(workspaceHistory)).filter(path => Boolean(path) && path !== workspacePath)
+  const hasOtherWorkspaces = Boolean(workspacePath) || workspaceOptions.length > 0
+
+  function openSyncSettings() {
+    setOpen(false)
+    useSettingsDialogStore.getState().openSettings('sync')
+  }
 
   useEffect(() => {
     void getDefaultArticleAbsolutePath('')
@@ -161,8 +219,25 @@ export function FileFooter() {
     void removeWorkspaceHistory(path)
   }
 
+  if (settingsStatus === 'loading') {
+    return (
+      <div role="status" aria-label={tCommon('loading')} aria-busy="true" className="flex items-center gap-2 px-2">
+        <Skeleton aria-hidden="true" className="h-4 w-24" />
+      </div>
+    )
+  }
+
+  if (settingsStatus === 'error') {
+    return (
+      <div role="status" className="flex items-center gap-1 px-2 text-xs text-destructive">
+        <CircleAlert aria-hidden="true" className="size-3" />
+        <span>{tOverview('configurationFailed')}</span>
+      </div>
+    )
+  }
+
   return (
-    <div className="relative flex h-6 min-h-6 max-h-6 w-fit shrink-0 items-center bg-background text-xs text-muted-foreground">
+    <div className="relative flex w-fit shrink-0 items-center gap-1 text-xs">
       <Popover open={open} onOpenChange={setOpen}>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -171,15 +246,16 @@ export function FileFooter() {
                 variant="ghost"
                 size="xs"
                 disabled={switchingWorkspace}
-                className="w-auto min-w-0 max-w-[min(20rem,40vw)] shrink-0 justify-start border-0 bg-transparent px-1.5 text-xs font-normal text-muted-foreground focus-visible:border-transparent focus-visible:ring-1 focus-visible:ring-ring/30"
-                aria-label={currentWorkspaceName}
+                className="min-w-0 max-w-[min(20rem,35vw)] justify-start"
+                aria-label={`${t('workspaceLabel')}: ${currentWorkspaceName}`}
+                aria-expanded={open}
               >
                 {switchingWorkspace ? (
-                  <Spinner data-icon="inline-start" className="size-3" />
+                  <Spinner data-icon="inline-start" />
                 ) : (
                   <FolderOpen data-icon="inline-start" />
                 )}
-                <span className="min-w-0 max-w-48 truncate text-left">
+                <span className="min-w-0 max-w-48 truncate">
                   {currentWorkspaceName}
                 </span>
                 <ChevronsUpDown data-icon="inline-end" className="opacity-50" />
@@ -195,12 +271,65 @@ export function FileFooter() {
           side="top"
           align="start"
           sideOffset={6}
-          className="w-[var(--radix-popover-trigger-width)] min-w-80 max-w-[calc(100vw-1rem)] p-0"
+          className="flex max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1rem)] flex-col gap-0 overflow-hidden p-0"
         >
-          <Command>
-            <CommandInput placeholder={tFile('workspace.searchPlaceholder')} />
-            <CommandList>
-              <CommandEmpty>{tFile('workspace.noResults')}</CommandEmpty>
+          <div className="flex max-h-[50vh] shrink-0 flex-col gap-3 overflow-y-auto bg-muted/30 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">{t('workspaceLabel')}</span>
+              <Badge variant="secondary">{t('current')}</Badge>
+            </div>
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border bg-background text-primary">
+                <FolderOpen className="size-5" />
+              </div>
+              <div className="flex min-w-0 flex-col gap-1">
+                <p className="truncate font-medium">{currentWorkspaceName}</p>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <p tabIndex={0} className="truncate text-xs text-muted-foreground">{currentWorkspacePath}</p>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="max-w-[min(32rem,calc(100vw-2rem))] break-all">
+                    {currentWorkspacePath}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            </div>
+            {!localOnly && (
+              <>
+                <div className="flex items-center gap-2 rounded-lg border bg-background p-2.5">
+                  <PlatformIcon className="size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-muted-foreground">{t('targetLabel')} · {platformName}</p>
+                    <p className="truncate text-sm font-medium">{targetName}</p>
+                  </div>
+                  <Button variant="ghost" size="icon-sm" onClick={openSyncSettings} aria-label={t('configure')}>
+                    <Settings2 />
+                  </Button>
+                </div>
+                {needsAttention ? (
+                  <Alert variant="warning" role="status">
+                    <CircleAlert />
+                    <AlertTitle>{t(missingRepository ? 'unboundTitle' : 'setupRequired')}</AlertTitle>
+                    <AlertDescription>{targetDescription}</AlertDescription>
+                  </Alert>
+                ) : <p className="text-xs leading-relaxed text-muted-foreground">{targetDescription}</p>}
+                {needsAttention && <Button size="sm" className="self-start" onClick={openSyncSettings}>
+                  <Settings2 data-icon="inline-start" />
+                  {t('configure')}
+                  <ArrowRight data-icon="inline-end" />
+                </Button>}
+              </>
+            )}
+          </div>
+          <Separator />
+          <Command
+            className="min-h-0"
+            shouldFilter={false}
+            tabIndex={0}
+            role="group"
+            aria-label={tFile('workspace.list')}
+          >
+            <CommandList label={tFile('workspace.list')}>
               <CommandGroup heading={tFile('workspace.actions')}>
                 <CommandItem
                   value={tFile('workspace.select')}
@@ -211,65 +340,57 @@ export function FileFooter() {
                   <span>{tFile('workspace.select')}</span>
                 </CommandItem>
               </CommandGroup>
-              <CommandSeparator />
-              <CommandGroup heading={tFile('workspace.list')}>
-                <CommandItem
-                  value={`${defaultWorkspaceName} ${defaultWorkspacePath}`}
-                  data-checked={!workspacePath}
-                  aria-current={!workspacePath ? 'true' : undefined}
+              {hasOtherWorkspaces && <CommandSeparator />}
+              {hasOtherWorkspaces && <CommandGroup heading={tFile('workspace.list')}>
+                {workspacePath && <CommandItem
+                  value={`${getWorkspaceDisplayName('', defaultWorkspaceName)} ${defaultWorkspacePath}`}
                   disabled={switchingWorkspace}
                   onSelect={() => void switchWorkspace('')}
-                  className={cn(
-                    'items-start [&>svg:last-child]:hidden',
-                    workspacePath
-                      ? 'text-muted-foreground/70 [&>svg:first-child]:opacity-60'
-                      : 'text-foreground [&>svg:first-child]:text-primary'
-                  )}
+                  className="items-start [&>svg:last-child]:hidden"
                 >
-                  {workspacePath ? (
-                    <FolderOpen className="mt-0.5" />
-                  ) : (
-                    <FolderCheck className="mt-0.5" />
-                  )}
+                  <FolderOpen className="mt-0.5" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">
-                      {defaultWorkspaceName}
+                      {getWorkspaceDisplayName('', defaultWorkspaceName)}
                     </span>
                     {defaultWorkspacePath && (
-                      <span className="block truncate text-xs text-muted-foreground/70">
-                        {defaultWorkspacePath}
-                      </span>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="block truncate text-xs text-muted-foreground/70">
+                            {defaultWorkspacePath}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-[min(32rem,calc(100vw-2rem))] break-all">
+                          {defaultWorkspacePath}
+                        </TooltipContent>
+                      </Tooltip>
                     )}
                   </span>
-                </CommandItem>
+                </CommandItem>}
 
-                {workspaceHistory.map((path) => (
+                {workspaceOptions.map((path) => (
                   <CommandItem
                     key={path}
                     value={`${getWorkspaceDisplayName(path, defaultWorkspaceName)} ${path}`}
-                    data-checked={path === workspacePath}
-                    aria-current={path === workspacePath ? 'true' : undefined}
                     disabled={switchingWorkspace}
                     onSelect={() => void switchWorkspace(path)}
-                    className={cn(
-                      'items-start [&>svg:last-child]:hidden',
-                      path === workspacePath
-                        ? 'text-foreground [&>svg:first-child]:text-primary'
-                        : 'text-muted-foreground/70 [&>svg:first-child]:opacity-60'
-                    )}
+                    className="items-start [&>svg:last-child]:hidden"
                   >
-                    {path === workspacePath ? (
-                      <FolderCheck className="mt-0.5" />
-                    ) : (
-                      <FolderOpen className="mt-0.5" />
-                    )}
+                    <FolderOpen className="mt-0.5" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">
                         {getWorkspaceDisplayName(path, defaultWorkspaceName)}
                       </span>
-                      <span className="block truncate text-xs text-muted-foreground/70">
-                        {path}
-                      </span>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="block truncate text-xs text-muted-foreground/70">
+                            {path}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-[min(32rem,calc(100vw-2rem))] break-all">
+                          {path}
+                        </TooltipContent>
+                      </Tooltip>
                     </span>
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -295,12 +416,35 @@ export function FileFooter() {
                     </Tooltip>
                   </CommandItem>
                 ))}
-              </CommandGroup>
+              </CommandGroup>}
             </CommandList>
           </Command>
         </PopoverContent>
       </Popover>
-
+      {!localOnly && (
+        <>
+          <ArrowRight className="size-3 shrink-0 text-muted-foreground/60" aria-hidden="true" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="xs"
+                variant={needsAttention ? 'outline' : 'ghost'}
+                className={cn('min-w-0 max-w-[min(22rem,35vw)]', needsAttention && 'border-warning/40 bg-warning/10 text-warning-foreground hover:bg-warning/20')}
+                onClick={openSyncSettings}
+                aria-label={`${t('targetLabel')}: ${platformName}. ${t('configure')}`}
+              >
+                <TargetIcon data-icon="inline-start" />
+                <span className="truncate">{platformName}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="flex max-w-80 flex-col gap-1">
+              <p className="break-all font-medium">{platformName}</p>
+              <p>{targetDescription}</p>
+              <p>{t('configure')}</p>
+            </TooltipContent>
+          </Tooltip>
+        </>
+      )}
     </div>
   )
 }

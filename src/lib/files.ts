@@ -1,4 +1,4 @@
-import { readDir, BaseDirectory, DirEntry } from "@tauri-apps/plugin-fs";
+import { readDir, stat, BaseDirectory, DirEntry } from "@tauri-apps/plugin-fs";
 import { getFilePathOptions, getWorkspacePath } from "./workspace";
 import { join } from "@tauri-apps/api/path";
 
@@ -82,7 +82,7 @@ export async function collectMarkdownFiles(folderPath: string): Promise<Array<{p
  * 获取工作区中所有Markdown文件（平铺所有文件夹）
  * @param includeMetadata 是否包含文件元数据（如修改时间），默认 false
  */
-export async function getAllMarkdownFiles(includeMetadata: boolean = false): Promise<MarkdownFile[]> {
+export async function getAllMarkdownFiles(includeMetadata: boolean = false, skipSymlinks = false): Promise<MarkdownFile[]> {
   const workspace = await getWorkspacePath();
 
 
@@ -101,7 +101,7 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false): Pro
 
       for (const entry of entries) {
         // 跳过隐藏文件和文件夹
-        if (entry.name === '.DS_Store' || entry.name.startsWith('.')) {
+        if (entry.name.startsWith('.') || (skipSymlinks && entry.isSymlink)) {
           continue;
         }
 
@@ -126,12 +126,9 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false): Pro
           // 如果需要元数据，获取文件完整元数据
           if (includeMetadata) {
             try {
-              const { stat } = await import('@tauri-apps/plugin-fs');
-              // 使用 getFilePathOptions 获取正确的路径（兼容自定义工作区和默认工作区）
-              const pathOptions = await getFilePathOptions(currentRelativePath);
-              const metadata = pathOptions.baseDir
-                ? await stat(pathOptions.path, { baseDir: pathOptions.baseDir })
-                : await stat(pathOptions.path);
+              const metadata = useCustomPath
+                ? await stat(fullPath)
+                : await stat(`article/${currentRelativePath}`, { baseDir: BaseDirectory.AppData });
 
               // 存储 modifiedAt 用于兼容
               fileInfo.modifiedAt = metadata.mtime ?? undefined;

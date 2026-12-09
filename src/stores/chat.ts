@@ -125,8 +125,8 @@ interface ChatState {
   setEditorSelectionQuote: (quote: PendingQuote | null) => void
   clearEditorSelectionQuote: () => void
 
-  onboardingPromptDraft: string | null
-  setOnboardingPromptDraft: (prompt: string | null) => void
+  canvasPromptDraft: string | null
+  setCanvasPromptDraft: (prompt: string | null) => void
 
   // === 新增：会话管理 ===
   // 当前会话
@@ -175,6 +175,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     maxIterations: 15,
     currentIteration: 0,
     pendingConfirmation: undefined,
+    pendingUiInteraction: undefined,
+    responsePreview: undefined,
     confirmationHistory: [],
     loadedSkills: undefined,
     selectedSkills: undefined,
@@ -209,6 +211,8 @@ const useChatStore = create<ChatState>((set, get) => ({
         currentIteration: 0,
         pendingConfirmation: undefined,
         pendingQuestion: undefined,
+        pendingUiInteraction: undefined,
+        responsePreview: undefined,
         confirmationHistory: [],
         loadedSkills: undefined,
         selectedSkills: undefined,
@@ -305,9 +309,9 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ editorSelectionQuote: null })
   },
 
-  onboardingPromptDraft: null,
-  setOnboardingPromptDraft: (prompt: string | null) => {
-    set({ onboardingPromptDraft: prompt })
+  canvasPromptDraft: null,
+  setCanvasPromptDraft: (prompt: string | null) => {
+    set({ canvasPromptDraft: prompt })
   },
 
   chats: [],
@@ -421,7 +425,8 @@ const useChatStore = create<ChatState>((set, get) => ({
   },
   saveChat: async (chat, isSave = false) => {
     get().updateChat(chat)
-    if (isSave && !get().isTemporaryConversation) {
+    // A background run still owns its persisted message after the user switches chats.
+    if (isSave && chat.id >= 0) {
       await updateChat(chat)
     }
   },
@@ -554,7 +559,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ syncState: true })
     try {
       const { downloadConversations } = await import('@/lib/sync/conversation-sync')
-      await downloadConversations({ allowMissingRemote: true })
+      await downloadConversations()
       return get().chats
     } finally {
       set({ syncState: false })
@@ -613,6 +618,18 @@ const useChatStore = create<ChatState>((set, get) => ({
   },
 
   deleteConversation: async (id: number) => {
+    const { agentSessionManager } = await import('@/lib/agent/agent-session-manager')
+    const sessionId = `conversation:${id}`
+    const session = agentSessionManager.get(sessionId)
+    session?.abort()
+    if (session) await session.waitForIdle()
+    agentSessionManager.dispose(sessionId)
+    const state = get().agentState
+    get().setAgentState({
+      ...(state.pendingConfirmation?.conversationId === id ? { pendingConfirmation: undefined } : {}),
+      ...(state.pendingQuestion?.conversationId === id ? { pendingQuestion: undefined } : {}),
+      ...(state.pendingUiInteraction?.conversationId === id ? { pendingUiInteraction: undefined } : {}),
+    })
     const { deleteConversation: deleteConv } = await import('@/db/conversations')
     await deleteConv(id)
 

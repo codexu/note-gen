@@ -22,7 +22,8 @@ export async function loadMiniMaxRuntime(state) {
     ['next-intl', `export const createTranslator = () => key => key`],
     ['@/lib/config-center/client', `export const fetchConfigCenterConfig = async () => globalThis.__miniMaxTest.remote`],
     ['storefront-policy', `export const isMainlandChinaAppStore = async () => false; export const isBuiltInOpenAIProvider = () => false; export const excludeBuiltInOpenAIProviders = items => items`],
-    ['sponsored-model-limits', `export const reserveSponsoredRequest = async (_config, body) => body`],
+    ['sponsored-model-limits', `export const reserveSponsoredRequest = async (_config, body) => body
+      export const createSponsoredUsageRecorder = () => async () => {}`],
     ['../mcp/tools', `export const callTool = async (...args) => { globalThis.__miniMaxTest.toolCalls.push(args); return { content: [{ type: 'text', text: 'tool result' }] } }`],
     ['@/stores/mcp', `export const useMcpStore = { getState: () => ({}) }`],
     ['@/stores/chat', `export default { getState: () => ({ isTemporaryConversation: true }) }`],

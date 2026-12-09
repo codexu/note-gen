@@ -1,3 +1,4 @@
+import { parseSyncJson } from '@/lib/sync/remote-file'
 import { invoke } from '@tauri-apps/api/core'
 import { secureGet } from './profile'
 
@@ -11,6 +12,10 @@ export interface EncryptedPayload {
 
 export function objectAssociatedData(workspaceId: string, objectId: string, kind: string) {
   return `notegen:sync:v1:${workspaceId}:${objectId}:${kind}`
+}
+
+export function structuredObjectId(workspaceId: string, domain: string, localKey: string) {
+  return invoke<string>('self_hosted_structured_object_id', { workspaceId, domain, localKey })
 }
 
 export async function encryptJson(key: string, value: unknown, associatedData: string) {
@@ -30,7 +35,7 @@ export async function decryptJson<T>(
   const plaintext = await invoke<string>('self_hosted_decrypt', {
     key, nonce, ciphertext, associatedData,
   })
-  return JSON.parse(plaintext) as T
+  return parseSyncJson<T>(plaintext, `selfHosted / ${associatedData}`)
 }
 
 export function decryptText(
@@ -52,7 +57,7 @@ export async function decryptPackedJson<T>(
   const plaintext = await invoke<string>('self_hosted_decrypt_packed', {
     key, packedCiphertext, associatedData,
   })
-  return JSON.parse(plaintext) as T
+  return parseSyncJson<T>(plaintext, `selfHosted / ${associatedData}`)
 }
 
 export async function loadWorkspaceKey(workspaceId: string, keyVersion: number) {

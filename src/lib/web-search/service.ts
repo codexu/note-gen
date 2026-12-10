@@ -7,6 +7,13 @@ import type { WebPageResponse, WebSearchResponse, WebSearchSource } from './type
 import { normalizeWebSearchProviderOrder } from './settings'
 import { normalizeWebSearchSourceUrl } from './source-url'
 import { aggregateBasicSearchResults, MAX_BASIC_SEARCH_RESULTS } from './result-aggregation'
+import {
+  parseYouComMcpSearch,
+  youComWebResults,
+  YOUCOM_FREE_MCP_URL,
+  YOUCOM_SEARCH_URL,
+  YOUCOM_USER_AGENT,
+} from './youcom'
 
 const SEARCH_TIMEOUT_MS = 7_000
 const TOTAL_SEARCH_TIMEOUT_MS = 20_000
@@ -15,6 +22,11 @@ const MAX_SEARCH_RESULTS = 8
 const MAX_BASIC_ENGINE_RESULTS = 10
 const BASIC_SEARCH_CONCURRENCY = 3
 const BASIC_SEARCH_TIMEOUT_MS = 8_000
+// The You.com free tier is quota limited. Fail fast, and after a failure leave it out
+// for a while so an unreachable or rate-limited endpoint does not slow every search.
+const YOUCOM_FREE_TIMEOUT_MS = 3_500
+const YOUCOM_FREE_COOLDOWN_MS = 5 * 60_000
+let youComFreeCooldownUntil = 0
 const unsupportedNativeSearch = new Set<string>()
 
 type UnknownRecord = Record<string, unknown>
@@ -228,34 +240,21 @@ function sourceFromRecord(
   }
 }
 
-
-const YOUCOM_USER_AGENT = 'youdotcom-integration/codexu-note-gen'
-const YOUCOM_FREE_SEARCH_URL = 'https://api.you.com/v1/agents/search'
-const YOUCOM_SEARCH_URL = 'https://ydc-index.io/v1/search'
-
-function youComRawSources(payload: unknown): unknown[] {
-  const root = asRecord(payload)
-  const results = root?.results
-  const web = asArray(asRecord(results)?.web)
-  if (web.length > 0) return web
-  const list = asArray(results)
-  return list.length > 0 ? list : asArray(asRecord(payload)?.web)
-}
-
-function youComSources(payload: unknown, limit = MAX_SEARCH_RESULTS): WebSearchSource[] {
-  return normalizeSources(youComRawSources(payload).flatMap((item) => {
-    const record = asRecord(item)
+function sourcesFromResults(rawSources: unknown[], limit = MAX_SEARCH_RESULTS): WebSearchSource[] {
+  return normalizeSources(rawSources.flatMap((item) => {
     const source = sourceFromRecord(item, {
       title: ['title', 'name'],
       url: ['url', 'link'],
-      snippet: ['description', 'snippet', 'content', 'text'],
+      snippet: ['content', 'description', 'snippet', 'text'],
+      publishedAt: ['published_date', 'publishedDate', 'published_at', 'page_age', 'age'],
     })
     if (!source) return []
-    const snippets = asArray(record?.snippets || asRecord(record?.contents)?.highlights)
+
+    const highlights = asArray(asRecord(item)?.highlights)
       .map(asString)
       .filter(Boolean)
       .join(' ')
-    return [{ ...source, snippet: source.snippet || snippets || undefined }]
+    return [{ ...source, snippet: source.snippet || highlights || undefined }]
   }), limit)
 }
 
@@ -337,12 +336,9 @@ async function searchWithConfiguredProvider(
         'X-API-Key': apiKey,
         'User-Agent': YOUCOM_USER_AGENT,
       },
-      body: JSON.stringify({
-        query,
-        count: MAX_SEARCH_RESULTS,
-      }),
+      body: JSON.stringify({ query, count: MAX_SEARCH_RESULTS }),
     }, signal)
-    rawSources = youComRawSources(payload)
+    rawSources = youComWebResults(payload)
   } else {
     payload = await fetchJson('https://api.exa.ai/search', {
       method: 'POST',
@@ -359,29 +355,7 @@ async function searchWithConfiguredProvider(
     rawSources = asArray(asRecord(payload)?.results)
   }
 
-  if (provider === 'you') {
-    const sources = youComSources(payload)
-    if (sources.length === 0) {
-      throw new Error(`${provider} returned no usable search results`)
-    }
-    return { query, provider, sources }
-  }
-
-  const sources = normalizeSources(rawSources.flatMap((item) => {
-    const source = sourceFromRecord(item, {
-      title: ['title', 'name'],
-      url: ['url', 'link'],
-      snippet: ['content', 'description', 'snippet', 'text'],
-      publishedAt: ['published_date', 'publishedDate', 'published_at', 'age'],
-    })
-    if (!source) return []
-
-    const highlights = asArray(asRecord(item)?.highlights)
-      .map(asString)
-      .filter(Boolean)
-      .join(' ')
-    return [{ ...source, snippet: source.snippet || highlights || undefined }]
-  }))
+  const sources = sourcesFromResults(rawSources)
 
   if (sources.length === 0) {
     throw new Error(`${provider} returned no usable search results`)
@@ -519,51 +493,89 @@ async function searchHtmlEngine(
   }
 }
 
-async function searchYouComKeyless(
+let youComFreeRequestId = 0
+
+/** No-key You.com search through the free MCP server (`you-search` tool). */
+async function searchYouComFree(
   query: string,
   signal?: AbortSignal
 ): Promise<WebSearchResponse> {
-  const count = Math.min(MAX_BASIC_ENGINE_RESULTS, 50)
-  const payload = await fetchJson(
-    `${YOUCOM_FREE_SEARCH_URL}?query=${encodeURIComponent(query)}&count=${count}`,
-    {
-      method: 'GET',
+  if (Date.now() < youComFreeCooldownUntil) {
+    throw new Error('You.com free search is cooling down after a failure')
+  }
+
+  const requestId = ++youComFreeRequestId
+  const timeout = createTimeoutSignal(signal, YOUCOM_FREE_TIMEOUT_MS)
+  try {
+    const response = await httpFetch(YOUCOM_FREE_MCP_URL, {
+      method: 'POST',
       headers: {
-        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
         'User-Agent': YOUCOM_USER_AGENT,
       },
-    },
-    signal
-  )
-  const sources = youComSources(payload, MAX_BASIC_ENGINE_RESULTS)
-  if (sources.length === 0) {
-    throw new Error('You.com returned no usable search results')
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: requestId,
+        method: 'tools/call',
+        params: {
+          name: 'you-search',
+          arguments: { query, count: MAX_BASIC_ENGINE_RESULTS, extraction: 'none' },
+        },
+      }),
+      signal: timeout.signal,
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+
+    const sources = sourcesFromResults(
+      youComWebResults(parseYouComMcpSearch(await response.text(), requestId)),
+      MAX_BASIC_ENGINE_RESULTS
+    )
+    if (sources.length === 0) throw new Error('You.com returned no usable search results')
+    return { query, provider: 'you-free', sources }
+  } catch (error) {
+    // A caller abort is not a You.com failure. Anything else (429, timeout, blocked) pauses it.
+    if (!signal?.aborted) youComFreeCooldownUntil = Date.now() + YOUCOM_FREE_COOLDOWN_MS
+    throw error
+  } finally {
+    timeout.dispose()
   }
-  return { query, provider: 'you', sources }
+}
+
+interface BasicSearchEngine {
+  provider: WebSearchResponse['provider']
+  search: (signal: AbortSignal) => Promise<WebSearchResponse>
 }
 
 async function searchBasicWeb(
   query: string,
   signal: AbortSignal | undefined,
-  excludedProviders: ReadonlySet<WebSearchResponse['provider']>
+  excludedProviders: ReadonlySet<WebSearchResponse['provider']>,
+  youFreeEnabled: boolean
 ): Promise<WebSearchResponse> {
-  if (!excludedProviders.has('you')) {
-    try {
-      return await searchYouComKeyless(query, signal)
-    } catch (error) {
-      if (signal?.aborted) throw error
-      // Fall through to the existing HTML engines when quota or the request fails.
-    }
-  }
-
-  const groups = new Map<WebSearchResponse['provider'], HtmlSearchEngine[]>()
-  for (const engine of HTML_SEARCH_ENGINES) {
-    if (excludedProviders.has(engine.provider)) continue
+  const groups = new Map<WebSearchResponse['provider'], BasicSearchEngine[]>()
+  const addEngine = (engine: BasicSearchEngine) => {
+    if (excludedProviders.has(engine.provider)) return
     const group = groups.get(engine.provider) || []
     group.push(engine)
     groups.set(engine.provider, group)
   }
-  const preferredOrder: WebSearchResponse['provider'][] = ['bing', 'sogou', 'so', 'baidu', 'duckduckgo']
+  for (const engine of HTML_SEARCH_ENGINES) {
+    addEngine({
+      provider: engine.provider,
+      search: engineSignal => searchHtmlEngine(engine, query, engineSignal),
+    })
+  }
+  // Opt-in: joins the same rank-interleaved aggregation as the other engines.
+  if (youFreeEnabled) {
+    addEngine({
+      provider: 'you-free',
+      search: engineSignal => searchYouComFree(query, engineSignal),
+    })
+  }
+  const preferredOrder: WebSearchResponse['provider'][] = [
+    'bing', 'you-free', 'sogou', 'so', 'baidu', 'duckduckgo',
+  ]
   const engines = [...groups.values()].sort((left, right) =>
     preferredOrder.indexOf(left[0].provider) - preferredOrder.indexOf(right[0].provider)
   )
@@ -594,7 +606,7 @@ async function searchBasicWeb(
       for (const engine of group) {
         if (!acceptingResults || timeout.signal.aborted) return
         try {
-          const result = await searchHtmlEngine(engine, query, timeout.signal)
+          const result = await engine.search(timeout.signal)
           if (!acceptingResults || timeout.signal.aborted) return
           results.set(index, result)
           result.sources.forEach(source => sourceUrls.add(source.url))
@@ -645,7 +657,7 @@ export async function searchWeb(
   const normalizedQuery = query.replace(/\s+/g, ' ').trim()
   if (!normalizedQuery) throw new Error('Search query is required')
   if (normalizedQuery.length > 500) throw new Error('Search query is too long')
-  const excludedProviders = new Set(options.excludeProviders)
+  const excludedProviders = new Set<WebSearchResponse['provider']>(options.excludeProviders)
 
   const totalTimeout = createTimeoutSignal(signal, TOTAL_SEARCH_TIMEOUT_MS)
   try {
@@ -678,12 +690,19 @@ export async function searchWeb(
           return await searchWithConfiguredProvider(provider, apiKey, normalizedQuery, totalTimeout.signal)
         } catch {
           // Try the next configured provider before the no-key search layer.
+          // A failed You.com key also rules out the keyless You.com path.
+          if (provider === 'you') excludedProviders.add('you-free')
         }
       }
     }
 
     if (config.enableBasicWebSearch !== false) {
-      return await searchBasicWeb(normalizedQuery, totalTimeout.signal, excludedProviders)
+      return await searchBasicWeb(
+        normalizedQuery,
+        totalTimeout.signal,
+        excludedProviders,
+        config.enableYouFreeWebSearch === true
+      )
     }
 
     throw new Error('All enabled web search layers are unavailable')

@@ -126,6 +126,7 @@ export async function getAISettingsByModelId(
           enableNativeWebSearch: webSearchSettings.nativeEnabled,
           enableThirdPartyWebSearch: webSearchSettings.thirdPartyEnabled,
           enableBasicWebSearch: webSearchSettings.basicEnabled,
+          enableYouFreeWebSearch: webSearchSettings.youFreeEnabled,
           webSearchProvider: webSearchSettings.provider,
           webSearchApiKey: webSearchSettings.provider === 'auto'
             ? undefined
@@ -147,6 +148,7 @@ export async function getAISettingsByModelId(
           enableNativeWebSearch: webSearchSettings.nativeEnabled,
           enableThirdPartyWebSearch: webSearchSettings.thirdPartyEnabled,
           enableBasicWebSearch: webSearchSettings.basicEnabled,
+          enableYouFreeWebSearch: webSearchSettings.youFreeEnabled,
           webSearchProvider: webSearchSettings.provider,
           webSearchApiKey: webSearchSettings.provider === 'auto'
             ? undefined

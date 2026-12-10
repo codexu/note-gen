@@ -11,6 +11,7 @@ const ENABLED_KEY = 'webSearch.enabled'
 const NATIVE_ENABLED_KEY = 'webSearch.nativeEnabled'
 const THIRD_PARTY_ENABLED_KEY = 'webSearch.thirdPartyEnabled'
 const BASIC_ENABLED_KEY = 'webSearch.basicEnabled'
+const YOU_FREE_ENABLED_KEY = 'webSearch.youFreeEnabled'
 const PROVIDER_KEY = 'webSearch.provider'
 const LEGACY_API_KEY = 'webSearch.apiKey'
 const API_KEYS_KEY = 'webSearch.apiKeys'
@@ -29,6 +30,8 @@ export interface WebSearchSettings {
   nativeEnabled: boolean
   thirdPartyEnabled: boolean
   basicEnabled: boolean
+  /** Opt-in: include You.com (free MCP, no key) in the no-key layer. Off by default. */
+  youFreeEnabled: boolean
   provider: WebSearchProvider
   apiKeys: WebSearchApiKeys
   providerOrder: WebSearchApiProvider[]
@@ -43,6 +46,7 @@ const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
   nativeEnabled: true,
   thirdPartyEnabled: true,
   basicEnabled: true,
+  youFreeEnabled: false,
   provider: 'auto',
   apiKeys: {},
   providerOrder: WEB_SEARCH_API_PROVIDERS,
@@ -130,6 +134,7 @@ export async function saveWebSearchSettings(
   await store.set(NATIVE_ENABLED_KEY, settings.nativeEnabled)
   await store.set(THIRD_PARTY_ENABLED_KEY, settings.thirdPartyEnabled)
   await store.set(BASIC_ENABLED_KEY, settings.basicEnabled)
+  await store.set(YOU_FREE_ENABLED_KEY, settings.youFreeEnabled)
   await store.set(PROVIDER_KEY, 'auto')
   await store.set(API_KEYS_KEY, settings.apiKeys)
   await store.set(PROVIDER_ORDER_KEY, settings.providerOrder)
@@ -146,6 +151,7 @@ export async function loadWebSearchSettings(
     nativeEnabled,
     thirdPartyEnabled,
     basicEnabled,
+    youFreeEnabled,
     provider,
     apiKeys,
     legacyApiKey,
@@ -155,6 +161,7 @@ export async function loadWebSearchSettings(
     store.get<boolean>(NATIVE_ENABLED_KEY),
     store.get<boolean>(THIRD_PARTY_ENABLED_KEY),
     store.get<boolean>(BASIC_ENABLED_KEY),
+    store.get<boolean>(YOU_FREE_ENABLED_KEY),
     store.get<string>(PROVIDER_KEY),
     store.get<unknown>(API_KEYS_KEY),
     store.get<string>(LEGACY_API_KEY),
@@ -190,6 +197,7 @@ export async function loadWebSearchSettings(
       basicEnabled: legacyDisabled
         ? false
         : typeof basicEnabled === 'boolean' ? basicEnabled : legacyDefault,
+      youFreeEnabled: youFreeEnabled === true,
       provider: 'auto' as const,
       apiKeys: normalizedApiKeys,
       providerOrder: normalizeWebSearchProviderOrder(providerOrder),
@@ -220,6 +228,7 @@ export async function loadWebSearchSettings(
     nativeEnabled: legacyEnabled,
     thirdPartyEnabled: legacyEnabled,
     basicEnabled: legacyEnabled,
+    youFreeEnabled: false,
     provider: 'auto',
     apiKeys: {},
     providerOrder: WEB_SEARCH_API_PROVIDERS,

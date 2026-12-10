@@ -162,6 +162,7 @@ export interface ModelConfig {
   enableNativeWebSearch?: boolean
   enableThirdPartyWebSearch?: boolean
   enableBasicWebSearch?: boolean
+  enableYouFreeWebSearch?: boolean
   webSearchProvider?: WebSearchProvider
   webSearchApiKey?: string
   webSearchApiKeys?: WebSearchApiKeys
@@ -200,6 +201,7 @@ export interface AiConfig {
   enableNativeWebSearch?: boolean
   enableThirdPartyWebSearch?: boolean
   enableBasicWebSearch?: boolean
+  enableYouFreeWebSearch?: boolean
   webSearchProvider?: WebSearchProvider
   webSearchApiKey?: string
   webSearchApiKeys?: WebSearchApiKeys

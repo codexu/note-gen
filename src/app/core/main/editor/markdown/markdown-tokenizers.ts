@@ -18,7 +18,7 @@ export const inlineMathTokenizer: MarkdownTokenizer = {
     return Math.min(dollarIndex, bracketIndex)
   },
   tokenize: src => {
-    const match = /^(?:\$([^\$\n]+?)\$|\\\(([^\n]+?)\\\))/.exec(src)
+    const match = /^(?:\$([^\$\n]+?)\$(?!\d)|\\\(([^\n]+?)\\\))/.exec(src)
     if (!match) return undefined
     return {
       type: 'inline_math',

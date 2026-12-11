@@ -419,6 +419,38 @@ const HTML_SEARCH_ENGINES: HtmlSearchEngine[] = [
   },
 ]
 
+const VERIFICATION_WALL_PATTERN = /请输入验证码|安全验证|unusual traffic|captcha/i
+
+export function parseHtmlSearchPage(
+  html: string,
+  engine: Pick<HtmlSearchEngine, 'url' | 'selectors'>,
+  query: string
+): WebSearchSource[] {
+  const document = new DOMParser().parseFromString(html, 'text/html')
+  const sources = normalizeSources(
+    Array.from(document.querySelectorAll(engine.selectors.result)).flatMap((element) => {
+      const link = element.querySelector<HTMLAnchorElement>(engine.selectors.link)
+      const href = link?.getAttribute('href') || link?.href || ''
+      if (!href) return []
+      const url = new URL(href, engine.url(query)).href
+      return [{
+        title: link?.textContent?.trim() || '',
+        url,
+        snippet: element.querySelector(engine.selectors.snippet)?.textContent?.trim(),
+      }]
+    }),
+    MAX_BASIC_ENGINE_RESULTS
+  )
+
+  if (sources.length === 0) {
+    if (VERIFICATION_WALL_PATTERN.test(html)) {
+      throw new Error('Search engine requested verification')
+    }
+    throw new Error('Search result page could not be parsed')
+  }
+  return sources
+}
+
 async function searchHtmlEngine(
   engine: HtmlSearchEngine,
   query: string,
@@ -438,27 +470,7 @@ async function searchHtmlEngine(
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
     const html = await response.text()
-    if (/请输入验证码|安全验证|unusual traffic|captcha/i.test(html)) {
-      throw new Error('Search engine requested verification')
-    }
-
-    const document = new DOMParser().parseFromString(html, 'text/html')
-    const sources = normalizeSources(
-      Array.from(document.querySelectorAll(engine.selectors.result)).flatMap((element) => {
-        const link = element.querySelector<HTMLAnchorElement>(engine.selectors.link)
-        const href = link?.getAttribute('href') || link?.href || ''
-        if (!href) return []
-        const url = new URL(href, engine.url(query)).href
-        return [{
-          title: link?.textContent?.trim() || '',
-          url,
-          snippet: element.querySelector(engine.selectors.snippet)?.textContent?.trim(),
-        }]
-      }),
-      MAX_BASIC_ENGINE_RESULTS
-    )
-
-    if (sources.length === 0) throw new Error('Search result page could not be parsed')
+    const sources = parseHtmlSearchPage(html, engine, query)
     return { query, provider: engine.provider, sources }
   } finally {
     timeout.dispose()

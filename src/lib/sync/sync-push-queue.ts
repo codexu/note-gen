@@ -2,6 +2,7 @@
 
 import { Store } from '@tauri-apps/plugin-store'
 import { getFilePathOptions } from '@/lib/workspace'
+import { normalizeRelativePath } from '@/lib/path'
 import { readFile } from '@tauri-apps/plugin-fs'
 import emitter, { type Events } from '@/lib/emitter'
 import { setLocalRecordedSha, getLocalRecordedSha } from './auto-sync'
@@ -189,13 +190,15 @@ class SyncPushQueue {
    */
   addTask(path: string) {
     if (this.retired) return
-    if (isFileDeletionPending(path)) return
-    if (this.workspaceSwitchPauseDepth > 0) { this.pausedPaths.add(path); return }
+    const normalizedPath = normalizeRelativePath(path)
+    if (!normalizedPath) return
+    if (isFileDeletionPending(normalizedPath)) return
+    if (this.workspaceSwitchPauseDepth > 0) { this.pausedPaths.add(normalizedPath); return }
     if (useSettingStore.getState().primaryBackupMethod === 'local') return
 
     const now = Date.now()
     const task: PushTask = {
-      path,
+      path: normalizedPath,
       timestamp: now,
       workspacePath: useSettingStore.getState().workspacePath,
       generation: this.generation,
@@ -206,7 +209,7 @@ class SyncPushQueue {
 
     // AI may save several Wiki Markdown files in one batch. Deduplicate only
     // this file so another note's pending upload is never discarded.
-    this.queue = this.queue.filter(pending => pending.path !== path || pending.workspacePath !== task.workspacePath)
+    this.queue = this.queue.filter(pending => pending.path !== normalizedPath || pending.workspacePath !== task.workspacePath)
     this.queue.push(task)
     if (this.isProcessing) return
 
@@ -222,7 +225,8 @@ class SyncPushQueue {
     if (this.workspaceSwitchPauseDepth > 0) return
     if (useSettingStore.getState().primaryBackupMethod === 'local') return
     const workspacePath = useSettingStore.getState().workspacePath
-    for (const path of new Set(paths)) {
+    const normalizedPaths = paths.map(normalizeRelativePath).filter(Boolean)
+    for (const path of new Set(normalizedPaths)) {
       if (isFileDeletionPending(path, workspacePath)) continue
       this.queue.push({ path, timestamp: Date.now(), workspacePath, generation: this.generation })
     }

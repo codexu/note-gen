@@ -1,4 +1,5 @@
 import type { OpenTabInfo } from '@/stores/article'
+import { normalizeRelativePath } from '@/lib/path'
 import {
   editorPathIsSameOrDescendant,
   editorPathsReferToSameFile,
@@ -79,11 +80,14 @@ function normalizeNavigationEntry(value: unknown): EditorNavigationEntry | null 
     return null
   }
 
+  const normalizedPath = normalizeRelativePath(candidate.path)
+  if (!normalizedPath) return null
+
   return {
-    path: candidate.path,
-    name: typeof candidate.name === 'string' && candidate.name
+    path: normalizedPath,
+    name: typeof candidate.name === 'string' && candidate.name && !(normalizedPath !== candidate.path && candidate.name.includes('\\'))
       ? candidate.name
-      : candidate.path.split(/[\\/]/).pop() || candidate.path,
+      : normalizedPath.split(/[\\/]/).pop() || normalizedPath,
     isFolder: candidate.isFolder === true,
     kind: 'file',
   }

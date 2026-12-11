@@ -14,7 +14,7 @@ import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-ma
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
 import type { EditorViewMode } from '@/lib/editor-layout-styles'
-import { getCurrentFolder, computedParentPath } from '@/lib/path'
+import { getCurrentFolder, computedParentPath, normalizeRelativePath } from '@/lib/path'
 import useVectorStore from './vector'
 import { join, appDataDir } from '@tauri-apps/api/path'
 import { BaseDirectory, DirEntry, exists, mkdir, readDir, readTextFile, writeTextFile, stat } from '@tauri-apps/plugin-fs'
@@ -738,11 +738,54 @@ export interface FileTabOpenRequest {
 
 function normalizeOpenTabInfo(tab: OpenTabInfo): OpenTabInfo {
   const pinned = tab.pinned === true
+  const path = isVirtualOpenTabPath(tab.path) ? tab.path : normalizeRelativePath(tab.path)
+  const name = !isVirtualOpenTabPath(tab.path) && path !== tab.path && tab.name.includes('\\')
+    ? (path.split('/').pop() || tab.name)
+    : tab.name
   return {
     ...tab,
+    path,
+    name,
     preview: pinned ? false : tab.preview === true,
     pinned,
   }
+}
+
+function dedupeOpenTabs(tabs: OpenTabInfo[], activeTabId?: string): {
+  tabs: OpenTabInfo[]
+  activeTabId?: string
+} {
+  const deduped: OpenTabInfo[] = []
+  const seenByPath = new Map<string, number>()
+  let resolvedActiveTabId = activeTabId
+
+  for (const rawTab of tabs) {
+    const tab = normalizeOpenTabInfo(rawTab)
+    if (!tab.path || isVirtualOpenTabPath(tab.path)) {
+      deduped.push(tab)
+      continue
+    }
+
+    const existingIndex = seenByPath.get(tab.path)
+    if (existingIndex === undefined) {
+      seenByPath.set(tab.path, deduped.length)
+      deduped.push(tab)
+      continue
+    }
+
+    const existing = deduped[existingIndex]
+    const pinned = existing.pinned === true || tab.pinned === true
+    deduped[existingIndex] = {
+      ...existing,
+      pinned,
+      preview: pinned ? false : (existing.preview === true && tab.preview === true),
+    }
+    if (resolvedActiveTabId === tab.id) {
+      resolvedActiveTabId = existing.id
+    }
+  }
+
+  return { tabs: deduped, activeTabId: resolvedActiveTabId }
 }
 
 type EditorStatePersistenceUpdate = {
@@ -833,13 +876,14 @@ function getActiveFilePathForTab(tab?: OpenTabInfo | null): string {
 
 // 查找文件夹节点
 export const findFolderInTree = (path: string, tree: DirTree[]): DirTree | null => {
+  const normalizedPath = normalizeRelativePath(path)
   for (const item of tree) {
     const itemPath = computedParentPath(item)
-    if (itemPath === path && item.isDirectory) {
+    if (itemPath === normalizedPath && item.isDirectory) {
       return item
     }
     if (item.children && item.children.length > 0) {
-      const found = findFolderInTree(path, item.children)
+      const found = findFolderInTree(normalizedPath, item.children)
       if (found) return found
     }
   }
@@ -847,13 +891,15 @@ export const findFolderInTree = (path: string, tree: DirTree[]): DirTree | null 
 }
 
 function isLikelyFilePath(path: string): boolean {
-  const name = path.split('/').pop() || path
+  const normalizedPath = normalizeRelativePath(path)
+  const name = normalizedPath.split(/[\\/]/).pop() || normalizedPath
   return name.includes('.')
 }
 
 function getFolderPathsToExpand(path: string): string[] {
-  const segments = path.split('/').filter(Boolean)
-  const folderSegments = isLikelyFilePath(path) ? segments.slice(0, -1) : segments
+  const normalizedPath = normalizeRelativePath(path)
+  const segments = normalizedPath.split('/').filter(Boolean)
+  const folderSegments = isLikelyFilePath(normalizedPath) ? segments.slice(0, -1) : segments
 
   return folderSegments.map((_, index) => folderSegments.slice(0, index + 1).join('/'))
 }
@@ -875,8 +921,9 @@ function createLocalTreeNode(name: string, isDirectory: boolean, parent?: DirTre
 }
 
 function insertNodeIntoTree(tree: DirTree[], relativePath: string, isDirectory: boolean): boolean {
-  const parentPath = relativePath.split('/').slice(0, -1).join('/')
-  const name = relativePath.split('/').pop() || relativePath
+  const normalizedPath = normalizeRelativePath(relativePath)
+  const parentPath = normalizedPath.split('/').slice(0, -1).join('/')
+  const name = normalizedPath.split('/').pop() || normalizedPath
 
   if (!parentPath) {
     if (tree.some(item => item.name === name)) {
@@ -904,8 +951,9 @@ function insertNodeIntoTree(tree: DirTree[], relativePath: string, isDirectory: 
 }
 
 function removeNodeFromTree(tree: DirTree[], relativePath: string): DirTree | null {
-  const parentPath = relativePath.split('/').slice(0, -1).join('/')
-  const name = relativePath.split('/').pop() || relativePath
+  const normalizedPath = normalizeRelativePath(relativePath)
+  const parentPath = normalizedPath.split('/').slice(0, -1).join('/')
+  const name = normalizedPath.split('/').pop() || normalizedPath
 
   if (!parentPath) {
     const index = tree.findIndex(item => item.name === name)
@@ -929,8 +977,9 @@ function removeNodeFromTree(tree: DirTree[], relativePath: string): DirTree | nu
 }
 
 function attachNodeToTree(tree: DirTree[], relativePath: string, node: DirTree): boolean {
-  const parentPath = relativePath.split('/').slice(0, -1).join('/')
-  const name = relativePath.split('/').pop() || relativePath
+  const normalizedPath = normalizeRelativePath(relativePath)
+  const parentPath = normalizedPath.split('/').slice(0, -1).join('/')
+  const name = normalizedPath.split('/').pop() || normalizedPath
   node.name = name
 
   if (!parentPath) {
@@ -963,7 +1012,8 @@ function updateTreeEntryByPath(
   updater: (entry: DirTree) => DirTree | null,
   markAncestorsLocal = false
 ): DirTree[] | null {
-  const segments = relativePath.split('/').filter(Boolean)
+  const normalizedPath = normalizeRelativePath(relativePath)
+  const segments = normalizedPath.split('/').filter(Boolean)
   if (segments.length === 0) return null
 
   function updateLevel(items: DirTree[], depth: number, parent?: DirTree): DirTree[] | null {
@@ -1345,11 +1395,11 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
   activeFilePath: '',
   pendingFileRevealPath: null,
-  setPendingFileRevealPath: (path) => set({ pendingFileRevealPath: path }),
+  setPendingFileRevealPath: (path) => set({ pendingFileRevealPath: path ? normalizeRelativePath(path) : null }),
   setActiveFilePath: async (path: string, autoSync = true, options) => {
     fileActivationIntentSequence += 1
     if (editorWorkspaceTransitionInProgress && !options?.workspaceTransitionReset) return
-    const nextPath = isVirtualOpenTabPath(path) ? '' : path
+    const nextPath = isVirtualOpenTabPath(path) ? '' : normalizeRelativePath(path)
     if (isEditorPathMutationLocked(nextPath) || isFileDeletionPending(nextPath)) return
     if (
       nextPath !== get().activeFilePath
@@ -1458,12 +1508,12 @@ const useArticleStore = create<NoteState>((set, get) => ({
       : state)
   },
   setOpenTabs: async (tabs) => {
-    if (tabs.some(tab => isEditorPathMutationLocked(tab.path))) return
-    const normalizedTabs = tabs.map(normalizeOpenTabInfo)
     const activeTabId = get().activeTabId
+    const { tabs: normalizedTabs, activeTabId: nextActiveTabId } = dedupeOpenTabs(tabs, activeTabId)
+    if (normalizedTabs.some(tab => isEditorPathMutationLocked(tab.path))) return
     if (
-      activeTabId
-      && !normalizedTabs.some(tab => tab.id === activeTabId)
+      nextActiveTabId
+      && !normalizedTabs.some(tab => tab.id === nextActiveTabId)
       && !prepareActiveEditorDeactivation()
     ) {
       return
@@ -1472,8 +1522,16 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const nextEditorViewStates = Object.fromEntries(
       Object.entries(get().editorViewStates).filter(([path]) => keptPaths.has(path))
     )
-    set({ openTabs: normalizedTabs, editorViewStates: nextEditorViewStates })
-    await persistEditorState({ openTabs: normalizedTabs })
+    const activeTabChanged = nextActiveTabId !== undefined && nextActiveTabId !== activeTabId
+    set({
+      openTabs: normalizedTabs,
+      ...(activeTabChanged ? { activeTabId: nextActiveTabId } : {}),
+      editorViewStates: nextEditorViewStates,
+    })
+    await persistEditorState({
+      openTabs: normalizedTabs,
+      ...(activeTabChanged ? { activeTabId: nextActiveTabId } : {}),
+    })
   },
   setActiveTabId: async (id, options) => {
     const tab = get().openTabs.find(candidate => candidate.id === id)
@@ -1488,7 +1546,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
   addTab: async (tab, options) => {
     const normalizedTab = normalizeOpenTabInfo(tab)
-    if (isEditorPathMutationLocked(tab.path) || isFileDeletionPending(tab.path)) return
+    if (isEditorPathMutationLocked(normalizedTab.path) || isFileDeletionPending(normalizedTab.path)) return
     const currentTabs = get().openTabs
     // Check if tab already exists
     const existingTab = currentTabs.find(t => t.path === normalizedTab.path)
@@ -1961,9 +2019,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const tabs = await store.get<OpenTabInfo[]>('openTabs')
     const activeTabId = await store.get<string>('activeTabId')
     if (editorStateMutationRevision !== initializationRevision) return
-    const nextTabs = (tabs || []).map(normalizeOpenTabInfo)
-    const nextActiveTabId = activeTabId && nextTabs.some(tab => tab.id === activeTabId)
-      ? activeTabId
+    const { tabs: nextTabs, activeTabId: dedupedActiveTabId } = dedupeOpenTabs(tabs || [], activeTabId)
+    const nextActiveTabId = dedupedActiveTabId && nextTabs.some(tab => tab.id === dedupedActiveTabId)
+      ? dedupedActiveTabId
       : nextTabs.at(-1)?.id ?? ''
     const activeTab = nextTabs.find(tab => tab.id === nextActiveTabId)
     const nextActiveFilePath = getActiveFilePathForTab(activeTab)
@@ -2153,23 +2211,24 @@ const useArticleStore = create<NoteState>((set, get) => ({
     return true
   },
   reconcileLocalFile: (relativePath: string, isPresent: boolean) => {
-    if (isPendingFileTreeRenamePath(relativePath)) return true
+    const normalizedPath = normalizeRelativePath(relativePath)
+    if (isPendingFileTreeRenamePath(normalizedPath)) return true
     const currentTree = get().fileTree
-    const current = getCurrentFolder(relativePath, currentTree)
+    const current = getCurrentFolder(normalizedPath, currentTree)
 
     if (isPresent) {
       if (current) {
         if (!current.isFile) return false
-        return get().markFileLocal(relativePath)
+        return get().markFileLocal(normalizedPath)
       }
-      return get().insertLocalEntry(relativePath, false)
+      return get().insertLocalEntry(normalizedPath, false)
     }
 
     if (!current) return true
     if (!current.isFile) return false
 
     if (current.sha) {
-      const nextTree = updateTreeEntryByPath(currentTree, relativePath, entry => ({
+      const nextTree = updateTreeEntryByPath(currentTree, normalizedPath, entry => ({
         ...entry,
         isLocale: false,
         loading: undefined,
@@ -2180,7 +2239,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return true
     }
 
-    return get().removeLocalEntry(relativePath)
+    return get().removeLocalEntry(normalizedPath)
   },
   clearFileRemoteState: (relativePath: string) => {
     const current = getCurrentFolder(relativePath, get().fileTree)
@@ -2257,17 +2316,20 @@ const useArticleStore = create<NoteState>((set, get) => ({
     get().setFileTree(cacheTree)
     return true
   },
-  syncOpenTabsForPathChange: async (oldPath: string, newPath: string, autoSync = true) => {
+  syncOpenTabsForPathChange: async (rawOldPath: string, rawNewPath: string, autoSync = true) => {
+    const oldPath = normalizeRelativePath(rawOldPath)
+    const newPath = normalizeRelativePath(rawNewPath)
     const mapMovedPath = (path: string) => {
-      if (path === oldPath) {
+      const normalizedPath = normalizeRelativePath(path)
+      if (normalizedPath === oldPath) {
         return newPath
       }
 
-      if (path.startsWith(`${oldPath}/`)) {
-        return `${newPath}${path.slice(oldPath.length)}`
+      if (normalizedPath.startsWith(`${oldPath}/`)) {
+        return `${newPath}${normalizedPath.slice(oldPath.length)}`
       }
 
-      return path
+      return normalizedPath
     }
 
     const queuedSavesToRebase: Array<Pick<PendingArticleSave, 'content' | 'diskState'> & { path: string }> = []
@@ -2795,7 +2857,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
   }
   },
   // 加载文件夹内部的本地和远程文件（按需加载）
-  loadCollapsibleFiles: async (fullpath: string, options?: { force?: boolean; skipRemoteSync?: boolean }) => {
+  loadCollapsibleFiles: async (rawFullpath: string, options?: { force?: boolean; skipRemoteSync?: boolean }) => {
+    const fullpath = normalizeRelativePath(rawFullpath)
     const workspace = await getWorkspacePath()
     const requestContext: FileTreeRequestContext = {
       workspaceKey: getFileTreeWorkspaceKey(workspace),
@@ -2899,7 +2962,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
   
   // 加载特定文件夹的远程同步文件（后台任务）
-  loadFolderRemoteFiles: async (fullpath: string) => {
+  loadFolderRemoteFiles: async (rawFullpath: string) => {
+    const fullpath = normalizeRelativePath(rawFullpath)
     const syncContext = await getCurrentSyncContext()
     if (fileTreeWorkspaceKey === null) {
       fileTreeWorkspaceKey = syncContext.workspaceKey
@@ -3273,26 +3337,29 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const storedActiveFilePath = await store.get<string>(activeFilePathKey)
       ?? await store.get<string>('activeFilePath')
     const activeFilePath = storedActiveFilePath && !isVirtualOpenTabPath(storedActiveFilePath)
-      ? storedActiveFilePath
+      ? normalizeRelativePath(storedActiveFilePath)
       : ''
     const collapsibleList = res
-      ? uniq(res.filter(item => (
-        !isVirtualOpenTabPath(item)
-        && !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i)
-      )))
+      ? uniq(res
+        .map(item => isVirtualOpenTabPath(item) ? item : normalizeRelativePath(item))
+        .filter(item => (
+          item
+          && !isVirtualOpenTabPath(item)
+          && !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i)
+        )))
       : []
     set({
       collapsibleList,
       collapsibleListInitialized: true
     })
 
-    if (storedActiveFilePath && isVirtualOpenTabPath(storedActiveFilePath)) {
+    if (storedActiveFilePath && (isVirtualOpenTabPath(storedActiveFilePath) || activeFilePath !== storedActiveFilePath)) {
       await persistEditorState({
-        activeFilePath: '',
+        activeFilePath,
         persistWorkspaceActiveFilePath: true,
       })
     }
-    if (res && collapsibleList.length !== res.length) {
+    if (res && (collapsibleList.length !== res.length || collapsibleList.some((item, index) => item !== res[index]))) {
       await store.set(key, collapsibleList)
     }
 
@@ -3331,7 +3398,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
   
-  setCollapsibleList: async (path: string, value: boolean) => {
+  setCollapsibleList: async (rawPath: string, value: boolean) => {
+    const path = normalizeRelativePath(rawPath)
+    if (!path) return
     const collapsibleList = cloneDeep(get().collapsibleList)
     if (value) {
       collapsibleList.push(path)
@@ -3341,9 +3410,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
         collapsibleList.splice(index, 1)
       }
     }
+    const normalizedCollapsibleList = uniq(collapsibleList).filter(item => !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i))
     const store = await getStore();
-    await store.set(await getCollapsibleStoreKey(), collapsibleList)
-    set({ collapsibleList: uniq(collapsibleList).filter(item => !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i)) })
+    await store.set(await getCollapsibleStoreKey(), normalizedCollapsibleList)
+    set({ collapsibleList: normalizedCollapsibleList })
   },
   
   expandAllFolders: async (folderPath) => {
@@ -3413,11 +3483,21 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const store = await getStore()
     const key = await getCollapsibleStoreKey()
     const scopedList = await store.get<string[]>(key)
+    const collapsibleList = uniq((scopedList ?? []).map(item => (
+      isVirtualOpenTabPath(item) ? item : normalizeRelativePath(item)
+    ))).filter(item => (
+      item
+      && !isVirtualOpenTabPath(item)
+      && !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i)
+    ))
     set({
-      collapsibleList: uniq(scopedList ?? []).filter(item => !item.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template|jpg|jpeg|png|gif|bmp|webp|svg)$/i)),
+      collapsibleList,
       collapsibleListInitialized: true
     })
-    return await store.get<string>(await getWorkspaceStoreKey('activeFilePath')) ?? ''
+    const storedActiveFilePath = await store.get<string>(await getWorkspaceStoreKey('activeFilePath')) ?? ''
+    return storedActiveFilePath && !isVirtualOpenTabPath(storedActiveFilePath)
+      ? normalizeRelativePath(storedActiveFilePath)
+      : ''
   },
 
   currentArticle: '',
@@ -3432,7 +3512,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
     set({ readFilePath: path })
   },
 
-  readArticle: (path, sha, autoSync = true, options) => {
+  readArticle: (rawPath, sha, autoSync = true, options) => {
+    const path = normalizeRelativePath(rawPath)
     if (isFileDeletionPending(path)) return Promise.resolve()
     // 处理文件名兼容性问题
     let actualPath = path
@@ -3716,7 +3797,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
 
   // 更新文件 sha 状态（推送成功后调用）
-  updateFileSha: (path: string, sha: string) => {
+  updateFileSha: (rawPath: string, sha: string) => {
+    const path = normalizeRelativePath(rawPath)
     const cacheTree = cloneDeep(get().fileTree)
 
     // 递归查找并更新文件的 sha
@@ -3753,7 +3835,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
 
   saveCurrentArticle: async (content: string, pathOverride?: string, diskState?: EditorTextSaveState) => {
-    const path = pathOverride ?? get().activeFilePath
+    const path = normalizeRelativePath(pathOverride ?? get().activeFilePath)
     if (isFileDeletionPending(path)) return
     if (path && !isSyncTextPath(path)) {
       throw new Error('Binary files cannot be saved through the article text editor')
@@ -3994,7 +4076,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
 
-  flushPendingArticleSave: async (path: string) => {
+  flushPendingArticleSave: async (rawPath: string) => {
+    const path = normalizeRelativePath(rawPath)
     if (!path) return
 
     // A save can be queued while an earlier save for the same path is still
@@ -4338,8 +4421,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
       
       // 添加文件到结果列表
       for (const file of files) {
-        // 构建相对路径
-        const relativePath = await join(basePath, file.name)
+        // 构建工作区相对路径，统一使用 `/` 分隔符，避免 Windows 下生成反斜杠路径
+        const relativePath = basePath ? `${basePath}/${file.name}` : file.name
         
         // 读取文件内容
         const fullPath = await join(dirPath, file.name)
@@ -4355,7 +4438,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       
       for (const dir of directories) {
         const newDirPath = await join(dirPath, dir.name)
-        const newBasePath = await join(basePath, dir.name)
+        const newBasePath = basePath ? `${basePath}/${dir.name}` : dir.name
         const subDirArticles = await readDirRecursively(newDirPath, newBasePath, isCustomWorkspace)
         allArticles = [...allArticles, ...subDirArticles]
       }

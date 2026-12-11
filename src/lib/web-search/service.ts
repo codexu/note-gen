@@ -297,6 +297,20 @@ async function searchWithConfiguredProvider(
       const snippet = asString(record.snippet)
       return { ...record, snippet: snippet.length > 1_200 ? snippet.slice(0, 1_200) : snippet }
     })
+  } else if (provider === 'firecrawl') {
+    payload = await fetchJson('https://api.firecrawl.dev/v2/search', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query,
+        limit: MAX_SEARCH_RESULTS,
+        origin: 'note-gen',
+      }),
+    }, signal)
+    rawSources = asArray(asRecord(asRecord(payload)?.data)?.web)
   } else {
     payload = await fetchJson('https://api.exa.ai/search', {
       method: 'POST',

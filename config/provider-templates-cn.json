@@ -29,7 +29,6 @@
     },
     {
       "key": "nftai",
-      "sponsored": true,
       "title": "NFTAI",
       "baseURL": "https://api.nftai.fun/v1",
       "apiKeyUrl": "https://api.nftai.fun/register?aff=NOTE-GEN",

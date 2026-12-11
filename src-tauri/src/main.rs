@@ -68,7 +68,8 @@ use local_mcp::{
     create_local_mcp_connection, get_local_mcp_status, get_or_create_local_mcp_connection,
     list_local_mcp_connections, rename_local_mcp_connection, reset_local_mcp_access_token,
     reset_local_mcp_connection_token, resolve_local_mcp_request, revoke_local_mcp_connection,
-    set_local_mcp_enabled, set_local_mcp_port, set_local_mcp_ready, LocalMcpState,
+    set_local_mcp_enabled, set_local_mcp_host, set_local_mcp_port, set_local_mcp_ready,
+    LocalMcpState,
 };
 use mcp::{
     send_mcp_message, send_mcp_notification, start_mcp_stdio_server, stop_mcp_server,
@@ -337,6 +338,7 @@ fn main() {
             resolve_local_mcp_request,
             revoke_local_mcp_connection,
             set_local_mcp_enabled,
+            set_local_mcp_host,
             set_local_mcp_port,
             set_local_mcp_ready,
             self_hosted_crypto::self_hosted_generate_workspace_key,

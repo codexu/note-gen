@@ -9,6 +9,7 @@ export interface LocalMcpStatus {
   enabled: boolean
   ready: boolean
   port: number
+  host: string
   serverError?: string | null
 }
 

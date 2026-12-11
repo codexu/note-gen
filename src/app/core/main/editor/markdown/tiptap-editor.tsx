@@ -10,6 +10,7 @@ import Link from '@tiptap/extension-link'
 import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import { MarkdownTaskList } from './markdown-task-list'
+import { serializeMarkdownSelection } from './markdown-selection'
 import CharacterCount from '@tiptap/extension-character-count'
 import { ColorHighlight, TextColor, normalizeTextColor } from './color-marks'
 import Underline from '@tiptap/extension-underline'
@@ -1733,28 +1734,6 @@ function normalizePastedTableFragment(
     nodes.push(normalizePastedTableNode(node, tableCellType, tableHeaderType))
   })
   return Fragment.fromArray(nodes)
-}
-
-function isInlineCodeOnlySelection(selection: Selection, slice: Slice): boolean {
-  if (!selection.$from.sameParent(selection.$to)) return false
-
-  let hasText = false
-  let containsOnlyInlineCode = true
-
-  slice.content.descendants(node => {
-    if (node.isText) {
-      hasText = true
-      if (!node.marks.some(mark => mark.type.name === 'code')) {
-        containsOnlyInlineCode = false
-      }
-    } else if (node.isInline) {
-      containsOnlyInlineCode = false
-    }
-
-    return containsOnlyInlineCode
-  })
-
-  return hasText && containsOnlyInlineCode
 }
 
 // 自定义扩展：处理粘贴 Markdown 文本
@@ -5703,20 +5682,9 @@ export function TipTapEditor({
         return
       }
 
-      // Preserve Markdown for mixed selections, but expose inline code itself when copied alone.
       const slice = editor.state.doc.slice(from, to)
-      const selectionJson = slice.content.toJSON()
       const plainTextTable = getPlainTextTableClipboardContent(slice)
-      const clipboardText = plainTextTable ?? (isInlineCodeOnlySelection(selection, slice)
-        ? slice.content.textBetween(0, slice.content.size, '\n')
-        // A same-block slice already contains inline nodes. Wrapping them in a doc
-        // makes the Markdown renderer join every text node as a separate block.
-        : selection.$from.sameParent(selection.$to)
-          ? editor.markdown.renderNodes(selectionJson)
-          : editor.markdown.serialize({
-              type: 'doc',
-              content: selectionJson,
-            }))
+      const clipboardText = plainTextTable ?? serializeMarkdownSelection(editor.markdown, selection, slice)
 
       // Write Markdown to clipboard
       if (event.clipboardData) {

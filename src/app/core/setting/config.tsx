@@ -143,7 +143,7 @@ export default baseConfig
 export type ModelType = 'chat' | 'image' | 'video' | 'tts' | 'stt' | 'embedding' | 'rerank';
 export type ProxyMode = 'inherit' | 'direct' | 'custom';
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type WebSearchProvider = 'auto' | 'zhipu' | 'tavily' | 'brave' | 'exa' | 'keenable';
+export type WebSearchProvider = 'auto' | 'zhipu' | 'tavily' | 'brave' | 'exa' | 'keenable' | 'you';
 export type WebSearchApiProvider = Exclude<WebSearchProvider, 'auto'>;
 export type WebSearchApiKeys = Partial<Record<WebSearchApiProvider, string>>;
 
@@ -162,6 +162,7 @@ export interface ModelConfig {
   enableNativeWebSearch?: boolean
   enableThirdPartyWebSearch?: boolean
   enableBasicWebSearch?: boolean
+  enableYouFreeWebSearch?: boolean
   webSearchProvider?: WebSearchProvider
   webSearchApiKey?: string
   webSearchApiKeys?: WebSearchApiKeys
@@ -200,6 +201,7 @@ export interface AiConfig {
   enableNativeWebSearch?: boolean
   enableThirdPartyWebSearch?: boolean
   enableBasicWebSearch?: boolean
+  enableYouFreeWebSearch?: boolean
   webSearchProvider?: WebSearchProvider
   webSearchApiKey?: string
   webSearchApiKeys?: WebSearchApiKeys

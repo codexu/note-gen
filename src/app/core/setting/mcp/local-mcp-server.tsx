@@ -1,6 +1,7 @@
 'use client'
 
 import { invoke } from '@tauri-apps/api/core'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { AlertTriangle, Cable, Copy, KeyRound, Network, Waypoints } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useEffect, useMemo, useState } from 'react'
@@ -128,7 +129,7 @@ export function LocalMcpServer() {
   }
 
   async function copy(value: string) {
-    await navigator.clipboard.writeText(value)
+    await writeText(value)
     toast({ title: t('configCopied') })
   }
 
@@ -146,7 +147,7 @@ export function LocalMcpServer() {
         headers: { Authorization: `Bearer ${nextSecret.token}` },
       }, null, 2)
       setSecret(nextSecret)
-      await navigator.clipboard.writeText(nextConfig)
+      await writeText(nextConfig)
       toast({ title: t('configCopied') })
       await refresh()
     } catch (error) {
@@ -169,7 +170,7 @@ export function LocalMcpServer() {
         headers: { Authorization: `Bearer ${nextSecret.token}` },
       }, null, 2)
       setSecret(nextSecret)
-      await navigator.clipboard.writeText(nextConfig)
+      await writeText(nextConfig)
       toast({ title: t('configCopied') })
       await refresh()
     } catch (error) {

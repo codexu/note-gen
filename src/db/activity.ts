@@ -3,6 +3,7 @@ import { getAllChats } from './chats'
 import { getCanvasProjectSummaries } from './canvases'
 import { getAllMarks } from './marks'
 import { getAllMarkdownFiles } from '@/lib/files'
+import { normalizeRelativePath } from '@/lib/path'
 import { shouldCreateWritingSession, truncateActivityText } from '@/lib/activity/events'
 
 export type ActivityEventSource = 'record' | 'chat' | 'writing' | 'canvas'
@@ -115,13 +116,14 @@ export async function getAllActivityEvents() {
 }
 
 async function getLatestWritingEventTimestamp(path: string) {
+  const normalizedPath = normalizeRelativePath(path)
   const db = await getActivityDb()
   const result = await db.select<{ createdAt: number }[]>(
     `select createdAt from activity_events
      where source = 'writing' and path = $1
      order by createdAt desc
      limit 1`,
-    [path]
+    [normalizedPath]
   )
 
   return result[0]?.createdAt
@@ -147,8 +149,9 @@ export async function recordWritingActivity(params: {
   tagId?: number | null
   createdAt?: number
 }) {
+  const normalizedPath = normalizeRelativePath(params.path)
   const createdAt = params.createdAt ?? Date.now()
-  const lastCreatedAt = await getLatestWritingEventTimestamp(params.path)
+  const lastCreatedAt = await getLatestWritingEventTimestamp(normalizedPath)
 
   if (!shouldCreateWritingSession(lastCreatedAt, createdAt)) {
     return null
@@ -157,10 +160,10 @@ export async function recordWritingActivity(params: {
   return await insertActivityEvent({
     source: 'writing',
     title: truncateActivityText(params.title, 64),
-    description: truncateActivityText(params.description ?? params.path, 140),
-    path: params.path,
+    description: truncateActivityText(params.description ?? normalizedPath, 140),
+    path: normalizedPath,
     tagId: params.tagId ?? null,
-    dedupeKey: `writing:${params.path}:${createdAt}`,
+    dedupeKey: `writing:${normalizedPath}:${createdAt}`,
     createdAt,
   })
 }

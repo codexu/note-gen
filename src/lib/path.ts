@@ -1,5 +1,29 @@
 import type { DirTree } from "@/stores/article"
 
+function isAbsoluteOrVirtualPath(path: string) {
+  return (
+    path.startsWith('/')
+    || /^[a-zA-Z]:[\\/]/.test(path)
+    || path.startsWith('\\\\')
+    || /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(path)
+  )
+}
+
+/**
+ * 规范化工作区相对路径，统一使用 `/` 分隔符。
+ * 保留绝对路径（含 Windows 盘符与 UNC 路径）及虚拟标签路径（如 `record://`、`canvas://`）。
+ */
+export function normalizeRelativePath(path: string) {
+  if (!path || isAbsoluteOrVirtualPath(path)) {
+    return path
+  }
+  return path
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+}
+
 export function joinRelativePath(...parts: string[]) {
   return parts
     .map(part => part.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
@@ -23,11 +47,12 @@ export function computedParentPath(item: DirTree) {
 }
 
 export function getCurrentFolder(path: string, fileTree: DirTree[]) {
-  if (path === '') {
+  const normalizedPath = normalizeRelativePath(path)
+  if (normalizedPath === '') {
     return undefined
   }
   let currentFolder: DirTree | undefined
-  const levels = path.split('/')
+  const levels = normalizedPath.split('/')
 
   for (let index = 0; index < levels.length; index++) {
     const level = levels[index]

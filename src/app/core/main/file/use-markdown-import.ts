@@ -65,7 +65,7 @@ async function copyMarkdownFilesRecursively(
     }
 
     const sourcePath = await join(sourceDir, entry.name)
-    const nextRelativePath = relativePath ? await join(relativePath, entry.name) : entry.name
+    const nextRelativePath = relativePath ? `${relativePath}/${entry.name}` : entry.name
     const targetPath = await join(targetDir, nextRelativePath)
 
     if (entry.isDirectory) {

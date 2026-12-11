@@ -68,6 +68,8 @@ The listings below are paid partnerships. The proceeds support NoteGen’s ongoi
 | [Infistar.cc](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | OpenAI-compatible model services supporting NoteGen, with multimodal and knowledge base capabilities. |
 | <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | One-stop AI API gateway (Claude / GPT / Gemini / Grok) featuring premium routing, failover clusters, and dedicated account pools. Pay-as-you-go with corporate invoicing—claim your free trial credits and starter perks today! |
 
+Thanks to BrowserStack, [Qiniu](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen), [302.AI](https://share.302.ai/jfFrIP), [ShengSuanYun](https://www.shengsuanyun.com/?from=CH_KAFLGC9O), [Gitee AI](https://ai.gitee.com/), [Netlify](https://www.netlify.com), and [Skywork](https://skywork.ai/p/bY47ky) for their past support.
+
 ## Capture without interrupting your thoughts
 
 An idea may begin as a sentence, a voice recording, a screenshot, or a link you do not have time to read yet. You should not have to choose a title, folder, and structure before saving it.
@@ -241,19 +243,6 @@ Thanks to everyone who has reported a problem, proposed an idea, improved a tran
     <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=956348&theme=light&t=1749194675492" alt="NoteGen on Product Hunt" width="250">
   </a>
 </p>
-
-## Acknowledgements
-
-NoteGen is tested with BrowserStack.
-
-We also appreciate the service support provided by:
-
-- [Qiniu](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)
-- [302.AI](https://share.302.ai/jfFrIP)
-- [ShengSuanYun](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)
-- [Gitee AI](https://ai.gitee.com/)
-- [Netlify](https://www.netlify.com)
-- [Skywork](https://skywork.ai/p/bY47ky)
 
 ## License
 

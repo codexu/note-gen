@@ -68,6 +68,8 @@
 | [无限星河](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | 兼容 OpenAI 接口，支持多模态与知识库能力。 |
 | <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | 一站式主流 AI 聚合 API（Claude / GPT / Gemini / Grok），优质线路、集群容灾、自建号池，按量计费且支持对公开票；注册即享免费试用额度与新人专享套餐！ |
 
+感谢 BrowserStack、[七牛云](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)、[302.AI](https://share.302.ai/jfFrIP)、[胜算云](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)、[Gitee AI](https://ai.gitee.com/)、[Netlify](https://www.netlify.com) 和 [Skywork](https://skywork.ai/p/bY47ky) 曾为 NoteGen 提供支持。
+
 ## 记录，不必打断当下的思路
 
 一个想法刚出现时，可能只有一句话、一段录音、一张截图，或者一个暂时没时间阅读的链接。保存它们之前，你不必先想好标题、目录和文章结构。
@@ -245,19 +247,6 @@ NoteGen 是一个开源项目，欢迎参与代码、翻译、文档和产品体
     <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=956348&theme=light&t=1749194675492" alt="NoteGen on Product Hunt" width="250">
   </a>
 </p>
-
-## 致谢
-
-NoteGen 使用 BrowserStack 进行兼容性测试。
-
-同时感谢以下服务对 NoteGen 的支持：
-
-- [七牛云](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)
-- [302.AI](https://share.302.ai/jfFrIP)
-- [胜算云](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)
-- [Gitee AI](https://ai.gitee.com/)
-- [Netlify](https://www.netlify.com)
-- [Skywork](https://skywork.ai/p/bY47ky)
 
 ## 开源协议
 

@@ -52,6 +52,7 @@
 | [硅基流动](https://cloud.siliconflow.cn/i/O2ciJeZw) | 为项目提供模型服务支持。 |
 | <a href="https://aihubmix.com/cloud?aff=6rfO"><img src="https://files.seeusercontent.com/2026/12/09/m8vN/123.png" alt="AIHubMix" width="160"></a> | 中国人使用 Claude 的最佳实践：海外云主机 + Claude 订阅 ！<br>1折使用Claude |
 | [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | 统一 API 接入主流大模型，提供 Codex、Claude Code 专属通道。 |
+| <a href="https://api.nftai.fun/register?aff=NOTE-GEN"><img src="https://files.seeusercontent.com/2026/12/11/Bwc0/nftai-notegen-A-dark-cn.svg" alt="NFTAI" width="160"></a> | **企业 AI 研发与编码团队专线**｜原厂直出 Claude Code / Codex / Gemini CLI，完美支持 NoteGen 多模态识图与知识库写作。聚合 Claude、GPT、Gemini、DeepSeek 等 13+ 家满血模型（低至官价 0.9 折起），国内直连免代理，支持子 Key 限额与数电专票/普票，注册赠 ¥2.88！ |
 | [无限星河](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | 兼容 OpenAI 接口，支持多模态与知识库能力。 |
 | [讯度云](https://xunduyun.com) | 香港大宽带云服务器。 |
 | <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | 一站式主流 AI 聚合 API（Claude / GPT / Gemini / Grok），优质线路、集群容灾、自建号池，按量计费且支持对公开票；注册即享免费试用额度与新人专享套餐！ |

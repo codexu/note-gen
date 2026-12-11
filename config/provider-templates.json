@@ -27,6 +27,15 @@
       "enabled": true
     },
     {
+      "key": "nftai",
+      "sponsored": true,
+      "title": "NFTAI",
+      "baseURL": "https://api.nftai.fun/v1",
+      "apiKeyUrl": "https://api.nftai.fun/register?aff=NOTE-GEN",
+      "promotion": "注册赠¥2.88",
+      "enabled": true
+    },
+    {
       "key": "infistar",
       "title": "Infistar",
       "baseURL": "https://infistar.cc/v1",

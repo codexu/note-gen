@@ -1,7 +1,7 @@
 'use client'
 
 import { invoke } from '@tauri-apps/api/core'
-import { AlertTriangle, Cable, Copy, KeyRound, Network } from 'lucide-react'
+import { AlertTriangle, Cable, Copy, KeyRound, Network, Waypoints } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -41,7 +41,21 @@ import useSettingStore from '@/stores/setting'
 
 import { SettingSection } from '../components/setting-base'
 
-type PendingAction = 'toggle' | 'copy' | 'reset' | 'port' | null
+type PendingAction = 'toggle' | 'copy' | 'reset' | 'port' | 'host' | null
+
+const DEFAULT_HOST = '127.0.0.1'
+
+// 监听地址为 0.0.0.0 / :: 时，连接配置仍然使用回环地址，局域网设备需将其替换为本机的局域网 IP。
+function isLoopback(host: string): boolean {
+  if (host === DEFAULT_HOST || host === '::1' || /^127\./.test(host)) return true
+  return host.startsWith('[') && isLoopback(host.slice(1, -1))
+}
+
+function toEndpointHost(host: string) {
+  const value = host.trim()
+  if (!value || value === '0.0.0.0' || value === '::') return DEFAULT_HOST
+  return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value
+}
 
 export function LocalMcpServer() {
   const t = useTranslations('settings.localMcp')
@@ -49,11 +63,15 @@ export function LocalMcpServer() {
   const [status, setStatus] = useState<LocalMcpStatus | null>(null)
   const [workspace, setWorkspace] = useState('')
   const [portDraft, setPortDraft] = useState('37422')
+  const [hostDraft, setHostDraft] = useState(DEFAULT_HOST)
   const [pendingAction, setPendingAction] = useState<PendingAction>(null)
   const [secret, setSecret] = useState<LocalMcpConnectionSecret | null>(null)
   const workspacePath = useSettingStore(state => state.workspacePath)
   const desktop = supportsNativeDeveloperTools()
-  const endpoint = `http://127.0.0.1:${status?.port ?? 37422}/mcp`
+  const endpoint = `http://${toEndpointHost(status?.host ?? DEFAULT_HOST)}:${status?.port ?? 37422}/mcp`
+  const host = (status?.host ?? DEFAULT_HOST).trim()
+  const exposed = !isLoopback(host)
+  const hostIsInvalid = hostDraft.trim().length === 0
   const parsedPort = Number(portDraft)
   const portIsInvalid = portDraft.length === 0 || !Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535
   const busy = pendingAction !== null
@@ -92,6 +110,10 @@ export function LocalMcpServer() {
   useEffect(() => {
     if (status) setPortDraft(String(status.port))
   }, [status?.port])
+
+  useEffect(() => {
+    if (status?.host) setHostDraft(status.host)
+  }, [status?.host])
 
   async function toggle(enabled: boolean) {
     setPendingAction('toggle')
@@ -174,6 +196,23 @@ export function LocalMcpServer() {
     }
   }
 
+  async function saveHost() {
+    if (hostIsInvalid) {
+      toast({ title: t('hostInvalid'), variant: 'destructive' })
+      return
+    }
+    setPendingAction('host')
+    try {
+      const nextStatus = await invoke<LocalMcpStatus>('set_local_mcp_host', { host: hostDraft.trim() })
+      setStatus(nextStatus)
+      toast({ title: t('hostSaved') })
+    } catch (error) {
+      toast({ title: t('hostUpdateFailed'), description: String(error), variant: 'destructive' })
+    } finally {
+      setPendingAction(null)
+    }
+  }
+
   if (!desktop) return null
 
   return (
@@ -249,6 +288,45 @@ export function LocalMcpServer() {
             </Field>
           </ItemActions>
         </Item>
+
+        <Item variant="outline" size="sm">
+          <ItemMedia variant="icon"><Waypoints /></ItemMedia>
+          <ItemContent>
+            <ItemTitle>{t('hostTitle')}</ItemTitle>
+            <ItemDescription>{t('hostDesc')}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Field data-invalid={hostIsInvalid}>
+              <FieldLabel htmlFor="local-mcp-host" className="sr-only">{t('hostTitle')}</FieldLabel>
+              <InputGroup className="w-52">
+                <InputGroupInput
+                  id="local-mcp-host"
+                  type="text"
+                  inputMode="url"
+                  spellCheck={false}
+                  placeholder={DEFAULT_HOST}
+                  value={hostDraft}
+                  disabled={busy}
+                  aria-invalid={hostIsInvalid}
+                  onChange={event => setHostDraft(event.target.value)}
+                />
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton disabled={busy || hostDraft.trim() === host} onClick={() => void saveHost()}>
+                    {pendingAction === 'host' ? <Spinner /> : t('save')}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            </Field>
+          </ItemActions>
+        </Item>
+
+        {exposed ? (
+          <Alert variant="warning">
+            <AlertTriangle />
+            <AlertTitle>{t('exposedTitle')}</AlertTitle>
+            <AlertDescription>{t('exposedDesc', { endpoint })}</AlertDescription>
+          </Alert>
+        ) : null}
 
         <Item variant="outline" size="sm">
           <ItemMedia variant="icon"><KeyRound /></ItemMedia>

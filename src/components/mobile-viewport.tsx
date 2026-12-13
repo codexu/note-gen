@@ -1,26 +1,18 @@
 'use client'
 
 import { useEffect } from 'react'
+import { revealMobileInput } from './mobile-input'
 
 const KEYBOARD_OPEN_THRESHOLD = 80
 const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
-const RICH_TEXT_EDITOR_SELECTOR = '.ProseMirror[contenteditable]:not([contenteditable="false"])'
-const KEYBOARD_KEEPALIVE_SELECTOR = '.mobile-writing-toolbar, .editor-table-scrollbar'
-const DRAWER_CONTENT_SELECTOR = '[data-slot="drawer-content"]'
-const KEYBOARD_VIEWPORT_CHECK_DELAYS = [0, 80, 160, 320, 600, 900]
-const EDITABLE_POINTER_WINDOW = 700
-const STABLE_VIEWPORT_FALLBACK_WINDOW = 1200
+const EDITOR_SELECTOR = '.ProseMirror, .tiptap-editor .cm-content'
 
-function isEditableElement(target: EventTarget | null): target is HTMLElement {
-  return target instanceof HTMLElement && target.matches(EDITABLE_SELECTOR)
-}
+export const MOBILE_VIEWPORT_CHANGE = 'notegen:mobile-viewport-change'
 
-function hasEditableTarget(target: EventTarget | null) {
-  return target instanceof HTMLElement && Boolean(target.closest(EDITABLE_SELECTOR))
-}
+let floatingKeyboard: DOMRectReadOnly | null = null
 
-function hasKeyboardKeepAliveTarget(target: EventTarget | null) {
-  return target instanceof HTMLElement && Boolean(target.closest(`${EDITABLE_SELECTOR}, ${KEYBOARD_KEEPALIVE_SELECTOR}`))
+export function getFloatingKeyboardRect() {
+  return floatingKeyboard
 }
 
 export function MobileViewport() {
@@ -29,120 +21,122 @@ export function MobileViewport() {
     const body = document.body
     root.classList.add('mobile-app-active')
     body.classList.add('mobile-app-active')
-    const timers = new Set<number>()
-    let stableViewportHeight = window.visualViewport?.height ?? window.innerHeight
-    let recentEditablePointerAt = 0
-    let stableViewportFallbackUntil = 0
 
-    const setTimer = (callback: () => void, delay: number) => {
-      const id = window.setTimeout(() => {
-        timers.delete(id)
-        callback()
-      }, delay)
-      timers.add(id)
+    const viewport = window.visualViewport
+    let layoutWidth = window.innerWidth
+    let restingHeight = window.innerHeight
+    let androidIme: boolean | undefined
+    let input: HTMLElement | null = null
+    let inputFrame = 0
+    let avoidFloating = false
+    let visibleTop = 0
+    let visibleBottom = 0
+    let frame = 0
+
+    const scheduleInput = () => {
+      if (!input || inputFrame) return
+      inputFrame = requestAnimationFrame(() => {
+        inputFrame = 0
+        if (input && document.activeElement === input) revealMobileInput(input, visibleTop, visibleBottom)
+      })
     }
+    const observer = new ResizeObserver(scheduleInput)
 
-    const updateViewportVars = () => {
-      const viewport = window.visualViewport
-      const viewportHeight = viewport?.height ?? window.innerHeight
-      const viewportWidth = viewport?.width ?? window.innerWidth
-      const viewportOffsetTop = viewport?.offsetTop ?? 0
-      const activeElement = document.activeElement
-      const hasEditableFocus = activeElement instanceof HTMLElement && isEditableElement(activeElement)
-      const keyboardInset = Math.max(0, window.innerHeight - viewportHeight - viewportOffsetTop)
-      const keyboardInsetFromStableViewport = Math.max(0, stableViewportHeight - viewportHeight)
-      const allowStableViewportFallback = hasEditableFocus && Date.now() <= stableViewportFallbackUntil
-      const keyboardOpen = keyboardInset > KEYBOARD_OPEN_THRESHOLD
-        || (allowStableViewportFallback && keyboardInsetFromStableViewport > KEYBOARD_OPEN_THRESHOLD)
-      const effectiveKeyboardInset = Math.max(keyboardInset, keyboardInsetFromStableViewport)
-
-      if (!hasEditableFocus && viewportHeight > stableViewportHeight) {
-        stableViewportHeight = viewportHeight
+    const updateViewport = () => {
+      frame = 0
+      let height = Math.min(window.innerHeight, viewport?.height ?? window.innerHeight)
+      if (height <= 0) return
+      const active = document.activeElement
+      const focused = active instanceof HTMLElement && active.matches(EDITABLE_SELECTOR)
+      // The two document editors follow their own selection. A nested formula
+      // or diagram textarea still needs the native form-field behavior.
+      const field = focused && !active.matches(EDITOR_SELECTOR) ? active : null
+      const changedFocus = input !== field
+      if (changedFocus) {
+        observer.disconnect()
+        input = field
+        avoidFloating = false
+        if (input) observer.observe(input)
       }
 
-      root.style.setProperty('--mobile-viewport-height', `${viewportHeight}px`)
-      root.style.setProperty('--mobile-viewport-width', `${viewportWidth}px`)
-      root.style.setProperty('--mobile-viewport-offset-top', `${Math.max(0, viewportOffsetTop)}px`)
-      root.style.setProperty('--mobile-keyboard-inset', `${keyboardOpen ? effectiveKeyboardInset : 0}px`)
+      // A rotation or split-screen resize invalidates the old resting height.
+      // Only rely on this fallback when the host hasn't reported IME state.
+      if (window.innerWidth !== layoutWidth || !focused || androidIme === false) {
+        layoutWidth = window.innerWidth
+        restingHeight = window.innerHeight
+      }
+      const occluded = Math.max(0, window.innerHeight - height)
+      const resized = Math.max(0, restingHeight - window.innerHeight)
+      const docked = androidIme ?? (occluded + resized > KEYBOARD_OPEN_THRESHOLD)
+      const keyboardOpen = docked || floatingKeyboard !== null
+      let top = Math.max(0, viewport?.offsetTop ?? 0)
+
+      // Use the larger free band only if a floating keyboard covers a form
+      // field. Keep that band while editing so the reflow cannot undo itself.
+      if (input && floatingKeyboard) {
+        const rect = input.getBoundingClientRect()
+        const left = viewport?.offsetLeft ?? 0
+        const keyboard = floatingKeyboard
+        avoidFloating = rect.right > left + keyboard.left && rect.left < left + keyboard.right
+          && (avoidFloating || (rect.bottom > top + keyboard.top && rect.top < top + keyboard.bottom))
+        if (avoidFloating) {
+          const below = height - keyboard.bottom
+          if (below > keyboard.top) {
+            top += keyboard.bottom
+            height = below
+          } else {
+            height = Math.max(1, keyboard.top)
+          }
+        }
+      } else {
+        avoidFloating = false
+      }
+
+      // Android has already resized the WebView. WKWebView can instead pan
+      // the visual viewport, so its offset belongs only in the shell position.
+      root.style.setProperty('--mobile-viewport-height', `${height}px`)
+      root.style.setProperty('--mobile-viewport-width', `${viewport?.width ?? window.innerWidth}px`)
+      root.style.setProperty('--mobile-viewport-offset-top', `${top}px`)
+      root.style.setProperty('--mobile-keyboard-inset', `${docked ? occluded + resized : 0}px`)
       root.classList.toggle('mobile-keyboard-open', keyboardOpen)
       body.classList.toggle('mobile-keyboard-open', keyboardOpen)
-    }
+      // The title and both formatting rows take about 150px. Collapse
+      // the lower row first, then the upper row on very short screens.
+      root.classList.toggle('mobile-keyboard-compact', keyboardOpen && height < 240)
+      root.classList.toggle('mobile-keyboard-minimal', keyboardOpen && height < 160)
+      window.dispatchEvent(new Event(MOBILE_VIEWPORT_CHANGE))
 
-    const keepFocusedElementVisible = () => {
-      updateViewportVars()
-
-      const activeElement = document.activeElement
-      if (!(activeElement instanceof HTMLElement) || !isEditableElement(activeElement)) {
-        return
+      if (changedFocus || top !== visibleTop || top + height !== visibleBottom) {
+        visibleTop = top
+        visibleBottom = top + height
+        scheduleInput()
       }
-
-      // Tiptap keeps the caret visible by scrolling its own editor viewport.
-      // Moving the entire contenteditable during the keyboard animation causes
-      // a feedback loop with visualViewport updates on iOS.
-      if (activeElement.matches(RICH_TEXT_EDITOR_SELECTOR)) {
-        return
-      }
-
-      // Drawer inputs use their own scroll container and the browser's native
-      // keyboard handling. Scrolling the page here would move the fixed drawer.
-      if (activeElement.closest(DRAWER_CONTENT_SELECTOR)) {
-        return
-      }
-
-      activeElement.scrollIntoView({
-        block: 'nearest',
-        inline: 'nearest',
-        behavior: 'smooth',
-      })
     }
 
-    const scheduleViewportUpdates = () => {
-      KEYBOARD_VIEWPORT_CHECK_DELAYS.forEach((delay) => {
-        setTimer(updateViewportVars, delay)
-      })
+    const scheduleUpdate = () => {
+      if (!frame) frame = requestAnimationFrame(updateViewport)
     }
-
-    const armStableViewportFallback = () => {
-      stableViewportFallbackUntil = Date.now() + STABLE_VIEWPORT_FALLBACK_WINDOW
+    const handleFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.matches(EDITABLE_SELECTOR)) return
+      scheduleUpdate()
     }
-
-    const handleEditablePointerStart = (event: Event) => {
-      if (!hasKeyboardKeepAliveTarget(event.target)) {
-        stableViewportFallbackUntil = 0
-        return
-      }
-
-      if (hasEditableTarget(event.target)) {
-        recentEditablePointerAt = Date.now()
-      }
-      armStableViewportFallback()
-      scheduleViewportUpdates()
+    const handleInput = (event: Event) => {
+      if (input && (event.target === input || event.target === document)) scheduleInput()
     }
-
-    const handleFocusIn = (event: FocusEvent) => {
-      if (!isEditableElement(event.target)) {
-        return
-      }
-
-      if (Date.now() - recentEditablePointerAt <= EDITABLE_POINTER_WINDOW) {
-        armStableViewportFallback()
-      }
-      scheduleViewportUpdates()
-      setTimer(keepFocusedElementVisible, 120)
-      setTimer(keepFocusedElementVisible, 320)
-      setTimer(keepFocusedElementVisible, 600)
+    const handleAnimation = (event: AnimationEvent) => {
+      if (input && event.target instanceof HTMLElement && event.target.contains(input)) scheduleInput()
     }
-
-    const handleFocusOut = () => {
-      stableViewportFallbackUntil = 0
-      scheduleViewportUpdates()
+    const handleAndroidIme = (event: Event) => {
+      if (!(event instanceof CustomEvent) || typeof event.detail !== 'boolean') return
+      androidIme = event.detail
+      scheduleUpdate()
     }
-
-    const handleOrientationChange = () => {
-      updateViewportVars()
-      setTimer(updateViewportVars, 250)
+    const handleFloatingKeyboard = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return
+      const rect: DOMRectInit | null = event.detail
+      floatingKeyboard = rect ? DOMRectReadOnly.fromRect(rect) : null
+      scheduleUpdate()
     }
-
     const preventInterfacePinchZoom = (event: TouchEvent) => {
       if (event.touches.length < 2) return
       const target = event.target
@@ -150,33 +144,45 @@ export function MobileViewport() {
       event.preventDefault()
     }
 
-    updateViewportVars()
-
-    window.visualViewport?.addEventListener('resize', updateViewportVars)
-    window.visualViewport?.addEventListener('scroll', updateViewportVars)
-    window.addEventListener('resize', updateViewportVars)
-    window.addEventListener('orientationchange', handleOrientationChange)
-    document.addEventListener('pointerdown', handleEditablePointerStart)
-    document.addEventListener('touchstart', handleEditablePointerStart, { passive: true })
+    updateViewport()
+    viewport?.addEventListener('resize', scheduleUpdate)
+    viewport?.addEventListener('scroll', scheduleUpdate)
+    window.addEventListener('resize', scheduleUpdate)
+    window.addEventListener('orientationchange', scheduleUpdate)
+    window.addEventListener('pageshow', scheduleUpdate)
+    window.addEventListener('notegen:android-ime', handleAndroidIme)
+    window.addEventListener('notegen:ios-floating-keyboard', handleFloatingKeyboard)
+    document.addEventListener('visibilitychange', scheduleUpdate)
     document.addEventListener('touchmove', preventInterfacePinchZoom, { capture: true, passive: false })
-    document.addEventListener('focusin', handleFocusIn)
-    document.addEventListener('focusout', handleFocusOut)
+    document.addEventListener('focusin', handleFocus)
+    document.addEventListener('focusout', handleFocus)
+    document.addEventListener('input', handleInput)
+    document.addEventListener('compositionend', handleInput)
+    document.addEventListener('selectionchange', handleInput)
+    document.addEventListener('animationend', handleAnimation)
 
     return () => {
-      window.visualViewport?.removeEventListener('resize', updateViewportVars)
-      window.visualViewport?.removeEventListener('scroll', updateViewportVars)
-      window.removeEventListener('resize', updateViewportVars)
-      window.removeEventListener('orientationchange', handleOrientationChange)
-      document.removeEventListener('pointerdown', handleEditablePointerStart)
-      document.removeEventListener('touchstart', handleEditablePointerStart)
+      cancelAnimationFrame(frame)
+      cancelAnimationFrame(inputFrame)
+      observer.disconnect()
+      viewport?.removeEventListener('resize', scheduleUpdate)
+      viewport?.removeEventListener('scroll', scheduleUpdate)
+      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('orientationchange', scheduleUpdate)
+      window.removeEventListener('pageshow', scheduleUpdate)
+      window.removeEventListener('notegen:android-ime', handleAndroidIme)
+      window.removeEventListener('notegen:ios-floating-keyboard', handleFloatingKeyboard)
+      document.removeEventListener('visibilitychange', scheduleUpdate)
       document.removeEventListener('touchmove', preventInterfacePinchZoom, { capture: true })
-      document.removeEventListener('focusin', handleFocusIn)
-      document.removeEventListener('focusout', handleFocusOut)
-      timers.forEach((id) => window.clearTimeout(id))
-      root.classList.remove('mobile-keyboard-open')
-      body.classList.remove('mobile-keyboard-open')
-      root.classList.remove('mobile-app-active')
-      body.classList.remove('mobile-app-active')
+      document.removeEventListener('focusin', handleFocus)
+      document.removeEventListener('focusout', handleFocus)
+      document.removeEventListener('input', handleInput)
+      document.removeEventListener('compositionend', handleInput)
+      document.removeEventListener('selectionchange', handleInput)
+      document.removeEventListener('animationend', handleAnimation)
+      floatingKeyboard = null
+      root.classList.remove('mobile-keyboard-open', 'mobile-keyboard-compact', 'mobile-keyboard-minimal', 'mobile-app-active')
+      body.classList.remove('mobile-keyboard-open', 'mobile-app-active')
       root.style.removeProperty('--mobile-viewport-height')
       root.style.removeProperty('--mobile-viewport-width')
       root.style.removeProperty('--mobile-viewport-offset-top')

@@ -69,6 +69,7 @@ import { ImageBubbleMenu } from './image-bubble-menu'
 import { toast } from '@/hooks/use-toast'
 import { TableContextToolbar } from './table-context-toolbar'
 import { TableScrollbar } from './table-scrollbar'
+import { useMobileCaret } from './use-mobile-caret'
 import { AgentDiffNavigation } from './agent-diff-navigation'
 import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-views'
 import { FooterBar } from './footer-bar/index'
@@ -4521,7 +4522,7 @@ export function TipTapEditor({
       if (isMobile) {
         scrollContainerRef.current.scrollTop = initialScrollTop
         requestAnimationFrame(() => {
-          if (!isCurrentOperation()) return
+          if (!isCurrentOperation() || editor.isFocused) return
           if (scrollContainerRef.current) {
             scrollContainerRef.current.scrollTop = initialScrollTop
           }
@@ -4582,21 +4583,20 @@ export function TipTapEditor({
           return
         }
 
-        scrollContainerRef.current.scrollTop = savedViewState.scrollTop
+        if (!isMobile || !editor.isFocused) {
+          scrollContainerRef.current.scrollTop = savedViewState.scrollTop
+        }
         setIsRestoringMobileView(false)
         if (isMobile) {
-          window.setTimeout(() => {
-            if (!isCurrentOperation()) return
+          // Once editing starts the live caret owns scrolling.
+          const restoreScroll = () => {
+            if (!isCurrentOperation() || editor.isFocused) return
             if (scrollContainerRef.current && restoredViewPathRef.current === path) {
               scrollContainerRef.current.scrollTop = savedViewState.scrollTop
             }
-          }, 0)
-          window.setTimeout(() => {
-            if (!isCurrentOperation()) return
-            if (scrollContainerRef.current && restoredViewPathRef.current === path) {
-              scrollContainerRef.current.scrollTop = savedViewState.scrollTop
-            }
-          }, 50)
+          }
+          window.setTimeout(restoreScroll, 0)
+          window.setTimeout(restoreScroll, 50)
         }
         restoredViewPathRef.current = path
         lastViewStateRef.current = {
@@ -4622,108 +4622,37 @@ export function TipTapEditor({
     restoreEditorViewState(activeFilePath)
   }, [activeFilePath, isActive, isSourceView, restoreEditorViewState])
 
-  const scrollMobileSelectionIntoView = useCallback(() => {
-    if (!isMobile || !editor || editor.isDestroyed || !editor.isFocused || !scrollContainerRef.current) {
-      return
+  const followMobileCaret = useMobileCaret(useCallback(() => {
+    const scroller = scrollContainerRef.current
+    if (!isMobile || !isActive || !editable || isSourceView || !scroller || !editor || editor.isDestroyed) {
+      return null
     }
 
-    const scrollContainer = scrollContainerRef.current
-    let selectionCoords: { top: number; bottom: number }
-
-    try {
-      selectionCoords = editor.view.coordsAtPos(editor.state.selection.from)
-    } catch {
-      return
+    const isCurrent = captureEditorOperation()
+    const view = editor.view
+    return {
+      scroller,
+      content: view.dom,
+      canFollow: () => isCurrent() && editor.isEditable && !view.isDestroyed
+        && !externalUpdateCounterRef.current && !applyingReadOnlySnapshotRef.current,
+      isComposing: () => view.composing,
+      readCaret: () => {
+        const { selection } = view.state
+        if (!selection.empty) return null
+        return view.coordsAtPos(selection.head)
+      },
     }
-
-    const containerRect = scrollContainer.getBoundingClientRect()
-    const visualViewport = window.visualViewport
-    const viewportTop = visualViewport?.offsetTop ?? 0
-    const viewportBottom = viewportTop + (visualViewport?.height ?? window.innerHeight)
-    const visibleTop = Math.max(containerRect.top, viewportTop) + 16
-    const visibleBottom = Math.min(containerRect.bottom, viewportBottom) - 24
-
-    if (visibleBottom <= visibleTop) {
-      return
-    }
-
-    let nextScrollTop = scrollContainer.scrollTop
-
-    if (selectionCoords.bottom > visibleBottom) {
-      nextScrollTop += selectionCoords.bottom - visibleBottom
-    } else if (selectionCoords.top < visibleTop) {
-      nextScrollTop -= visibleTop - selectionCoords.top
-    } else {
-      return
-    }
-
-    const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight)
-    const clampedScrollTop = Math.max(0, Math.min(maxScrollTop, nextScrollTop))
-
-    if (Math.abs(clampedScrollTop - scrollContainer.scrollTop) < 1) {
-      return
-    }
-
-    scrollContainer.scrollTo({
-      top: clampedScrollTop,
-      behavior: 'auto',
-    })
-  }, [editor, isMobile])
+  }, [activeFilePath, captureEditorOperation, editable, editor, isActive, isMobile, isSourceView]))
 
   useEffect(() => {
-    if (!editor || !isMobile) {
-      return
-    }
-
-    let scrollTimer: number | null = null
-    let viewportSettleAt = 0
-    let scrollFrame: number | null = null
-    const isCurrentOperation = captureEditorOperation()
-
-    const scheduleSelectionScroll = (minimumDelay = 0) => {
-      if (!editor.isFocused || externalUpdateCounterRef.current > 0 || applyingReadOnlySnapshotRef.current) {
-        return
-      }
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer)
-      }
-
-      const delay = Math.max(minimumDelay, viewportSettleAt - Date.now())
-      scrollTimer = window.setTimeout(() => {
-        scrollTimer = null
-        if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
-        scrollFrame = requestAnimationFrame(() => {
-          scrollFrame = null
-          if (isCurrentOperation()) scrollMobileSelectionIntoView()
-        })
-      }, delay)
-    }
-    const handleEditorFocus = () => {
-      viewportSettleAt = Date.now() + 320
-      scheduleSelectionScroll()
-    }
-    const handleSelectionUpdate = () => scheduleSelectionScroll()
-    const handleViewportChange = () => {
-      viewportSettleAt = Date.now() + 120
-      scheduleSelectionScroll()
-    }
-
-    editor.on('focus', handleEditorFocus)
-    editor.on('selectionUpdate', handleSelectionUpdate)
-    window.visualViewport?.addEventListener('resize', handleViewportChange)
-    window.visualViewport?.addEventListener('scroll', handleViewportChange)
-
+    if (!editor || !isMobile || !isActive || !editable || isSourceView) return
+    editor.on('selectionUpdate', followMobileCaret)
+    editor.on('update', followMobileCaret)
     return () => {
-      if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer)
-      }
-      editor.off('focus', handleEditorFocus)
-      editor.off('selectionUpdate', handleSelectionUpdate)
-      window.visualViewport?.removeEventListener('resize', handleViewportChange)
-      window.visualViewport?.removeEventListener('scroll', handleViewportChange)
+      editor.off('selectionUpdate', followMobileCaret)
+      editor.off('update', followMobileCaret)
     }
-  }, [activeFilePath, captureEditorOperation, editor, isActive, isMobile, scrollMobileSelectionIntoView])
+  }, [editable, editor, followMobileCaret, isActive, isMobile, isSourceView])
 
   // 普通点击编辑链接；组合键点击直接打开链接。
   useEffect(() => {
@@ -8189,7 +8118,7 @@ export function TipTapEditor({
                 : "overflow-x-clip overflow-y-visible",
             scrollable && !isMobile && "editor-scroll-container-custom",
             contentHeader && isSourceView && "flex flex-col",
-            isMobile && (isRecordDocument ? 'mobile-record-editor-scroll' : 'mobile-under-dock-scroll mobile-writing-editor-scroll'),
+            isMobile && (isRecordDocument ? 'mobile-record-editor-scroll' : 'mobile-writing-editor-scroll'),
             isMobile && activeFilePath && isRestoringMobileView && "opacity-0"
           )}
           onScroll={handleEditorScroll}
@@ -8291,6 +8220,7 @@ export function TipTapEditor({
             ) : null}
             <SourceMarkdownEditor
               key={activeFilePath}
+              mobileActive={isMobile && isActive}
               value={sourceMarkdown}
               editable={editable}
               showLineNumbers={showSourceLineNumbers}

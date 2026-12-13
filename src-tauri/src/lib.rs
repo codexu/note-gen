@@ -137,7 +137,7 @@ pub fn run() {
     let builder = builder.plugin(android_cloud_folder::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android_ocr::init());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.plugin(mobile_system_bars::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(record_file::init());

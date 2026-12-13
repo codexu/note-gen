@@ -264,7 +264,7 @@ export function MobileRecordDetailHeader({
         {moreActions}
       </div>
       {mark ? (
-        <div className="flex min-h-11 min-w-0 items-center gap-1 border-t border-border/60 bg-muted/25 px-2 md:px-[max(1rem,calc((100vw_-_48rem)/2))]">
+        <div className="mobile-record-tools flex min-h-11 min-w-0 items-center gap-1 border-t border-border/60 bg-muted/25 px-2 md:px-[max(1rem,calc((100vw_-_48rem)/2))]">
           <div
             key={showImageToolbar ? 'image-tools' : 'body-tools'}
             data-swipe-back-ignore

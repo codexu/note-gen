@@ -1565,74 +1565,60 @@
   padding-bottom: 0;
 }
 
-/* 移动端工具栏支持左右滑动 */
+/* Both toolbars are flex siblings of the viewport, including on tablets. */
+#mobile-writing .mobile-editor-context-bar,
+#mobile-writing .mobile-editor-footer,
+#mobile-writing .mobile-writing-toolbar {
+  flex-shrink: 0;
+}
+
+#mobile-writing .mobile-writing-toolbar,
+.mobile-keyboard-open #mobile-writing .mobile-editor-footer,
+.mobile-keyboard-minimal #mobile-writing .mobile-editor-context-bar {
+  display: none;
+}
+
+html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-writing-toolbar {
+  display: block;
+}
+
+#mobile-writing .mobile-editor-context-bar [data-slot="button"],
+#mobile-writing .mobile-writing-toolbar [data-slot="button"] {
+  min-height: 2.25rem;
+  min-width: 2.25rem;
+}
+
+#mobile-writing .mobile-writing-toolbar-track {
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+#mobile-writing .tiptap-editor .ProseMirror {
+  touch-action: pan-x pan-y !important;
+  -webkit-overflow-scrolling: touch !important;
+}
+
+/* Leave real scroll range after the last line, even in a short document. */
+.mobile-keyboard-open :is(.mobile-record-editor-scroll, .mobile-writing-editor-scroll) :is(.ProseMirror, .cm-content) {
+  padding-block-start: var(--caret-padding-top, 24px);
+  padding-block-end: var(--caret-padding-bottom, 3.5rem);
+}
+
+@supports (height: 1lh) {
+  .mobile-keyboard-open :is(.mobile-record-editor-scroll, .mobile-writing-editor-scroll) :is(.ProseMirror, .cm-content) {
+    padding-block-end: var(--caret-padding-bottom, 2lh);
+  }
+}
+
 @media (max-width: 768px) {
   .tiptap-drag-handle {
     display: none;
   }
 
-  #mobile-writing .mobile-editor-context-bar {
-    position: sticky;
-    top: 0;
-    z-index: 35;
-  }
-
-  #mobile-writing .mobile-writing-toolbar {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 45;
-    display: block;
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  #mobile-writing .mobile-editor-context-bar [data-slot="button"] {
-    min-height: 2.25rem;
-    min-width: 2.25rem;
-  }
-
-  #mobile-writing .mobile-writing-toolbar [data-slot="button"] {
-    min-height: 2.25rem;
-    min-width: 2.25rem;
-  }
-
   #mobile-writing .mobile-writing-toolbar-track {
     animation: mobile-writing-toolbar-menu-in 160ms ease-out;
-    will-change: opacity, transform;
-    touch-action: pan-x;
-    overscroll-behavior-x: contain;
-    overscroll-behavior-y: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  /* 确保移动端写作页面的编辑器容器不会阻止滑动 */
-  #mobile-writing .tiptap-editor .ProseMirror {
-    padding-bottom: calc(24px + var(--mobile-footbar-reserved-space));
-    touch-action: pan-x pan-y !important;
-    -webkit-overflow-scrolling: touch !important;
-  }
-
-  .mobile-keyboard-open #mobile-writing .mobile-writing-toolbar {
-    visibility: visible;
-    opacity: 1;
-    pointer-events: auto;
-    padding-bottom: 0.25rem;
-  }
-
-  .mobile-keyboard-open #mobile-writing .tiptap-editor .ProseMirror {
-    padding-bottom: calc(24px + 3rem);
-  }
-
-  .mobile-keyboard-open #mobile-writing .mobile-writing-editor-scroll {
-    padding-bottom: 0;
-    scroll-padding-bottom: 3rem;
-  }
-
-  .mobile-keyboard-open #mobile-writing .mobile-editor-footer {
-    display: none;
   }
 
   #mobile-writing .tiptap-editor .ProseMirror ::selection {

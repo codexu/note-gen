@@ -1,10 +1,27 @@
 #[cfg(target_os = "android")]
 use serde::Serialize;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use tauri::{
-    plugin::{Builder, PluginHandle, TauriPlugin},
-    AppHandle, Manager, Runtime, Wry,
+    plugin::{Builder, TauriPlugin},
+    Runtime,
 };
+#[cfg(target_os = "android")]
+use tauri::{plugin::PluginHandle, AppHandle, Manager, Wry};
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_floating_keyboard);
+
+#[cfg(target_os = "ios")]
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("floating_keyboard")
+        .setup(|_, api| {
+            if let Err(error) = api.register_ios_plugin(init_plugin_floating_keyboard) {
+                eprintln!("iOS floating keyboard tracking unavailable: {}", error);
+            }
+            Ok(())
+        })
+        .build()
+}
 
 #[cfg(target_os = "android")]
 const PLUGIN_NAME: &str = "system_bars";

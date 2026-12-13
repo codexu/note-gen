@@ -43,17 +43,6 @@ function getVisibleBounds(viewport: HTMLElement) {
     }
   }
 
-  const toolbar = viewport.closest('.tiptap-editor')?.querySelector<HTMLElement>('.mobile-writing-toolbar')
-  if (toolbar) {
-    const style = getComputedStyle(toolbar)
-    const rect = toolbar.getBoundingClientRect()
-    if (style.display !== 'none' && style.visibility !== 'hidden'
-      && rect.width > 0 && rect.height > 0 && rect.bottom >= bounds.bottom
-      && rect.right > bounds.left && rect.left < bounds.right) {
-      bounds.bottom = Math.min(bounds.bottom, rect.top)
-    }
-  }
-
   return bounds
 }
 

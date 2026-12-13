@@ -57,7 +57,7 @@ fn link_ios_vision_ocr_provider() {
     );
     println!(
         "cargo:rerun-if-changed={}",
-        plugin_dir.join("Sources").join("OcrPlugin.swift").display()
+        plugin_dir.join("Sources").display()
     );
     println!("cargo:rerun-if-env-changed=DEP_TAURI_IOS_LIBRARY_PATH");
 }

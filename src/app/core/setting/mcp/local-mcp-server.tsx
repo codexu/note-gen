@@ -4,7 +4,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { AlertTriangle, Cable, Copy, KeyRound, Network, Waypoints } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { z } from 'zod'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -21,7 +22,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import {
   Dialog,
@@ -32,6 +33,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/hooks/use-toast'
@@ -42,20 +44,30 @@ import useSettingStore from '@/stores/setting'
 
 import { SettingSection } from '../components/setting-base'
 
-type PendingAction = 'toggle' | 'copy' | 'reset' | 'port' | 'host' | null
+type NetworkAction = 'toggle' | 'copy' | 'host'
+type PendingAction = NetworkAction | 'reset' | 'port' | null
 
 const DEFAULT_HOST = '127.0.0.1'
+const ALL_IPV4 = '0.0.0.0'
+const ipAddress = z.union([z.ipv4(), z.ipv6()])
 
-// 监听地址为 0.0.0.0 / :: 时，连接配置仍然使用回环地址，局域网设备需将其替换为本机的局域网 IP。
-function isLoopback(host: string): boolean {
-  if (host === DEFAULT_HOST || host === '::1' || /^127\./.test(host)) return true
-  return host.startsWith('[') && isLoopback(host.slice(1, -1))
+function isLoopback(host: string) {
+  return host.startsWith('127.') || host === '::1'
 }
 
 function toEndpointHost(host: string) {
-  const value = host.trim()
-  if (!value || value === '0.0.0.0' || value === '::') return DEFAULT_HOST
-  return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value
+  if (host === ALL_IPV4) return DEFAULT_HOST
+  if (host === '::') return '[::1]'
+  return host.includes(':') ? `[${host}]` : host
+}
+
+function connectionConfig(url: string, token: string) {
+  return JSON.stringify({
+    name: 'notegen',
+    transport: 'streamable-http',
+    url,
+    headers: { Authorization: `Bearer ${token}` },
+  }, null, 2)
 }
 
 export function LocalMcpServer() {
@@ -64,27 +76,38 @@ export function LocalMcpServer() {
   const [status, setStatus] = useState<LocalMcpStatus | null>(null)
   const [workspace, setWorkspace] = useState('')
   const [portDraft, setPortDraft] = useState('37422')
-  const [hostDraft, setHostDraft] = useState(DEFAULT_HOST)
+  const [scope, setScope] = useState(DEFAULT_HOST)
+  const [customHost, setCustomHost] = useState('')
+  const [confirmation, setConfirmation] = useState<NetworkAction | null>(null)
   const [pendingAction, setPendingAction] = useState<PendingAction>(null)
   const [secret, setSecret] = useState<LocalMcpConnectionSecret | null>(null)
   const workspacePath = useSettingStore(state => state.workspacePath)
   const desktop = supportsNativeDeveloperTools()
-  const endpoint = `http://${toEndpointHost(status?.host ?? DEFAULT_HOST)}:${status?.port ?? 37422}/mcp`
-  const host = (status?.host ?? DEFAULT_HOST).trim()
-  const exposed = !isLoopback(host)
-  const hostIsInvalid = hostDraft.trim().length === 0
+  const host = status?.host ?? DEFAULT_HOST
+  const endpoint = `http://${toEndpointHost(host)}:${status?.port ?? 37422}/mcp`
+  const wildcard = host === ALL_IPV4 || host === '::'
+  const exposed = status?.enabled && !status.serverError && !isLoopback(host)
+  const hostDraft = scope === 'custom' ? customHost.trim() : scope
+  const hostChanged = status !== null && hostDraft !== host
+  const hostIsInvalid = !ipAddress.safeParse(hostDraft).success
   const parsedPort = Number(portDraft)
   const portIsInvalid = portDraft.length === 0 || !Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535
   const busy = pendingAction !== null
-  const config = useMemo(() => {
-    if (!secret) return null
-    return JSON.stringify({
-      name: 'notegen',
-      transport: 'streamable-http',
-      url: endpoint,
-      headers: { Authorization: `Bearer ${secret.token}` },
-    }, null, 2)
-  }, [endpoint, secret])
+  const config = secret ? connectionConfig(endpoint, secret.token) : null
+
+  function requestAction(action: NetworkAction) {
+    const needsConfirmation = action === 'host'
+      ? !isLoopback(hostDraft)
+      : !status?.enabled && !isLoopback(host)
+    if (needsConfirmation) setConfirmation(action)
+    else runAction(action)
+  }
+
+  function runAction(action: NetworkAction) {
+    if (action === 'host') void saveHost()
+    else if (action === 'toggle') void toggle(true)
+    else void copyConnectionConfig()
+  }
 
   async function refresh() {
     setStatus(await invoke<LocalMcpStatus>('get_local_mcp_status'))
@@ -113,7 +136,10 @@ export function LocalMcpServer() {
   }, [status?.port])
 
   useEffect(() => {
-    if (status?.host) setHostDraft(status.host)
+    if (!status?.host) return
+    const preset = status.host === DEFAULT_HOST || status.host === ALL_IPV4
+    setScope(preset ? status.host : 'custom')
+    setCustomHost(preset ? '' : status.host)
   }, [status?.host])
 
   async function toggle(enabled: boolean) {
@@ -129,27 +155,26 @@ export function LocalMcpServer() {
   }
 
   async function copy(value: string) {
-    await writeText(value)
-    toast({ title: t('configCopied') })
+    try {
+      await writeText(value)
+      toast({ title: t('configCopied') })
+    } catch (error) {
+      toast({ title: t('actionFailed'), description: String(error), variant: 'destructive' })
+    }
   }
 
   async function copyConnectionConfig() {
     setPendingAction('copy')
     try {
-      if (!status?.enabled) await invoke('set_local_mcp_enabled', { enabled: true })
+      if (!status?.enabled) {
+        await invoke('set_local_mcp_enabled', { enabled: true })
+        await refresh()
+      }
       const nextSecret = await invoke<LocalMcpConnectionSecret>('get_or_create_local_mcp_connection', {
         name: t('defaultConnectionName'),
       })
-      const nextConfig = JSON.stringify({
-        name: 'notegen',
-        transport: 'streamable-http',
-        url: endpoint,
-        headers: { Authorization: `Bearer ${nextSecret.token}` },
-      }, null, 2)
       setSecret(nextSecret)
-      await writeText(nextConfig)
-      toast({ title: t('configCopied') })
-      await refresh()
+      await copy(connectionConfig(endpoint, nextSecret.token))
     } catch (error) {
       toast({ title: t('actionFailed'), description: String(error), variant: 'destructive' })
     } finally {
@@ -163,16 +188,8 @@ export function LocalMcpServer() {
       const nextSecret = await invoke<LocalMcpConnectionSecret>('reset_local_mcp_access_token', {
         name: t('defaultConnectionName'),
       })
-      const nextConfig = JSON.stringify({
-        name: 'notegen',
-        transport: 'streamable-http',
-        url: endpoint,
-        headers: { Authorization: `Bearer ${nextSecret.token}` },
-      }, null, 2)
       setSecret(nextSecret)
-      await writeText(nextConfig)
-      toast({ title: t('configCopied') })
-      await refresh()
+      await copy(connectionConfig(endpoint, nextSecret.token))
     } catch (error) {
       toast({ title: t('actionFailed'), description: String(error), variant: 'destructive' })
     } finally {
@@ -208,6 +225,7 @@ export function LocalMcpServer() {
       setStatus(nextStatus)
       toast({ title: t('hostSaved') })
     } catch (error) {
+      await refresh().catch(() => undefined)
       toast({ title: t('hostUpdateFailed'), description: String(error), variant: 'destructive' })
     } finally {
       setPendingAction(null)
@@ -222,11 +240,11 @@ export function LocalMcpServer() {
       desc={t('desc')}
       actions={(
         <Button
-          disabled={busy || status === null}
-          onClick={() => config ? void copy(config) : void copyConnectionConfig()}
+          disabled={busy || !status || hostChanged || Boolean(status.serverError)}
+          onClick={() => requestAction('copy')}
         >
           {pendingAction === 'copy' ? <Spinner data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-          {config || status?.enabled ? t('copyConfig') : t('connect')}
+          {status?.enabled ? t('copyConfig') : t('connect')}
         </Button>
       )}
     >
@@ -245,9 +263,9 @@ export function LocalMcpServer() {
           <ItemActions className="ml-auto">
             <Switch
               checked={status?.enabled ?? false}
-              disabled={busy || status === null}
+              disabled={busy || !status || (!status.enabled && hostChanged)}
               aria-label={t('serviceTitle')}
-              onCheckedChange={value => void toggle(value)}
+              onCheckedChange={value => value ? requestAction('toggle') : void toggle(false)}
             />
           </ItemActions>
         </Item>
@@ -295,29 +313,46 @@ export function LocalMcpServer() {
           <ItemContent>
             <ItemTitle>{t('hostTitle')}</ItemTitle>
             <ItemDescription>{t('hostDesc')}</ItemDescription>
+            {hostChanged ? <ItemDescription className="break-all">{t('unsavedHost', { host })}</ItemDescription> : null}
           </ItemContent>
-          <ItemActions>
-            <Field data-invalid={hostIsInvalid}>
-              <FieldLabel htmlFor="local-mcp-host" className="sr-only">{t('hostTitle')}</FieldLabel>
-              <InputGroup className="w-52">
-                <InputGroupInput
-                  id="local-mcp-host"
-                  type="text"
-                  inputMode="url"
-                  spellCheck={false}
-                  placeholder={DEFAULT_HOST}
-                  value={hostDraft}
-                  disabled={busy}
-                  aria-invalid={hostIsInvalid}
-                  onChange={event => setHostDraft(event.target.value)}
-                />
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton disabled={busy || hostDraft.trim() === host} onClick={() => void saveHost()}>
-                    {pendingAction === 'host' ? <Spinner /> : t('save')}
-                  </InputGroupButton>
-                </InputGroupAddon>
-              </InputGroup>
-            </Field>
+          <ItemActions className="flex-wrap">
+            <Select value={scope} onValueChange={setScope} disabled={busy || !status}>
+              <SelectTrigger aria-label={t('hostTitle')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value={DEFAULT_HOST}>{t('localOnly')}</SelectItem>
+                  <SelectItem value={ALL_IPV4}>{t('allIpv4')}</SelectItem>
+                  <SelectItem value="custom">{t('customHost')}</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            {scope === 'custom' ? (
+              <Field className="w-52" data-invalid={hostIsInvalid} data-disabled={busy}>
+                <FieldLabel htmlFor="local-mcp-host" className="sr-only">{t('customHost')}</FieldLabel>
+                <InputGroup>
+                  <InputGroupInput
+                    id="local-mcp-host"
+                    spellCheck={false}
+                    placeholder="192.168.1.10"
+                    value={customHost}
+                    disabled={busy}
+                    aria-invalid={hostIsInvalid}
+                    onChange={event => setCustomHost(event.target.value)}
+                  />
+                </InputGroup>
+                {hostIsInvalid && customHost ? <FieldError>{t('hostInvalid')}</FieldError> : null}
+              </Field>
+            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || !status || hostIsInvalid || (hostDraft === host && !status.serverError)}
+              onClick={() => requestAction('host')}
+            >
+              {pendingAction === 'host' ? <Spinner /> : t('save')}
+            </Button>
           </ItemActions>
         </Item>
 
@@ -325,7 +360,10 @@ export function LocalMcpServer() {
           <Alert variant="warning">
             <AlertTriangle />
             <AlertTitle>{t('exposedTitle')}</AlertTitle>
-            <AlertDescription>{t('exposedDesc', { endpoint })}</AlertDescription>
+            <AlertDescription>
+              {t('exposedDesc', { host })}
+              {wildcard ? <span>{t('wildcardHint', { endpoint })}</span> : null}
+            </AlertDescription>
           </Alert>
         ) : null}
 
@@ -358,11 +396,32 @@ export function LocalMcpServer() {
         </Item>
       </ItemGroup>
 
+      <AlertDialog open={confirmation !== null} onOpenChange={open => !open && setConfirmation(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogMedia><AlertTriangle /></AlertDialogMedia>
+            <AlertDialogTitle>{t('confirmTitle')}</AlertDialogTitle>
+            <AlertDialogDescription className="break-words">
+              {t('confirmDesc', { host: confirmation === 'host' ? hostDraft : host })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => confirmation && runAction(confirmation)}>
+              {confirmation === 'host' ? t('save') : confirmation === 'copy' ? t('connect') : t('enableServer')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <Dialog open={secret !== null} onOpenChange={open => !open && setSecret(null)}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('secretTitle')}</DialogTitle>
-            <DialogDescription>{t('secretDesc')}</DialogDescription>
+            <DialogDescription>
+              {t('secretDesc')}
+              {wildcard ? <span className="block">{t('wildcardHint', { endpoint })}</span> : null}
+            </DialogDescription>
           </DialogHeader>
           {config ? <pre className="max-h-[60vh] overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap break-all">{config}</pre> : null}
           <DialogFooter>

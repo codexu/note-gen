@@ -131,6 +131,7 @@ interface ChatState {
   // === 新增：会话管理 ===
   // 当前会话
   currentConversationId: number | null
+  placeholderSequence: number
   conversations: Conversation[]
   isTemporaryConversation: boolean // 临时会话仅保存在内存中
 
@@ -146,6 +147,10 @@ interface ChatState {
 }
 
 let nextTemporaryChatId = -1
+
+// Advance only on explicit new chats. The first message just assigns a database ID.
+let placeholderSequence = 0
+const conversationPlaceholders = new Map<number, number>()
 
 const useChatStore = create<ChatState>((set, get) => ({
   reasoningOverride: null,
@@ -360,6 +365,7 @@ const useChatStore = create<ChatState>((set, get) => ({
       const { createConversation } = await import('@/db/conversations')
       conversationId = await createConversation('新对话')
       // 设置为当前会话并刷新会话列表
+      conversationPlaceholders.set(conversationId, get().placeholderSequence)
       set({ currentConversationId: conversationId })
       await get().initConversations()
     }
@@ -568,6 +574,7 @@ const useChatStore = create<ChatState>((set, get) => ({
 
   // === 新增：会话管理方法 ===
   currentConversationId: null,
+  placeholderSequence: 0,
   conversations: [],
   isTemporaryConversation: false,
 
@@ -581,7 +588,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     const { createConversation: createConv } = await import('@/db/conversations')
     const id = await createConv(title)
     // 设置为当前会话并刷新会话列表
-    set({ currentConversationId: id, isTemporaryConversation: false, reasoningOverride: null })
+    conversationPlaceholders.set(id, ++placeholderSequence)
+    set({ currentConversationId: id, placeholderSequence, isTemporaryConversation: false, reasoningOverride: null })
     await get().initConversations()
     return id
   },
@@ -600,6 +608,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     const data = await getChatsByConversation(id)
     set({
       currentConversationId: id,
+      placeholderSequence: conversationPlaceholders.get(id) ?? 0,
       reasoningOverride: previousConversationId === id ? get().reasoningOverride : null,
       chats: data,
       isTemporaryConversation: false,
@@ -632,6 +641,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     })
     const { deleteConversation: deleteConv } = await import('@/db/conversations')
     await deleteConv(id)
+    conversationPlaceholders.delete(id)
 
     const { currentConversationId, conversations, switchConversation } = get()
 
@@ -684,6 +694,7 @@ const useChatStore = create<ChatState>((set, get) => ({
         // 空会话，直接删除
         const { deleteConversation: deleteConv } = await import('@/db/conversations')
         await deleteConv(currentConversationId)
+        conversationPlaceholders.delete(currentConversationId)
       }
       // 刷新会话列表
       await get().initConversations()
@@ -693,6 +704,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     // 等到用户发送第一条消息时才创建会话
     set({
       currentConversationId: null,
+      placeholderSequence: ++placeholderSequence,
       chats: [],
       isTemporaryConversation: false,
       reasoningOverride: null,
@@ -709,6 +721,7 @@ const useChatStore = create<ChatState>((set, get) => ({
   startTemporaryConversation: () => {
     set({
       currentConversationId: null,
+      placeholderSequence: ++placeholderSequence,
       chats: [],
       isTemporaryConversation: true,
       reasoningOverride: null,

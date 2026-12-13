@@ -522,7 +522,8 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     const useCanvasStore = (await import('@/stores/canvas')).default
     const canvasStore = useCanvasStore.getState()
     const mobileContexts = useChatStore.getState().mobileActiveContexts
-    const activeCanvasId = !onboardingAttempt && (!isMobile || mobileContexts.canvasId)
+    const activeCanvasId = !onboardingAttempt && useSettingStore.getState().autoLinkOpenContent
+      && (!isMobile || mobileContexts.canvasId)
       ? canvasStore.activeCanvasId
       : null
     let pendingCapacityProbe: { contextWindow: number } | undefined

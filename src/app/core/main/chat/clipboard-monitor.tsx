@@ -2,10 +2,9 @@
 import { useTranslations } from 'next-intl'
 import { Clipboard, ClipboardX } from 'lucide-react'
 import { TooltipButton } from '@/components/tooltip-button'
-import { useState, useEffect, useId } from 'react'
+import { useState, useEffect } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
-import { Switch } from '@/components/ui/switch'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { ChatToolSwitch } from './chat-tool-item'
 
 interface ClipboardMonitorProps {
   display?: 'icon' | 'panel'
@@ -14,7 +13,6 @@ interface ClipboardMonitorProps {
 export function ClipboardMonitor({ display = 'icon' }: ClipboardMonitorProps) {
   const t = useTranslations('record.chat.input.clipboardMonitor')
   const tTools = useTranslations('record.chat.input.toolsMenu')
-  const id = useId()
   const [isEnabled, setIsEnabled] = useState(true)
 
   // Sync with store.json on mount
@@ -45,21 +43,13 @@ export function ClipboardMonitor({ display = 'icon' }: ClipboardMonitorProps) {
 
   if (display === 'panel') {
     return (
-      <Item size="xs" className="min-h-14 flex-nowrap gap-3 px-2 py-2.5">
-        <ItemMedia variant="icon"><Clipboard /></ItemMedia>
-        <ItemContent className="min-w-0 gap-0.5">
-          <ItemTitle><label htmlFor={id}>{tTools('clipboard.title')}</label></ItemTitle>
-          <ItemDescription id={`${id}-description`}>{tTools('clipboard.description')}</ItemDescription>
-        </ItemContent>
-        <ItemActions className="shrink-0">
-          <Switch
-            id={id}
-            checked={isEnabled}
-            aria-describedby={`${id}-description`}
-            onCheckedChange={() => void toggleClipboardMonitor()}
-          />
-        </ItemActions>
-      </Item>
+      <ChatToolSwitch
+        icon={Clipboard}
+        title={tTools('clipboard.title')}
+        description={tTools('clipboard.description')}
+        checked={isEnabled}
+        onCheckedChange={() => void toggleClipboardMonitor()}
+      />
     )
   }
 

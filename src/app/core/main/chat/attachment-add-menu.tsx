@@ -90,12 +90,9 @@ export function AttachmentAddMenu({
     const Icon = action.icon
     return (
       <>
-        <Icon data-icon="inline-start" />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-          <span className="truncate">{t(`${action.id}.title`)}</span>
-          <span className="truncate text-xs font-normal text-muted-foreground">{t(`${action.id}.description`)}</span>
-        </span>
-        {'shortcut' in action && <Kbd>{action.shortcut}</Kbd>}
+        <Icon aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-left">{t(`${action.id}.title`)}</span>
+        {'shortcut' in action && <Kbd className="size-5 shrink-0">{action.shortcut}</Kbd>}
       </>
     )
   }
@@ -126,9 +123,16 @@ export function AttachmentAddMenu({
             {ACTION_GROUPS.map((group, index) => (
               <div key={group.id} role="group" aria-label={t(`groups.${group.id}`)}>
                 {index > 0 && <Separator className="my-2" />}
-                <p className="px-3 py-2 text-xs font-medium text-muted-foreground">{t(`groups.${group.id}`)}</p>
+                <p className="px-2 py-2 text-xs font-medium text-muted-foreground">{t(`groups.${group.id}`)}</p>
                 {group.actions.map(action => (
-                  <Button key={action.id} type="button" variant="ghost" className="h-auto min-h-14 w-full justify-start gap-3 px-3 py-2.5" onClick={() => selectAction(action.id)}>
+                  <Button
+                    key={action.id}
+                    type="button"
+                    variant="ghost"
+                    className="h-11 w-full justify-start gap-3 px-2"
+                    aria-description={t(`${action.id}.description`)}
+                    onClick={() => selectAction(action.id)}
+                  >
                     {renderAction(action)}
                   </Button>
                 ))}
@@ -143,13 +147,19 @@ export function AttachmentAddMenu({
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-72 max-w-[calc(100vw-2rem)] p-1.5" onCloseAutoFocus={handleCloseAutoFocus}>
+      <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-64 max-w-[calc(100vw-2rem)] p-1.5" onCloseAutoFocus={handleCloseAutoFocus}>
         {ACTION_GROUPS.map((group, index) => (
           <DropdownMenuGroup key={group.id}>
-            {index > 0 && <DropdownMenuSeparator className="my-1.5" />}
+            {index > 0 && <DropdownMenuSeparator className="mx-0 my-1.5" />}
             <DropdownMenuLabel className="px-2 py-1.5 text-xs text-muted-foreground">{t(`groups.${group.id}`)}</DropdownMenuLabel>
             {group.actions.map(action => (
-              <DropdownMenuItem key={action.id} className="gap-3 px-2 py-2.5" onSelect={() => selectAction(action.id)}>
+              <DropdownMenuItem
+                key={action.id}
+                className="h-10 gap-3 rounded-lg px-2 font-medium"
+                title={t(`${action.id}.description`)}
+                aria-description={t(`${action.id}.description`)}
+                onSelect={() => selectAction(action.id)}
+              >
                 {renderAction(action)}
               </DropdownMenuItem>
             ))}

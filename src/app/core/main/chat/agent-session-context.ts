@@ -1,5 +1,6 @@
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import useChatStore from '@/stores/chat'
+import useSettingStore from '@/stores/setting'
 import type { AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { isLinkedFolder, type LinkedResource, type MarkdownFile } from '@/lib/files'
@@ -75,7 +76,7 @@ export function getContextualArticleSnapshot(articleState: {
   currentArticle: string
 }, isMobile: boolean) {
   const mobileContexts = useChatStore.getState().mobileActiveContexts
-  const includeArticle = !isMobile || Boolean(mobileContexts.articlePath)
+  const includeArticle = useSettingStore.getState().autoLinkOpenContent && (!isMobile || Boolean(mobileContexts.articlePath))
   return {
     activeFilePath: includeArticle ? articleState.activeFilePath : '',
     currentArticle: includeArticle ? articleState.currentArticle : '',

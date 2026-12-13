@@ -118,6 +118,8 @@ function createImageAttachmentId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+const CHAT_PLACEHOLDERS = ['default', 'chat', 'write', 'create', 'task', 'help', 'shortcuts'] as const
+
 export const ChatInput = React.memo(function ChatInput() {
   const [text, setTextValue] = useState("")
   const [onboardingDraft, setOnboardingDraft] = useState<{ attemptId: string; prompt: string } | null>(null)
@@ -143,7 +145,7 @@ export const ChatInput = React.memo(function ChatInput() {
     requestAnimationFrame(() => textareaRef.current?.focus())
   }), [setText])
 
-  const { primaryModel, aiModelList } = useSettingStore()
+  const { primaryModel, aiModelList, autoLinkOpenContent } = useSettingStore()
   const settingsReady = useSettingsHydrationStore(state => state.status === 'ready')
   const hasChatModel = React.useMemo(() => Boolean(findGroupedChatModel(collectGroupedChatModels(aiModelList), primaryModel)), [aiModelList, primaryModel])
   const {
@@ -161,6 +163,7 @@ export const ChatInput = React.memo(function ChatInput() {
     agentState,
     isTemporaryConversation,
     currentConversationId,
+    placeholderSequence,
     mobileActiveContexts,
   } = useChatStore()
   const showModelSetup = settingsReady && !hasChatModel && !loading
@@ -181,7 +184,7 @@ export const ChatInput = React.memo(function ChatInput() {
     name: string
     context: string
   }[]>([])
-  const activeBrowserTab = !isMobile
+  const activeBrowserTab = autoLinkOpenContent && !isMobile
     ? openTabs.find(tab => tab.id === activeTabId && tab.kind === 'browser' && tab.url)
     : undefined
   const browserPageKey = activeBrowserTab ? `${activeBrowserTab.id}:${activeBrowserTab.url}` : ''
@@ -201,6 +204,7 @@ export const ChatInput = React.memo(function ChatInput() {
     ? openTabs.find(tab => tab.id === activeTabId)?.path || activeFilePath
     : ''
   const activeContextPaths = React.useMemo(() => {
+    if (!autoLinkOpenContent) return []
     if (!isMobile) {
       return activeDesktopTabPath
         && !activeDesktopTabPath.startsWith('blank://')
@@ -214,14 +218,14 @@ export const ChatInput = React.memo(function ChatInput() {
       mobileActiveContexts.markId === null ? null : getRecordTabPath(mobileActiveContexts.markId),
       mobileActiveContexts.canvasId ? getCanvasTabPath(mobileActiveContexts.canvasId) : null,
     ].filter((path): path is string => Boolean(path))
-  }, [activeDesktopTabPath, isMobile, mobileActiveContexts])
-  const contextualActiveFilePath = !isMobile || mobileActiveContexts.articlePath
+  }, [activeDesktopTabPath, autoLinkOpenContent, isMobile, mobileActiveContexts])
+  const contextualActiveFilePath = autoLinkOpenContent && (!isMobile || mobileActiveContexts.articlePath)
     ? activeFilePath
     : ''
   const contextualCurrentArticle = contextualActiveFilePath ? currentArticle : ''
   const storedCanvasSelectionContext = useCanvasStore(state => state.selectionContext)
   const [lockedCanvasContext, setLockedCanvasContext] = useState<CanvasSelectionContext | null>(null)
-  const canvasSelectionContext = lockedCanvasContext || (!isMobile || mobileActiveContexts.canvasId
+  const canvasSelectionContext = lockedCanvasContext || (autoLinkOpenContent && (!isMobile || mobileActiveContexts.canvasId)
     ? storedCanvasSelectionContext
     : null)
   const setCanvasSelectionContext = useCanvasStore(state => state.setSelectionContext)
@@ -233,13 +237,15 @@ export const ChatInput = React.memo(function ChatInput() {
   const onboardingAttempt = useDesktopOnboardingStore(state =>
     state.attempt?.step === 'ai-polish' ? state.attempt : null,
   )
-  const defaultPlaceholder = t('record.chat.input.placeholder.default')
+  const placeholderKey = CHAT_PLACEHOLDERS[placeholderSequence % CHAT_PLACEHOLDERS.length]
+  const defaultPlaceholder = t(`record.chat.input.placeholder.${placeholderKey}`)
   const pendingPlaceholder = t('record.chat.input.placeholder.pending')
   const approvalPlaceholder = t('record.chat.input.placeholder.approval')
   const [inputHistory, setInputHistory] = useLocalStorage<string[]>('chat-input-history', [])
   const [historyIndex, setHistoryIndex] = useState(-1)
   const [tempInput, setTempInput] = useState('')
   const [linkedResource, setLinkedResource] = useState<LinkedResource | null>(null)
+  const autoLinkedResourceRef = useRef<LinkedResource | null>(null)
   const linkedResourceRef = useRef(linkedResource)
   linkedResourceRef.current = linkedResource
   const dismissedNotePathRef = useRef<string | null>(null)
@@ -265,7 +271,7 @@ export const ChatInput = React.memo(function ChatInput() {
   const canvasPromptTypingTimers = useRef<number[]>([])
   const maxImageSizeLabel = formatFileSize(MAX_IMAGE_ATTACHMENT_SIZE_BYTES)
   const [lockedQuote, setLockedQuote] = useState<PendingQuote | null>(null)
-  const activeQuote = lockedQuote || pendingQuote || editorSelectionQuote
+  const activeQuote = lockedQuote || pendingQuote || (autoLinkOpenContent ? editorSelectionQuote : null)
   const visibleActiveTabContexts = React.useMemo(
     () => activeTabContexts.filter(context => {
       if (context.kind === 'record') {
@@ -1277,11 +1283,15 @@ export const ChatInput = React.memo(function ChatInput() {
     })
     emitter.on('fileSelected', (event: unknown) => {
       setLockedKeys(current => current.filter(key => !key.startsWith('resource:')))
+      autoLinkedResourceRef.current = null
+      setLinkedResourcePreview(null)
       setLinkedResource(event as MarkdownFile)
       setChatLinkedResource(event as MarkdownFile)
     })
     emitter.on('folderSelected', (event: unknown) => {
       setLockedKeys(current => current.filter(key => !key.startsWith('resource:')))
+      autoLinkedResourceRef.current = null
+      setLinkedResourcePreview(null)
       setLinkedResource(event as LinkedFolder)
       setChatLinkedResource(event as LinkedFolder)
     })
@@ -1498,9 +1508,11 @@ ${previewLines.join('\n')}
       if (cancelled) return
       const locked = new Set(lockedKeysRef.current)
       const currentResource = linkedResourceRef.current
-      const preserveLockedResource = Boolean(currentResource && locked.has(getLinkedResourceContextKey(currentResource)))
+      const preserveResource = currentResource && (
+        currentResource !== autoLinkedResourceRef.current || locked.has(getLinkedResourceContextKey(currentResource))
+      )
       if (
-        preserveLockedResource
+        preserveResource
         && nextLinkedResource
         && !isLinkedFolder(nextLinkedResource)
         && nextLinkedResource.path !== currentResource?.path
@@ -1512,10 +1524,13 @@ ${previewLines.join('\n')}
         const retainedKeys = new Set(retained.map(getMentionedContextKey))
         return [...retained, ...nextActiveContexts.filter(context => !retainedKeys.has(getMentionedContextKey(context)))]
       })
-      if (!isMobile && !noteContextPath) return
-      if (preserveLockedResource) return
-      if (!isMobile && noteContextPath === dismissedNotePathRef.current) return
-      if (!isMobile) dismissedNotePathRef.current = null
+      if (!autoLinkOpenContent) dismissedNotePathRef.current = null
+      if (preserveResource) return
+      if (autoLinkOpenContent && !isMobile) {
+        if (!noteContextPath || noteContextPath === dismissedNotePathRef.current) return
+        dismissedNotePathRef.current = null
+      }
+      autoLinkedResourceRef.current = nextLinkedResource
       setLinkedResource(nextLinkedResource)
       setChatLinkedResource(nextLinkedResource)
       setLinkedResourcePreview(nextLinkedResourcePreview)
@@ -1525,7 +1540,7 @@ ${previewLines.join('\n')}
     return () => {
       cancelled = true
     }
-  }, [activeContextPaths, autoLinkRevision, isMobile, setChatLinkedResource, setLinkedResourcePreview])
+  }, [activeContextPaths, autoLinkOpenContent, autoLinkRevision, isMobile, setChatLinkedResource, setLinkedResourcePreview])
 
   const onboardingPrompt = onboardingAttempt ? tGuide('intro', { path: onboardingAttempt.notePath }) : ''
   const isOnboardingNoteActive = Boolean(onboardingAttempt && activeFilePath === onboardingAttempt.notePath)

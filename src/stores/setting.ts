@@ -207,6 +207,8 @@ interface SettingState {
   textToSpeechMode: SpeechMode
   setTextToSpeechMode: (mode: SpeechMode) => Promise<void>
 
+  autoLinkOpenContent: boolean
+  setAutoLinkOpenContent: (enabled: boolean) => Promise<void>
   dictationMode: DictationMode
   setDictationMode: (mode: DictationMode) => Promise<void>
   speechToTextMode: SpeechMode
@@ -1135,6 +1137,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     const store = await Store.load('store.json')
     await store.set('textToSpeechMode', normalizedMode)
     set({ textToSpeechMode: normalizedMode })
+  },
+
+  autoLinkOpenContent: true,
+  setAutoLinkOpenContent: async (enabled) => {
+    set({ autoLinkOpenContent: enabled })
+    const store = await Store.load('store.json')
+    await store.set('autoLinkOpenContent', enabled)
+    await store.save()
   },
 
   dictationMode: 'auto',

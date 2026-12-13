@@ -4570,7 +4570,13 @@
         "unlockContext": "Unlock context",
         "removeContext": "Remove context",
         "placeholder": {
-          "default": "Type a message...",
+          "default": "Ask a question or turn your notes into an article…",
+          "chat": "What would you like to chat about?",
+          "write": "What would you like to write today?",
+          "create": "Ask a question, organize your notes, or write an article…",
+          "task": "Ask a question or describe a task…",
+          "help": "How can I help?",
+          "shortcuts": "Ask a question, type @ to reference content or / to use a skill",
           "pending": "Type a message, then adjust it in the pending list...",
           "approval": "Type revised instructions to replace the pending action...",
           "noApiKey": "No API Key configured, can't use AI chat...",
@@ -4656,6 +4662,10 @@
           "mcp": {
             "title": "MCP servers",
             "description": "Connect external services and tools"
+          },
+          "autoLink": {
+            "title": "Auto-link open content",
+            "description": "Include the current note, record, canvas, or web page in chat."
           },
           "clipboard": {
             "title": "Clipboard monitoring",

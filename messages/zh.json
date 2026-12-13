@@ -4483,7 +4483,13 @@
         "unlockContext": "取消锁定",
         "removeContext": "移除关联",
         "placeholder": {
-          "default": "你可以提问或将记录整理为文章...",
+          "default": "提问，或将记录整理成文章…",
+          "chat": "想聊些什么？",
+          "write": "今天想写点什么？",
+          "create": "提问、整理记录或创作文章…",
+          "task": "输入问题，或描述你想完成的任务…",
+          "help": "有什么可以帮你的？",
+          "shortcuts": "提问，输入 @ 引用内容，/ 使用技能",
           "pending": "输入消息，发送后可在待处理列表中调整...",
           "approval": "输入修改要求以替代当前待确认操作...",
           "noApiKey": "未配置 API Key，无法使用 AI 对话功能...",
@@ -4569,6 +4575,10 @@
           "mcp": {
             "title": "MCP 服务",
             "description": "连接外部服务与工具"
+          },
+          "autoLink": {
+            "title": "自动关联当前内容",
+            "description": "将当前笔记、记录、画布或网页加入对话上下文"
           },
           "clipboard": {
             "title": "剪贴板监听",

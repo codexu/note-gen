@@ -5,6 +5,7 @@ import { Copy, FileCode, FileJson, FileText } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
+import { serializeClipboardBlocks } from '../markdown-selection'
 import { markdownToPlainText } from '@/lib/markdown-to-plain-text'
 import { parseMarkdownToJson, renderMarkdownToHtml, type MarkdownExportSource } from '../markdown-export'
 import {
@@ -21,6 +22,7 @@ import {
 
 interface CopyButtonProps {
   editor: Editor
+  sourceMode?: boolean
   markdown?: string
   getMarkdown?: () => string
   kind?: MarkdownExportSource['kind']
@@ -29,7 +31,7 @@ interface CopyButtonProps {
 
 type CopyFormat = 'markdown' | 'html' | 'json' | 'text'
 
-export function CopyButton({ editor, markdown, getMarkdown, kind, submenuLabel }: CopyButtonProps) {
+export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, submenuLabel }: CopyButtonProps) {
   const t = useTranslations('record.mark.detail')
   const label = kind === 'record' ? t('copyBody') : '复制'
   const [isOpen, setIsOpen] = useState(false)
@@ -67,8 +69,13 @@ export function CopyButton({ editor, markdown, getMarkdown, kind, submenuLabel }
   )
 
   const handleCopyMarkdown = useCallback(() => {
-    void copyToClipboard(getCurrentMarkdown, 'markdown')
-  }, [copyToClipboard, getCurrentMarkdown])
+    void copyToClipboard(() => {
+      if (sourceMode || markdown !== undefined || !editor.markdown || editor.isDestroyed) {
+        return getCurrentMarkdown()
+      }
+      return serializeClipboardBlocks(editor.markdown, editor.getJSON().content ?? [])
+    }, 'markdown')
+  }, [copyToClipboard, editor, getCurrentMarkdown, markdown, sourceMode])
 
   const handleCopyHtml = useCallback(() => {
     void copyToClipboard(

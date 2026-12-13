@@ -1,3 +1,4 @@
+import type { JSONContent } from '@tiptap/core'
 import type { MarkdownManager } from '@tiptap/markdown'
 import type { Slice } from '@tiptap/pm/model'
 import type { Selection } from '@tiptap/pm/state'
@@ -22,6 +23,38 @@ function isInlineCodeOnlySelection(slice: Slice): boolean {
   return hasText && containsOnlyInlineCode
 }
 
+function isEmptyParagraph(node: JSONContent) {
+  return node.type === 'paragraph' && !node.content?.length
+}
+
+// Only annotate the temporary JSON snapshot, never the editor document.
+// Nested paragraphs still need their list or quote renderer's indentation.
+function markNestedEmptyParagraphs(node: JSONContent) {
+  if (isEmptyParagraph(node)) {
+    node.attrs = { ...node.attrs, clipboardEmpty: true }
+  } else {
+    node.content?.forEach(markNestedEmptyParagraphs)
+  }
+}
+
+export function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent[]): string {
+  const parts: string[] = []
+  let emptyCount = 0
+  for (const block of blocks) {
+    if (isEmptyParagraph(block)) {
+      emptyCount++
+      continue
+    }
+
+    // Markdown already requires one blank line between independent blocks.
+    const breaks = parts.length ? Math.max(2, emptyCount + 1) : emptyCount
+    markNestedEmptyParagraphs(block)
+    parts.push('\n'.repeat(breaks), markdown.serialize({ type: 'doc', content: [block] }))
+    emptyCount = 0
+  }
+  return parts.join('') + '\n'.repeat(emptyCount)
+}
+
 export function serializeMarkdownSelection(markdown: MarkdownManager, selection: Selection, slice: Slice): string {
   const selectionJson = slice.content.toJSON()
   if (selection.$from.parent.inlineContent && selection.$from.sameParent(selection.$to)) {
@@ -30,5 +63,5 @@ export function serializeMarkdownSelection(markdown: MarkdownManager, selection:
       : markdown.renderNodes(selectionJson)
   }
 
-  return markdown.serialize({ type: 'doc', content: selectionJson })
+  return serializeClipboardBlocks(markdown, selectionJson ?? [])
 }

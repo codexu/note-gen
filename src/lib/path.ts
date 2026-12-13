@@ -1,4 +1,19 @@
+import { sep } from '@tauri-apps/api/path'
 import type { DirTree } from "@/stores/article"
+
+// POSIX 文件名可以包含反斜杠。预渲染和非 Tauri 环境也保留原名。
+export function normalizePathSeparators(path: string) {
+  if (!path.includes('\\') || typeof window === 'undefined') return path
+  try {
+    return sep() === '\\' ? path.replace(/\\/g, '/') : path
+  } catch {
+    return path
+  }
+}
+
+export function getPathName(path: string) {
+  return normalizePathSeparators(path).split('/').pop() || ''
+}
 
 function isAbsoluteOrVirtualPath(path: string) {
   return (
@@ -17,8 +32,7 @@ export function normalizeRelativePath(path: string) {
   if (!path || isAbsoluteOrVirtualPath(path)) {
     return path
   }
-  return path
-    .replace(/\\/g, '/')
+  return normalizePathSeparators(path)
     .replace(/^(?:\.\/)+/, '')
     .replace(/\/+/g, '/')
     .replace(/^\/+|\/+$/g, '')
@@ -26,7 +40,7 @@ export function normalizeRelativePath(path: string) {
 
 export function joinRelativePath(...parts: string[]) {
   return parts
-    .map(part => part.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+    .map(part => normalizePathSeparators(part.trim()).replace(/^\/+|\/+$/g, ''))
     .filter(Boolean)
     .join('/')
 }

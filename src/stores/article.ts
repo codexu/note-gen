@@ -14,7 +14,7 @@ import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-ma
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
 import type { EditorViewMode } from '@/lib/editor-layout-styles'
-import { getCurrentFolder, computedParentPath, normalizeRelativePath } from '@/lib/path'
+import { getCurrentFolder, computedParentPath, getPathName, normalizePathSeparators, normalizeRelativePath } from '@/lib/path'
 import useVectorStore from './vector'
 import { join, appDataDir } from '@tauri-apps/api/path'
 import { BaseDirectory, DirEntry, exists, mkdir, readDir, readTextFile, writeTextFile, stat } from '@tauri-apps/plugin-fs'
@@ -480,7 +480,8 @@ function mergeCloudFolderRemoteEntries(
   const remoteEntries = new Map<string, DirTree>()
 
   for (const file of files) {
-    const key = file.key.replace(/^\/+|\/+$/g, '')
+    // 旧 Windows 快照可能同时包含两种分隔符，优先使用标准路径的元数据。
+    const key = normalizePathSeparators(file.key).replace(/^\/+|\/+$/g, '')
     const relativePath = normalizedPath
       ? key.startsWith(`${normalizedPath}/`)
         ? key.slice(normalizedPath.length + 1)
@@ -488,12 +489,13 @@ function mergeCloudFolderRemoteEntries(
       : key
     if (!relativePath) continue
 
+    if (/(^|\/)\.{1,2}(\/|$)/.test(relativePath)) continue
     const [name, ...remainingSegments] = relativePath.split('/')
     if (!name || name.startsWith('.')) continue
 
     const isDirectory = remainingSegments.length > 0
     const entryKey = `${isDirectory ? 'directory' : 'file'}:${name}`
-    if (remoteEntries.has(entryKey)) continue
+    if (remoteEntries.has(entryKey) && (isDirectory || file.key !== key)) continue
     remoteEntries.set(entryKey, {
       name,
       isFile: !isDirectory,
@@ -892,7 +894,7 @@ export const findFolderInTree = (path: string, tree: DirTree[]): DirTree | null 
 
 function isLikelyFilePath(path: string): boolean {
   const normalizedPath = normalizeRelativePath(path)
-  const name = normalizedPath.split(/[\\/]/).pop() || normalizedPath
+  const name = getPathName(normalizedPath) || normalizedPath
   return name.includes('.')
 }
 
@@ -1414,15 +1416,16 @@ const useArticleStore = create<NoteState>((set, get) => ({
       ? currentFileTabOpenRequest
       : null
     const matchingOpenTab = get().openTabs.find(tab => tab.path === nextPath)
+    const fileName = getPathName(nextPath)
     const requestedTabName = options?.tabMetadata?.name
       || matchingFileTabOpenRequest?.name
       || matchingOpenTab?.name
-      || nextPath.split(/[\\/]/).pop()
+      || fileName
       || nextPath
     const requestedTabIsFolder = options?.tabMetadata?.isFolder
       ?? matchingFileTabOpenRequest?.isFolder
       ?? matchingOpenTab?.isFolder
-      ?? !(nextPath.split(/[\\/]/).pop() || '').includes('.')
+      ?? !fileName.includes('.')
     const pendingFileTabOpenRequest = options?.tabOpenMode && nextPath
       ? {
           id: ++fileTabOpenRequestSequence,
@@ -1434,7 +1437,6 @@ const useArticleStore = create<NoteState>((set, get) => ({
       : matchingFileTabOpenRequest
         ? matchingFileTabOpenRequest
         : null
-    const fileName = nextPath.split(/[\\/]/).pop() || ''
     const shouldReadArticle = Boolean(
       !requestedTabIsFolder && fileName && fileName.includes('.')
     )
@@ -2390,7 +2392,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
             path: nextPath,
             name: nextPath === currentFileTabOpenRequest.path
               ? currentFileTabOpenRequest.name
-              : nextPath.split(/[\\/]/).pop() || currentFileTabOpenRequest.name,
+              : getPathName(nextPath) || currentFileTabOpenRequest.name,
           }
         })()
       : null
@@ -3367,7 +3369,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       const currentState = get()
 
       const activeEntry = getCurrentFolder(activeFilePath, currentState.fileTree)
-      const activeName = activeFilePath.split(/[\\/]/).pop() || ''
+      const activeName = getPathName(activeFilePath)
       const activeIsFile = activeEntry?.isFile ?? activeName.includes('.')
       if (!activeIsFile) {
         set({ activeFilePath })
@@ -3494,6 +3496,12 @@ const useArticleStore = create<NoteState>((set, get) => ({
       collapsibleList,
       collapsibleListInitialized: true
     })
+    if (scopedList && (
+      scopedList.length !== collapsibleList.length
+      || scopedList.some((item, index) => item !== collapsibleList[index])
+    )) {
+      await store.set(key, collapsibleList)
+    }
     const storedActiveFilePath = await store.get<string>(await getWorkspaceStoreKey('activeFilePath')) ?? ''
     return storedActiveFilePath && !isVirtualOpenTabPath(storedActiveFilePath)
       ? normalizeRelativePath(storedActiveFilePath)
@@ -3531,7 +3539,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
           ...(matchingOpenRequest ? {
             tabOpenMode: matchingOpenRequest.mode,
             tabMetadata: {
-              name: actualPath.split(/[\\/]/).pop() || matchingOpenRequest.name,
+              name: getPathName(actualPath) || matchingOpenRequest.name,
               isFolder: matchingOpenRequest.isFolder,
             },
           } : {}),
@@ -3853,9 +3861,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
       const previousRecoveryPath = diskState.recovery?.path
       const recoveryPath = await saveEditorText(pathOptions, contents, diskState, preserveSeparately)
       if (recoveryPath && recoveryPath !== previousRecoveryPath) {
-        const fileName = recoveryPath.split(/[\\/]/).pop() || recoveryPath
+        const fileName = getPathName(recoveryPath) || recoveryPath
         if (!isAbsoluteFsPath(path)) {
-          const relative = path.replace(/[^\\/]+$/, () => fileName)
+          const relative = path.replace(/[^/]+$/, () => fileName)
           get().insertLocalEntry(relative, false)
         }
         emitter.emit('editor-external-change-preserved', { path, fileName })

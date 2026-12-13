@@ -20,8 +20,15 @@ import {
 import { writeSelfHostedWorkspaceText } from '@/lib/self-hosted-sync/files'
 import type { EditorTextSaveState } from '@/lib/editor-text-save'
 
+// Moving a tab between groups remounts its editor. A cached draft may still be
+// waiting for a save or already belong to a conflict copy.
+export interface MarkdownTabSnapshot {
+  content: string
+  diskState: EditorTextSaveState
+}
+
 interface MdEditorProps {
-  tabContentsRef: RefObject<Record<string, string>>
+  tabContentsRef: RefObject<Record<string, MarkdownTabSnapshot>>
   filePath: string
   isActive: boolean
   disabled?: boolean
@@ -129,9 +136,10 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       .catch(() => null)
     const handleSyncContentUpdated = async (event: Events['sync-content-updated']) => {
       if (!event || typeof event.content !== 'string') return
+      if (!editorPathsReferToSameFile(event.path, filePath, event.workspaceRoot)) return
 
       const eventSequence = ++syncEventSequence
-      const cachedContentBeforeRootCheck = tabContentsRef.current?.[filePath]
+      const cachedContentBeforeRootCheck = tabContentsRef.current[filePath]?.content
       if (event.workspaceRoot) {
         const currentWorkspaceRoot = await currentWorkspaceRootPromise
         if (
@@ -143,17 +151,13 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
             event.workspaceRoot,
           )
           || (
-            tabContentsRef.current?.[filePath] !== cachedContentBeforeRootCheck
-            && tabContentsRef.current?.[filePath] !== event.content
+            tabContentsRef.current[filePath]?.content !== cachedContentBeforeRootCheck
+            && tabContentsRef.current[filePath]?.content !== event.content
           )
         ) {
           return
         }
       }
-      if (!editorPathsReferToSameFile(event.path, filePath, event.workspaceRoot)) {
-        return
-      }
-
       expectedContentRef.current = event.content
       diskStateRef.current = { content: event.content }
       contentInitializedRef.current = true
@@ -163,7 +167,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         event.workspaceRoot,
       )
       if (tabContentsRef.current) {
-        tabContentsRef.current[filePath] = event.content
+        tabContentsRef.current[filePath] = { content: event.content, diskState: diskStateRef.current }
       }
       if (targetIsActive) {
         useArticleStore.getState().setCurrentArticle(event.content)
@@ -219,8 +223,8 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
 
     // Bug fix: Check cache first
     if (tabContentsRef.current && tabContentsRef.current[filePath] !== undefined) {
-      const content = tabContentsRef.current[filePath]
-      diskStateRef.current = { content }
+      const { content, diskState } = tabContentsRef.current[filePath]
+      diskStateRef.current = diskState
       setInitialContent(content)
       loadedPathsRef.current.add(filePath)
       contentInitializedRef.current = true
@@ -234,7 +238,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       diskStateRef.current = { content: currentArticle }
       setInitialContent(currentArticle)
       if (tabContentsRef.current) {
-        tabContentsRef.current[filePath] = currentArticle
+        tabContentsRef.current[filePath] = { content: currentArticle, diskState: diskStateRef.current }
       }
       loadedPathsRef.current.add(filePath)
       contentInitializedRef.current = true
@@ -251,7 +255,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         const content = await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
         if (disposed || loadedPathsRef.current.has(filePath)) return
         diskStateRef.current = { content }
-        if (tabContentsRef.current) tabContentsRef.current[filePath] = content
+        tabContentsRef.current[filePath] = { content, diskState: diskStateRef.current }
         loadedPathsRef.current.add(filePath)
         contentInitializedRef.current = true
         setInitialContent(content)
@@ -270,15 +274,22 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   useEffect(() => {
     if (activeFilePath !== filePath || articleLoading) return
 
+    // Reactivating a mounted tab reads the file again. Only the guarded reload
+    // may replace its cached draft with a different local disk version.
+    const cached = tabContentsRef.current[filePath]
+    if (!justPulledFile && !aiStreaming && cached && cached.content !== currentArticle) {
+      // Context consumers must see the open draft until the disk version is accepted.
+      const article = useArticleStore.getState()
+      if (article.activeFilePath === filePath && !article.loading && article.currentArticle === currentArticle) {
+        article.setCurrentArticle(cached.content)
+      }
+      return
+    }
     if (currentArticle !== initialContent) {
       // Bug fix: Set expected content BEFORE updating initialContent
       // This ensures handleContentChange knows what to expect
       expectedContentRef.current = currentArticle
       setInitialContent(currentArticle)
-      // Update cache
-      if (tabContentsRef.current) {
-        tabContentsRef.current[filePath] = currentArticle
-      }
       // Mark as initialized so that subsequent saves are allowed
       contentInitializedRef.current = true
 
@@ -288,6 +299,9 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
         diskStateRef.current = { content: currentArticle }
         emitter.emit('editor-content-from-remote', { content: currentArticle })
       }
+      if (diskStateRef.current) {
+        tabContentsRef.current[filePath] = { content: currentArticle, diskState: diskStateRef.current }
+      }
     } else if (currentArticle === '' && initialContent === '') {
       // Genuinely empty file - hide loading and mark as initialized
       // Bug fix: Set expected content for empty file
@@ -295,7 +309,7 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       // Mark as initialized for empty files so user can start typing
       contentInitializedRef.current = true
     }
-  }, [activeFilePath, articleLoading, currentArticle, filePath, tabContentsRef, initialContent, justPulledFile])
+  }, [activeFilePath, aiStreaming, articleLoading, currentArticle, filePath, tabContentsRef, initialContent, justPulledFile])
 
   // Handle content changes for this editor's document. Split groups may edit a
   // document before the global active-file transition has finished, so always
@@ -325,7 +339,9 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
     // TipTap can flush an edit as the old tab unmounts after a rename.
     const savePath = savePathRef.current
     if (savePath) {
-      if (tabContentsRef.current) tabContentsRef.current[savePath] = content
+      if (diskStateRef.current) {
+        tabContentsRef.current[savePath] = { content, diskState: diskStateRef.current }
+      }
       const previewTab = useArticleStore.getState().openTabs.find(tab => (
         tab.path === savePath && tab.preview
       ))
@@ -469,6 +485,15 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
       {/* Editor - initialContent only set once on mount */}
       <TipTapEditor
         initialContent={initialContent ?? ''}
+        diskBinding={{
+          state: diskStateRef,
+          isSaving: () => savePathRef.current !== filePath,
+          onReload: (content, diskState) => {
+            expectedContentRef.current = null
+            tabContentsRef.current[filePath] = { content, diskState }
+            setInitialContent(content)
+          },
+        }}
         onChange={handleContentChange}
         placeholder={tEditor('placeholder')}
         activeFilePath={filePath}

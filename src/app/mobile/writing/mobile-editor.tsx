@@ -251,6 +251,15 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
     <div className="flex-1 relative w-full h-full flex flex-col">
       <TipTapEditor
         initialContent={content}
+        diskBinding={{
+          state: diskStateRef,
+          isSaving: () => Boolean(savePromiseRef.current) || awaitingInitialContentRef.current,
+          onReload: next => {
+            receivedEditRef.current = false
+            contentRef.current = next
+            setContent(next)
+          },
+        }}
         onChange={handleContentChange}
         placeholder={tEditor('placeholder')}
         activeFilePath={activeFilePath}

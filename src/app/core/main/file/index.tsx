@@ -12,7 +12,6 @@ import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
 import { pasteIntoFolder } from './folder-item/paste-into-folder'
 import { useShallow } from 'zustand/react/shallow'
-import { useWorkspaceFileWatcher } from './use-workspace-file-watcher'
 import useSettingStore from '@/stores/setting'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
 import { filterFileTreeByVisibility } from './file-tree-model'
@@ -254,7 +253,6 @@ function useFileManagerShortcuts() {
 }
 
 export function FileSidebar() {
-  useWorkspaceFileWatcher()
   const {
     initCollapsibleList,
     initSortSettings,

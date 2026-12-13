@@ -32,6 +32,8 @@ interface Events {
   'editor-mode-changed': string;
   'external-content-update': string;
   'editor-content-from-remote': { content: string };
+  'editor-reload-from-disk': { path: string };
+  'editor-disk-change': { path: string; workspaceRoot: string };
   'editor-external-change-preserved': { path: string; fileName: string };
   'editor-save-failed': { path: string };
   'editor-file-content-updated': { path: string; content: string };

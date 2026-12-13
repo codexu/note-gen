@@ -97,6 +97,7 @@ import {
   type EditorWorkspaceLayout,
 } from './editor-group-layout'
 import { useDesktopOnboarding } from './use-desktop-onboarding'
+import type { MarkdownTabSnapshot } from './markdown/md-editor-wrapper'
 import type { OnboardingStepId } from './onboarding-state'
 
 const MARKDOWN_EXTENSIONS = new Set([
@@ -366,7 +367,7 @@ export function EditorLayout({
   const tRecordDetail = useTranslations('record.mark.detail')
   const tCommon = useTranslations('common')
 
-  const tabContentsRef = useRef<Record<string, string>>({})
+  const tabContentsRef = useRef<Record<string, MarkdownTabSnapshot>>({})
   const tabContentsWorkspacePathRef = useRef(workspacePath)
   if (tabContentsWorkspacePathRef.current !== workspacePath) {
     tabContentsWorkspacePathRef.current = workspacePath
@@ -514,7 +515,7 @@ export function EditorLayout({
 
   useEffect(() => {
     const handleFileContentUpdated = (event: Events['editor-file-content-updated']) => {
-      tabContentsRef.current[event.path] = event.content
+      tabContentsRef.current[event.path] = { content: event.content, diskState: { content: event.content } }
       const previewTab = useArticleStore.getState().openTabs.find(tab => (
         tab.path === event.path && tab.preview
       ))
@@ -524,9 +525,13 @@ export function EditorLayout({
       queueMicrotask(() => emitter.emit('sync-content-updated', event))
     }
     const handleFilePathChanged = (event: Events['editor-file-path-changed']) => {
-      const content = event.content ?? tabContentsRef.current[event.oldPath]
+      const cached = tabContentsRef.current[event.oldPath] ?? tabContentsRef.current[event.newPath]
       delete tabContentsRef.current[event.oldPath]
-      if (typeof content === 'string') tabContentsRef.current[event.newPath] = content
+      if (event.content !== undefined && event.content !== cached?.content && !cached?.diskState.recovery) {
+        tabContentsRef.current[event.newPath] = { content: event.content, diskState: { content: event.content } }
+      } else if (cached) {
+        tabContentsRef.current[event.newPath] = cached
+      }
     }
     const handleNavigationPathMoved = (event: Events['editor-navigation-path-moved']) => {
       const layoutIsReady = layoutReadyRef.current
@@ -539,7 +544,7 @@ export function EditorLayout({
       } else {
         event.markHandled?.()
       }
-      const movedContents: Array<[string, string]> = []
+      const movedContents: Array<[string, MarkdownTabSnapshot]> = []
       for (const [path, content] of Object.entries(tabContentsRef.current)) {
         const nextPath = path === event.oldPath
           ? event.newPath
@@ -547,6 +552,18 @@ export function EditorLayout({
             ? `${event.newPath}${path.slice(event.oldPath.length)}`
             : path
         if (nextPath === path) continue
+        // A directory move carries its conflict copies with it. Renaming a
+        // single note leaves its sibling copy where it was.
+        const recovery = content.diskState.recovery
+        if (recovery && path !== event.oldPath) {
+          const copy = recovery.path.replaceAll('\\', '/')
+          const folder = path.slice(0, path.lastIndexOf('/') + 1)
+          const prefix = copy.slice(0, copy.lastIndexOf('/') + 1)
+          if (prefix.endsWith(folder)) {
+            recovery.path = prefix.slice(0, -folder.length) + nextPath.slice(0, nextPath.lastIndexOf('/') + 1)
+              + copy.slice(prefix.length)
+          }
+        }
         delete tabContentsRef.current[path]
         movedContents.push([nextPath, content])
       }
@@ -759,7 +776,7 @@ export function EditorLayout({
           currentState.activeTabId === currentTab.id
           && !canDeactivateActiveEditor()
         ) continue
-        if (tabContentsRef.current[currentTab.path]) continue
+        if (tabContentsRef.current[currentTab.path]?.content) continue
 
         if (currentTab.isFolder) {
           await cleanTabsByDeletedFolder(

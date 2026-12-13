@@ -89,13 +89,14 @@ interface TabBarProps {
 }
 
 function SortableTabWithMenu({
-  tab, groupId, isActive, tabs, modKey, onTabSwitch, onCloseTab,
+  tab, groupId, isActive, isActiveGroup, tabs, modKey, onTabSwitch, onCloseTab,
   onCloseOtherTabs, onCloseAllTabs, onCloseLeftTabs, onCloseRightTabs,
   onSplitTab, onMoveToNewWindow, onPinTab, onUnpinTab, onRestartPluginTab,
 }: {
   tab: TabInfo
   groupId: string
   isActive: boolean
+  isActiveGroup: boolean
   tabs: TabInfo[]
   modKey: string
   onTabSwitch: (tabId: string) => void
@@ -120,6 +121,7 @@ function SortableTabWithMenu({
   const assetsPath = useSettingStore(state => state.assetsPath)
   const readOnly = useEditorReadingStore(state => Boolean(state.readOnlyFiles[readingKey(readingWorkspacePath, tab.path)]))
   const tReading = useTranslations('editor.readingMode')
+  const tDiskReload = useTranslations('editor.diskReload')
   const recordTypeT = useTranslations('record.mark.type')
   const locale = useLocale()
   const currentIndex = tabs.findIndex(item => item.id === tab.id)
@@ -214,6 +216,11 @@ function SortableTabWithMenu({
           <ContextMenuItem onClick={() => onRestartPluginTab(tab.id)}><RotateCw />{t('restartPluginTab', { name: displayName })}</ContextMenuItem>
         </ContextMenuGroup><ContextMenuSeparator /></>}
         <ContextMenuGroup>
+          {isActiveGroup && isActive && canDetach && (
+            <ContextMenuItem onClick={() => emitter.emit('editor-reload-from-disk', { path: tab.path })}>
+              <RotateCw />{tDiskReload('action')}
+            </ContextMenuItem>
+          )}
           {readOnly && (
             <ContextMenuItem onClick={() => {
               if (!useEditorReadingStore.getState().setReadOnly(readingWorkspacePath, tab.path, false)) {
@@ -447,7 +454,7 @@ export function TabBar({
           <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
             {tabs.map(tab => (
               <MemoizedSortableTabWithMenu
-                key={tab.id} tab={tab} groupId={groupId} isActive={activeTabId === tab.id} localizationRevision={localizationRevision}
+                key={tab.id} tab={tab} groupId={groupId} isActive={activeTabId === tab.id} isActiveGroup={isActiveGroup} localizationRevision={localizationRevision}
                 tabs={tabs} modKey={modKey} onTabSwitch={onTabSwitch} onCloseTab={onCloseTab}
                 onCloseOtherTabs={onCloseOtherTabs} onCloseAllTabs={onCloseAllTabs}
                 onCloseLeftTabs={onCloseLeftTabs} onCloseRightTabs={onCloseRightTabs}

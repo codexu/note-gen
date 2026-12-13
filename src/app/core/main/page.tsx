@@ -11,6 +11,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import type { GroupImperativeHandle, Layout, PanelImperativeHandle } from 'react-resizable-panels'
 import { restoreEditorWindows } from '@/lib/editor-windows'
 import { MainStatusBar } from './main-status-bar'
+import { useWorkspaceFileWatcher } from './file/use-workspace-file-watcher'
 
 function canMeasureLayout() {
   return !document.hidden && window.innerWidth > 0 && window.innerHeight > 0
@@ -307,6 +308,7 @@ function ResizableWrapper() {
 }
 
 function Page() {
+  useWorkspaceFileWatcher()
   useEffect(() => {
     // 保存当前页面路径
     async function saveCurrentPage() {

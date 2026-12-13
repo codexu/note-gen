@@ -165,6 +165,15 @@ const pendingArticleReads = new Map<string, {
 let editorWorkspaceTransitionGeneration = 0
 let editorWorkspaceTransitionInProgress = false
 
+/** A disk refresh must never force a save, including a previously failed one. */
+export function isArticleDiskReloadBlocked(path: string, workspaceRoot: string): boolean {
+  return editorWorkspaceTransitionInProgress
+    || isFileDeletionPending(path)
+    || isEditorPathMutationLocked(path, workspaceRoot)
+    || [...pendingArticleSaves.keys(), ...inFlightArticleSaves.keys()].some(savePath =>
+      editorPathsCouldReferToSameFile(savePath, path, workspaceRoot))
+}
+
 export async function beginEditorWorkspaceTransition(): Promise<void> {
   editorWorkspaceTransitionInProgress = true
   editorWorkspaceTransitionGeneration += 1
@@ -3860,6 +3869,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       }
       const previousRecoveryPath = diskState.recovery?.path
       const recoveryPath = await saveEditorText(pathOptions, contents, diskState, preserveSeparately)
+      if (recoveryPath && get().activeFilePath === path) set({ currentArticle: contents })
       if (recoveryPath && recoveryPath !== previousRecoveryPath) {
         const fileName = getPathName(recoveryPath) || recoveryPath
         if (!isAbsoluteFsPath(path)) {

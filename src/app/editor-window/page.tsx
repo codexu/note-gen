@@ -36,6 +36,7 @@ import {
   type EditorWindowSession,
 } from '@/lib/editor-windows'
 import { prepareActiveEditorDeactivation } from '@/lib/editor-deactivation'
+import emitter from '@/lib/emitter'
 import { saveEditorText, type EditorTextSaveState } from '@/lib/editor-text-save'
 import { cn } from '@/lib/utils'
 import { setRuntimeWorkspaceRoot } from '@/lib/workspace'
@@ -63,11 +64,13 @@ export default function EditorWindowPage() {
   const diskStateRef = useRef<EditorTextSaveState>({ content: '' })
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const saveGenerationRef = useRef(0)
+  const savingRef = useRef(false)
 
   const queueSave = useCallback((nextContent: string) => {
     const currentSession = sessionRef.current
     if (!currentSession) return
     const generation = ++saveGenerationRef.current
+    savingRef.current = true
     setSaving(true)
     saveQueueRef.current = saveQueueRef.current
       .catch(() => undefined)
@@ -84,7 +87,10 @@ export default function EditorWindowPage() {
         setError(reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => {
-        if (saveGenerationRef.current === generation) setSaving(false)
+        if (saveGenerationRef.current === generation) {
+          savingRef.current = false
+          setSaving(false)
+        }
       })
   }, [tEditor])
 
@@ -241,6 +247,9 @@ export default function EditorWindowPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => emitter.emit('editor-reload-from-disk', { path: session.absolutePath })}>
+                  {tEditor('diskReload.action')}
+                </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => void toggleAlwaysOnTop()}>
                   {alwaysOnTop ? t('unpin') : t('pin')}
                 </DropdownMenuItem>
@@ -258,6 +267,17 @@ export default function EditorWindowPage() {
       <div className="flex min-h-0 flex-1">
         <LazyTipTapEditor
           initialContent={content}
+          diskBinding={{
+            state: diskStateRef,
+            isSaving: () => savingRef.current || closingRef.current || savedContentRef.current !== contentRef.current,
+            onReload: next => {
+              savedContentRef.current = next
+              contentRef.current = next
+              setContent(next)
+              setDirty(false)
+              setError('')
+            },
+          }}
           onChange={handleContentChange}
           placeholder={tEditor('placeholder')}
           activeFilePath={session.absolutePath}

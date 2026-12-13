@@ -6481,6 +6481,21 @@
       "collapse": "Collapse section"
     },
     "tableHorizontalScrollbar": "Table horizontal scrollbar",
+    "diskReload": {
+      "action": "Reload from disk",
+      "changed": "This file changed on disk. Your edits must be saved before reloading.",
+      "changedAgain": "The file changed again. Please confirm the new version.",
+      "copy": "Your edits are saved in {fileName}.",
+      "empty": "The file on disk is empty. Reloading will clear the displayed text.",
+      "keep": "Keep current edits",
+      "reload": "Reload",
+      "unchanged": "The file on disk has not changed.",
+      "reloaded": "Reloaded from disk.",
+      "busy": "An edit or save is still in progress. Your text is unchanged. Try again shortly.",
+      "collaborating": "Sync manages this document during live collaboration. Reloading from disk is unavailable.",
+      "copyUnavailable": "Could not verify the saved copy of your edits. Reload canceled.",
+      "failed": "Could not read the file. Your text is unchanged. Check that the file exists and contains UTF-8 text."
+    },
     "externalSave": {
       "title": "This note changed on disk",
       "description": "Your edits were saved separately in {fileName}.",

@@ -172,6 +172,7 @@ import {
 import './style.css'
 import { MainStatusBarPortal } from '../../main-status-bar'
 import { SelfHostedNoteConflicts } from './sync/self-hosted-note-conflicts'
+import { EditorDiskReload, type EditorDiskBinding } from './editor-disk-reload'
 import { PluginEditorContextMenu } from '@/components/plugins/plugin-editor-context-menu'
 
 const MathEditorDialog = dynamic(
@@ -2329,6 +2330,7 @@ export type MarkdownChangeHandler = (content: string) => void
 
 interface TipTapEditorProps {
   initialContent: string
+  diskBinding?: EditorDiskBinding
   onChange?: MarkdownChangeHandler
   onContentDirty?: () => void
   markdownFlushRef?: MarkdownFlushRef
@@ -2448,6 +2450,7 @@ function resetEditorHistory(editor: CoreEditor): void {
 
 export function TipTapEditor({
   initialContent,
+  diskBinding,
   onChange,
   onContentDirty,
   markdownFlushRef,
@@ -6296,7 +6299,48 @@ export function TipTapEditor({
     trySetMarkdownContent,
   ])
 
-  // NOTE: Removed initialContent useEffect that caused cursor jump during local edits.
+  // Apply accepted snapshots directly to this instance. A disk reload must not
+  // broadcast a sync event to other editors or enqueue the text for saving.
+  const applySnapshot = useCallback((event: Events['sync-content-updated'], fromDisk = false) => {
+    if (!editor || editor.isDestroyed) return false
+    if (fromDisk && isSourceViewRef.current
+      && !sourceEditorControllerRef.current?.applyDiskSnapshot(sourceMarkdownRef.current, event.content)) {
+      return false
+    }
+    const sourceChanged = sourceMarkdownRef.current !== event.content
+    if (sourceChanged) {
+      markEditorPathMutation(event.path, event.workspaceRoot)
+      contentVersionRef.current++
+    }
+    const sequence = ++canonicalExternalUpdateSequenceRef.current
+    sourceMarkdownRef.current = event.content
+    setSourceMarkdown(event.content)
+    classifyCanonicalMarkdown(event.content)
+    if (isInitializingVisualContentRef.current) return true
+    if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
+      if (sourceChanged) setHasUnparsedSourceChanges(true)
+      return true
+    }
+
+    if (!fromDisk && editor.getMarkdown() === event.content) return true
+    pendingSyncUpdateRef.current = event
+    isReadyRef.current = false
+    externalUpdateCounterRef.current++
+    try {
+      if (sequence !== canonicalExternalUpdateSequenceRef.current) return false
+      // On parse failure trySetMarkdownContent keeps the exact text in source mode.
+      trySetMarkdownContent(editor, event.content, {
+        preserveViewState: true,
+        ...(fromDisk && { resetHistory: true, emitUpdate: false }),
+      })
+      return true
+    } finally {
+      isReadyRef.current = true
+      if (pendingSyncUpdateRef.current === event) pendingSyncUpdateRef.current = null
+      externalUpdateCounterRef.current = Math.max(0, externalUpdateCounterRef.current - 1)
+    }
+  }, [classifyCanonicalMarkdown, editor, trySetMarkdownContent])
+
   useEffect(() => {
     let disposed = false
     let syncEventSequence = 0
@@ -6304,7 +6348,7 @@ export function TipTapEditor({
       .catch(() => null)
 
     const handleSyncContentUpdated = async (event: Events['sync-content-updated']) => {
-      if (!event) return
+      if (!event || !editorPathsReferToSameFile(event.path, activeFilePath, event.workspaceRoot)) return
       const eventSequence = ++syncEventSequence
       const sourceMarkdownBeforeRootCheck = sourceMarkdownRef.current
       if (event.workspaceRoot) {
@@ -6325,63 +6369,17 @@ export function TipTapEditor({
           return
         }
       }
-      if (
-        !editor
-        || !event
-        || !editorPathsReferToSameFile(
-          event.path,
-          activeFilePath,
-          event.workspaceRoot,
-        )
-      ) return
-      if (sourceMarkdownRef.current !== event.content) {
-        markEditorPathMutation(event.path, event.workspaceRoot)
-      }
-      const sequence = ++canonicalExternalUpdateSequenceRef.current
-      const applyUpdate = () => {
-        if (sequence !== canonicalExternalUpdateSequenceRef.current) return
-        const sourceChanged = sourceMarkdownRef.current !== event.content
-        sourceMarkdownRef.current = event.content
-        setSourceMarkdown(event.content)
-        if (sourceChanged) contentVersionRef.current++
-        classifyCanonicalMarkdown(event.content)
-        if (isInitializingVisualContentRef.current) return
-        if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
-          if (sourceChanged) setHasUnparsedSourceChanges(true)
-          return
-        }
-
-        const currentContent = editor.getMarkdown()
-        if (currentContent === event.content) return
-        pendingSyncUpdateRef.current = event
-        isReadyRef.current = false
-        externalUpdateCounterRef.current++
-        try {
-          if (sequence !== canonicalExternalUpdateSequenceRef.current) {
-            return
-          }
-          trySetMarkdownContent(editor, event.content, { preserveViewState: true })
-        } finally {
-          isReadyRef.current = true
-          if (pendingSyncUpdateRef.current === event) {
-            pendingSyncUpdateRef.current = null
-          }
-          externalUpdateCounterRef.current = Math.max(0, externalUpdateCounterRef.current - 1)
-        }
-      }
-      applyUpdate()
+      applySnapshot(event)
     }
 
-    emitter.on('sync-content-updated', handleSyncContentUpdated as any)
+    emitter.on('sync-content-updated', handleSyncContentUpdated)
     return () => {
       disposed = true
-      emitter.off('sync-content-updated', handleSyncContentUpdated as any)
+      emitter.off('sync-content-updated', handleSyncContentUpdated)
     }
   }, [
-    editor,
     activeFilePath,
-    classifyCanonicalMarkdown,
-    trySetMarkdownContent,
+    applySnapshot,
     workspacePath,
   ])
 
@@ -6778,7 +6776,9 @@ export function TipTapEditor({
 
   // Handle drag and drop from marks
   const handleEditorDrop = useCallback((e: React.DragEvent) => {
-    const isCurrentOperation = captureEditorOperation()
+    const stillActive = captureEditorOperation()
+    const sequence = canonicalExternalUpdateSequenceRef.current
+    const isCurrentOperation = () => stillActive() && canonicalExternalUpdateSequenceRef.current === sequence
     if (!editor || !isCurrentOperation()) return
     const targetFilePath = activeFilePathRef.current
     if (hasCanvasDragData(e.dataTransfer)) {
@@ -8095,6 +8095,32 @@ export function TipTapEditor({
       )}
 
       {/* Editor content - scrollable area */}
+      {diskBinding && activeFilePath && (
+        <EditorDiskReload
+          key={JSON.stringify([workspacePath, activeFilePath])}
+          path={activeFilePath}
+          active={isActive}
+          ready={!isInitializingVisualContent && editingAllowed}
+          collaborating={!standalone && primaryBackupMethod === 'selfHosted' && selfHostedRuntimeReady}
+          binding={diskBinding}
+          getContent={() => sourceMarkdownRef.current}
+          canReplace={() => {
+            if (!isActiveRef.current || editor.isDestroyed || !editingAllowed
+              || hasPendingMarkdownChangeRef.current || externalUpdateCounterRef.current
+              || agentReviewActiveRef.current || agentFileMutationActive || hasPendingSuggestion
+              || editorRequestsRef.current.size || editorOperationCleanupsRef.current.size
+              || isPreparingLargeDocumentVisual || isInitializingVisualContentRef.current
+              || mathDialogOpen || mobileSheetMode || isCanvasDropPending || selfHostedCollaborationRef.current
+              || editorBlockPointerDragStateRef.current || editorBlockMenuOpenRef.current) return false
+            if (isSourceViewRef.current) return sourceEditorControllerRef.current?.isComposing() === false
+            // Node views can still have uncommitted drafts after the editor loses focus.
+            return isReadyRef.current && !editor.view.composing
+              && !editorContainerRef.current?.querySelector('[data-editor-image-menu], [data-editor-bubble-menu] form')
+              && !editor.view.dom.querySelector('.mermaid-editor, .inline-math-input, .block-math-input, .markdown-alert-title-input:focus')
+          }}
+          replace={content => applySnapshot({ path: activeFilePath, content }, true)}
+        />
+      )}
       {agentReviewActive && <Alert className="shrink-0 rounded-none border-x-0">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{tAgentDiff('reviewing')}</span>

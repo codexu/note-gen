@@ -6481,6 +6481,21 @@
       "collapse": "折叠此标题内容"
     },
     "tableHorizontalScrollbar": "表格横向滚动条",
+    "diskReload": {
+      "action": "从磁盘重新加载",
+      "changed": "文件已在外部更改。重新加载前会确认当前编辑已保存。",
+      "changedAgain": "磁盘内容又有变化，请重新确认。",
+      "copy": "当前编辑已另存为 {fileName}。",
+      "empty": "磁盘上的文件为空。重新加载会清空当前显示的内容。",
+      "keep": "保留当前编辑",
+      "reload": "重新加载",
+      "unchanged": "磁盘上的文件没有变化。",
+      "reloaded": "已从磁盘重新加载。",
+      "busy": "编辑或保存尚未完成，已保留当前内容。请稍后重试。",
+      "collaborating": "实时协作期间由同步服务更新内容，暂时无法从磁盘重新加载。",
+      "copyUnavailable": "无法确认当前编辑已另存为副本，已取消重新加载。",
+      "failed": "无法读取文件，已保留当前内容。请检查文件是否存在且为 UTF-8 文本。"
+    },
     "externalSave": {
       "title": "此笔记已在磁盘上发生变化",
       "description": "你的编辑已另存为 {fileName}。",

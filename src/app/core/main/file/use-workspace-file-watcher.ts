@@ -69,6 +69,10 @@ export function useWorkspaceFileWatcher() {
       unwatch = await watch(workspaceRoot, event => {
         if (disposed) return
         if (workspacePath !== useSettingStore.getState().workspacePath) return
+        // Reading a snapshot must not mark the note dirty or notify plugins of an edit.
+        if (typeof event.type !== 'string' && ('access' in event.type
+          || ('modify' in event.type && event.type.modify.kind === 'metadata'
+            && event.type.modify.mode === 'access-time'))) return
         void getSelfHostedSyncRuntime().wake('file-watcher')
         const pluginWorkspaceBinding = capturePluginWorkspaceBindingForWorkspace(
           workspacePath,
@@ -88,6 +92,8 @@ export function useWorkspaceFileWatcher() {
         const changedPaths = getChangedFilePaths(event, relativePaths)
         for (const relativePath of changedPaths) {
           enqueueStaticAssetSync(relativePath)
+          // Include text formats other than .md without sending them to the Wiki indexer.
+          emitter.emit('editor-disk-change', { path: relativePath, workspaceRoot })
         }
 
         // Ignore events that only point at hidden or out-of-workspace entries.
@@ -217,6 +223,7 @@ export function useWorkspaceFileWatcher() {
         recursive: true,
         delayMs: 300,
       })
+      if (disposed) unwatch()
     }
 
     void startWatching().catch(error => {

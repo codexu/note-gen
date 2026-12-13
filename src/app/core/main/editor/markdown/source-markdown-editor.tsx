@@ -83,6 +83,7 @@ interface SourceMarkdownEditorProps {
 export interface SourceMarkdownEditorController {
   setEditable: (editable: boolean) => void
   isComposing: () => boolean
+  applyDiskSnapshot: (expected: string, value: string) => boolean
   applyEdits: (edits: readonly { from: number; to: number; text: string }[]) => void
   setSelection: (from: number, to: number) => void
   isFocused: () => boolean
@@ -398,8 +399,8 @@ export function SourceMarkdownEditor({
   const onUndoRedoChangeRef = useRef(onUndoRedoChange)
   const onViewStateChangeRef = useRef(onViewStateChange)
   const onFocusChangeRef = useRef(onFocusChange)
-  const appliedValueRef = useRef(value)
   const isApplyingExternalValueRef = useRef(false)
+  const historyCompartmentRef = useRef(new Compartment())
   const editableCompartmentRef = useRef(new Compartment())
   const languageCompartmentRef = useRef(new Compartment())
   const placeholderCompartmentRef = useRef(new Compartment())
@@ -432,6 +433,47 @@ export function SourceMarkdownEditor({
     onFocusChangeRef.current = onFocusChange
   }, [onFocusChange])
 
+  const applyExternalSnapshot = useCallback((
+    view: EditorView,
+    snapshot: SourceSnapshot,
+    nextSelection: { anchor: number; head: number },
+    fromDisk = false,
+  ) => {
+    const endings = setSourceLineEndings.of(snapshot.endings)
+    const length = view.state.doc.length
+    let scroll = fromDisk ? view.scrollSnapshot() : undefined
+    // A full replacement can leave the previous scroll anchor past the new EOF.
+    if (scroll && snapshot.normalized.length < length) {
+      scroll = scroll.map(view.state.changes({ from: snapshot.normalized.length, to: length }))
+    }
+    isApplyingExternalValueRef.current = true
+    try {
+      const historySlot = historyCompartmentRef.current
+      const replace = view.state.update({
+        changes: { from: 0, to: length, insert: snapshot.normalized },
+        effects: [
+          endings,
+          ...(scroll ? [scroll] : []),
+          ...(fromDisk ? [historySlot.reconfigure([])] : []),
+        ],
+        selection: nextSelection,
+        annotations: Transaction.addToHistory.of(false),
+      })
+      if (replace.state.field(sourceSnapshotField).value !== snapshot.value) return false
+      // addToHistory(false) still maps old undo steps onto the new document.
+      // Reinstall an empty history in the same view update as the disk snapshot.
+      if (fromDisk) {
+        const reset = replace.state.update({ effects: historySlot.reconfigure(history()) })
+        view.dispatch([replace, reset])
+      } else {
+        view.dispatch(replace)
+      }
+      return view.state.field(sourceSnapshotField).value === snapshot.value
+    } finally {
+      isApplyingExternalValueRef.current = false
+    }
+  }, [])
+
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
@@ -456,7 +498,7 @@ export function SourceMarkdownEditor({
           highlightSpecialChars(),
           sourceSnapshotField.init(() => initialSnapshot),
           sourceLineEndingHistory,
-          history(),
+          historyCompartmentRef.current.of(history()),
           drawSelection(),
           indentOnInput(),
           bracketMatching(),
@@ -485,7 +527,6 @@ export function SourceMarkdownEditor({
           EditorView.updateListener.of((update) => {
             const snapshot = update.state.field(sourceSnapshotField)
             const rawChanged = snapshot.value !== update.startState.field(sourceSnapshotField).value
-            appliedValueRef.current = snapshot.value
             if (update.selectionSet || rawChanged) {
               if (!isApplyingExternalValueRef.current) followMobileCaret()
               const selection = update.state.selection.main
@@ -588,6 +629,19 @@ export function SourceMarkdownEditor({
         dispatchSourceValue(nextValue, { from: selectionFrom, to: selectionTo })
       },
       isComposing: () => view.composing,
+      applyDiskSnapshot: (expected, nextValue) => {
+        if (viewRef.current !== view || view.compositionStarted || view.composing
+          || view.state.field(sourceSnapshotField).value !== expected) return false
+        if (expected === nextValue) return true
+
+        const snapshot = createSourceSnapshot(nextValue)
+        // Keep CodeMirror offsets and selection direction even if line endings changed.
+        const { anchor, head } = view.state.selection.main
+        return applyExternalSnapshot(view, snapshot, {
+          anchor: Math.min(anchor, snapshot.normalized.length),
+          head: Math.min(head, snapshot.normalized.length),
+        }, true)
+      },
       applyEdits: edits => {
         if (view.composing || view.state.facet(EditorState.readOnly)) throw new PluginError('EditorBusy', 'The source editor is composing or read-only')
         const before = view.state.field(sourceSnapshotField).value
@@ -635,7 +689,7 @@ export function SourceMarkdownEditor({
       viewRef.current = null
       view.destroy()
     }
-  }, [])
+  }, [applyExternalSnapshot])
 
   const followMobileCaret = useMobileCaret(useCallback(() => {
     const view = viewRef.current
@@ -696,8 +750,8 @@ export function SourceMarkdownEditor({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    const valueChanged = appliedValueRef.current !== value
     const currentSnapshot = view.state.field(sourceSnapshotField)
+    const valueChanged = currentSnapshot.value !== value
     const nextSnapshot = valueChanged ? createSourceSnapshot(value) : currentSnapshot
     const currentSelection = view.state.selection.main
     const requestedSelection = selection ?? {
@@ -720,20 +774,8 @@ export function SourceMarkdownEditor({
       return
     }
 
-    const currentLength = view.state.doc.length
-    isApplyingExternalValueRef.current = true
-    try {
-      view.dispatch({
-        changes: { from: 0, to: currentLength, insert: nextSnapshot.normalized },
-        effects: setSourceLineEndings.of(nextSnapshot.endings),
-        selection: { anchor: nextSelectionFrom, head: nextSelectionTo },
-        annotations: Transaction.addToHistory.of(false),
-      })
-      appliedValueRef.current = value
-    } finally {
-      isApplyingExternalValueRef.current = false
-    }
-  }, [selection, value])
+    applyExternalSnapshot(view, nextSnapshot, { anchor: nextSelectionFrom, head: nextSelectionTo })
+  }, [applyExternalSnapshot, selection, value])
 
   useEffect(() => {
     const view = viewRef.current

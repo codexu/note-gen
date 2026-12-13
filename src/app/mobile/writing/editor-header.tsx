@@ -1,6 +1,6 @@
 'use client'
 
-import { ChevronLeft, List, SearchCode } from 'lucide-react'
+import { ChevronLeft, List, RotateCw, SearchCode } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,9 @@ export function EditorHeader({ onBack }: EditorHeaderProps) {
   const tEditor = useTranslations('article.editor')
   const tMobile = useTranslations('article.file.mobile')
   const tOutline = useTranslations('editor.outline')
+  const tDiskReload = useTranslations('editor.diskReload')
   const activeFilePath = useArticleStore(state => state.activeFilePath)
+  const loading = useArticleStore(state => state.loading)
   const fileName = activeFilePath.split('/').pop() || tMobile('editor')
 
   return (
@@ -35,6 +37,15 @@ export function EditorHeader({ onBack }: EditorHeaderProps) {
         </div>
       </div>
       <div className="flex shrink-0 items-center">
+        <Button
+          variant="ghost"
+          size="icon"
+          disabled={!activeFilePath || loading}
+          onClick={() => emitter.emit('editor-reload-from-disk', { path: activeFilePath })}
+          aria-label={tDiskReload('action')}
+        >
+          <RotateCw />
+        </Button>
         <Button
           variant="ghost"
           size="icon"

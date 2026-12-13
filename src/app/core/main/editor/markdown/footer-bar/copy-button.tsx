@@ -5,6 +5,7 @@ import { Copy, FileCode, FileJson, FileText } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
+import { writeClipboardBlocks } from '../markdown-selection'
 import { markdownToPlainText } from '@/lib/markdown-to-plain-text'
 import { parseMarkdownToJson, renderMarkdownToHtml, type MarkdownExportSource } from '../markdown-export'
 import {
@@ -21,6 +22,7 @@ import {
 
 interface CopyButtonProps {
   editor: Editor
+  sourceMode?: boolean
   markdown?: string
   getMarkdown?: () => string
   kind?: MarkdownExportSource['kind']
@@ -29,22 +31,20 @@ interface CopyButtonProps {
 
 type CopyFormat = 'markdown' | 'html' | 'json' | 'text'
 
-export function CopyButton({ editor, markdown, getMarkdown, kind, submenuLabel }: CopyButtonProps) {
+export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, submenuLabel }: CopyButtonProps) {
   const t = useTranslations('record.mark.detail')
   const label = kind === 'record' ? t('copyBody') : '复制'
   const [isOpen, setIsOpen] = useState(false)
   const [copying, setCopying] = useState<CopyFormat | null>(null)
 
   const copyToClipboard = useCallback(async (
-    getContent: string | (() => string | Promise<string>),
+    getContent: () => string | Promise<string | void>,
     format: CopyFormat
   ) => {
     try {
       setCopying(format)
-      const content = typeof getContent === 'function'
-        ? await getContent()
-        : getContent
-      await navigator.clipboard.writeText(content)
+      const content = await getContent()
+      if (typeof content === 'string') await navigator.clipboard.writeText(content)
       toast({
         title: '复制成功',
         description: `已复制为 ${format.toUpperCase()} 格式`
@@ -67,8 +67,14 @@ export function CopyButton({ editor, markdown, getMarkdown, kind, submenuLabel }
   )
 
   const handleCopyMarkdown = useCallback(() => {
-    void copyToClipboard(getCurrentMarkdown, 'markdown')
-  }, [copyToClipboard, getCurrentMarkdown])
+    void copyToClipboard(() => {
+      if (sourceMode || markdown !== undefined || !editor.markdown || editor.isDestroyed) {
+        return getCurrentMarkdown()
+      }
+      const { doc } = editor.state
+      return writeClipboardBlocks(editor.view, editor.markdown, doc.slice(0, doc.content.size))
+    }, 'markdown')
+  }, [copyToClipboard, editor, getCurrentMarkdown, markdown, sourceMode])
 
   const handleCopyHtml = useCallback(() => {
     void copyToClipboard(

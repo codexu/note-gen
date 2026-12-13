@@ -120,7 +120,7 @@ export const MarkdownParagraph = Node.create<MarkdownParagraphOptions>({
     const content = Array.isArray(node.content) ? node.content : []
 
     if (content.length === 0) {
-      return EMPTY_PARAGRAPH_MARKDOWN
+      return node.attrs?.clipboardEmpty ? '' : EMPTY_PARAGRAPH_MARKDOWN
     }
 
     return h.renderChildren(content)

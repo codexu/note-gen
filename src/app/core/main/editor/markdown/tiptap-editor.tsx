@@ -10,7 +10,7 @@ import Link from '@tiptap/extension-link'
 import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import { MarkdownTaskList } from './markdown-task-list'
-import { serializeMarkdownSelection } from './markdown-selection'
+import { hasEmptyParagraph, serializeMarkdownSelection, writeClipboardBlocks } from './markdown-selection'
 import CharacterCount from '@tiptap/extension-character-count'
 import { ColorHighlight, TextColor, normalizeTextColor } from './color-marks'
 import Underline from '@tiptap/extension-underline'
@@ -696,23 +696,6 @@ function moveEditorBlockByOffset(target: EditorBlockTarget | null, direction: -1
   })
 }
 
-function getEditorBlockMarkdown(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return null
-  }
-
-  const { editor, from, to } = resolvedTarget
-  if (!editor.markdown) {
-    return null
-  }
-
-  return editor.markdown.serialize({
-    type: 'doc',
-    content: editor.state.doc.slice(from, to).content.toJSON(),
-  })
-}
-
 function copyEditorBlockContent(target: EditorBlockTarget | null) {
   const resolvedTarget = resolveEditorBlockTarget(target)
   if (!resolvedTarget) {
@@ -729,10 +712,12 @@ function copyEditorBlockContent(target: EditorBlockTarget | null) {
 }
 
 function copyEditorBlockMarkdown(target: EditorBlockTarget | null) {
-  const markdown = getEditorBlockMarkdown(target)
-  if (markdown !== null) {
-    void navigator.clipboard.writeText(markdown)
-  }
+  const resolvedTarget = resolveEditorBlockTarget(target)
+  if (!resolvedTarget) return
+
+  const { editor, from, to } = resolvedTarget
+  if (!editor.markdown) return
+  void writeClipboardBlocks(editor.view, editor.markdown, editor.state.doc.slice(from, to))
 }
 
 function clearEditorBlockFormatting(target: EditorBlockTarget | null) {
@@ -1754,9 +1739,9 @@ const PasteMarkdown = Extension.create({
               ? slice
               : new Slice(content, slice.openStart, slice.openEnd)
           },
-          handlePaste(_view, event, _slice) {
-            void _slice
-            const rawText = (event as ClipboardEvent).clipboardData?.getData('text/plain')
+          handlePaste(_view, event, slice) {
+            const clipboard = event.clipboardData
+            const rawText = clipboard?.getData('text/plain')
 
             if (!rawText) {
               return false
@@ -1780,6 +1765,12 @@ const PasteMarkdown = Extension.create({
             if (table) {
               editor.commands.insertContent(table)
               return true
+            }
+
+            // Leave the parsed ProseMirror slice intact. Markdown treats a
+            // deliberate empty paragraph and a block separator identically.
+            if (hasEmptyParagraph(slice) && clipboard?.getData('text/html').includes('data-pm-slice=')) {
+              return false
             }
 
             // 检查文本是否看起来像 Markdown
@@ -5688,6 +5679,16 @@ export function TipTapEditor({
 
       // Write Markdown to clipboard
       if (event.clipboardData) {
+        // Copy already has ProseMirror's HTML. Cut runs in capture phase
+        // before the native handler, so supply the same slice ourselves.
+        if (isCut && plainTextTable === null && hasEmptyParagraph(slice)) {
+          try {
+            const { dom } = editor.view.serializeForClipboard(selection.content())
+            event.clipboardData.setData('text/html', dom.innerHTML)
+          } catch {
+            // Continue with Markdown if the webview rejects rich clipboard data.
+          }
+        }
         event.clipboardData.setData('text/plain', clipboardText)
         event.preventDefault()
         if (isCut) {

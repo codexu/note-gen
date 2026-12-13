@@ -5,7 +5,7 @@ import { Copy, FileCode, FileJson, FileText } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
-import { serializeClipboardBlocks } from '../markdown-selection'
+import { writeClipboardBlocks } from '../markdown-selection'
 import { markdownToPlainText } from '@/lib/markdown-to-plain-text'
 import { parseMarkdownToJson, renderMarkdownToHtml, type MarkdownExportSource } from '../markdown-export'
 import {
@@ -38,15 +38,13 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
   const [copying, setCopying] = useState<CopyFormat | null>(null)
 
   const copyToClipboard = useCallback(async (
-    getContent: string | (() => string | Promise<string>),
+    getContent: () => string | Promise<string | void>,
     format: CopyFormat
   ) => {
     try {
       setCopying(format)
-      const content = typeof getContent === 'function'
-        ? await getContent()
-        : getContent
-      await navigator.clipboard.writeText(content)
+      const content = await getContent()
+      if (typeof content === 'string') await navigator.clipboard.writeText(content)
       toast({
         title: '复制成功',
         description: `已复制为 ${format.toUpperCase()} 格式`
@@ -73,7 +71,8 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
       if (sourceMode || markdown !== undefined || !editor.markdown || editor.isDestroyed) {
         return getCurrentMarkdown()
       }
-      return serializeClipboardBlocks(editor.markdown, editor.getJSON().content ?? [])
+      const { doc } = editor.state
+      return writeClipboardBlocks(editor.view, editor.markdown, doc.slice(0, doc.content.size))
     }, 'markdown')
   }, [copyToClipboard, editor, getCurrentMarkdown, markdown, sourceMode])
 

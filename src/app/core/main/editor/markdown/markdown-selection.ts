@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core'
 import type { MarkdownManager } from '@tiptap/markdown'
 import type { Slice } from '@tiptap/pm/model'
 import type { Selection } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 
 function isInlineCodeOnlySelection(slice: Slice): boolean {
   let hasText = false
@@ -37,7 +38,7 @@ function markNestedEmptyParagraphs(node: JSONContent) {
   }
 }
 
-export function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent[]): string {
+function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent[]): string {
   const parts: string[] = []
   let emptyCount = 0
   for (const block of blocks) {
@@ -64,4 +65,32 @@ export function serializeMarkdownSelection(markdown: MarkdownManager, selection:
   }
 
   return serializeClipboardBlocks(markdown, selectionJson ?? [])
+}
+
+export function hasEmptyParagraph(slice: Slice): boolean {
+  let found = false
+  slice.content.descendants(node => {
+    if (node.type.name === 'paragraph' && !node.content.size) found = true
+    return !found
+  })
+  return found
+}
+
+// Menu actions don't go through ProseMirror's native copy event. Include its
+// structured slice only when Markdown alone would lose empty paragraphs.
+export async function writeClipboardBlocks(view: EditorView, markdown: MarkdownManager, slice: Slice) {
+  const text = serializeClipboardBlocks(markdown, slice.content.toJSON() ?? [])
+  if (typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard.write === 'function' && hasEmptyParagraph(slice)) {
+    try {
+      const { dom } = view.serializeForClipboard(slice)
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([dom.innerHTML], { type: 'text/html' }),
+      })])
+      return
+    } catch {
+      // Some webviews only support plain text writes.
+    }
+  }
+  await navigator.clipboard.writeText(text)
 }

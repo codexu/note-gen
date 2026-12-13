@@ -2,6 +2,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import { getWikiMeta, setWikiMeta } from '@/db/wiki'
 import type { WikiContext, WikiSettings } from '@/types/wiki'
 import { getLegacyWikiContextId, getWikiContext } from './context'
+import { getWikiSettings } from './settings'
 
 const LAST_CONTEXTS = 'wikiLastContextsByWorkspace'
 const SETTINGS_KEY = 'wikiSettingsByContext'
@@ -31,6 +32,9 @@ export async function ensureWikiContextMigration(): Promise<void> {
       }
       await store.save()
     }
+    // Import device preferences first. Defer the remote preflight and leave
+    // migration resumable until this workspace enables Wiki again.
+    if (!(await getWikiSettings(context.id)).enabled) return
     const { migrateWikiCacheToFiles } = await import('./files')
     for (const id of candidates) {
       if ((await getWikiContext()).id !== context.id) return

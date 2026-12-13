@@ -555,6 +555,7 @@ async function drainWikiQueue() {
   const isCurrent = captureWikiWorkspaceGuard()
   runningWorkspaceCurrent = isCurrent
   running = (async () => {
+    const { getWikiSyncRetryDelay } = await import('./sync')
     while (!stopped && !pausedLocally && foreground() && isCurrent()) {
       await mutations
       if (!isCurrent()) break
@@ -563,7 +564,14 @@ async function drainWikiQueue() {
       if (!settings.enabled || !settings.started || settings.paused) break
       const allJobs = await listWikiJobs(context.id)
       const jobs = allJobs.filter(job => job.status === 'pending')
-      if (!isCurrent()) break
+      if (!isCurrent() || !jobs.length) break
+      // A successful sync wakes the queue via wiki-synced. Keep a fallback
+      // for a transport change without claiming a job during the retry delay.
+      const retryDelay = getWikiSyncRetryDelay()
+      if (retryDelay) {
+        wakeWikiQueue(retryDelay + WIKI_SAVE_DELAY)
+        break
+      }
       const ready = jobs.filter(job => job.readyAt <= Date.now())
       // Ready sources run first. Topics also wait for their pending dependencies
       // whose debounce has not elapsed; unrelated topics remain free to run.
@@ -581,7 +589,7 @@ async function drainWikiQueue() {
         }
       }
       if (!job) {
-        if (jobs.length) wakeWikiQueue(Math.max(0, Math.min(...jobs.map(item => item.readyAt)) - Date.now()))
+        wakeWikiQueue(Math.max(0, Math.min(...jobs.map(item => item.readyAt)) - Date.now()))
         break
       }
       // A pause, workspace switch, or background transition may occur during
@@ -605,9 +613,10 @@ async function drainWikiQueue() {
       } catch (error) {
         if (activityToken) endWikiActivity(activityToken)
         if (isWikiSyncIncomplete(error) && isCurrent()) {
-          await upsertWikiJob({ ...job, status: 'pending', readyAt: Date.now() + WIKI_SAVE_DELAY,
+          const retryDelay = getWikiSyncRetryDelay()
+          await upsertWikiJob({ ...job, status: 'pending', readyAt: retryDelay ? job.readyAt : Date.now() + WIKI_SAVE_DELAY,
             updatedAt: Date.now(), error: null }, claimed)
-          wakeWikiQueue(WIKI_SAVE_DELAY)
+          wakeWikiQueue(retryDelay + WIKI_SAVE_DELAY)
           break
         } else if (error instanceof WikiTopicSourceFailedError && isCurrent()) {
           await upsertWikiJob({ ...job, status: 'paused', stage: 'waiting-source', waitingSourceId: error.sourceId,

@@ -7128,6 +7128,7 @@
     "syncProgress": "已检查 {checked} / {total} 个文件",
     "syncInProgress": "正在同步 Wiki…",
     "syncWaiting": "等待 Wiki 同步",
+    "syncMissingPages": "部分 Wiki 文件尚未下载或暂时无法读取。请在文件就绪后重试。",
     "syncManual": "Wiki 自动下载已关闭。",
     "syncNow": "同步 Wiki",
     "retrySync": "重试同步",

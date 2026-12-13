@@ -7128,6 +7128,7 @@
     "syncProgress": "Checked {checked} of {total} files",
     "syncInProgress": "Syncing Wiki…",
     "syncWaiting": "Waiting for Wiki sync",
+    "syncMissingPages": "Some Wiki files are missing or unreadable. Retry when the files are available.",
     "syncManual": "Automatic Wiki downloads are off.",
     "syncNow": "Sync Wiki",
     "retrySync": "Retry sync",

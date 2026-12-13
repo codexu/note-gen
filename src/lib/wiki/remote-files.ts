@@ -16,7 +16,7 @@ import { getWikiMeta } from '@/db/wiki'
 import { isFileDeletionPending } from '@/stores/file-deletion'
 import type { SyncPlatform } from '@/types/sync'
 import { WIKI_ROOT_FOLDER, type WikiContext } from '@/types/wiki'
-import { captureWikiWorkspaceGuard, getLegacyWikiContextId } from './context'
+import { getLegacyWikiContextId } from './context'
 import { parseWikiMarkdown, readWikiIndexPagePaths, serializeWikiIndexFile } from './file-format'
 import { ensureWikiWorkspaceRelativePath, isWikiFolderPath } from './path'
 import { compareWikiKeys } from './sources'
@@ -27,8 +27,8 @@ let lastPull: { key: string; at: number; isCurrent: () => boolean } | undefined
 
 export async function pullRemoteWikiFiles(
   context: WikiContext, manual: boolean, onProgress: (checked: number, total: number, transferring: boolean) => Promise<void>,
+  isCurrent: () => boolean,
 ): Promise<WikiFileBatch> {
-  const isCurrent = captureWikiWorkspaceGuard()
   const platform = context.provider as SyncPlatform
   const target = await getPathMoveConfiguration()
   if (!target || target.provider !== platform) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
@@ -122,6 +122,7 @@ export async function pullRemoteWikiFiles(
     await assertCurrent()
     transferStarted ??= onProgress(checked, listed.size, true)
     await transferStarted
+    if (!isCurrent()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
     const result = await manager.pullFile(path, revision, { expectedHash, expectedRemoteHash, expectedMissing: !localExists, proofKey })
     if (!result.success || result.action !== 'pull' || result.content === undefined) {
       // An editor save or deletion can defer the pull without a transfer failure.
@@ -150,6 +151,7 @@ export async function pullRemoteWikiFiles(
   if (files.length) await onProgress(0, files.length, false)
   // A renamed index can itself be outside Wiki/. Use the remembered location when available.
   const addOutsideFile = async (path: string) => {
+    if (!isCurrent()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
     if (isWikiFolderPath(path) || listed.has(path) || skipped(path)
       || path.split('/').some(part => part.startsWith('.')) || !/\.md$/i.test(path)) return
     try {

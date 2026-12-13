@@ -34,7 +34,7 @@ import { closeHistory, redoDepth, undoDepth } from '@tiptap/pm/history'
 import { StepMap } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import 'katex/dist/katex.min.css'
-import { InlineMath, BlockMath } from './math-extension'
+import { InlineMath, BlockMath, EscapedDollar } from './math-extension'
 import { MermaidDiagram } from './mermaid-extension'
 import { WikiMetadata } from './wiki-metadata-extension'
 import { WikiCitations } from './wiki-citation-extension'
@@ -2304,6 +2304,7 @@ function looksLikeMarkdown(text: string): boolean {
     /^>\s/.test(text) || // 引用
     /^```[\s\S]*```$/.test(text) || // 代码块
     /`[^`]+`/.test(text) || // 行内代码
+    text.includes('\\$') || // 转义的美元符号
     /\$\$[\s\S]+?\$\$/.test(text) || // 块级公式
     /(^|[^\$])\$[^\$\n]+\$(?!\$)/.test(text) // 行内公式
   )
@@ -2945,6 +2946,7 @@ export function TipTapEditor({
           imageDescription: tAgentDiff('imageDescription'), title: tAgentDiff('title'),
         },
       }),
+      EscapedDollar,
       InlineMath,
       BlockMath,
       MermaidDiagram,

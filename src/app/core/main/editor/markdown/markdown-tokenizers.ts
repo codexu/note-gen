@@ -29,6 +29,8 @@ export const inlineMathTokenizer: MarkdownTokenizer = {
     return Math.min(dollarIndex, bracketIndex)
   },
   tokenize: src => {
+    // Marked otherwise emits an unhandled escape token and Tiptap drops the dollar.
+    if (src.startsWith('\\$')) return { type: 'escapedDollar', raw: '\\$' }
     const match = /^(?:\$([^$\n]+?)(?<!\\)\$(?!\d)|\\\(([^\n]+?)\\\))/.exec(src)
     if (!match || (match[1] && looksLikeCurrencySpan(match[1]))) return undefined
     return {

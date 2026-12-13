@@ -6,6 +6,7 @@ import { Fragment, useId, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { MoreHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ButtonTooltip } from '@/components/tooltip-button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { executePluginUserCommand } from '@/lib/plugins/command-registry'
 import { toast } from 'sonner'
@@ -39,8 +40,20 @@ export function PluginEditorToolbar({ editor, location, owner, target, display =
     finally { busy.current = false; setPending(false) }
   }
   return <div className={cn('flex items-center gap-0.5', display === 'inline' && 'flex-wrap')} onMouseDown={event => event.preventDefault()}>
-    {commands.slice(0, display === 'inline' ? commands.length : 3).map(command => <Button key={command.id} type="button" variant="ghost" size="icon-sm" disabled={pending || command.disabled} title={command.title} aria-label={command.title} onClick={() => void run(command.id)}><PluginIcon name={command.icon} /></Button>)}
-    {display !== 'inline' && commands.length > 3 ? <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label={t('moreActions')}><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent data-plugin-menu-owner={owner ?? instance} onCloseAutoFocus={event => event.preventDefault()}><DropdownMenuGroup>
+    {commands.slice(0, display === 'inline' ? commands.length : 3).map(command => (
+      <ButtonTooltip key={command.id} label={command.title}>
+        <Button type="button" variant="ghost" size="icon-sm" disabled={pending || command.disabled} onClick={() => void run(command.id)}>
+          <PluginIcon name={command.icon} />
+        </Button>
+      </ButtonTooltip>
+    ))}
+    {display !== 'inline' && commands.length > 3 ? <DropdownMenu>
+      <ButtonTooltip label={t('moreActions')}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="icon-sm"><MoreHorizontal /></Button>
+        </DropdownMenuTrigger>
+      </ButtonTooltip>
+      <DropdownMenuContent data-plugin-menu-owner={owner ?? instance} onCloseAutoFocus={event => event.preventDefault()}><DropdownMenuGroup>
       {commands.slice(3).map((command, index, items) => <Fragment key={command.id}>{index > 0 && command.group !== items[index - 1].group ? <DropdownMenuSeparator /> : null}<DropdownMenuItem disabled={pending || command.disabled} onSelect={() => void run(command.id)}><PluginIcon name={command.icon} />{command.title}</DropdownMenuItem></Fragment>)}
     </DropdownMenuGroup></DropdownMenuContent></DropdownMenu> : null}
   </div>

@@ -5,6 +5,17 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 
+export function ButtonTooltip({ label, children }: { label: string; children: React.ReactElement }) {
+  return (
+    <Tooltip disableHoverableContent>
+      <TooltipTrigger asChild aria-label={label}>{children}</TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6} className="pointer-events-none z-[60]">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 export function TooltipButton(
   {
     icon,

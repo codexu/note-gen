@@ -3,7 +3,10 @@ import type OpenAI from 'openai'
 import { takeToolDisplayTitle } from './tool-display'
 import { createAssistantToolCallMessage, createChatCompletionStreamWithToolChoiceFallback, createOpenAIClient, getAISettings, getChatTokenLimitParams, getSystemPromptContent, handleAIError, validateAIService, withFastAiRequestOptions } from '@/lib/ai/utils'
 import { estimateTokens } from '@/lib/ai/token-counter'
+import { resolveModelCapacity } from '@/lib/ai/model-capacity'
 import { AgentContextManager } from './context-manager'
+import { hasLineRangeParams } from './line-range'
+import { compactToolResultContent, resolveToolResultTokenBudget } from './tool-result-compactor'
 import { agentEventBus } from './event-bus'
 import { AgentPermissionEngine } from './permission-engine'
 import { AgentPromptAssembler, hasInlineCurrentEditorSelection, hasInlineCurrentEditorState } from './prompt-assembler'
@@ -856,7 +859,10 @@ export class AgentRuntime {
       customSystemPrompt,
       memoryContextService.formatMemoryContext(memoryContext)
     )
-    const baseMessages = this.contextManager.prepareMessages(input.messages || [])
+    const modelCapacity = await resolveModelCapacity(aiConfig).catch(() => undefined)
+    const contextWindow = modelCapacity?.contextWindow
+    const toolResultBudget = resolveToolResultTokenBudget(contextWindow)
+    const baseMessages = this.contextManager.prepareMessages(input.messages || [], { contextWindow })
       .map(normalizeBaseMessage)
 
     const currentUserMessage = await this.contextManager.buildCurrentUserMessage(
@@ -1474,7 +1480,7 @@ export class AgentRuntime {
               : systemPrompt,
           },
           ...messages.slice(1),
-        ])
+        ], { contextWindow })
         if (isAgentDebugEnabled()) {
           const requestSystemContent = requestMessages[0]?.content
           const prompt = typeof requestSystemContent === 'string' ? requestSystemContent : ''
@@ -2322,7 +2328,8 @@ export class AgentRuntime {
           callbacks.onToolCall?.(toolCall)
 
           const startedAt = Date.now()
-          const reusableEditorStateResult = toolName === 'editor_get_state' && editorStateReadLocked
+          const editorReadHasLineRange = toolName === 'editor_get_state' && hasLineRangeParams(args)
+          const reusableEditorStateResult = toolName === 'editor_get_state' && editorStateReadLocked && !editorReadHasLineRange
             ? latestEditorStateResult
             : undefined
           const reusedLockedEditorState = reusableEditorStateResult !== undefined
@@ -2630,13 +2637,35 @@ export class AgentRuntime {
           }
 
           if (result.ok && tool.name === 'editor_get_state') {
-            if (!reusedLockedEditorState) {
-              latestEditorStateResult = result
-            }
-            editorStateReadLocked = true
             const editorStateData = result.data && typeof result.data === 'object'
-              ? result.data as { selection?: unknown }
+              ? result.data as {
+                  selection?: unknown
+                  hasMore?: unknown
+                  startLine?: unknown
+                  endLine?: unknown
+                  totalLines?: unknown
+                }
               : undefined
+            const returnedCompleteRange = !editorReadHasLineRange
+              && editorStateData?.hasMore !== true
+              && (typeof editorStateData?.startLine !== 'number' || editorStateData.startLine <= 1)
+              && (
+                typeof editorStateData?.totalLines !== 'number'
+                || typeof editorStateData?.endLine !== 'number'
+                || editorStateData.endLine >= editorStateData.totalLines
+              )
+            const fitsRecentBudget = !compactToolResultContent(
+              stringifyToolResult(result),
+              toolResultBudget.recentMaxTokens,
+              undefined,
+              estimateTokens
+            ).truncated
+            if (returnedCompleteRange && fitsRecentBudget) {
+              if (!reusedLockedEditorState) {
+                latestEditorStateResult = result
+              }
+              editorStateReadLocked = true
+            }
             if (editorStateData?.selection) {
               editorSelectionReadLocked = true
             }

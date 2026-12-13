@@ -112,7 +112,7 @@ function formatActiveFile(context: AgentContextSnapshot) {
     canInlineEditorState
       ? `A complete editor snapshot is included below (version=${editorState?.version}, totalLines=${editorState?.totalLines}, charCount=${editorState?.charCount}). It includes unsaved changes. Use it directly and do not call editor_get_state before the first write. Pass version=${editorState?.version} to editor write tools. Only call editor_get_state if a write reports that the content or version changed.`
       : editorState
-        ? `The open document is too large to inline safely (${editorState.charCount} characters, ${editorState.totalLines} lines). Call editor_get_state once if its content is needed.`
+        ? `The open document is too large to inline safely (${editorState.charCount} characters, ${editorState.totalLines} lines). Call editor_get_state (optionally with startLine/endLine) to read the needed sections.`
         : 'No editor snapshot is available. Call editor_get_state once if the current content is needed.',
     'For one contiguous line or block edit, use editor_replace_lines and include the complete replacement Markdown syntax (for example, keep the "# " prefix when replacing a heading).',
     'Use the smallest editing range that satisfies the request. Reading or receiving the full document provides context; it does not authorize rewriting unrelated content. For a local change, preserve surrounding text, formatting, list numbering, and indentation, and do not submit the whole document as replacement content.',

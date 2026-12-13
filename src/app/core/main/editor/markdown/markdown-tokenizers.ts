@@ -7,6 +7,17 @@ import { wikiMetadataTokenizer } from './wiki-metadata-tokenizer'
 import { Lexer, Tokenizer, type Marked, type MarkedOptions, type Token, type TokenizerExtension } from 'marked'
 import { createCjkMarkdownLexer } from '@/lib/markdown/cjk-emphasis'
 
+// When typing the second currency symbol, the next amount isn't available yet.
+// Keep numeric formulas such as $1+2=3$ and $2x$ valid.
+export function looksLikeCurrencySpan(content: string): boolean {
+  const amount = /^\d+(?:,\d{3})*(?:\.\d+)?/.exec(content)
+  if (!amount) return false
+
+  const rest = content.slice(amount[0].length)
+  if (/\s$/.test(rest) || /\s[A-Z]{1,3}$/.test(rest)) return true
+  return /^\s*(?:[，。；、：！？\p{Script=Han}]|[,;:]\s|[-–—~]$)/u.test(rest)
+}
+
 export const inlineMathTokenizer: MarkdownTokenizer = {
   name: 'inline_math',
   level: 'inline',
@@ -18,8 +29,8 @@ export const inlineMathTokenizer: MarkdownTokenizer = {
     return Math.min(dollarIndex, bracketIndex)
   },
   tokenize: src => {
-    const match = /^(?:\$([^\$\n]+?)\$|\\\(([^\n]+?)\\\))/.exec(src)
-    if (!match) return undefined
+    const match = /^(?:\$([^$\n]+?)(?<!\\)\$(?!\d)|\\\(([^\n]+?)\\\))/.exec(src)
+    if (!match || (match[1] && looksLikeCurrencySpan(match[1]))) return undefined
     return {
       type: 'inline_math',
       raw: match[0],

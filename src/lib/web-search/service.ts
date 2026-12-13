@@ -9,6 +9,7 @@ import { normalizeWebSearchSourceUrl } from './source-url'
 import { aggregateBasicSearchResults, MAX_BASIC_SEARCH_RESULTS } from './result-aggregation'
 
 const SEARCH_TIMEOUT_MS = 7_000
+const MIN_LAYER_TIMEOUT_MS = 3_000
 const TOTAL_SEARCH_TIMEOUT_MS = 20_000
 const MAX_PAGE_CHARACTERS = 18_000
 const MAX_SEARCH_RESULTS = 8
@@ -70,9 +71,22 @@ function normalizeSources(sources: WebSearchSource[], limit = MAX_SEARCH_RESULTS
   return normalized
 }
 
+function createAbortError(signal: AbortSignal): unknown {
+  return signal.reason || new DOMException('Web search aborted', 'AbortError')
+}
+
+export function computeUpstreamLayerTimeoutMs(
+  remainingUpstreamBudgetMs: number,
+  remainingAttempts: number
+): number {
+  if (remainingAttempts <= 0) return SEARCH_TIMEOUT_MS
+  const fairShare = Math.floor(remainingUpstreamBudgetMs / remainingAttempts)
+  return Math.max(MIN_LAYER_TIMEOUT_MS, Math.min(SEARCH_TIMEOUT_MS, fairShare))
+}
+
 function createTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs)
   const abort = () => controller.abort()
   if (parent?.aborted) abort()
   else parent?.addEventListener('abort', abort, { once: true })
@@ -81,7 +95,7 @@ function createTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number)
     signal: controller.signal,
     abort,
     dispose: () => {
-      window.clearTimeout(timer)
+      globalThis.clearTimeout(timer)
       parent?.removeEventListener('abort', abort)
     },
   }
@@ -170,12 +184,13 @@ function parseNativeSearchResponse(payload: unknown, query: string): WebSearchRe
 async function searchWithNativeModel(
   config: AiConfig,
   query: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = SEARCH_TIMEOUT_MS
 ): Promise<WebSearchResponse | null> {
   const cacheKey = nativeSearchKey(config)
   if (!config.baseURL || !config.model || unsupportedNativeSearch.has(cacheKey)) return null
 
-  const timeout = createTimeoutSignal(signal, SEARCH_TIMEOUT_MS)
+  const timeout = createTimeoutSignal(signal, timeoutMs)
   try {
     const requestConfig = await resolveAiRequestConfig(config)
     const payload = await invokeAiJson<unknown>({
@@ -232,7 +247,8 @@ async function searchWithConfiguredProvider(
   provider: Exclude<WebSearchProvider, 'auto'>,
   apiKey: string,
   query: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = SEARCH_TIMEOUT_MS
 ): Promise<WebSearchResponse> {
   let payload: unknown
   let rawSources: unknown[] = []
@@ -248,7 +264,7 @@ async function searchWithConfiguredProvider(
         search_engine: 'search_std',
         search_query: query,
       }),
-    }, signal)
+    }, signal, timeoutMs)
     rawSources = asArray(asRecord(payload)?.search_result)
   } else if (provider === 'tavily') {
     payload = await fetchJson('https://api.tavily.com/search', {
@@ -262,7 +278,7 @@ async function searchWithConfiguredProvider(
         include_answer: false,
         include_raw_content: false,
       }),
-    }, signal)
+    }, signal, timeoutMs)
     rawSources = asArray(asRecord(payload)?.results)
   } else if (provider === 'brave') {
     payload = await fetchJson(
@@ -274,7 +290,8 @@ async function searchWithConfiguredProvider(
           'X-Subscription-Token': apiKey,
         },
       },
-      signal
+      signal,
+      timeoutMs
     )
     rawSources = asArray(asRecord(asRecord(payload)?.web)?.results)
   } else if (provider === 'keenable') {
@@ -289,7 +306,7 @@ async function searchWithConfiguredProvider(
         query,
         max_results: MAX_SEARCH_RESULTS,
       }),
-    }, signal)
+    }, signal, timeoutMs)
     // `description` is often empty and `snippet` can hold a whole page: keep it short.
     rawSources = asArray(asRecord(payload)?.results).map((item) => {
       const record = asRecord(item)
@@ -309,7 +326,7 @@ async function searchWithConfiguredProvider(
         numResults: MAX_SEARCH_RESULTS,
         contents: { highlights: { maxCharacters: 1_200 } },
       }),
-    }, signal)
+    }, signal, timeoutMs)
     rawSources = asArray(asRecord(payload)?.results)
   }
 
@@ -560,50 +577,104 @@ export async function searchWeb(
   if (!normalizedQuery) throw new Error('Search query is required')
   if (normalizedQuery.length > 500) throw new Error('Search query is too long')
   const excludedProviders = new Set(options.excludeProviders)
-
-  const totalTimeout = createTimeoutSignal(signal, TOTAL_SEARCH_TIMEOUT_MS)
-  try {
-    const config = await getAISettings()
-    if (!config?.enableWebSearch) {
-      throw new Error('Web search is not enabled for the current model')
-    }
-
-    if (config.enableNativeWebSearch !== false && !excludedProviders.has('native')) {
-      try {
-        const nativeResult = await searchWithNativeModel(config, normalizedQuery, totalTimeout.signal)
-        if (nativeResult) return nativeResult
-      } catch {
-        // A reachable but temporarily failing native search must not prevent the
-        // user-configured or local fallback providers from running.
-      }
-    }
-
-    if (config.enableThirdPartyWebSearch !== false) {
-      const providerOrder = normalizeWebSearchProviderOrder(config.webSearchProviderOrder)
-      const configuredProviders = providerOrder.flatMap((provider) => {
-        if (excludedProviders.has(provider)) return []
-        const apiKey = config.webSearchApiKeys?.[provider]?.trim()
-          || (provider === config.webSearchProvider ? config.webSearchApiKey?.trim() : '')
-        return apiKey ? [{ provider, apiKey }] : []
-      })
-
-      for (const { provider, apiKey } of configuredProviders) {
-        try {
-          return await searchWithConfiguredProvider(provider, apiKey, normalizedQuery, totalTimeout.signal)
-        } catch {
-          // Try the next configured provider before the no-key search layer.
-        }
-      }
-    }
-
-    if (config.enableBasicWebSearch !== false) {
-      return await searchBasicWeb(normalizedQuery, totalTimeout.signal, excludedProviders)
-    }
-
-    throw new Error('All enabled web search layers are unavailable')
-  } finally {
-    totalTimeout.dispose()
+  if (signal?.aborted) {
+    throw createAbortError(signal)
   }
+
+  const config = await getAISettings()
+  if (signal?.aborted) {
+    throw createAbortError(signal)
+  }
+  if (!config?.enableWebSearch) {
+    throw new Error('Web search is not enabled for the current model')
+  }
+
+  const canRunNative =
+    config.enableNativeWebSearch !== false &&
+    !excludedProviders.has('native') &&
+    Boolean(config.baseURL && config.model && !unsupportedNativeSearch.has(nativeSearchKey(config)))
+
+  const configuredProviders =
+    config.enableThirdPartyWebSearch !== false
+      ? normalizeWebSearchProviderOrder(config.webSearchProviderOrder).flatMap((provider) => {
+          if (excludedProviders.has(provider)) return []
+          const apiKey =
+            config.webSearchApiKeys?.[provider]?.trim() ||
+            (provider === config.webSearchProvider ? config.webSearchApiKey?.trim() : '')
+          return apiKey ? [{ provider, apiKey }] : []
+        })
+      : []
+
+  const canRunBasic = config.enableBasicWebSearch !== false
+  const upstreamCount = (canRunNative ? 1 : 0) + configuredProviders.length
+  const baseUpstreamBudgetMs = canRunBasic
+    ? Math.max(0, TOTAL_SEARCH_TIMEOUT_MS - BASIC_SEARCH_TIMEOUT_MS)
+    : TOTAL_SEARCH_TIMEOUT_MS
+  const upstreamDeadline =
+    Date.now() + Math.max(baseUpstreamBudgetMs, upstreamCount * MIN_LAYER_TIMEOUT_MS)
+  let remainingUpstreamAttempts = upstreamCount
+
+  if (canRunNative) {
+    if (signal?.aborted) {
+      throw createAbortError(signal)
+    }
+    const attemptTimeoutMs = computeUpstreamLayerTimeoutMs(
+      upstreamDeadline - Date.now(),
+      remainingUpstreamAttempts
+    )
+    remainingUpstreamAttempts -= 1
+    try {
+      const nativeResult = await searchWithNativeModel(
+        config,
+        normalizedQuery,
+        signal,
+        attemptTimeoutMs
+      )
+      if (nativeResult) return nativeResult
+    } catch {
+      if (signal?.aborted) {
+        throw createAbortError(signal)
+      }
+      // A reachable but temporarily failing or timed-out native search must not
+      // prevent the user-configured or local fallback providers from running.
+    }
+  }
+
+  for (const { provider, apiKey } of configuredProviders) {
+    if (signal?.aborted) {
+      throw createAbortError(signal)
+    }
+    const attemptTimeoutMs = computeUpstreamLayerTimeoutMs(
+      upstreamDeadline - Date.now(),
+      remainingUpstreamAttempts
+    )
+    remainingUpstreamAttempts -= 1
+    try {
+      return await searchWithConfiguredProvider(
+        provider,
+        apiKey,
+        normalizedQuery,
+        signal,
+        attemptTimeoutMs
+      )
+    } catch {
+      if (signal?.aborted) {
+        throw createAbortError(signal)
+      }
+      // Try the next configured provider before the no-key search layer.
+    }
+  }
+
+  if (canRunBasic) {
+    if (signal?.aborted) {
+      throw createAbortError(signal)
+    }
+    // Give the no-key fallback its own fresh timeout derived from the caller
+    // signal so earlier layer timeouts can never starve it.
+    return await searchBasicWeb(normalizedQuery, signal, excludedProviders)
+  }
+
+  throw new Error('All enabled web search layers are unavailable')
 }
 
 export async function readWebPage(value: string, signal?: AbortSignal): Promise<WebPageResponse> {

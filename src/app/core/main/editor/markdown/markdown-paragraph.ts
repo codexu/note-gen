@@ -16,7 +16,7 @@ export const EMPTY_PARAGRAPH_MARKDOWN = '&nbsp;'
 const NBSP_CHAR = '\u00A0'
 const EMPTY_SPACE_ENTITIES = ['&#x20;', '&#32;'] as const
 const TABLE_MARKDOWN_LINE = /^\|(?:[^|\n]*\|)+\s*$/
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/
 const TRAILING_EMPTY_PARAGRAPHS_RE = /(?:^|\n)(?:(?:&nbsp;|&#x20;|&#32;)(?:\n|$))+$/
 // Keep the whitespace controls Markdown uses for formatting, but never persist
 // the remaining C0/C1 controls as note content. In particular, U+001F can be
@@ -28,8 +28,6 @@ export function stripUnsupportedMarkdownControlCharacters(markdown: string): str
 }
 
 export function normalizeMarkdownPlaceholders(markdown: string): string {
-  // Track fenced code blocks so documented table syntax or entities inside a
-  // fence are preserved byte for byte instead of being normalized.
   let fence: { char: string; length: number } | null = null
   const normalized = stripUnsupportedMarkdownControlCharacters(markdown)
     .split('\n')
@@ -40,14 +38,15 @@ export function normalizeMarkdownPlaceholders(markdown: string): string {
           fenceMatch
           && fenceMatch[1][0] === fence.char
           && fenceMatch[1].length >= fence.length
-          && fenceMatch[2].trim() === ''
+          && /^[ \t]*$/.test(fenceMatch[2])
         ) {
           fence = null
         }
         return line
       }
 
-      if (fenceMatch) {
+      // Backtick fence info strings cannot contain backticks.
+      if (fenceMatch && (fenceMatch[1][0] === '~' || !fenceMatch[2].includes('`'))) {
         fence = { char: fenceMatch[1][0], length: fenceMatch[1].length }
         return line
       }
@@ -64,6 +63,8 @@ export function normalizeMarkdownPlaceholders(markdown: string): string {
     })
     .join('\n')
 
+  // An unclosed fence extends to the end of the document.
+  if (fence) return normalized
   return normalized.replace(TRAILING_EMPTY_PARAGRAPHS_RE, '')
 }
 

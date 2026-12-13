@@ -8,7 +8,6 @@ import {
   ChevronRight,
   CircleMinus,
   Loader2,
-  Layers,
   MessageSquare,
   Play,
   ShieldCheck,
@@ -437,14 +436,25 @@ export function AgentRunTimeline({
     return visible
   }, [events, completedText, sequencePresentation])
   const segments = React.useMemo(() => {
-    const result: { id: string; kind: 'event' | 'tools'; events: AgentTraceEvent[] }[] = []
+    const result: { id: string; kind: 'event' | 'tools'; events: AgentTraceEvent[]; thinking?: boolean }[] = []
+    const hasActiveTool = isRunning && visibleEvents.some(event =>
+      (event.type === 'tool_call' || event.type === 'tool_result') && event.status === 'running'
+    )
     for (const event of visibleEvents) {
-      // Active items stay at the top level; only completed tool calls are grouped.
-      const standalone = Boolean(getModelResponseContent(event))
-        || (isRunning && (event.status === 'running' || event.status === 'pending'))
+      const previous = result.at(-1)
+      const hasText = Boolean(getModelResponseContent(event))
+      const active = isRunning && (event.status === 'running' || event.status === 'pending')
+      const thinking = active && !hasText && (event.type === 'model_call' || event.type === 'model_response')
+      if (thinking && hasActiveTool) continue
+      // Keep one activity row between consecutive calls, until actual response text arrives.
+      if (thinking && previous?.kind === 'tools' && previous.events.some(item => item.toolName)) {
+        previous.thinking = true
+        continue
+      }
+      const standalone = hasText
+        || (active && event.type !== 'tool_call' && event.type !== 'tool_result')
         || event.type === 'approval' || event.type === 'steering' || event.type === 'error'
         || event.toolName === 'show_ui' || event.toolName === 'ask_user_question'
-      const previous = result.at(-1)
       if (!standalone && previous?.kind === 'tools') {
         previous.events.push(event)
       } else {
@@ -493,7 +503,7 @@ export function AgentRunTimeline({
     duration: Math.floor(processDuration / 1000),
   })
 
-  const renderEvent = (event: AgentTraceEvent) => {
+  const renderEvent = (event: AgentTraceEvent, thinking = false) => {
     const eventUi = uiByEvent.get(event.id) ?? []
     const hasUi = eventUi.length > 0
     const waitingForUi = eventUi.some(block => block.id === pendingUiId && block.status === 'pending')
@@ -518,7 +528,7 @@ export function AgentRunTimeline({
     const isModelEvent = event.type === "model_call" || event.type === "model_response"
     const eventLabel = event.editOutcome && event.editOutcome !== "applied" ? t(`input.agent.changes.${event.editOutcome}`)
       : event.editSkipped ? t("input.agent.editorEditSkipped") : hasUi ? eventUi[0].title : event.toolName
-      ? formatAgentToolActivity(event)
+      ? formatAgentToolActivity(thinking ? { ...event, status: 'running' } : event)
       : event.title
     const visibleMessage = !hasUi && !hasHostUi && shouldShowEventMessage(event) ? event.message : undefined
     const modelResponseContent = getModelResponseContent(event)
@@ -543,7 +553,7 @@ export function AgentRunTimeline({
         : undefined
     )
     const receivedTokenCount = isModelEvent ? getReceivedTokenCount(event) : 0
-    const toolIsRunning = isRunning && event.status === 'running' && !hasHostUi && !hasUi
+    const toolIsRunning = isRunning && (thinking || event.status === 'running') && !hasHostUi && !hasUi
       && (event.type === 'tool_call' || event.type === 'tool_result')
     return (
       <div key={event.id} role="listitem" className="min-w-0 text-sm">
@@ -554,7 +564,7 @@ export function AgentRunTimeline({
             onClick={() => canToggle && toggleEvent(event.id, expanded)}
             aria-expanded={hasDetails ? expanded : undefined}
           >
-            <MarkerIcon>{eventIcon(event)}</MarkerIcon>
+            <MarkerIcon>{thinking ? <Loader2 className="animate-spin text-primary" /> : eventIcon(event)}</MarkerIcon>
             <MarkerContent className="flex-1">
             <span className="flex min-w-0 items-center gap-2">
               <span className="agent-tool-title min-w-0 flex-1 truncate" data-running={toolIsRunning} title={eventLabel}>
@@ -563,7 +573,7 @@ export function AgentRunTimeline({
               {hasUi && <Badge variant="secondary">{t(`input.agent.ui.${eventUi[0].status === 'pending' ? waitingForUi ? 'waiting' : 'expired' : eventUi[0].status}`)}</Badge>}
               {isApproval && <Badge variant="secondary">{event.editOutcome ? t(`input.agent.changes.${event.editOutcome}`) : t(approvalStatus)}</Badge>}
               {isQuestion && <Badge variant="secondary">{t(`input.agent.ui.${activeQuestion ? 'waiting' : hasRecordedQuestionAnswers(event) ? 'submitted' : event.status === 'error' ? 'cancelled' : 'expired'}`)}</Badge>}
-              {displayDuration !== undefined && (
+              {!thinking && displayDuration !== undefined && (
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {formatAgentDuration(displayDuration)}
                 </span>
@@ -671,15 +681,13 @@ export function AgentRunTimeline({
       {events.length > 0 && (
         <div role="list" className="flex min-w-0 flex-col gap-2">
           {segments.map(segment => {
-            if (segment.kind === 'event' || segment.events.length === 1) return renderEvent(segment.events[0])
-            const running = isRunning && segment.events.some(event => event.status === 'running' || event.status === 'pending')
-            const failed = segment.events.some(event => event.status === 'error' && !event.editOutcome && !event.editSkipped)
+            if (segment.kind === 'event' || segment.events.length === 1) return renderEvent(segment.events[0], segment.thinking)
             const tools = segment.events.filter(event => event.toolName)
-            const firstIcon = getAgentToolIcon(tools[0]?.toolName)
-            const GroupIcon = tools.length > 0 && tools.every(event => getAgentToolIcon(event.toolName) === firstIcon)
-              ? firstIcon : Layers
-            const label = [...new Set(tools.map(event => event.displayTitle || event.title || formatAgentToolName(event.toolName || '')))].join(' · ')
-              || t('input.agent.thinking')
+            const latest = tools.at(-1)
+            const running = isRunning && (segment.thinking || tools.some(event => event.status === 'running' || event.status === 'pending'))
+            const label = latest
+              ? formatAgentToolActivity(running ? { ...latest, status: 'running' } : latest)
+              : t('input.agent.thinking')
             return (
               <Collapsible key={segment.id} role="listitem" className="min-w-0"
                 open={expandedGroups[segment.id] ?? false}
@@ -687,8 +695,10 @@ export function AgentRunTimeline({
                 <CollapsibleTrigger asChild>
                   <Marker asChild>
                     <button type="button" className="group min-h-6 py-0.5 transition-colors hover:text-foreground" aria-busy={running}>
-                      <MarkerIcon>{running ? <Loader2 className="animate-spin" /> : failed ? <AlertTriangle /> : <GroupIcon />}</MarkerIcon>
-                      <MarkerContent className="flex-1 truncate">{label}</MarkerContent>
+                      <MarkerIcon>{running ? <Loader2 className="animate-spin" /> : eventIcon(latest ?? segment.events[0])}</MarkerIcon>
+                      <MarkerContent className="flex-1 truncate">
+                        <span className="agent-tool-title" data-running={running} title={label}>{label}</span>
+                      </MarkerContent>
                       {tools.length > 1 && <span className="shrink-0 text-xs text-muted-foreground">{t('input.agent.timeline.tools', { count: tools.length })}</span>}
                       <MarkerIcon><ChevronRight className="transition-transform group-data-[state=open]:rotate-90" /></MarkerIcon>
                     </button>
@@ -696,7 +706,7 @@ export function AgentRunTimeline({
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <div role="list" className="mt-1 flex min-w-0 flex-col gap-1">
-                    {segment.events.map(renderEvent)}
+                    {segment.events.map(event => renderEvent(event))}
                   </div>
                 </CollapsibleContent>
               </Collapsible>

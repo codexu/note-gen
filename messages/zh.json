@@ -1715,10 +1715,10 @@
       "tts": {
         "title": "文本转语音（TTS）",
         "desc": "配置朗读功能，为聊天内容提供语音播放。",
-        "modeDesc": "默认优先使用浏览器和系统自带语音，必要时再使用模型增强体验。",
+        "modeDesc": "自动模式优先使用所选模型，不可用时改用系统语音。",
         "model": {
           "title": "朗读模型",
-          "desc": "可选。配置后可在自动模式下作为增强体验或在仅模型模式下使用。"
+          "desc": "默认使用已配置的个人模型，否则使用 NoteGen TTS。使用 NoteGen TTS 时，朗读文本会发送至云端。"
         },
         "speed": {
           "title": "语速",
@@ -1728,27 +1728,35 @@
       "stt": {
         "title": "语音转文本（STT）",
         "desc": "配置录音识别功能，将语音转换为文字记录。",
+        "dictation": {
+          "title": "聊天语音输入",
+          "desc": "自动模式对已知实时模型启用流式识别，其他模型停止录音后整段转写。分段识别会在说话停顿时上传音频，每段消耗一次额度。实时或分段录音取消后，已上传的音频无法撤回。",
+          "auto": "自动",
+          "realtime": "实时识别（OpenAI）",
+          "segmented": "停顿分段识别",
+          "file": "整段转写"
+        },
         "modeDesc": "默认优先使用浏览器原生识别，不支持时再回退到模型识别。",
         "model": {
           "title": "识别模型",
-          "desc": "可选。配置后可在自动模式下回退使用，或在仅模型模式下强制使用。"
+          "desc": "优先使用你配置的识别模型，否则使用 NoteGen STT。使用 NoteGen STT 时，录音会上传至云端转写。"
         }
       }
     },
     "readAloud": {
       "title": "朗读",
-      "desc": "配置文本朗读方式，默认优先使用系统语音，模型作为增强能力。",
+      "desc": "选择朗读模型和播放方式。",
       "options": {
         "mode": {
           "title": "运行方式",
-          "desc": "自动模式会优先使用系统语音，不可用时再尝试模型。",
+          "desc": "自动模式优先使用所选模型，不可用时改用系统语音。",
           "auto": "自动（推荐）",
           "local": "仅本地",
           "model": "仅模型"
         },
         "audioModel": {
           "title": "朗读模型",
-          "desc": "可选。配置后可在自动模式下作为增强体验，或在仅模型模式下使用。"
+          "desc": "默认使用已配置的个人模型，否则使用 NoteGen TTS。使用 NoteGen TTS 时，朗读文本会发送至云端。"
         },
         "speed": {
           "title": "语速",
@@ -3498,6 +3506,31 @@
       "connectionFailed": "连接失败",
       "voice": "语音类型",
       "voiceDesc": "指定音频模型使用的语音类型，如 'alloy'、'echo'、'fable' 等。",
+      "speech": {
+        "convertRecordingToWav": "上传前将录音转换为 WAV",
+        "connected": "转写接口已响应。检测使用静音音频，未评估识别准确率。",
+        "auto": "自动",
+        "playback": "朗读方式",
+        "pcm": "流式 PCM（OpenAI）",
+        "sse": "流式 SSE（stream_format）",
+        "gateway": "流式网关（stream=true）",
+        "file": "音频文件",
+        "format": "音频格式",
+        "formatHint": "自动时优先尝试 24 kHz 单声道 PCM。指定文件格式后，按段生成并播放。",
+        "omitVoice": "使用服务端默认音色，不发送 voice",
+        "omitSpeed": "不发送语速参数 speed",
+        "inherit": "沿用语音设置",
+        "handshake": "实时连接参数",
+        "intent": "OpenAI（intent）",
+        "model": "兼容网关（intent + model）",
+        "language": "识别语言",
+        "languageHint": "留空自动检测，例如 zh、en",
+        "prompt": "识别提示词",
+        "temperature": "文件转写采样温度（0–1）",
+        "parameters": "附加请求参数（JSON）",
+        "parametersHint": "填写服务商支持的额外参数。请勿填写密钥或重复配置已有字段。",
+        "invalid": "请填写有效的 JSON 对象，并移除模型、音频或其他保留字段。"
+      },
       "voicePlaceholder": "请输入语音类型，如：alloy",
       "enableStream": "流式响应",
       "enableStreamDesc": "启用流式响应可以实时显示生成内容，但某些模型可能不支持此功能。",
@@ -5007,6 +5040,8 @@
         "words": "字",
         "summary": "摘要",
         "readAloud": "朗读",
+        "speechFallback": "本次改用系统语音朗读。",
+        "speechFailed": "朗读失败，请检查语音设置或稍后再试。",
         "playing": "播放中",
         "loading": "准备中",
         "stop": "停止播放",
@@ -6346,6 +6381,19 @@
     "disconnected": "未连接"
   },
   "recording": {
+    "voiceInput": "语音输入",
+    "partialTranscriptSaved": "转写中断，已将部分识别结果保留在草稿中，请检查后再发送。",
+    "voiceGesture": "点击录音，或按住说话",
+    "openingMic": "正在打开麦克风…",
+    "releaseTranscribe": "松开转文字，上滑取消",
+    "releaseCancel": "松开取消，移回继续",
+    "transcribeAndSend": "转写并发送",
+    "pauseRecording": "暂停录音",
+    "resumeRecording": "继续录音",
+    "finishRecording": "停止录音并转写",
+    "readSelection": "朗读选中文字",
+    "readDocument": "朗读选区或全文",
+    "nothingToRead": "没有可朗读的文字",
     "title": "录音识别",
     "description": "点击麦克风按钮开始录音，系统将自动识别并转换为文字记录",
     "recording": "录音中",
@@ -6362,6 +6410,8 @@
     "noAudioData": "未录制到音频数据",
     "transcriptionSuccess": "语音识别完成",
     "transcriptionEmpty": "识别结果为空",
+    "transcriptionLimit": "已达到 NoteGen STT 的使用上限，请稍后重试或使用个人模型。",
+    "transcriptionTooLarge": "NoteGen STT 支持最大 25 MB 的音频文件。",
     "transcriptionError": "语音识别失败",
     "configureModel": "配置模型",
     "retryTranscription": "重新识别",

@@ -51,8 +51,8 @@ mod window;
 mod windows_installer;
 
 use ai::{
-    ai_binary_request, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
-    cancel_ai_request, AiRequestManager,
+    ai_binary_request, ai_speech_stream, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
+    ai_transcribe_stream, ai_transcribe_append, cancel_ai_request, AiRequestManager,
 };
 use backup::{export_app_data, import_app_data, import_app_data_from_file};
 use backup_manager::{create_managed_backup, list_managed_backups, restore_managed_backup};
@@ -308,6 +308,9 @@ fn main() {
             analytics::track_analytics_event,
             ai_json_request,
             ai_binary_request,
+            ai_speech_stream,
+            ai_transcribe_stream,
+            ai_transcribe_append,
             ai_multipart_request,
             ai_chat_completion_stream,
             cancel_ai_request,

@@ -156,7 +156,7 @@ export function ModelSelect({ display = 'icon', disabled = false }: ModelSelectP
               >
                 {models.map((item) => (
                   <CommandItem
-                    className="min-w-0"
+                    className="min-w-0 font-medium"
                     key={item.model.id}
                     value={item.model.id}
                     data-checked={selectedModel === item}
@@ -165,9 +165,7 @@ export function ModelSelect({ display = 'icon', disabled = false }: ModelSelectP
                       setOpen(false)
                     }}
                   >
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate font-medium"><NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree /></span>
-                    </div>
+                    <NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree />
                   </CommandItem>
                 ))}
               </CommandGroup>

@@ -11,7 +11,7 @@ pub const INITIAL_SETUP_FILE: &str = "initial-setup.json";
 
 const BUILTIN_MODELS: &[&str] = &[
     "note-gen-free", "note-gen-limited", "note-gen-chat", "note-gen-free-chat",
-    "note-gen-embedding", "note-gen-vlm", "note-gen-stt",
+    "note-gen-embedding", "note-gen-vlm", "note-gen-stt", "note-gen-tts",
 ];
 
 fn has_value(value: &Value) -> bool {

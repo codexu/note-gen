@@ -49,6 +49,7 @@ rayon = "1.8.0"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 reqwest = { version = "0.12", features = ["json", "multipart", "stream", "rustls-tls", "socks"] }
+reqwest-websocket = "0.4.4"
 futures-util = "0.3"
 url = "2.5"
 reqwest_dav = "=0.2.1"

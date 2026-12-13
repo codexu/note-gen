@@ -1,5 +1,6 @@
 'use client'
 
+import { ReadAloudButton } from '@/components/read-aloud-button'
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import { Editor } from '@tiptap/react'
@@ -978,6 +979,11 @@ export function BubbleMenu({
           <ToolbarButton active={isActive('codeBlock')} onClick={toggleCodeBlock} title={t('bubbleMenu.codeBlock')}><Code /></ToolbarButton>
         </div>
 
+        <ToolbarSeparator />
+
+        <span onMouseDown={event => event.preventDefault()} className="inline-flex">
+          <ReadAloudButton source={editor} getText={() => getSelectedText(editor)} selection size="icon-sm" />
+        </span>
       </div>
       )}
     </div>

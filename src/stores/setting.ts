@@ -12,8 +12,8 @@ import { noteGenDefaultModels, noteGenModelKeys } from '@/app/model-config'
 import { CustomThemeColors } from '@/types/theme'
 import { applyThemeColors, removeThemeColors } from '@/lib/theme-utils'
 import { getNormalizedImageHosting } from '@/lib/image-hosting-config'
-import { normalizeSpeechMode } from '@/lib/speech/preferences'
-import type { SpeechMode } from '@/lib/speech/types'
+import { normalizeDictationMode, normalizeSpeechMode } from '@/lib/speech/preferences'
+import type { DictationMode, SpeechMode } from '@/lib/speech/types'
 import { applyNoteGenDefaultConfig, loadNoteGenDefaultConfig } from '@/lib/ai/notegen-default-models-runtime'
 import { excludeBuiltInOpenAIProviders, isMainlandChinaAppStore } from '@/lib/ai/storefront-policy'
 import { enqueueAutoDataSync, isAutoDataSyncApplyingRemote } from '@/lib/sync/auto-data-sync-queue'
@@ -207,6 +207,8 @@ interface SettingState {
   textToSpeechMode: SpeechMode
   setTextToSpeechMode: (mode: SpeechMode) => Promise<void>
 
+  dictationMode: DictationMode
+  setDictationMode: (mode: DictationMode) => Promise<void>
   speechToTextMode: SpeechMode
   setSpeechToTextMode: (mode: SpeechMode) => Promise<void>
 
@@ -863,57 +865,10 @@ const useSettingStore = create<SettingState>((set, get) => ({
       }
     }
 
-    // 检查是否设置了TTS模型，如果没有且存在note-gen-tts，则设置为默认TTS模型
-    const currentAudioModel = await store.get('audioModel') as string
-    const hasNoteGenTTS = finalAiModelList.some(config => 
-      config.models?.some(model => model.modelType === 'tts') || config.modelType === 'tts'
-    )
-    
-    if (!currentAudioModel && hasNoteGenTTS) {
-      // 查找第一个可用的TTS模型
-      for (const config of finalAiModelList) {
-        if (config.models && config.models.length > 0) {
-          const ttsModel = config.models.find(model => model.modelType === 'tts')
-          if (ttsModel) {
-            await store.set('audioModel', `${config.key}-${ttsModel.id}`)
-            set({ audioModel: `${config.key}-${ttsModel.id}` })
-            break
-          }
-        } else if (config.modelType === 'tts') {
-          await store.set('audioModel', config.key)
-          set({ audioModel: config.key })
-          break
-        }
-      }
-    }
-
-    // 检查是否设置了STT模型，如果没有且存在note-gen-stt，则设置为默认STT模型
-    const currentSttModel = await store.get('sttModel') as string
-    const hasNoteGenSTT = finalAiModelList.some(config => 
-      config.models?.some(model => model.modelType === 'stt') || config.modelType === 'stt'
-    )
-    
-    if (!currentSttModel && hasNoteGenSTT) {
-      // 查找第一个可用的STT模型
-      for (const config of finalAiModelList) {
-        if (config.models && config.models.length > 0) {
-          const sttModel = config.models.find(model => model.modelType === 'stt')
-          if (sttModel) {
-            await store.set('sttModel', `${config.key}-${sttModel.id}`)
-            set({ sttModel: `${config.key}-${sttModel.id}` })
-            break
-          }
-        } else if (config.modelType === 'stt') {
-          await store.set('sttModel', config.key)
-          set({ sttModel: config.key })
-          break
-        }
-      }
-    }
-
     const currentTextToSpeechMode = await store.get('textToSpeechMode')
     set({ textToSpeechMode: normalizeSpeechMode(currentTextToSpeechMode) })
 
+    set({ dictationMode: normalizeDictationMode(await store.get('dictationMode')) })
     const currentSpeechToTextMode = await store.get('speechToTextMode')
     set({ speechToTextMode: normalizeSpeechMode(currentSpeechToTextMode) })
 
@@ -1180,6 +1135,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     const store = await Store.load('store.json')
     await store.set('textToSpeechMode', normalizedMode)
     set({ textToSpeechMode: normalizedMode })
+  },
+
+  dictationMode: 'auto',
+  setDictationMode: async (mode) => {
+    const dictationMode = normalizeDictationMode(mode)
+    const store = await Store.load('store.json')
+    await store.set('dictationMode', dictationMode)
+    set({ dictationMode })
   },
 
   speechToTextMode: 'auto',

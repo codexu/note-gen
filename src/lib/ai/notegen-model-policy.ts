@@ -6,6 +6,8 @@ export interface NoteGenModelPolicy {
   schemaVersion: number
   title: string
   limited: { model: string; displayName: string; dailyTokenLimit: number }
+  stt: typeof bundledPolicy.stt
+  tts: typeof bundledPolicy.tts
   free: { model: string; displayName: string }
 }
 
@@ -33,6 +35,16 @@ function isString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function normalizeSpeechLimits<K extends string>(defaults: Record<K, number>, value: unknown) {
+  const limits = { ...defaults }
+  if (!isRecord(value)) return limits
+  for (const key of Object.keys(limits) as K[]) {
+    const limit = value[key]
+    if (typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0) limits[key] = limit
+  }
+  return limits
+}
+
 function normalizePolicy(value: unknown): NoteGenModelPolicy | null {
   if (!isRecord(value) || value.schemaVersion !== 1 || !isString(value.title)) return null
   const { limited, free } = value
@@ -44,6 +56,8 @@ function normalizePolicy(value: unknown): NoteGenModelPolicy | null {
   return {
     schemaVersion: 1,
     title: value.title.trim(),
+    tts: normalizeSpeechLimits(bundledPolicy.tts, value.tts),
+    stt: normalizeSpeechLimits(bundledPolicy.stt, value.stt),
     limited: { model: limited.model.trim(), displayName: limited.displayName.trim(), dailyTokenLimit },
     free: { model: free.model.trim(), displayName: free.displayName.trim() },
   }

@@ -13,7 +13,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Button } from "@/components/ui/button";
-import { Gem, Move3D, MessageSquare } from "lucide-react";
+import { Gem, Move3D, MessageSquare, Volume2, Mic } from "lucide-react";
 import Image from 'next/image';
 import { open } from '@tauri-apps/plugin-shell'
 import { NoteGenModelLabel } from '@/components/notegen-model-label'
@@ -21,6 +21,8 @@ import { NOTEGEN_LIMITED_MODEL } from '@/lib/ai/sponsored-model-limits'
 
 export default function DefaultModelsSection() {
   const t = useTranslations('settings.ai.defaultModels');
+  const stt = useTranslations('settings.audio.stt');
+  const tts = useTranslations('settings.audio.tts');
   const { theme, systemTheme } = useTheme();
   
   // 确定当前主题
@@ -41,6 +43,20 @@ export default function DefaultModelsSection() {
       type: t('chatModel.type'),
       desc: t('chatModel.desc'),
       icon: <MessageSquare />,
+    },
+    {
+      name: 'note-gen-tts',
+      modelType: 'tts' as const,
+      type: tts('title'),
+      desc: tts('desc'),
+      icon: <Volume2 />,
+    },
+    {
+      name: 'note-gen-stt',
+      modelType: 'stt' as const,
+      type: stt('title'),
+      desc: stt('desc'),
+      icon: <Mic />,
     },
     {
       name: t('embeddingModel.name'),
@@ -72,7 +88,7 @@ export default function DefaultModelsSection() {
             <Item key={index} variant="outline">
               <ItemMedia variant="icon">{model.icon}</ItemMedia>
               <ItemContent>
-                <ItemTitle><NoteGenModelLabel model={model.name} builtin showFree /></ItemTitle>
+                <ItemTitle><NoteGenModelLabel model={model.name} modelType={model.modelType} builtin /></ItemTitle>
                 <ItemDescription className="line-clamp-none">{model.desc}</ItemDescription>
               </ItemContent>
               <ItemActions>

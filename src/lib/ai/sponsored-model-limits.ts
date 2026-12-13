@@ -110,3 +110,72 @@ export function createSponsoredUsageRecorder(config: AiRequestConfig, body: unkn
     return reservationQueue
   }
 }
+
+interface SpeechUsage {
+  date: string
+  used: number
+  requests: number[]
+}
+
+let speechQueue = Promise.resolve()
+
+export class SpeechLimitError extends Error {}
+
+async function withSpeechAllowance<T>(
+  key: 'ttsUsage' | 'sttUsage',
+  units: number,
+  dailyLimit: number,
+  requestsPerMinute: number,
+  request: () => Promise<T>,
+  reserve = 0,
+) {
+  // Reserve before sending so concurrent requests cannot spend the same allowance.
+  const update = (refundDate?: string) => {
+    const result = speechQueue.then(async () => {
+      const store = await Store.load(NOTEGEN_LIMITED_STORE, { autoSave: false })
+      const usage = await store.get<SpeechUsage>(key)
+      const date = noteGenUsageDate()
+      if (refundDate && refundDate !== date) return date
+      const now = Date.now()
+      const requests = (usage?.requests ?? []).filter(time => time > now - 60_000 && time <= now)
+      const used = usage?.date === date ? usage.used : 0
+      if (!refundDate) {
+        if (used + units + reserve > dailyLimit || requests.length + reserve >= requestsPerMinute) {
+          throw new SpeechLimitError('Speech limit reached')
+        }
+        requests.push(now)
+      }
+      const next = refundDate ? Math.max(0, used - units) : used + units
+      await store.set(key, { date, used: next, requests })
+      await store.save()
+      return date
+    })
+    speechQueue = result.then(() => {}, () => {})
+    return result
+  }
+
+  const date = await update()
+  try {
+    return await request()
+  } catch (error) {
+    // Failed calls still count towards the rolling request limit.
+    await update(date)
+    throw error
+  }
+}
+
+export async function requestSponsoredSpeech<T extends ArrayBuffer | null>(text: string, request: () => Promise<T>) {
+  const { tts } = await loadNoteGenModelPolicy()
+  const characters = Array.from(text).length
+  if (characters > tts.maxCharactersPerRequest) throw new SpeechLimitError('NoteGen TTS input too long')
+  return withSpeechAllowance('ttsUsage', characters, tts.dailyCharacterLimit, tts.requestsPerMinute, async () => {
+    const audio = await request()
+    if (audio !== null && !audio.byteLength) throw new Error('Empty NoteGen TTS response')
+    return audio
+  })
+}
+
+export async function requestSponsoredTranscription(request: () => Promise<string>, intermediate = false) {
+  const { stt } = await loadNoteGenModelPolicy()
+  return withSpeechAllowance('sttUsage', 1, stt.dailyRequestLimit, stt.requestsPerMinute, request, intermediate ? 1 : 0)
+}

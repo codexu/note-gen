@@ -30,15 +30,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkMobileActions } from "./mark-mobile-actions";
 import { markToMarkdown } from "@/lib/mark-to-markdown";
+import { selectedSttId } from "@/lib/speech/preferences"
 import useSettingStore from "@/stores/setting";
 import { TodoItemContent } from "./todo-item-content";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { BaseDirectory, readFile } from "@tauri-apps/plugin-fs";
 import { useRouter } from "next/navigation";
-import { NO_TRANSCRIPTION_MESSAGE, transcribeRecording } from "@/lib/audio";
+import { NO_TRANSCRIPTION_MESSAGE, transcribeRecording, transcriptionErrorKey } from "@/lib/audio";
 import { cn, isHttpUrl } from "@/lib/utils";
 import { getMarkTypeListBadgeClasses } from "./mark-type-meta";
-import { canEditRecordDescription, getMarkListItemContent } from "./mark-list-item-content";
+import { useReadAloud } from '@/components/read-aloud-button'
+import { canEditRecordDescription, getMarkListItemContent, parseTodoMarkContent } from "./mark-list-item-content";
 import { canOpenMarkSource, getMarkOpenAction } from "./mark-open-path";
 import { useSidebarStore } from "@/stores/sidebar";
 import useArticleStore from "@/stores/article";
@@ -235,7 +237,8 @@ export const MarkWrapper = React.memo(({mark, variant = 'list', interactive = tr
   const captureT = useTranslations('record.capture');
   const recordingT = useTranslations('recording');
   const { isMultiSelectMode, selectedMarkIds, toggleMarkSelection } = useMarkStore();
-  const { recordTextSize, sttModel } = useSettingStore();
+  const recordTextSize = useSettingStore(state => state.recordTextSize);
+  const sttModel = useSettingStore(selectedSttId);
   const { fetchMarks } = useMarkStore();
   const router = useRouter();
   const isMobile = useIsMobile();
@@ -252,7 +255,12 @@ export const MarkWrapper = React.memo(({mark, variant = 'list', interactive = tr
   const imageSrc = getRecordImageSrc(mark)
 
   const lineHeight = useMemo(() => getLineHeight(recordTextSize), [recordTextSize])
-  const shouldShowRecordingAction = mark.type === 'recording' && mark.content === NO_TRANSCRIPTION_MESSAGE
+  const shouldShowRecordingAction = mark.type === 'recording' && (
+    mark.content === NO_TRANSCRIPTION_MESSAGE ||
+    mark.content === recordingT('noContentDetected') ||
+    mark.content === recordingT('transcriptionError') ||
+    mark.content === recordingT('pendingTranscription')
+  )
   const itemContent = useMemo(() => getMarkListItemContent(mark), [mark])
   const titleTextClassName = `text-${recordTextSize} font-semibold`
   const compactTitleTextClassName = `text-${recordTextSize} font-medium`
@@ -317,7 +325,7 @@ export const MarkWrapper = React.memo(({mark, variant = 'list', interactive = tr
       console.error('重新识别录音失败:', error)
       toast({
         title: recordingT('error'),
-        description: error instanceof Error ? error.message : recordingT('retryError'),
+        description: recordingT(transcriptionErrorKey(error)),
         variant: 'destructive',
       })
     } finally {
@@ -731,6 +739,13 @@ export const MarkItem = React.memo(({
   const card = useRef<HTMLDivElement>(null)
   const openDescriptionOnMenuClose = useRef(false)
   const [editingDescription, setEditingDescription] = useState(false)
+  const readable = !trashState && !isMultiSelectMode && mark.content !== NO_TRANSCRIPTION_MESSAGE
+    && Boolean(mark.content?.trim() || mark.desc?.trim())
+  const reading = useReadAloud(`record:${mark.id}`, () => {
+    if (mark.type !== 'todo') return mark.content?.trim() || mark.desc || ''
+    const { title, description } = parseTodoMarkContent(mark)
+    return [title, description].filter(Boolean).join('\n')
+  })
   const canEditDescription = !isMobile && interactive && !trashState && canEditRecordDescription(mark)
 
   const shouldClearActiveMark = useCallback(() => {
@@ -985,6 +1000,7 @@ export const MarkItem = React.memo(({
             isMultiSelectMode={isMultiSelectMode}
             selectedMarkIds={selectedMarkIds}
             onTransfer={handleTransfer}
+            reading={readable ? reading : undefined}
             onCopyLink={handleCopyLink}
             onRegenerateDesc={regenerateDesc}
             onShowInFolder={handelShowInFolder}
@@ -1042,6 +1058,11 @@ export const MarkItem = React.memo(({
         <ContextMenuItem inset disabled={isMultiSelectMode || true} menuType="record">
           {t('record.mark.toolbar.convertTo', { type: mark.type === 'scan' ? t('record.mark.type.image') : t('record.mark.type.screenshot') })}
         </ContextMenuItem>
+        {readable && (
+          <ContextMenuItem inset onSelect={() => void reading.toggle()} menuType="record">
+            {reading.label}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem inset disabled={isMultiSelectMode || !mark.url} onClick={handleCopyLink} menuType="record">
           {t('record.mark.toolbar.copyLink')}
         </ContextMenuItem>

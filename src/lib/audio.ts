@@ -1,8 +1,12 @@
+import { SpeechPlayer, speechSegments } from '@/lib/speech/playback'
+import { loadNoteGenModelPolicy } from '@/lib/ai/notegen-model-policy'
+import { SpeechLimitError } from '@/lib/ai/sponsored-model-limits'
+import { resolveSttModel, resolveTtsModel, selectedSttId } from '@/lib/speech/preferences'
 import useSettingStore from '@/stores/setting'
 import { resolvePreferredSpeechEngine } from '@/lib/speech/runtime.ts'
 import type { SpeechTask } from '@/lib/speech/types.ts'
 import { NO_TRANSCRIPTION_MESSAGE } from '@/lib/speech/transcription-fallback.ts'
-import { blobToBytes, invokeAiBinary, invokeAiMultipart, resolveAiRequestConfig } from '@/lib/ai/tauri-client'
+import { createSpeechRequest, requestTranscription } from '@/lib/speech/openai-compatible'
 
 /**
  * 使用浏览器原生语音合成API进行朗读
@@ -67,193 +71,40 @@ export interface AudioSpeechResponse {
 }
 
 export function resolveCurrentSpeechEngine(task: SpeechTask) {
-  const { audioModel, sttModel, textToSpeechMode, speechToTextMode } = useSettingStore.getState()
-
+  const settings = useSettingStore.getState()
   return resolvePreferredSpeechEngine(task, {
-    audioModel,
-    sttModel,
-    textToSpeechMode,
-    speechToTextMode,
+    ...settings,
+    audioModel: resolveTtsModel(settings)?.model.id ?? '',
+    sttModel: selectedSttId(settings),
   })
 }
 
-/**
- * 调用音频AI模型接口生成语音
- */
-export async function fetchAudioSpeech(text: string, customVoice?: string, customSpeed?: number): Promise<ArrayBuffer> {
-  const { aiModelList, audioModel } = useSettingStore.getState()
-  
-  if (!audioModel) {
-    throw new Error('未配置音频模型')
-  }
+export async function fetchAudioSpeech(text: string, customVoice?: string, customSpeed?: number, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const selected = resolveTtsModel(useSettingStore.getState())
+  if (!selected) throw new Error('未配置音频模型')
+  const { config, model } = selected
+  if (config.key === 'note-gen-free' && !config.apiKey) throw new Error('音频模型配置不完整')
 
-  // 查找音频模型配置
-  let audioConfig = null
-  
-  // 在新的数据结构中，需要找到包含指定模型ID的配置
-  for (const config of aiModelList) {
-    // 检查新的 models 数组结构
-    if (config.models && config.models.length > 0) {
-      const targetModel = config.models.find(model => 
-        model.id === audioModel && model.modelType === 'tts'
-      )
-      if (targetModel) {
-        // 返回合并了模型配置的 AiConfig
-        audioConfig = {
-          ...config,
-          model: targetModel.model,
-          modelType: targetModel.modelType,
-          temperature: targetModel.temperature,
-          topP: targetModel.topP,
-          voice: targetModel.voice,
-          enableStream: targetModel.enableStream
-        }
-        break
-      }
-    } else {
-      // 向后兼容：处理旧的单模型结构
-      if (config.key === audioModel && config.modelType === 'tts') {
-        audioConfig = config
-        break
-      }
-    }
-  }
-  
-  if (!audioConfig) {
-    throw new Error('未找到音频模型配置')
-  }
-
-  if (!audioConfig.baseURL || !audioConfig.apiKey) {
-    throw new Error('音频模型配置不完整')
-  }
-
-  // 使用自定义voice或配置的voice，默认为alloy
-  const voice = customVoice || audioConfig.voice || 'alloy'
-  // 使用自定义speed或配置的speed，默认为1
-  const speed = customSpeed !== undefined ? customSpeed : (audioConfig.speed !== undefined ? audioConfig.speed : 1)
-
-  const requestBody: AudioSpeechRequest = {
-    model: audioConfig.model || 'tts-1',
-    input: text,
-    voice: voice,
-    speed: speed
-  }
-
-  try {
-    return await invokeAiBinary({
-      config: await resolveAiRequestConfig(audioConfig),
-      path: '/audio/speech',
-      method: 'POST',
-      body: requestBody,
-    })
-  } catch (error) {
-    console.error('音频生成错误:', error)
-    throw error
-  }
+  const request = await createSpeechRequest(config, model, signal ?? new AbortController().signal, customVoice, customSpeed)
+  const audio = await request(text)
+  if (!audio) throw new Error('Empty speech response')
+  return audio
 }
 
 // 全局音频控制器
-let currentAudioController: AudioController | null = null
+let currentAudioController: SpeechPlayer | null = null
+let playbackVersion = 0
+let pendingSpeech: AbortController | undefined
+let finishSystemSpeech: (() => void) | undefined
 
-/**
- * 音频控制器类，支持播放和停止
- */
-class AudioController {
-  private audioContext: AudioContext | null = null
-  private source: AudioBufferSourceNode | null = null
-  private isPlaying = false
-  private onPlayingChange?: (playing: boolean) => void
-
-  constructor(onPlayingChange?: (playing: boolean) => void) {
-    this.onPlayingChange = onPlayingChange
+export async function playAudioBuffer(audioBuffer: ArrayBuffer): Promise<void> {
+  const player = new SpeechPlayer()
+  try {
+    await player.appendFile(audioBuffer)
+    await player.drain()
+  } finally {
+    player.stop()
   }
-
-  /**
-   * 播放音频数据
-   */
-  async playAudioBuffer(audioBuffer: ArrayBuffer): Promise<void> {
-    return new Promise((resolve, reject) => {
-      try {
-        // 如果已经在播放，先停止
-        this.stop()
-
-        this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
-        
-        this.audioContext.decodeAudioData(
-          audioBuffer.slice(0), // 创建副本避免detached buffer问题
-          (decodedData) => {
-            if (!this.audioContext) {
-              reject(new Error('音频上下文已被销毁'))
-              return
-            }
-
-            this.source = this.audioContext.createBufferSource()
-            this.source.buffer = decodedData
-            this.source.connect(this.audioContext.destination)
-            
-            this.source.onended = () => {
-              this.cleanup()
-              this.onPlayingChange?.(false)
-              resolve()
-            }
-            
-            this.isPlaying = true
-            this.onPlayingChange?.(true)
-            this.source.start(0)
-          },
-          (error) => {
-            this.cleanup()
-            reject(new Error(`音频解码失败: ${error}`))
-          }
-        )
-      } catch (error) {
-        this.cleanup()
-        reject(new Error(`音频播放失败: ${error}`))
-      }
-    })
-  }
-
-  /**
-   * 停止播放
-   */
-  stop(): void {
-    if (this.source && this.isPlaying) {
-      try {
-        this.source.stop()
-      } catch {
-        // 忽略已经停止的错误
-      }
-    }
-    this.cleanup()
-    this.onPlayingChange?.(false)
-  }
-
-  /**
-   * 清理资源
-   */
-  private cleanup(): void {
-    this.isPlaying = false
-    this.source = null
-    if (this.audioContext) {
-      this.audioContext.close()
-      this.audioContext = null
-    }
-  }
-
-  /**
-   * 获取播放状态
-   */
-  getIsPlaying(): boolean {
-    return this.isPlaying
-  }
-}
-
-/**
- * 播放音频数据（向后兼容）
- */
-export function playAudioBuffer(audioBuffer: ArrayBuffer): Promise<void> {
-  const controller = new AudioController()
-  return controller.playAudioBuffer(audioBuffer)
 }
 
 /**
@@ -264,7 +115,8 @@ export async function textToSpeechAndPlay(
   text: string, 
   customVoice?: string,
   customSpeed?: number,
-  onPlayingChange?: (playing: boolean) => void
+  onPlayingChange?: (playing: boolean) => void,
+  onFallback?: () => void
 ): Promise<void> {
   if (!text.trim()) {
     throw new Error('文本内容为空')
@@ -276,65 +128,80 @@ export async function textToSpeechAndPlay(
     throw new Error('当前朗读模式不可用，请检查本地语音支持或模型配置')
   }
 
-  if (resolution.engine === 'local') {
+  stopCurrentAudio()
+  const version = playbackVersion
+  const settings = useSettingStore.getState()
+  const selected = resolveTtsModel(settings)
+  const speed = customSpeed ?? selected?.model.speed ?? selected?.config.speed ?? 1
+  if (resolution.engine === 'model' && selected) {
+    const controller = new AbortController()
+    const { signal } = controller
+    pendingSpeech = controller
+    let player: SpeechPlayer | undefined
+    let remaining = text
+    let partial = false
     try {
-      // 停止当前播放
-      stopCurrentAudio()
-      stopSystemVoice()
-      
-      if (onPlayingChange) {
-        onPlayingChange(true)
+      const playback = new SpeechPlayer(onPlayingChange)
+      currentAudioController = player = playback
+      const { config, model } = selected
+      const builtin = config.key === 'note-gen-free'
+      if (builtin && !config.apiKey) throw new Error('音频模型配置不完整')
+      const limit = builtin ? (await loadNoteGenModelPolicy()).tts.maxCharactersPerRequest : 2000
+      if (limit <= 0) throw new SpeechLimitError('Speech limit reached')
+      const request = await createSpeechRequest(config, model, signal, customVoice, speed)
+      let previous = Promise.resolve()
+      for (const input of speechSegments(text, limit)) {
+        if (signal.aborted) return
+        const file = await request(input, bytes => {
+          playback.appendPcm(bytes)
+          partial = true
+        })
+        if (signal.aborted) return
+        if (file) await playback.appendFile(file)
+        partial = false
+        remaining = remaining.slice(remaining.indexOf(input) + input.length)
+        // Only prefetch one segment while the preceding one is playing.
+        await previous
+        previous = playback.drain()
       }
-      
-      const speed = customSpeed !== undefined ? customSpeed : 1
-      
-      speakWithSystemVoice(
-        text,
-        speed,
-        () => {
-          // 开始播放
-          if (onPlayingChange) {
-            onPlayingChange(true)
-          }
-        },
-        () => {
-          // 结束播放
-          if (onPlayingChange) {
-            onPlayingChange(false)
-          }
-        }
-      )
-      
+      await playback.drain()
       return
     } catch (error) {
-      if (onPlayingChange) {
-        onPlayingChange(false)
-      }
-      throw error
+      if (version !== playbackVersion) return
+      await player?.drain()
+      if (version !== playbackVersion) return
+      // Never repeat a partially spoken sentence after an interrupted stream.
+      if (partial || settings.textToSpeechMode !== 'auto' || !window.speechSynthesis) throw error
+      text = remaining.trim()
+      if (!text) return
+      onFallback?.()
+    } finally {
+      if (pendingSpeech === controller) pendingSpeech = undefined
+      if (currentAudioController === player) currentAudioController = null
+      player?.stop()
     }
   }
 
-  try {
-    // 停止当前播放
-    stopCurrentAudio()
-    stopSystemVoice()
-    
-    const audioBuffer = await fetchAudioSpeech(text, customVoice, customSpeed)
-    
-    // 创建新的音频控制器
-    currentAudioController = new AudioController(onPlayingChange)
-    await currentAudioController.playAudioBuffer(audioBuffer)
-  } catch (error) {
-    console.error('朗读失败:', error)
-    onPlayingChange?.(false)
-    throw error
-  }
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      if (finishSystemSpeech !== finish) return
+      finishSystemSpeech = undefined
+      onPlayingChange?.(false)
+      resolve()
+    }
+    finishSystemSpeech = finish
+    speakWithSystemVoice(text, speed, () => onPlayingChange?.(true), finish)
+  })
 }
 
 /**
  * 停止当前播放的音频（包括AI音频和系统朗读）
  */
 export function stopCurrentAudio(): void {
+  playbackVersion++
+  pendingSpeech?.abort()
+  pendingSpeech = undefined
+  finishSystemSpeech?.()
   if (currentAudioController) {
     currentAudioController.stop()
     currentAudioController = null
@@ -367,92 +234,33 @@ export interface AudioTranscriptionResponse {
 
 export { NO_TRANSCRIPTION_MESSAGE }
 
-export async function transcribeRecording(audioBlob: Blob): Promise<string> {
-  const { sttModel } = useSettingStore.getState()
+class RecordingTooLargeError extends Error {}
 
-  if (!sttModel) {
-    return ''
-  }
-
-  return fetchAudioTranscription(audioBlob)
+export function transcriptionErrorKey(error: unknown) {
+  if (error instanceof SpeechLimitError) return 'transcriptionLimit'
+  if (error instanceof RecordingTooLargeError) return 'transcriptionTooLarge'
+  return 'transcriptionError'
 }
 
-function getAudioFileName(audioBlob: Blob): string {
-  const mimeType = audioBlob.type.toLowerCase()
-
-  if (mimeType.includes('wav')) return 'audio.wav'
-  if (mimeType.includes('mpeg') || mimeType.includes('mp3')) return 'audio.mp3'
-  if (mimeType.includes('mp4') || mimeType.includes('m4a')) return 'audio.mp4'
-  if (mimeType.includes('ogg')) return 'audio.ogg'
-  if (mimeType.includes('flac')) return 'audio.flac'
-  if (mimeType.includes('aac')) return 'audio.aac'
-
-  return 'audio.webm'
+export async function transcribeRecording(audioBlob: Blob, signal?: AbortSignal): Promise<string> {
+  if (!selectedSttId(useSettingStore.getState())) return ''
+  return fetchAudioTranscription(audioBlob, signal)
 }
 
 /**
  * 调用STT模型将音频转换为文本
  */
-export async function fetchAudioTranscription(audioBlob: Blob): Promise<string> {
-  const { aiModelList, sttModel } = useSettingStore.getState()
-  
-  if (!sttModel) {
-    throw new Error('未配置语音识别模型')
-  }
+export async function fetchAudioTranscription(
+  audioBlob: Blob,
+  signal?: AbortSignal,
+  settings = useSettingStore.getState(),
+  intermediate = false,
+): Promise<string> {
+  const selected = resolveSttModel(settings)
+  if (!selected || settings.speechToTextMode === 'local') throw new Error('未配置语音识别模型')
+  const { config, model } = selected
+  const builtin = config.key === 'note-gen-free'
+  if (builtin && audioBlob.size > 25_000_000) throw new RecordingTooLargeError('NoteGen STT: 25 MB')
 
-  // 查找STT模型配置
-  let sttConfig = null
-  
-  // 在新的数据结构中，需要找到包含指定模型ID的配置
-  for (const config of aiModelList) {
-    // 检查新的 models 数组结构
-    if (config.models && config.models.length > 0) {
-      const targetModel = config.models.find(model => 
-        model.modelType === 'stt' && (model.id === sttModel || `${config.key}-${model.id}` === sttModel)
-      )
-      if (targetModel) {
-        // 返回合并了模型配置的 AiConfig
-        sttConfig = {
-          ...config,
-          model: targetModel.model,
-          modelType: targetModel.modelType
-        }
-        break
-      }
-    } else {
-      // 向后兼容：处理旧的单模型结构
-      if (config.key === sttModel && config.modelType === 'stt') {
-        sttConfig = config
-        break
-      }
-    }
-  }
-  
-  if (!sttConfig) {
-    throw new Error('未找到语音识别模型配置')
-  }
-
-  if (!sttConfig.baseURL || !sttConfig.apiKey) {
-    throw new Error('语音识别模型配置不完整')
-  }
-
-  try {
-    const result = await invokeAiMultipart<AudioTranscriptionResponse>({
-      config: await resolveAiRequestConfig(sttConfig),
-      path: '/audio/transcriptions',
-      fileFieldName: 'file',
-      fields: {
-        model: sttConfig.model || 'FunAudioLLM/SenseVoiceSmall'
-      },
-      file: {
-        bytes: await blobToBytes(audioBlob),
-        fileName: getAudioFileName(audioBlob),
-        contentType: audioBlob.type || 'audio/webm',
-      }
-    })
-    return result.text
-  } catch (error) {
-    console.error('语音识别错误:', error)
-    throw error
-  }
+  return requestTranscription(config, model, audioBlob, signal, settings.language, intermediate)
 }

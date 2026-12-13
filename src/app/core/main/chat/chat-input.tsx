@@ -3,6 +3,7 @@ import { registerPluginChatComposer } from '@/lib/plugins/chat-bridge'
 import { PluginError } from '@notegen/plugin-api'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { useEffect, useRef, useState, useCallback } from "react"
 import useSettingStore, { useSettingsHydrationStore } from "@/stores/setting"
 import { Textarea } from "@/components/ui/textarea"
@@ -16,6 +17,7 @@ import { getCanvasProject } from "@/db/canvases"
 import { useTranslations } from 'next-intl'
 import { useLocalStorage } from 'react-use';
 import { getDefaultArticleAbsolutePath, getFilePathOptions, getWorkspacePath } from "@/lib/workspace"
+import { ChatVoiceInput } from './chat-voice-input'
 import { ChatSend, type ChatSendHandle } from "./chat-send"
 import { isLinkedFolder, LinkedResource, MarkdownFile, LinkedFolder } from "@/lib/files"
 import emitter from "@/lib/emitter"
@@ -158,6 +160,7 @@ export const ChatInput = React.memo(function ChatInput() {
     clearEditorSelectionQuote,
     agentState,
     isTemporaryConversation,
+    currentConversationId,
     mobileActiveContexts,
   } = useChatStore()
   const showModelSetup = settingsReady && !hasChatModel && !loading
@@ -223,6 +226,8 @@ export const ChatInput = React.memo(function ChatInput() {
     : null)
   const setCanvasSelectionContext = useCanvasStore(state => state.setSelectionContext)
   const [isComposing, setIsComposing] = useState(false)
+  const [voiceActive, setVoiceActive] = useState(false)
+  const [voicePreview, setVoicePreview] = useState<{ base: string; value: string } | null>(null)
   const t = useTranslations()
   const tGuide = useTranslations('article.emptyState.onboarding.agentPrompt')
   const onboardingAttempt = useDesktopOnboardingStore(state =>
@@ -452,6 +457,10 @@ export const ChatInput = React.memo(function ChatInput() {
       textarea.style.height = `${newHeight}px`
     })
   }, [])
+
+  useEffect(() => {
+    resizeComposer()
+  }, [voicePreview, resizeComposer])
 
   const applyTypedText = useCallback((value: string) => {
     setText(value)
@@ -1601,6 +1610,7 @@ ${previewLines.join('\n')}
           isMobile
             ? "mobile-dock-surface gap-1 rounded-[1.35rem] p-1.5 transition-[background-color,border-color,transform] duration-200"
             : "gap-1 rounded-xl bg-background p-1 transition-colors",
+          voiceActive && "rounded-[1.35rem] border-border/70 p-2 shadow-sm",
           isImageDragOver && (
             isMobile
               ? "border-primary/50 bg-[hsl(var(--component-active-bg))]"
@@ -1665,12 +1675,14 @@ ${previewLines.join('\n')}
             )}
             rows={1}
             disabled={!primaryModel}
-            value={text}
+            readOnly={voiceActive}
+            value={voiceActive && voicePreview?.base === text ? voicePreview.value : text}
             onChange={handleComposerTextChange}
             placeholder={agentState.pendingConfirmation
               ? approvalPlaceholder
               : loading ? pendingPlaceholder : defaultPlaceholder}
             onKeyDown={(e) => {
+              if (voiceActive) return
               const textarea = e.target as HTMLTextAreaElement
               const cursorPosition = textarea.selectionStart
               const isAtStart = cursorPosition === 0
@@ -1757,8 +1769,8 @@ ${previewLines.join('\n')}
           />
         </div>
         
-        <div className="flex justify-between items-center w-full">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div className="relative flex w-full items-center justify-between gap-2 pr-1">
+          <div inert={voiceActive} className={cn("flex min-w-0 flex-1 items-center gap-1", voiceActive && "invisible")}>
             <AttachmentAddMenu
               mobile={isMobile}
               disabled={!primaryModel}
@@ -1775,14 +1787,37 @@ ${previewLines.join('\n')}
                 <ChatToolsDrawer />
               </div>
             )}
+            <AgentPermissionModeSelect />
           </div>
-          <div className="flex shrink-0 items-center justify-end gap-2 pr-1">
+          <div inert={voiceActive} className={cn("flex shrink-0 items-center justify-end gap-2", voiceActive && "invisible")}>
             <ContextUsageIndicator
               currentUserInput={text}
               additionalContext={contextUsageAdditionalContext}
               imageCount={attachedImages.length}
             />
-            <AgentPermissionModeSelect />
+          </div>
+          <ChatVoiceInput
+            key={`${currentConversationId}-${isTemporaryConversation}`}
+            disabled={!primaryModel || isComposing}
+            sendDisabled={pendingFolderAttachments > 0 || guidedSend !== undefined}
+            onActiveChange={setVoiceActive}
+            draft={text}
+            onPreview={setVoicePreview}
+            textarea={textareaRef}
+            onChange={(value, send) => {
+              const chat = useChatStore.getState()
+              if (chat.currentConversationId !== currentConversationId || chat.isTemporaryConversation !== isTemporaryConversation) return
+              const updateDraft = () => {
+                setComposerMenu(null)
+                applyTypedText(value)
+              }
+              if (!send || useSettingStore.getState().primaryModel !== primaryModel) return updateDraft()
+              // ChatSend snapshots its current props, including attachments and draft history.
+              flushSync(updateDraft)
+              chatSendRef.current?.sendChat()
+            }}
+          />
+          <div inert={voiceActive} className={cn("flex shrink-0 items-center", voiceActive && "invisible")}>
             <ChatSend
               inputValue={text}
               guidedSend={guidedSend}

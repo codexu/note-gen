@@ -1,5 +1,6 @@
 'use client'
 
+import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
@@ -3666,6 +3667,19 @@ export function TipTapEditor({
     flushMarkdownChange(editor)
     return getVisualMarkdownSnapshot(editor)
   }, [editor, flushMarkdownChange, getVisualMarkdownSnapshot, isSourceView])
+
+  const getReadingText = useCallback(() => {
+    if (isSourceView) {
+      const { from, to } = sourceSelectionRef.current
+      const markdown = getCurrentMarkdownSnapshot()
+      return from !== to ? markdown.slice(from, to) : markdown
+    }
+    if (editor && !editor.isDestroyed && !editor.state.selection.empty) {
+      const { from, to } = editor.state.selection
+      return editor.state.doc.textBetween(from, to, '\n', '\n')
+    }
+    return getCurrentMarkdownSnapshot()
+  }, [editor, getCurrentMarkdownSnapshot, isSourceView])
 
   useLayoutEffect(() => {
     if (!markdownFlushRef) return
@@ -8501,6 +8515,7 @@ export function TipTapEditor({
           {editable && showEditorUndoRedo ? (
             <RecordEditorHistory {...recordUndoRedo} onAction={runRecordHistoryAction} mobile={hasMobileRecordFormat} />
           ) : null}
+          {hasMobileRecordFormat && <ReadAloudButton source={editor} getText={getReadingText} size="icon" />}
           {hasMobileRecordFormat ? (
             <MobileRecordEditorTools
               editor={editor}

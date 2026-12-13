@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-10-26T00:00:00Z",
+  "updatedAt": "2026-12-13T00:00:00Z",
   "configs": {
     "providerTemplates": {
       "versionCode": 107,
@@ -13,8 +13,8 @@
       "url": "https://download.notegen.top/config/v1/provider-templates-cn.json"
     },
     "noteGenModelPolicy": {
-      "versionCode": 101,
-      "versionName": "1.0.1",
+      "versionCode": 103,
+      "versionName": "1.0.3",
       "url": "https://download.notegen.top/config/v1/notegen-model-policy.json"
     },
     "noteGenDefaultModels": {

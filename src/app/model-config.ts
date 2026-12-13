@@ -25,14 +25,20 @@ export const noteGenDefaultModels: AiConfig[] = [
       },
       {
         "id": "note-gen-stt",
-        "model": "FunAudioLLM/SenseVoiceSmall",
+        "model": "whisper-large-v3",
         "modelType": "stt"
+      },
+      {
+        "id": "note-gen-tts",
+        "model": "qwen-audio-3.1-tts-flash",
+        "voice": "longanlingxin_v3.1",
+        "modelType": "tts"
       }
     ]
   }
 ]
 
-export const noteGenModelKeys = ['note-gen-free', 'note-gen-limited', 'note-gen-chat', 'note-gen-free-chat', 'note-gen-embedding', 'note-gen-vlm', 'note-gen-stt']
+export const noteGenModelKeys = ['note-gen-free', 'note-gen-limited', 'note-gen-chat', 'note-gen-free-chat', 'note-gen-embedding', 'note-gen-vlm', 'note-gen-stt', 'note-gen-tts']
 
 export function isNoteGenProvider(key: string, title: string) {
   return noteGenModelKeys.includes(key) || title === 'NoteGen Limited'

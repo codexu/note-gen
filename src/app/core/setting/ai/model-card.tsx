@@ -44,7 +44,9 @@ import ModelSelect from "./modelSelect"
 import { useEffect, useState, useRef } from "react"
 import { createOpenAIClient } from "@/lib/ai/utils"
 import { toast } from "@/hooks/use-toast"
-import { blobToBytes, invokeAiBinary, invokeAiJson, invokeAiMultipart, resolveAiRequestConfig } from "@/lib/ai/tauri-client"
+import { SpeechModelOptions } from './speech-model-options'
+import { checkSpeechConnection } from '@/lib/speech/connection'
+import { invokeAiJson, resolveAiRequestConfig } from "@/lib/ai/tauri-client"
 
 interface ModelCardProps {
   modelConfig: ModelConfig
@@ -91,7 +93,10 @@ export default function ModelCard({
   const [checkState, setCheckState] = useState<'ok' | 'error' | 'checking' | 'init'>('init')
   const abortControllerRef = useRef<AbortController | null>(null)
 
-  useEffect(() => () => abortControllerRef.current?.abort(), [])
+  useEffect(() => {
+    setCheckState('init')
+    return () => abortControllerRef.current?.abort()
+  }, [modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders])
 
   const handleCheck = async () => {
     // 取消之前的请求
@@ -103,11 +108,13 @@ export default function ModelCard({
     abortControllerRef.current = new AbortController()
     
     try {
-      const aiStatus = await checkModelStatus(modelConfig, aiConfig, abortControllerRef.current.signal)
+      const { signal } = abortControllerRef.current
+      const aiStatus = await checkModelStatus(modelConfig, aiConfig, signal)
+      if (signal.aborted) return
       if (aiStatus) {
         setCheckState('ok')
         toast({
-          description: t('connectionSuccess')
+          description: modelConfig.modelType === 'stt' ? t('speech.connected') : t('connectionSuccess')
         })
       } else {
         setCheckState('error')
@@ -120,7 +127,7 @@ export default function ModelCard({
     }
   }
 
-  const checkModelStatus = async (model: ModelConfig, aiConfig: AiConfig, signal?: AbortSignal) => {
+  const checkModelStatus = async (model: ModelConfig, aiConfig: AiConfig, signal: AbortSignal) => {
     try {
       if (!model.model || !aiConfig.baseURL) return false
 
@@ -172,44 +179,8 @@ export default function ModelCard({
           return true
 
         case 'tts':
-          const testAudioText = '测试音频生成'
-          const ttsBuffer = await invokeAiBinary({
-            config: requestConfig,
-            path: '/audio/speech',
-            method: 'POST',
-            body: {
-              model: model.model,
-              input: testAudioText,
-              voice: model.voice || 'alloy'
-            }
-          }, signal)
-          if (!ttsBuffer.byteLength) {
-            throw new Error('TTS模型返回格式不正确')
-          }
-          return true
-
         case 'stt':
-          const testAudioBlob = new Blob([new Uint8Array(100)], { type: 'audio/webm' })
-          try {
-            await invokeAiMultipart({
-              config: requestConfig,
-              path: '/audio/transcriptions',
-              fileFieldName: 'file',
-              fields: {
-                model: model.model
-              },
-              file: {
-                bytes: await blobToBytes(testAudioBlob),
-                fileName: 'test.webm',
-                contentType: 'audio/webm',
-              }
-            }, signal)
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            if (message.includes('401') || message.includes('403')) {
-              throw new Error(message)
-            }
-          }
+          await checkSpeechConnection(aiConfig, model, signal)
           return true
 
         default:
@@ -224,6 +195,7 @@ export default function ModelCard({
           return true
       }
     } catch (error) {
+      if (signal.aborted) return false
       toast({
         description: error instanceof Error ? error.message : 'Error',
         variant: 'destructive'
@@ -255,7 +227,7 @@ export default function ModelCard({
           >
             <div className="flex min-w-0 items-start justify-between gap-3">
               <CardTitle className="min-w-0 flex-1 break-words text-base font-semibold">
-                <NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} />
+                <NoteGenModelLabel model={modelConfig.model || t('newModel')} modelType={modelConfig.modelType} builtin={aiConfig.key === 'note-gen-free'} />
               </CardTitle>
               <div onClick={(event) => event.stopPropagation()}>
                 <CollapsibleTrigger asChild>
@@ -304,7 +276,7 @@ export default function ModelCard({
             onClick={() => onOpenChange(!open)}
           >
             <CardTitle className="flex min-w-0 items-center gap-2">
-              <span className="truncate"><NoteGenModelLabel model={modelConfig.model || t('newModel')} builtin={aiConfig.key === 'note-gen-free'} /></span>
+              <span className="truncate"><NoteGenModelLabel model={modelConfig.model || t('newModel')} modelType={modelConfig.modelType} builtin={aiConfig.key === 'note-gen-free'} /></span>
               <Badge variant="secondary">
                 {t(`modelType.${modelConfig.modelType}`)}
               </Badge>
@@ -523,15 +495,12 @@ export default function ModelCard({
                 </Collapsible>
               )}
 
-              {modelConfig.modelType === 'tts' && (
-                <Field>
-                  <FieldLabel>{t('voice')}</FieldLabel>
-                  <Input
-                    value={modelConfig.voice || ''}
-                    onChange={(event) => onUpdate(modelConfig.id, 'voice', event.target.value)}
-                    placeholder={t('voicePlaceholder')}
-                  />
-                </Field>
+              {(modelConfig.modelType === 'tts' || modelConfig.modelType === 'stt') && aiConfig.key !== 'note-gen-free' && (
+                <SpeechModelOptions
+                  model={modelConfig}
+                  onUpdate={options => onUpdate(modelConfig.id, 'speech', options)}
+                  onVoiceChange={voice => onUpdate(modelConfig.id, 'voice', voice)}
+                />
               )}
             </FieldGroup>
           </CardContent>

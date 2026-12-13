@@ -46,16 +46,14 @@ function ModelListContent({
                 key={item.model.id}
                 onClick={() => onSelect(item.model.id)}
                 className={cn(
-                  "w-full flex items-center justify-between gap-3 px-3 py-3 rounded-lg text-left transition-colors",
+                  "w-full flex items-center gap-3 px-3 py-3 text-sm font-medium rounded-lg text-left transition-colors",
                   isSelected ? "bg-accent" : "hover:bg-muted/50"
                 )}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-sm truncate"><NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree /></div>
-                </div>
+                <NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree />
                 <div
                   className={cn(
-                    "flex items-center justify-center w-5 h-5 rounded border transition-colors shrink-0",
+                    "ml-auto flex items-center justify-center w-5 h-5 rounded border transition-colors shrink-0",
                     isSelected
                       ? "bg-primary border-primary text-primary-foreground"
                       : "border-muted-foreground/30"

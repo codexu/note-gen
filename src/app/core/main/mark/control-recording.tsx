@@ -1,5 +1,6 @@
 import { insertMark } from "@/db/marks"
 import useMarkStore from "@/stores/mark"
+import { selectedSttId } from "@/lib/speech/preferences"
 import useSettingStore from "@/stores/setting"
 import useRecordingStore from "@/stores/recording"
 import { Mic } from "lucide-react"
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
-import { transcribeRecording } from '@/lib/audio'
+import { transcribeRecording, transcriptionErrorKey } from '@/lib/audio'
 import { open } from '@tauri-apps/plugin-dialog'
 import { readFile, writeFile, BaseDirectory, exists, mkdir } from '@tauri-apps/plugin-fs'
 import { useRef } from 'react'
@@ -21,7 +22,7 @@ import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 
 export function ControlRecording() {
   const t = useTranslations();
-  const { sttModel } = useSettingStore();
+  const sttModel = useSettingStore(selectedSttId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isMobile = isMobileDevice();
   const lastClickTime = useRef<number>(0);
@@ -36,7 +37,6 @@ export function ControlRecording() {
     recordingDuration,
     startRecording,
     stopRecording,
-    cancelRecording,
   } = useRecordingStore()
   
   // 监听快捷键
@@ -67,7 +67,6 @@ export function ControlRecording() {
     try {
       await startRecording()
     } catch (error) {
-      cancelRecording()
       toast({
         title: t('recording.error'),
         description: error instanceof Error ? error.message : t('recording.startError'),
@@ -162,16 +161,22 @@ export function ControlRecording() {
       
       // 调用STT API识别
       let transcription = ''
+      let failed = false
       try {
         transcription = await transcribeRecording(audioBlob)
       } catch (error) {
-        console.error('STT识别出错:', error)
+        failed = true
+        toast({
+          title: t('recording.error'),
+          description: t(`recording.${transcriptionErrorKey(error)}`),
+          variant: 'destructive',
+        })
       }
       
       // 无论是否识别成功，都保存记录
       const noContent = !transcription || !transcription.trim()
       const fallbackMessage = getTranscriptionFallbackMessage(sttModel)
-      const displayContent = noContent ? (fallbackMessage || t('recording.noContentDetected')) : transcription
+      const displayContent = noContent ? (fallbackMessage || (failed ? t('recording.pendingTranscription') : t('recording.noContentDetected'))) : transcription
       
       const result = await insertMark({
         tagId,

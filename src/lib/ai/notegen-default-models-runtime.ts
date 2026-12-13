@@ -197,7 +197,15 @@ export function applyNoteGenDefaultConfig(aiModelList: AiConfig[], noteGenConfig
     return {
       ...config,
       ...noteGenConfig,
-      models: noteGenConfig.models,
+      models: noteGenConfig.models?.map(model => {
+        const saved = config.models?.find(item => item.id === model.id)
+        if (model.modelType === 'stt' && saved?.speech?.dictation) {
+          return { ...model, speech: { dictation: saved.speech.dictation } }
+        }
+        if (model.modelType !== 'tts') return model
+        const speed = saved?.speed
+        return speed === undefined ? model : { ...model, speed }
+      }),
     }
   })
 }

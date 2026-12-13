@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useViewportActivation } from './viewport-activation'
 import { createViewportWorkQueue } from './viewport-work-scheduler'
 import { updateNodeViewOnMarkupChange } from './node-view-update'
-import { blockMathTokenizer, inlineMathTokenizer } from './markdown-tokenizers'
+import { blockMathTokenizer, inlineMathTokenizer, looksLikeCurrencySpan } from './markdown-tokenizers'
 
 type KatexApi = (typeof import('katex'))['default']
 
@@ -285,8 +285,12 @@ export const InlineMath = Node.create({
   addInputRules() {
     return [
       nodeInputRule({
-        // Convert `$...$` to an inline math node as soon as the closing `$` is typed.
-        find: /(?<!\$)\$[^\$\n]+\$$/,
+        find: text => {
+          if (!text.endsWith('$')) return null
+          const match = /(?<![$\\])\$([^$\n]+)(?<!\\)\$$/.exec(text)
+          if (!match || looksLikeCurrencySpan(match[1])) return null
+          return { index: match.index, text: match[0] }
+        },
         type: this.type,
         getAttributes: (match) => ({
           latex: match[0].slice(1, -1),
@@ -311,7 +315,8 @@ export const InlineMath = Node.create({
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   renderMarkdown(node, _helpers) {
-    return `$${node.attrs?.latex ?? ''}$`
+    const latex = node.attrs?.latex ?? ''
+    return looksLikeCurrencySpan(latex) ? `\\(${latex}\\)` : `$${latex}$`
   },
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

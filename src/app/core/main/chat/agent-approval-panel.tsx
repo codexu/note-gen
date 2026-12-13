@@ -66,6 +66,7 @@ export function AgentApprovalPanel({
   const t = useTranslations()
   const [expanded, setExpanded] = React.useState(false)
   const [previewSkipped, setPreviewSkipped] = React.useState(false)
+  const [previewSkipReason, setPreviewSkipReason] = React.useState<string | null>(null)
   const [previewStale, setPreviewStale] = React.useState(false)
 
   React.useEffect(() => {
@@ -85,6 +86,7 @@ export function AgentApprovalPanel({
 
   React.useEffect(() => {
     setPreviewSkipped(false)
+    setPreviewSkipReason(null)
     if (readOnly || pendingConfirmation?.kind === "file") return
     agentDebugLog("editor_diff_approval_state", {
       toolName: pendingConfirmation?.toolName,
@@ -109,7 +111,10 @@ export function AgentApprovalPanel({
       version: pendingConfirmation.version,
       baseContent: pendingConfirmation.baseContent,
       parseInlineMarkdown: pendingConfirmation.parseInlineMarkdown,
-      onSkipped: () => setPreviewSkipped(true),
+      onSkipped: (reason) => {
+        setPreviewSkipped(true)
+        setPreviewSkipReason(reason?.trim() || null)
+      },
     })
 
     return () => {
@@ -299,7 +304,12 @@ export function AgentApprovalPanel({
           <CardContent className="flex min-w-0 flex-col gap-2">
             {outcome && <p role="status" className="text-sm text-muted-foreground">{t(`record.chat.input.agent.changes.${outcome}`)}</p>}
             {previewStale && !outcome && <p role="status" className="text-sm text-muted-foreground">{t("record.chat.input.agent.changes.stalePreview")}</p>}
-            {previewSkipped && !previewStale && !outcome && <p role="status" className="text-sm text-muted-foreground">{t("record.chat.input.agent.changes.inlineUnavailable")}</p>}
+            {previewSkipped && !previewStale && !outcome && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("record.chat.input.agent.changes.inlineUnavailable")}
+                {previewSkipReason ? ` ${previewSkipReason}` : ""}
+              </p>
+            )}
             <EditorChangeDiff
               before={pendingConfirmation.originalContent}
               after={pendingConfirmation.modifiedContent}

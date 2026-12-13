@@ -193,7 +193,7 @@ interface Events {
   // Agent 编辑器工具事件 - 内联定义避免重复
   'editor-get-selection': { resolve: (data: { text: string; from: number; to: number; html?: string; startLine?: number; endLine?: number }) => void };
   'editor-get-content': { resolve: (data: { markdown: string; text: string; wordCount: number; charCount: number; totalLines?: number; numberedLines?: string; version: number; selection?: { text: string; from: number; to: number; startLine: number; endLine: number } }) => void };
-  'editor-insert': { isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void };
+  'editor-insert': { isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string; message?: string }) => void };
   'editor-undo': void;
   'editor-redo': void;
   'editor-agent-restore': {
@@ -206,7 +206,7 @@ interface Events {
   'editor-agent-diff-stale': { filePath: string; version?: number };
   'editor-agent-diff-preview': {
     parseInlineMarkdown?: boolean
-    onSkipped?: () => void
+    onSkipped?: (reason?: string) => void
     version?: number
     baseContent?: string
     originalContent: string;

@@ -303,7 +303,7 @@ export const insertAtCursorTool: Tool = {
             error: result.success ? undefined : result.error || (result.versionMismatch ? 'EDITOR_VERSION_MISMATCH' : 'EDITOR_INSERT_FAILED'),
             message: result.success
               ? `成功插入 ${result.insertedLength} 个字符`
-              : result.error || '插入失败',
+              : result.message || result.error || '插入失败',
           })
         },
       })

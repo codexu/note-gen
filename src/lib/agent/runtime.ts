@@ -2161,9 +2161,12 @@ export class AgentRuntime {
                 previewFailure ??= await validateEditApprovalPreview(approvalPreview)
               }
             } catch (error) {
+              const reason = error instanceof EditorEditSkipped && error.message.trim()
+                ? error.message.trim()
+                : undefined
               previewFailure = { ok: false,
                 error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : 'EDIT_PREVIEW_UNAVAILABLE',
-                message: '本次改动未应用。可以保留当前内容，并根据拟议差异调整修改范围。',
+                message: reason ?? '本次改动未应用。可以保留当前内容，并根据拟议差异调整修改范围。',
               }
               agentDebugLog('edit_preview_unavailable', { runId, toolName, error: String(error) })
             }
@@ -2179,8 +2182,12 @@ export class AgentRuntime {
             })
             callbacks.onTrace?.(skipped)
             appendToolResult(toolUse.id, toolName, args, previewFailure)
-            return completeFinalResponse(approvalPreview
-              ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用，原有内容保持不变。')
+            const skipDetail = previewFailure.error === EDITOR_EDIT_SKIPPED && previewFailure.message.trim()
+              ? previewFailure.message.trim()
+              : undefined
+            return completeFinalResponse(skipDetail
+              ? (approvalPreview ? `${skipDetail} 可以在对话中查看拟议差异。` : skipDetail)
+              : (approvalPreview ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用，原有内容保持不变。'))
           }
           if (permission.requiresApproval) {
             callbacks.onStatus?.('waiting_approval')
@@ -2436,6 +2443,9 @@ export class AgentRuntime {
               : result.ok ? 'applied' as const
               : /CHANGED|MISMATCH|STALE/.test(result.error || '') ? 'stale' as const : 'not-applied' as const
             : undefined
+          const skipDetail = result.error === EDITOR_EDIT_SKIPPED && result.message.trim()
+            ? result.message.trim()
+            : undefined
           const updatedTrace = recorder.update(trace.id, {
             status: result.ok ? 'success' : 'error',
             duration,
@@ -2445,7 +2455,7 @@ export class AgentRuntime {
             approvalPreview,
             message: editOutcome === 'unverified' ? result.message : editOutcome === 'stale'
               ? '内容或编辑位置已变化，本次改动未应用。'
-              : editOutcome === 'not-applied' ? '本次改动未应用。'
+              : editOutcome === 'not-applied' ? (skipDetail ?? '本次改动未应用。')
                 : [result.message, folderAttachmentProgress].filter(Boolean).join('\n\n'),
           })
           if (updatedTrace) callbacks.onTrace?.(updatedTrace)
@@ -2458,8 +2468,9 @@ export class AgentRuntime {
           }
           if (editOutcome === 'not-applied' || editOutcome === 'stale') {
             appendToolResult(toolUse.id, toolName, args, result)
-            return completeFinalResponse(approvalPreview
-              ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用。')
+            return completeFinalResponse(skipDetail
+              ? (approvalPreview ? `${skipDetail} 可以在对话中查看拟议差异。` : skipDetail)
+              : (approvalPreview ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用。'))
           }
 
           if (tool.name === 'render_response' && !result.ok) clearResponsePreview()

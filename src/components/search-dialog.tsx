@@ -31,6 +31,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import emitter from '@/lib/emitter'
 import { EmitterRecordEvents } from '@/config/emitters'
 import { search, type SearchableItem } from '@/lib/search-utils'
+import { normalizeRelativePath } from '@/lib/path'
 import { useCanvasSearchProjects } from '@/hooks/use-canvas-search-projects'
 import useCanvasStore from '@/stores/canvas'
 import { createCanvasTab } from '@/app/core/main/canvas/canvas-tab'
@@ -173,16 +174,19 @@ export function SearchDialog({ open, onOpenChange, mobile = false }: SearchDialo
     }
     
     // 构建文章搜索项
-    const articleItems: SearchableItem[] = allArticle.map((item, index) => ({
-      id: `article-${index}-${item.path?.replace(/[^a-zA-Z0-9]/g, '-')}`,
-      title: extractTitleFromPath(item.path || ''),
-      content: item.article || '',
-      metadata: {
-        path: item.path,
-        article: item.article,
-        searchType: 'article'
+    const articleItems: SearchableItem[] = allArticle.map((item, index) => {
+      const normalizedPath = normalizeRelativePath(item.path || '')
+      return {
+        id: `article-${index}-${normalizedPath.replace(/[^a-zA-Z0-9]/g, '-')}`,
+        title: extractTitleFromPath(normalizedPath),
+        content: item.article || '',
+        metadata: {
+          path: normalizedPath,
+          article: item.article,
+          searchType: 'article'
+        }
       }
-    }))
+    })
     
     // 准备记录搜索数据
     const markItems: SearchableItem[] = allMarks.map((item, index) => {
@@ -404,7 +408,7 @@ export function SearchDialog({ open, onOpenChange, mobile = false }: SearchDialo
       if (!isDeferredFileActivationCurrent(activationIntent)) return
     }
     
-    const filePath = item.path as string
+    const filePath = normalizeRelativePath(item.path as string)
     
     const setupAndNavigate = async () => {
       if (!useArticleStore.getState().fileTreeInitialized) {

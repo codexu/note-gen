@@ -6010,6 +6010,10 @@
       },
       "context": {
         "viewDirectory": "查看目录",
+        "copyPath": "复制路径",
+        "copyRelativePath": "复制相对路径",
+        "pathCopied": "路径已复制",
+        "copyPathFailed": "复制路径失败",
         "cut": "剪切",
         "copy": "复制",
         "paste": "粘贴",

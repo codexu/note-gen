@@ -6010,6 +6010,10 @@
       },
       "context": {
         "viewDirectory": "View Directory",
+        "copyPath": "Copy Path",
+        "copyRelativePath": "Copy Relative Path",
+        "pathCopied": "Path copied",
+        "copyPathFailed": "Failed to copy path",
         "cut": "Cut",
         "copy": "Copy",
         "paste": "Paste",

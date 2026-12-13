@@ -34,7 +34,7 @@ const activeInteractions = new Map<string, ActiveInteraction>()
 const pendingWrites = new Map<number, Promise<void>>()
 const MAX_UI_BLOCKS = 20
 const MAX_UI_STORAGE_CHARS = 1_000_000
-let interactionRevision = 0
+const pendingRequests = new Set<{ chatId: number; cancelled: boolean }>()
 
 /** Only update UI data: a streaming answer may be changing the other message fields. */
 async function persistBlock(chatId: number, block: ChatUiBlock): Promise<void> {
@@ -83,7 +83,8 @@ async function persistBlock(chatId: number, block: ChatUiBlock): Promise<void> {
 
 function isActive(interaction: ActiveInteraction, requireVisible = false): boolean {
   const store = useChatStore.getState()
-  const pending = store.agentState.pendingUiInteraction
+  const agent = store.getAgentState(interaction.conversationId ?? null)
+  const pending = agent.pendingUiInteraction
   return !interaction.settled
     && !interaction.cancelled
     && activeInteractions.get(interaction.block.id) === interaction
@@ -91,9 +92,9 @@ function isActive(interaction: ActiveInteraction, requireVisible = false): boole
     && pending.chatId === interaction.chatId
     && pending.runId === interaction.block.runId
     && pending.workspaceIdentity === interaction.block.workspaceIdentity
-    && store.agentState.runId === interaction.block.runId
-    && store.agentState.activeChatId === interaction.chatId
-    && store.agentState.isRunning
+    && agent.runId === interaction.block.runId
+    && agent.activeChatId === interaction.chatId
+    && agent.isRunning
     && !interaction.signal?.aborted
     && useSettingStore.getState().workspacePath === interaction.workspacePath
     && (interaction.chatId >= 0 || (store.isTemporaryConversation && store.chats.some(chat => chat.id === interaction.chatId)))
@@ -112,13 +113,14 @@ function finish(interaction: ActiveInteraction, response: ChatUiResponse): void 
   interaction.cleanup()
   activeInteractions.delete(interaction.block.id)
   const store = useChatStore.getState()
-  if (store.agentState.pendingUiInteraction?.id === interaction.block.id) {
+  const agent = store.getAgentState(interaction.conversationId ?? null)
+  if (agent.pendingUiInteraction?.id === interaction.block.id) {
     store.setAgentState({
       pendingUiInteraction: undefined,
-      ...(store.agentState.runId === interaction.block.runId && store.agentState.isRunning
+      ...(agent.runId === interaction.block.runId && agent.isRunning
         ? { status: 'calling_tool' as const }
         : {}),
-    })
+    }, interaction.conversationId ?? null)
   }
   interaction.resolve(response)
 }
@@ -144,9 +146,14 @@ async function cancel(interaction: ActiveInteraction): Promise<void> {
 }
 
 /** Also invalidates requests still saving their initial card before a waiter exists. */
-export function cancelActiveChatUiInteractions(): void {
-  interactionRevision += 1
-  for (const interaction of activeInteractions.values()) void cancel(interaction)
+export function cancelActiveChatUiInteractions(chatId: number | undefined): void {
+  if (chatId === undefined) return
+  for (const request of pendingRequests) {
+    if (request.chatId === chatId) request.cancelled = true
+  }
+  for (const interaction of activeInteractions.values()) {
+    if (interaction.chatId === chatId) void cancel(interaction)
+  }
 }
 
 /** The callback is bound to the original message, including while another chat is visible. */
@@ -155,12 +162,26 @@ export async function requestChatUiInteraction(
   context: Parameters<RequestChatUi>[1],
   target: InteractionTarget,
 ): Promise<ChatUiResponse> {
-  const revision = interactionRevision
+  const pending = { chatId: target.chatId, cancelled: false }
+  pendingRequests.add(pending)
+  try {
+    return await runInteraction(request, context, target, pending)
+  } finally {
+    pendingRequests.delete(pending)
+  }
+}
+
+async function runInteraction(
+  request: ChatUiRequest,
+  context: Parameters<RequestChatUi>[1],
+  target: InteractionTarget,
+  pending: { cancelled: boolean },
+): Promise<ChatUiResponse> {
   if (context.signal?.aborted) return { status: 'cancelled' }
   const workspaceIdentity = getSkillWorkspaceIdentity(await getWorkspacePath())
   if (context.workspaceIdentity && context.workspaceIdentity !== workspaceIdentity) return { status: 'cancelled' }
   const workspacePath = useSettingStore.getState().workspacePath
-  const sourceState = useChatStore.getState().agentState
+  const sourceState = useChatStore.getState().getAgentState(target.conversationId ?? null)
   if (request.placement === 'result') {
     if (sourceState.runId !== context.runId || sourceState.activeChatId !== target.chatId) return { status: 'cancelled' }
     validateResultReferences(request.spec, { changes: sourceState.changes ?? [], toolCalls: sourceState.toolCalls })
@@ -198,9 +219,9 @@ export async function requestChatUiInteraction(
     createdAt: Date.now(),
   }
   await persistBlock(target.chatId, block)
-  const activeState = useChatStore.getState().agentState
+  const activeState = useChatStore.getState().getAgentState(target.conversationId ?? null)
   if (context.signal?.aborted
-    || revision !== interactionRevision
+    || pending.cancelled
     || useSettingStore.getState().workspacePath !== workspacePath
     || !activeState.isRunning
     || activeState.runId !== context.runId
@@ -241,7 +262,7 @@ export async function requestChatUiInteraction(
     },
     status: 'waiting_answer',
     isThinking: false,
-  })
+  }, target.conversationId ?? null)
 
   const unsubscribeChat = useChatStore.subscribe(() => {
     if (!isActive(interaction)) void cancel(interaction)

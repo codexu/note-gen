@@ -11,6 +11,7 @@ import type { AiConfig } from '@/app/core/setting/config'
 import { cancelActiveChatUiInteractions } from '@/lib/chat-ui/interaction'
 
 export interface AgentHandlerConfig {
+  startConversationTask?: import('./types').AgentToolExecutionContext['startConversationTask']
   requestUserQuestion?: import('./types').AgentToolExecutionContext['requestUserQuestion']
   requestUserInteraction?: import('./types').AgentToolExecutionContext['requestUserInteraction']
   stateAdapter: AgentStateAdapter
@@ -29,7 +30,7 @@ export interface AgentHandlerConfig {
   onThought?: (thought: string) => void
   onAction?: (action: string, params: Record<string, any>) => void
   onObservation?: (observation: string) => void
-  onComplete?: (result: string, steps?: AgentStep[], stopped?: boolean) => void
+  onComplete?: (result: string, steps?: AgentStep[], stopped?: boolean) => void | Promise<void>
   onError?: (error: string) => void
   onSteeringDelivered?: (sequences: number[]) => void
   onFinalAnswerRender?: (markdownContent: string) => void
@@ -97,7 +98,7 @@ export class AgentHandler {
         isThinking: false,
         status: 'stopped',
       })
-      this.config.onComplete?.('', [], true)
+      await this.config.onComplete?.('', [], true)
       return ''
     }
 
@@ -193,13 +194,14 @@ export class AgentHandler {
         requestConfirmation: async (toolName, params, context) => {
           return await this.config.requestConfirmation?.(toolName, params, context) || 'denied'
         },
+        startConversationTask: this.config.startConversationTask,
         requestUserQuestion: this.config.requestUserQuestion,
         requestUserInteraction: this.config.requestUserInteraction,
       })
 
       this.acceptingSteering = false
       this.finishRun(result)
-      this.config.onComplete?.(result.content, result.steps, result.stopped)
+      await this.config.onComplete?.(result.content, result.steps, result.stopped)
       return result.content
     } catch (error) {
       this.acceptingSteering = false
@@ -218,7 +220,7 @@ export class AgentHandler {
           isThinking: false,
           status: 'stopped',
         })
-        this.config.onComplete?.(partialContent, agentState.completedSteps, true)
+        await this.config.onComplete?.(partialContent, agentState.completedSteps, true)
         return partialContent
       }
 
@@ -235,7 +237,7 @@ export class AgentHandler {
 
   stop() {
     this.stopped = true
-    cancelActiveChatUiInteractions()
+    cancelActiveChatUiInteractions(this.config.activeChatId)
     this.config.stateAdapter.setState({ pendingQuestion: undefined, pendingUiInteraction: undefined, responsePreview: undefined })
     const state = this.config.stateAdapter.getState()
     const pending = state.pendingConfirmation
@@ -267,7 +269,7 @@ export class AgentHandler {
       return false
     }
 
-    cancelActiveChatUiInteractions()
+    cancelActiveChatUiInteractions(this.config.activeChatId)
     this.config.stateAdapter.setState({ pendingQuestion: undefined, pendingUiInteraction: undefined, responsePreview: undefined })
 
     const state = this.config.stateAdapter.getState()

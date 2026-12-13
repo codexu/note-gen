@@ -1015,6 +1015,10 @@ export async function replaceUnsafeOfficialSettingsCommand(
 
 function sanitizeStructuredRow(domain: string, row: Record<string, unknown>) {
   const value = { ...row }
+  if (domain === 'conversation' && value.archivedAt == null && value.archiveUpdatedAt == null) {
+    delete value.archivedAt
+    delete value.archiveUpdatedAt
+  }
   if (domain === 'memory') {
     delete value.embedding
     delete value.embedding_model

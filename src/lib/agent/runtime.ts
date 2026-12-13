@@ -68,9 +68,10 @@ async function executeAgentTool(
   requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion'],
   workspaceIdentity?: string,
   requestUserInteraction?: AgentToolExecutionContext['requestUserInteraction'],
+  startConversationTask?: AgentToolExecutionContext['startConversationTask'],
 ): Promise<AgentToolResult> {
   try {
-    return await tool.execute(args, { runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity })
+    return await tool.execute(args, { runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity, startConversationTask })
   } catch (error) {
     if (isRequestAbortError(error)) {
       throw error
@@ -782,6 +783,7 @@ export class AgentRuntime {
 
     const context: AgentContextSnapshot = {
       activeChatId: input.activeChatId,
+      conversationId: input.conversationId,
       activeFilePath: input.activeFilePath,
       activeCanvasId: input.activeCanvasId,
       currentEditorState: input.currentEditorState,
@@ -833,6 +835,7 @@ export class AgentRuntime {
       .filter(tool =>
         (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
         && (aiConfig.enableWebSearch === true || tool.category !== 'web')
+        && (tool.name !== 'conversation_create' || !!callbacks.startConversationTask)
         && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
       )
     const toolMap = new Map(allTools.map((tool) => [tool.name, tool]))
@@ -1010,6 +1013,7 @@ export class AgentRuntime {
         callbacks.requestUserQuestion,
         runWorkspaceIdentity,
         callbacks.requestUserInteraction,
+        callbacks.startConversationTask,
       )
       // Do not discard a completed write if the workspace changed while it ran.
       // The caller records its outcome before checking the workspace again.
@@ -2414,8 +2418,13 @@ export class AgentRuntime {
             }
           }
 
+          // Only the model's immediate tool response needs the retrieved messages.
+          // Keep the call and its summary without duplicating other chats in saved traces.
+          const recordedResult = tool.name === 'conversation_read' || tool.name === 'conversation_list'
+            ? { ...result, data: undefined }
+            : result
           toolCall.status = result.ok ? 'success' : 'error'
-          toolCall.result = toolResultToLegacy(result)
+          toolCall.result = toolResultToLegacy(recordedResult)
           callbacks.onToolCall?.(toolCall)
 
           const step = buildStep(tool, args, result, duration)
@@ -2430,7 +2439,7 @@ export class AgentRuntime {
           const updatedTrace = recorder.update(trace.id, {
             status: result.ok ? 'success' : 'error',
             duration,
-            output: result,
+            output: recordedResult,
             editOutcome,
             editSkipped: editOutcome === 'not-applied' || editOutcome === 'stale',
             approvalPreview,

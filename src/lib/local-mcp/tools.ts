@@ -491,9 +491,13 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
         })
       }
       case 'conversation_list': {
-        const conversations = await getAllConversations()
+        if (input.archived !== undefined && typeof input.archived !== 'boolean') {
+          throw new Error('参数 archived 必须是布尔值')
+        }
+        const archived = input.archived === true
+        const conversations = (await getAllConversations()).filter(item => (item.archivedAt != null) === archived)
         await assertWorkspaceUnchanged(workspace)
-        return textResult(`找到 ${conversations.length} 个对话`, { conversations })
+        return textResult(`找到 ${conversations.length} 个${archived ? '已归档' : '未归档'}对话`, { archived, conversations })
       }
       case 'conversation_read': {
         const id = requiredInteger(input, 'id')
@@ -504,7 +508,9 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
         const allMessages = await getChatsByConversation(id)
         const messages = allMessages.slice(offset, offset + limit)
         await assertWorkspaceUnchanged(workspace)
-        return textResult(`已读取对话“${conversation.title}”`, {
+        const archived = conversation.archivedAt != null
+        return textResult(`已读取对话“${conversation.title}”（${archived ? '已归档' : '未归档'}）`, {
+          archived,
           conversation,
           messages,
           offset,
@@ -518,7 +524,11 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
       }
       case 'conversation_append': {
         const id = requiredInteger(input, 'id')
-        if (!await getConversation(id)) throw new Error(`对话不存在: ${id}`)
+        const conversation = await getConversation(id)
+        if (!conversation) throw new Error(`对话不存在: ${id}`)
+        if (conversation.archivedAt != null) {
+          return errorResult('conversation_archived', '该对话已归档，请先使用 conversation_restore 恢复后再追加消息。', { id })
+        }
         const role = input.role === 'assistant' || input.role === 'system'
           ? 'system'
           : input.role === 'user' ? 'user' : null
@@ -545,16 +555,27 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
       }
       case 'conversation_open': {
         const id = requiredInteger(input, 'id')
+        const conversation = await getConversation(id)
+        if (!conversation) throw new Error(`对话不存在: ${id}`)
         await useChatStore.getState().switchConversation(id)
         await assertWorkspaceUnchanged(workspace)
-        return textResult('已在 NoteGen 中打开对话', { id })
+        const archived = conversation.archivedAt != null
+        return textResult(`已在 NoteGen 中打开对话（${archived ? '已归档' : '未归档'}）`, { id, archived })
       }
-      case 'conversation_delete': {
+      case 'conversation_archive':
+      case 'conversation_restore': {
         const id = requiredInteger(input, 'id')
-        await useChatStore.getState().deleteConversation(id)
+        const archived = toolName === 'conversation_archive'
+        const conversation = await getConversation(id)
+        if (!conversation) throw new Error(`对话不存在: ${id}`)
+        if ((conversation.archivedAt != null) !== archived) {
+          await useChatStore.getState().setConversationArchived(id, archived)
+        }
         await assertWorkspaceUnchanged(workspace)
-        return textResult('已删除对话', { id, deleted: true })
+        return textResult(archived ? '对话已归档，可使用 conversation_restore 恢复。' : '对话已恢复到历史列表。', { id, archived })
       }
+      case 'conversation_delete':
+        return errorResult('tool_removed', '已停用 conversation_delete。请使用 conversation_archive 归档对话，之后可通过 conversation_restore 找回。')
       case 'canvas_list': {
         const { getCanvasProjects } = await import('@/db/canvases')
         const projects = await getCanvasProjects({ includeDeleted: input.includeDeleted === true })

@@ -22,6 +22,7 @@ import type { ConversationCompaction } from '@/db/conversation-compactions'
 import type { ConversationSyncTombstone } from '@/db/conversation-sync-state'
 import { v5 as uuidv5 } from 'uuid'
 import { recordSyncTiming } from './sync-timing'
+import { conversationArchiveAssignment, conversationArchiveFields, type ConversationArchive } from './conversation-archive'
 import { CONVERSATION_ASSETS_DIRECTORY, resolveConversationAssetPath } from '@/lib/conversation-assets'
 import { sanitizeChatUiBlocksForSync } from '@/lib/chat-ui/serialization'
 import { normalizeTagBoolean, normalizeTagSnapshot, remapRemoteProtectedTags, projectConversationTagsForRemote, type TagSyncIdentityBaseline } from '@/lib/tag-sync'
@@ -87,7 +88,7 @@ export interface ConversationSyncCompaction {
   createdAt: number
 }
 
-export interface ConversationSyncItem {
+export interface ConversationSyncItem extends ConversationArchive {
   format: typeof CONVERSATION_SYNC_ITEM_FORMAT
   version: typeof CONVERSATION_SYNC_VERSION
   syncId: string
@@ -101,7 +102,7 @@ export interface ConversationSyncItem {
   compaction: ConversationSyncCompaction | null
 }
 
-export interface ConversationSyncIndexEntry {
+export interface ConversationSyncIndexEntry extends ConversationArchive {
   syncId: string
   syncUpdatedAt: number
   title: string
@@ -188,6 +189,20 @@ export async function getConversationSyncTagIdentity(platform?: SyncPlatform) {
 
 function getConversationItemPath(syncId: string) {
   return `${CONVERSATION_SYNC_ITEMS_DIRECTORY}/${syncId}.json`
+}
+
+export function conversationSyncIndexEntry(item: ConversationSyncItem): ConversationSyncIndexEntry {
+  return {
+    syncId: item.syncId,
+    syncUpdatedAt: item.syncUpdatedAt,
+    title: item.title,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    messageCount: item.messages.length,
+    isPinned: item.isPinned,
+    ...conversationArchiveFields(item),
+    path: getConversationItemPath(item.syncId),
+  }
 }
 
 function getRemoteSha(value: unknown) {
@@ -430,6 +445,7 @@ function normalizeIndexEntry(value: unknown): ConversationSyncIndexEntry | null 
     updatedAt: value.updatedAt,
     messageCount: value.messageCount,
     isPinned,
+    ...conversationArchiveFields(value),
     path: typeof value.path === 'string' ? value.path : getConversationItemPath(value.syncId),
   }
 }
@@ -668,6 +684,7 @@ export function parseConversationSyncItem(content: string | null): ConversationS
       createdAt: value.createdAt,
       updatedAt: value.updatedAt,
       isPinned,
+      ...conversationArchiveFields(value),
       messages: activeMessages.sort((a, b) => a.createdAt - b.createdAt || compareSyncIds(a.syncId, b.syncId)),
       messageTombstones: [...tombstones.values()].sort((a, b) => compareSyncIds(a.syncId, b.syncId)),
       compaction,
@@ -761,6 +778,7 @@ export async function getLocalConversationSyncItems(): Promise<ConversationSyncI
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
       isPinned: normalizeTagBoolean(conversation.isPinned) ?? false,
+      ...conversationArchiveFields(conversation),
       messages: syncMessages,
       messageTombstones: tombstones.filter(tombstone => (
         tombstone.entityType === 'message'
@@ -807,7 +825,7 @@ export async function replacePlatformSwitchConversations(items: ConversationSync
       { sql: 'delete from conversations where id = $1', values: [item.id] },
     ]),
   ])
-  await persistMergedConversationItems(parsed.filter((item): item is ConversationSyncItem => item !== null), tombstones)
+  await persistMergedConversationItems(parsed.filter((item): item is ConversationSyncItem => item !== null), tombstones, true)
   await refreshConversationStoreAfterSync()
 }
 
@@ -1097,8 +1115,14 @@ function mergeConversationItems(
       : (localItem.compaction?.createdAt || 0) >= (remoteItem.compaction?.createdAt || 0)
         ? localItem.compaction
         : remoteItem.compaction
+    // 归档和恢复独立于最后一条消息的版本。同一时刻发生冲突时优先恢复。
+    const localArchive = localItem.archiveUpdatedAt ?? 0
+    const remoteArchive = remoteItem.archiveUpdatedAt ?? 0
+    const archive = remoteArchive > localArchive || (remoteArchive === localArchive && remoteItem.archivedAt == null)
+      ? remoteItem : localItem
     const mergedItem: ConversationSyncItem = {
       ...metadata,
+      ...conversationArchiveFields(archive),
       messages: mergeMessages(localItem.messages, remoteItem.messages, itemTombstones),
       messageTombstones: itemTombstones,
       compaction,
@@ -1125,6 +1149,7 @@ function mergeConversationItems(
 async function persistMergedConversationItems(
   items: ConversationSyncItem[],
   tombstones: ConversationSyncTombstone[],
+  replace = false,
 ) {
   const db = await import('@/db').then(module => module.getDb())
   // tauri-plugin-sql acquires a pooled connection for each invoke. A manual
@@ -1169,15 +1194,17 @@ async function persistMergedConversationItems(
   for (const item of items) {
     await db.execute(
         `insert into conversations (
-           syncId, syncUpdatedAt, title, createdAt, updatedAt, messageCount, isPinned
-         ) values ($1, $2, $3, $4, $5, $6, $7)
+           syncId, syncUpdatedAt, title, createdAt, updatedAt, messageCount, isPinned, archivedAt, archiveUpdatedAt
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          on conflict(syncId) do update set
-           syncUpdatedAt = excluded.syncUpdatedAt,
+           ${conversationArchiveAssignment('syncUpdatedAt', replace)},
            title = excluded.title,
            createdAt = excluded.createdAt,
            updatedAt = excluded.updatedAt,
            messageCount = excluded.messageCount,
-           isPinned = excluded.isPinned`,
+           isPinned = excluded.isPinned,
+           ${conversationArchiveAssignment('archivedAt', replace)},
+           ${conversationArchiveAssignment('archiveUpdatedAt', replace)}`,
         [
           item.syncId,
           item.syncUpdatedAt,
@@ -1186,6 +1213,8 @@ async function persistMergedConversationItems(
           item.updatedAt,
           item.messages.length,
           item.isPinned ? 1 : 0,
+          item.archivedAt ?? null,
+          item.archiveUpdatedAt ?? null,
         ]
     )
     const conversationRows = await db.select<Array<{ id: number }>>(
@@ -1324,7 +1353,7 @@ async function refreshConversationStoreAfterSync() {
     await state.switchConversation(current.id)
     return
   }
-  const next = useChatStore.getState().conversations[0]
+  const next = useChatStore.getState().conversations.find(item => item.archivedAt == null && item.messageCount > 0)
   if (state.currentConversationId && next) {
     await state.switchConversation(next.id)
   } else if (state.currentConversationId) {
@@ -1345,7 +1374,8 @@ function stableSerialize(value: unknown): string {
 function conversationIndexFingerprint(index: ConversationSyncIndex) {
   return stableSerialize({
     conversations: index.conversations
-      .map(entry => [entry.syncId, entry.syncUpdatedAt, entry.messageCount])
+      .map(entry => [entry.syncId, entry.syncUpdatedAt, entry.messageCount,
+        ...(entry.archiveUpdatedAt == null ? [] : [entry.archiveUpdatedAt, entry.archivedAt])])
       .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
     deleted: index.deleted
       .map(tombstone => [tombstone.entityType, tombstone.syncId, tombstone.deletedAt])
@@ -1364,6 +1394,8 @@ export async function getLocalConversationSyncFingerprint() {
       updatedAt: number
       messageCount: number
       isPinned: number | boolean
+      archivedAt: number | null
+      archiveUpdatedAt: number | null
     }>>(
       `select
          conversations.syncId,
@@ -1372,7 +1404,9 @@ export async function getLocalConversationSyncFingerprint() {
          conversations.createdAt,
          conversations.updatedAt,
          (select count(*) from chats where chats.conversationId = conversations.id) as messageCount,
-         conversations.isPinned
+         conversations.isPinned,
+         conversations.archivedAt,
+         conversations.archiveUpdatedAt
        from conversations`,
       []
     ),
@@ -1390,6 +1424,7 @@ export async function getLocalConversationSyncFingerprint() {
       updatedAt: conversation.updatedAt,
       messageCount: conversation.messageCount,
       isPinned: normalizeTagBoolean(conversation.isPinned) ?? false,
+      ...conversationArchiveFields(conversation),
       path: getConversationItemPath(conversation.syncId),
     })),
     deleted: tombstones.filter(tombstone => tombstone.entityType === 'conversation'),
@@ -1503,6 +1538,7 @@ function deduplicateLegacyItems(
       createdAt: local.createdAt,
       updatedAt: Math.max(item.updatedAt, local.updatedAt),
       isPinned: local.isPinned,
+      ...conversationArchiveFields(local),
       messages: item.messages.map((message, index) => ({
         ...message,
         syncId: local.messages[index].syncId,
@@ -1527,6 +1563,8 @@ async function readRemoteConversationItems(
     if (stableTagMapping && localItem
       && localItem.syncUpdatedAt === entry.syncUpdatedAt
       && localItem.messages.length === entry.messageCount
+      && localItem.archiveUpdatedAt === entry.archiveUpdatedAt
+      && localItem.archivedAt === entry.archivedAt
       && baselineVersions[entry.syncId] === entry.syncUpdatedAt) {
       items.push(localItem)
       continue
@@ -1708,16 +1746,7 @@ export async function uploadConversations() {
       ...(remoteIndex?.conversations || [])
         .filter(entry => !deletedIds.has(entry.syncId))
         .map(entry => [entry.syncId, entry] as const),
-      ...publishedItems.map(item => [item.syncId, {
-      syncId: item.syncId,
-      syncUpdatedAt: item.syncUpdatedAt,
-      title: item.title,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      messageCount: item.messages.length,
-      isPinned: item.isPinned,
-      path: getConversationItemPath(item.syncId),
-      }] as const),
+      ...publishedItems.map(item => [item.syncId, conversationSyncIndexEntry(item)] as const),
     ]).values()),
     deleted: conversationTombstones,
   }
@@ -1782,7 +1811,7 @@ export async function downloadConversations() {
 
     await downloadConversationAssets(remoteItems)
     const tombstones = mergeTombstones(localTombstones, remoteTombstones)
-    const remoteVersions = new Map(remoteItems.map(item => [item.syncId, item.syncUpdatedAt]))
+    const remoteById = new Map(remoteItems.map(item => [item.syncId, item]))
     const remoteTombstoneKeys = new Set([
       ...remoteTombstones,
       ...remoteItems.flatMap(item => item.messageTombstones),
@@ -1791,11 +1820,17 @@ export async function downloadConversations() {
     )))
     const localNeedsUpload = localItems.some(item => (
       versions[item.syncId] !== item.syncUpdatedAt
-      && remoteVersions.get(item.syncId) !== item.syncUpdatedAt
+      && remoteById.get(item.syncId)?.syncUpdatedAt !== item.syncUpdatedAt
     )) || localTombstones.some(tombstone => !remoteTombstoneKeys.has(
       `${tombstone.entityType}:${tombstone.syncId}:${tombstone.deletedAt}`
     ))
     const merged = mergeConversationItems(localItems, remoteItems, tombstones, versions)
+    // 旧端可能仅更新了消息，上传合并后的归档标记以便其他设备也能恢复。
+    const needsArchiveUpload = merged.some(item => {
+      const remote = remoteById.get(item.syncId)
+      return remote && item.archiveUpdatedAt != null
+        && (item.archiveUpdatedAt !== remote.archiveUpdatedAt || item.archivedAt !== remote.archivedAt)
+    })
     const hasRemoteConversationData = remoteItems.length > 0 || remoteTombstones.length > 0
     if (hasRemoteConversationData) {
       const observedTimestamp = Math.max(
@@ -1815,7 +1850,7 @@ export async function downloadConversations() {
     ))
     await store.save()
     if (hasRemoteConversationData) await refreshConversationStoreAfterSync()
-    if ((migratedLegacy || localNeedsUpload) && !await uploadConversations()) {
+    if ((migratedLegacy || localNeedsUpload || needsArchiveUpload) && !await uploadConversations()) {
       throw new Error('Failed to upload merged conversation data')
     }
     recordSyncTiming('conversationsDownload', startedAt, {

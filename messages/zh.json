@@ -4470,11 +4470,10 @@
         "noPrompt": "未设置 Prompt",
         "configureModel": "配置模型",
         "recentConversations": "最近对话",
-        "deleteConversation": "删除对话",
         "conversationHistory": "历史对话",
         "viewMore": "查看更多",
         "messages": "条消息",
-        "searchPlaceholder": "搜索对话...",
+        "searchPlaceholder": "搜索对话标题或消息内容",
         "noMatchingConversations": "没有找到匹配的对话",
         "noConversationHistory": "暂无历史对话",
         "quickPrompts": {
@@ -4483,6 +4482,66 @@
           "summarize": "帮我总结这段内容",
           "brainstorm": "帮我头脑风暴一些想法",
           "explain": "帮我解释这个概念"
+        }
+      },
+      "history": {
+        "viewAll": "查看全部",
+        "current": "当前",
+        "activeCount": "{count} 个活跃任务",
+        "unreadCount": "{count} 个新结果",
+        "queued": "排队 {count}",
+        "messageCount": "{count} 条消息",
+        "actions": "管理对话“{title}”",
+        "rename": "重命名对话",
+        "suggest": "AI 拟标题",
+        "suggestHint": "让当前模型根据首条文字消息拟一个标题，保存后生效。",
+        "suggestFailed": "未能生成标题，请检查模型和对话内容，或手动输入标题。",
+        "historyTab": "对话",
+        "archivedTab": "已归档",
+        "showChats": "查看对话（{count}）",
+        "showArchive": "查看已归档对话（{count}）",
+        "archive": "归档",
+        "restore": "恢复",
+        "undo": "撤销",
+        "archived": "对话已归档",
+        "archivedNamed": "已归档“{title}”",
+        "archivedAt": "归档于 {time}",
+        "restoreNamed": "恢复对话“{title}”",
+        "restored": "已恢复到对话列表",
+        "noArchive": "暂无已归档对话",
+        "archiveHint": "在对话的更多菜单里选择「归档」，之后可以在这里查看或恢复。",
+        "archiveNotice": "对话已归档，恢复后可继续聊天。",
+        "runSavedTask": "执行上面的任务",
+        "taskNotStarted": "任务未启动，打开对话后可手动执行",
+        "actionFailed": "未能更新对话，请重试。",
+        "openFailed": "未能打开对话，请重试。",
+        "openCreated": "打开",
+        "previewFailed": "暂时无法加载消息内容，仍可按标题搜索。",
+        "emptyHint": "发送第一条消息后，普通对话会保存在这里。",
+        "leaveTemporary": "离开临时会话？",
+        "switch": "切换对话",
+        "groups": {
+          "attention": "等你处理",
+          "running": "进行中",
+          "unread": "新结果",
+          "pinned": "已置顶",
+          "week": "近 7 天",
+          "earlier": "更早"
+        },
+        "status": {
+          "idle": "空闲",
+          "analyzing_images": "识别图片",
+          "preparing_context": "准备中",
+          "thinking": "思考中",
+          "calling_tool": "调用工具",
+          "waiting_approval": "待确认",
+          "waiting_answer": "待回答",
+          "applying_change": "应用修改",
+          "recovering": "恢复中",
+          "steering": "调整中",
+          "completed": "已完成",
+          "stopped": "已停止",
+          "failed": "失败"
         }
       },
       "newChat": "使用新标签开始对话",
@@ -4590,6 +4649,10 @@
           "mcp": {
             "title": "MCP 服务",
             "description": "连接外部服务与工具"
+          },
+          "autoTitle": {
+            "title": "AI 自动生成对话标题",
+            "description": "新对话会用首条文字消息额外请求一次当前模型。临时会话除外。"
           },
           "autoLink": {
             "title": "自动关联当前内容",
@@ -4791,6 +4854,26 @@
               "script_id": "已登记脚本"
             },
             "tools": {
+              "conversation_archive": {
+                "title": "归档对话",
+                "description": "AI 将把这条对话移到「已归档」，保留全部消息和进行中的任务。"
+              },
+              "conversation_restore": {
+                "title": "恢复对话",
+                "description": "AI 将把这条对话从「已归档」移回对话列表。"
+              },
+              "conversation_create": {
+                "title": "创建新对话",
+                "description": "AI 将在新对话中执行以下任务。你可以留在当前对话查看进度。",
+                "handoff": "AI 将把以下内容保存到新对话中，暂不执行任务。",
+                "conversationTitle": "对话标题",
+                "content": "首条消息"
+              },
+              "conversation_rename": {
+                "title": "重命名对话",
+                "description": "AI 将更新这条对话的标题。",
+                "id": "对话 ID"
+              },
               "update_file": {
                 "title": "修改文件",
                 "description": "将把修改保存到目标文件。"

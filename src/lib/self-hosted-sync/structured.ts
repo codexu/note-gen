@@ -3,6 +3,7 @@ import { mergeSyncData, shouldExcludeFromSync } from '@/config/sync-exclusions'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
 import { recordTagIds } from '@/lib/record-tags'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
+import { conversationArchiveAssignment, conversationArchiveFields } from '@/lib/sync/conversation-archive'
 import type { SyncObjectKind } from './protocol'
 import { assertMarkIdentityUnambiguous, localizeCanvasRecords } from './references'
 import { filterOfficialSyncSettings } from './official-settings'
@@ -23,7 +24,7 @@ const DOMAIN_CONFIG = {
   },
   conversation: {
     table: 'conversations', key: 'syncId', numeric: false,
-    columns: ['syncId', 'syncUpdatedAt', 'title', 'createdAt', 'updatedAt', 'messageCount', 'isPinned'],
+    columns: ['syncId', 'syncUpdatedAt', 'title', 'createdAt', 'updatedAt', 'messageCount', 'isPinned', 'archivedAt', 'archiveUpdatedAt'],
   },
   message: {
     table: 'chats', key: 'syncId', numeric: false,
@@ -73,6 +74,11 @@ export function getComparableStructuredValue(domain: string, source: Record<stri
   for (const field of fields) value[field] = source[field] === undefined ? defaults[field] ?? null : source[field]
   if (!config.numeric && value[config.key] == null && localKey !== undefined) value[config.key] = localKey
   normalizeStructuredBooleans(value)
+  if (typedDomain === 'conversation') {
+    delete value.archivedAt
+    delete value.archiveUpdatedAt
+    Object.assign(value, conversationArchiveFields(source))
+  }
   if (typedDomain === 'mark') {
     if (value.sourceId == null && localKey !== undefined) value.sourceId = localKey
     value.tagIds = recordTagIds({ tagId: typeof source.tagId === 'number' ? source.tagId : 0,
@@ -96,6 +102,7 @@ export async function applyStructuredPayload(
   objectId: string,
   kind: SyncObjectKind,
   payload: Record<string, unknown>,
+  replace = false,
 ) {
   const domain = String(payload.domain ?? '')
   if (domain === 'setting') {
@@ -130,6 +137,11 @@ export async function applyStructuredPayload(
   const database = await getDb()
   const row = { ...payload.value }
   normalizeStructuredBooleans(row)
+  if (typedDomain === 'conversation') {
+    const archive = conversationArchiveFields(row)
+    row.archivedAt = archive.archivedAt ?? null
+    row.archiveUpdatedAt = archive.archiveUpdatedAt ?? null
+  }
   if (typedDomain === 'mark' && !row.sourceId) row.sourceId = objectId
   const references = isRecord(payload.references) ? payload.references : {}
   if (typedDomain === 'canvas' && typeof row.content === 'string') {
@@ -189,7 +201,10 @@ export async function applyStructuredPayload(
     .filter(column => row[column] !== undefined)
   const placeholders = columns.map((_, index) => `$${index + 1}`)
   const updates = columns.filter(column => column !== config.key)
-    .map(column => `${column} = excluded.${column}`)
+    .map(column => typedDomain === 'conversation'
+      && (column === 'archivedAt' || column === 'archiveUpdatedAt' || column === 'syncUpdatedAt')
+      ? conversationArchiveAssignment(column, replace)
+      : `${column} = excluded.${column}`)
   await suppressSyncTriggers(async () => {
     await database.execute(
       `insert into ${config.table}(${columns.join(', ')}) values (${placeholders.join(', ')})

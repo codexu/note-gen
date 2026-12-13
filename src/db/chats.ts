@@ -1,4 +1,4 @@
-import { getDb } from "./index"
+import { executeRecordTransaction, getDb } from "./index"
 import { insertActivityEvent } from './activity'
 import { truncateActivityText } from '@/lib/activity/events'
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
@@ -268,6 +268,10 @@ export async function initChatsDb() {
     )
   }
   await db.execute(`create unique index if not exists idx_chats_sync_id on chats(syncId)`)
+  await db.execute(`
+    create index if not exists idx_chats_conversation_created
+    on chats(conversationId, createdAt desc, id desc)
+  `)
 }
 
 // 插入一条 chat
@@ -298,6 +302,49 @@ export async function insertChat(chat: Omit<Chat, 'id' | 'createdAt'>) {
   return result
 }
 
+// 后台创建对话，避免空会话或首条消息出现在当前聊天中。
+export async function createConversationWithFirstMessage(title: string, content: string, tagId: number, role: Role) {
+  const syncId = uuid()
+  const messageSyncId = uuid()
+  const now = Date.now()
+  const version = await nextConversationSyncTimestamp()
+  await executeRecordTransaction([
+    {
+      sql: `insert into conversations (syncId, syncUpdatedAt, title, createdAt, updatedAt, messageCount, isPinned)
+            values ($1, $2, $3, $4, $4, 1, 0)`,
+      values: [syncId, version, title, now],
+      expectedRows: 1,
+    },
+    {
+      sql: `insert into chats (syncId, syncUpdatedAt, tagId, conversationId, content, role, type, inserted, createdAt)
+            select $1, $2, $3, id, $4, $5, 'chat', 0, $6 from conversations where syncId = $7`,
+      values: [messageSyncId, version, tagId, content, role, now, syncId],
+      expectedRows: 1,
+    },
+  ])
+  enqueueConversationAutoSync('conversation-created')
+  const db = await getDb()
+  const [message] = await db.select<Chat[]>('select * from chats where syncId = $1', [messageSyncId])
+  return { syncId, message }
+}
+
+// Legacy handoffs saved the first assistant message and the conversation
+// together. The local conversation ID can change on another device.
+export async function findHandoffConversation(createdAt: number, content: string) {
+  const db = await getDb()
+  const rows = await db.select<Array<{ syncId: string }>>(
+    `select c.syncId from conversations c
+     join chats m on m.id = (
+       select id from chats where conversationId = c.id order by createdAt, id limit 1
+     )
+     where c.createdAt = $1 and m.createdAt = $1
+       and m.role = 'system' and m.type = 'chat' and m.content = $2
+     limit 2`,
+    [createdAt, content],
+  )
+  return rows.length === 1 ? rows[0].syncId : undefined
+}
+
 // 获取所有 chats
 export async function getChats(tagId: number) {
   const db = await getDb()
@@ -316,6 +363,72 @@ export async function getChatsByConversation(conversationId: number) {
     [conversationId]
   )
   return result
+}
+
+export interface ConversationPreview {
+  conversationId: number
+  chatId: number
+  preview: string
+}
+
+export async function getConversationPreviews(query: string): Promise<ConversationPreview[]> {
+  const db = await getDb()
+  // 按索引从每个会话的最新消息往前找，命中后只返回一小段正文。
+  const rows = await db.select<ConversationPreview[]>(
+    `select c.id as conversationId, m.id as chatId,
+            case when $1 = '' then substr(ltrim(m.content, $2), 1, 120)
+                 else substr(m.content, max(1, instr(lower(m.content), lower($1)) - 8), 120)
+            end as preview
+     from conversations c
+     join chats m on m.id = (
+       select id from chats
+       where conversationId = c.id and type in ('chat', 'note')
+         and case when $1 = '' then ltrim(content, $2) <> ''
+                  else instr(lower(content), lower($1)) > 0 end
+       order by createdAt desc, id desc
+       limit 1
+     )
+     where c.messageCount > 0`,
+    [query.trim(), ' \t\n\r\u00a0\u3000']
+  )
+  return rows.map(row => ({ ...row, preview: row.preview.replace(/[\r\n\t]+/g, ' ').trim() }))
+}
+
+// 仅查询可见的消息正文，避免把推理、工具记录和附件元数据带入其他对话。
+export async function getConversationTextPage(
+  conversationId: number, query: string, offset: number, limit: number,
+  segment?: { messageId: number; start: number },
+) {
+  const db = await getDb()
+  const rows = await db.select<Array<{
+    id: number
+    role: Role
+    createdAt: number
+    content: string
+    start: number
+    total: number
+  }>>(
+    `with page as (
+       select id, role, createdAt, content, length(content) as total,
+              case when $1 = '' then $2 when length(content) <= $3 then 0
+                   else max(0, instr(lower(content), lower($1)) - 401) end as start
+       from chats
+       where conversationId = $4 and type in ('chat', 'note') and content <> ''
+         and ($5 is null or id = $5) and ($1 = '' or instr(lower(content), lower($1)) > 0)
+       order by createdAt, id limit $6 offset $7
+     )
+     select id, role, createdAt, substr(content, start + 1, $3) as content, start, total
+     from page order by createdAt, id`,
+    [query, segment?.start ?? 0, 2000, conversationId, segment?.messageId ?? null, limit, offset]
+  )
+  return rows.map(({ total, start, role, ...row }) => {
+    const end = start + Array.from(row.content).length
+    return {
+      ...row, role: role === 'user' ? 'user' : 'assistant',
+      truncated: start > 0 || end < total,
+      start, nextStart: end < total ? end : null,
+    }
+  })
 }
 
 export async function getChatById(id: number): Promise<Chat | undefined> {

@@ -1,8 +1,10 @@
 import { getDb } from "./index"
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
+import type { ConversationArchive } from '@/lib/sync/conversation-archive'
 import {
   nextConversationSyncTimestamp,
+  observeConversationSyncTimestamp,
   upsertConversationSyncTombstone,
 } from './conversation-sync-state'
 
@@ -12,7 +14,7 @@ function enqueueConversationAutoSync(reason: string) {
   enqueueAutoDataSync('conversations', reason)
 }
 
-export interface Conversation {
+export interface Conversation extends ConversationArchive {
   id: number
   syncId: string
   syncUpdatedAt: number
@@ -52,7 +54,9 @@ export async function initConversationsDb() {
       createdAt integer not null,
       updatedAt integer not null,
       messageCount integer default 0,
-      isPinned integer default 0
+      isPinned integer default 0,
+      archivedAt integer default null,
+      archiveUpdatedAt integer default null
     )
   `)
 
@@ -82,6 +86,16 @@ export async function initConversationsDb() {
     await db.execute(`alter table conversations add column syncUpdatedAt integer default null`)
   } catch {
     // Idempotent migration.
+  }
+  const columns = await db.select<Array<{ name: string }>>('pragma table_info(conversations)')
+  for (const name of ['archivedAt', 'archiveUpdatedAt']) {
+    if (columns.some(column => column.name === name)) continue
+    try {
+      await db.execute(`alter table conversations add column ${name} integer default null`)
+    } catch (error) {
+      // 多个窗口可能同时初始化同一个数据库。
+      if (!String(error).toLowerCase().includes('duplicate column name')) throw error
+    }
   }
 
   // 先创建兼容旧数据的默认会话，再为所有会话补齐同步标识。
@@ -142,7 +156,7 @@ async function migrateExistingChats() {
 
   // 检查是否已经有默认会话
   const existingConversations = await db.select<Conversation[]>(
-    "select * from conversations where title = '历史对话' limit 1",
+    "select * from conversations where title = '历史对话' and archivedAt is null limit 1",
     []
   )
 
@@ -226,6 +240,28 @@ export async function updateConversationTitle(id: number, title: string): Promis
   enqueueConversationAutoSync('conversation-title-updated')
 }
 
+// 仅回填仍保留初始标题和首条消息的会话，不因后台生成完成而改变最近对话顺序。
+export async function saveGeneratedConversationTitle(
+  conversation: Pick<Conversation, 'id' | 'syncId' | 'title'>,
+  firstMessageId: number,
+  title: string
+): Promise<boolean> {
+  const db = await getDb()
+  const syncUpdatedAt = await nextConversationSyncTimestamp()
+  const result = await db.execute(
+    `update conversations set title = $1, syncUpdatedAt = $2
+     where id = $3 and syncId = $4 and title = $5
+       and exists (
+         select 1 from chats
+         where id = $6 and conversationId = $3 and role = 'user' and type = 'chat'
+       )`,
+    [title, syncUpdatedAt, conversation.id, conversation.syncId, conversation.title, firstMessageId]
+  )
+  if (result.rowsAffected === 0) return false
+  enqueueConversationAutoSync('conversation-title-updated')
+  return true
+}
+
 // 更新会话消息数量
 export async function updateConversationMessageCount(id: number, delta: number): Promise<void> {
   const db = await getDb()
@@ -286,6 +322,28 @@ export async function deleteConversation(id: number): Promise<void> {
     [id]
   )
   enqueueConversationAutoSync('conversation-deleted')
+}
+
+// 归档只更新会话元数据，恢复后仍按原有置顶状态和活动时间排序。
+export async function setConversationArchived(id: number, archived: boolean): Promise<void> {
+  const current = await getConversation(id)
+  if (!current) throw new Error('Conversation not found')
+  if ((current.archivedAt != null) === archived) return
+  const db = await getDb()
+  await observeConversationSyncTimestamp(Math.max(current.syncUpdatedAt, current.archiveUpdatedAt ?? 0))
+  const timestamp = await nextConversationSyncTimestamp()
+  const result = await db.execute(
+    `update conversations set archivedAt = $1, archiveUpdatedAt = $2, syncUpdatedAt = max(coalesce(syncUpdatedAt, 0), $2)
+     where id = $3 and syncId = $4 and archiveUpdatedAt is $5`,
+    [archived ? timestamp : null, timestamp, id, current.syncId, current.archiveUpdatedAt ?? null]
+  )
+  if (!result.rowsAffected) {
+    const latest = await getConversation(id)
+    if (!latest || latest.syncId !== current.syncId) throw new Error('Conversation not found')
+    if ((latest.archivedAt != null) !== archived) throw new Error('Conversation archive state changed during update')
+    return
+  }
+  enqueueConversationAutoSync(archived ? 'conversation-archived' : 'conversation-restored')
 }
 
 // 切换会话置顶状态

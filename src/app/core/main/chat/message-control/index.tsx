@@ -13,7 +13,7 @@ import { useTranslations } from 'next-intl';
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
-export default function MessageControl({chat, children}: {chat: Chat, children: React.ReactNode}) {
+export default function MessageControl({ chat, children, archived }: { chat: Chat, children: React.ReactNode, archived: boolean }) {
   const { deleteChat, chats } = useChatStore()
   const isMobile = useIsMobile()
   const alwaysVisible = chat.role !== 'system' || chats.at(-1)?.id === chat.id
@@ -65,7 +65,7 @@ export default function MessageControl({chat, children}: {chat: Chat, children: 
             translatedContent={translatedContent}
           />
 
-          <TooltipButton icon={<XIcon />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={deleteHandler}/>
+          {!archived && <TooltipButton icon={<XIcon />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={deleteHandler} />}
         </div>
       </div>
 

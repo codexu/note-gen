@@ -56,6 +56,7 @@ import { askUserQuestionTool } from './tools/ask-user-question'
 import { showUiTool } from './tools/show-ui'
 import { renderResponseTool } from './tools/render-response'
 import { knowledgeTools } from './tools/knowledge-tools'
+import { conversationTools } from './tools/conversation-tools'
 import {
   executeRegisteredSkillScript,
   executeSkillScriptTool,
@@ -2086,6 +2087,7 @@ function buildTools(): AgentTool[] {
       execute: executeReadFilesBatch,
     }),
     ...knowledgeTools,
+    ...conversationTools,
     dateDifferenceTool,
     adaptLegacyTool({
       name: 'note_create_file',

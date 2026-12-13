@@ -4,12 +4,12 @@ import { useEffect, useRef } from 'react';
 import { BaseDirectory, exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import { v4 as uuid } from "uuid";
-import useChatStore from "@/stores/chat";
+import useChatStore, { currentArchivedConversation } from "@/stores/chat";
 import useTagStore from "@/stores/tag";
 import { Store } from "@tauri-apps/plugin-store";
 
 export function ClipboardListener() {
-  const { insert, chats, loading } = useChatStore()
+  const { insert, chats } = useChatStore()
   const chatsRef = useRef(chats)
   const { currentTagId } = useTagStore()
 
@@ -17,7 +17,8 @@ export function ClipboardListener() {
     const store = await Store.load('store.json')
     const isEnabled = await store.get<boolean>('clipboardMonitor')
     if (!isEnabled) return
-    if (loading) return
+    const state = useChatStore.getState()
+    if (state.loading || currentArchivedConversation(state)) return
     const hasImageRes = await hasImage()
     const hasTextRes = await hasText()
 
@@ -37,6 +38,7 @@ export function ClipboardListener() {
     const uint8Array = Uint8Array.from(atob(image), c => c.charCodeAt(0)) || new Uint8Array()
     const path = `clipboard/${uuid()}.png`
     await writeFile(path, uint8Array, { baseDir: BaseDirectory.AppData })
+    if (currentArchivedConversation(useChatStore.getState())) return
     await clear()
     await insert({
       role: 'system',

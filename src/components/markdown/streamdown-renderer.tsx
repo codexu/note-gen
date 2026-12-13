@@ -22,8 +22,9 @@ import type { AgentArtifactPaths } from '@/lib/agent/artifacts'
 import { ArtifactLink, ArtifactLinksContext, EMPTY_ARTIFACT_LINKS, artifactLinkIndex } from './artifact-link'
 import { remarkArtifacts } from './remark-artifacts'
 import { remarkSourceLinks, sourceLinkIndex } from './remark-source-links'
+import { conversationLinkIndex, remarkConversationLinks } from './remark-conversation-links'
 import { noteLinkIndex, remarkNoteLinks, UNAVAILABLE_NOTE_LINK } from './remark-note-links'
-import { useChatResponseContext } from '@/components/chat-ui/response-context'
+import { CreatedConversationLinksContext, useChatResponseContext } from '@/components/chat-ui/response-context'
 import { ResponseInlineNoteLink, ResponseSourceLink } from '@/components/chat-ui/response-controls'
 import 'katex/dist/katex.min.css'
 import 'streamdown/styles.css'
@@ -69,9 +70,25 @@ const MarkdownInteractionContext = createContext(true)
 
 function StreamdownLink({ children, node, ...props }: ComponentProps<'a'> & { node?: unknown }) {
   const interactive = useContext(MarkdownInteractionContext)
+  const conversations = useContext(CreatedConversationLinksContext)
   const { sources, workspaceNotes } = useChatResponseContext()
   void node
   if (!interactive) return <span>{children}</span>
+  const conversationIndex = conversationLinkIndex(props.href)
+  if (conversationIndex !== null) {
+    if (!conversations?.titles[conversationIndex]) return <span>{children}</span>
+    return (
+      <button
+        type="button"
+        className="inline cursor-pointer text-left font-medium text-info-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-ring disabled:cursor-default"
+        disabled={conversations.disabled}
+        onClick={event => {
+          event.stopPropagation()
+          conversations.open(conversationIndex)
+        }}
+      >{children}</button>
+    )
+  }
   const index = artifactLinkIndex(props.href)
   if (index !== null) return <ArtifactLink index={index} href={props.href!}>{children}</ArtifactLink>
   const sourceIndex = sourceLinkIndex(props.href)
@@ -183,6 +200,7 @@ export function StreamdownRenderer({
   exportCodeHighlighter,
 }: StreamdownRendererProps) {
   const { sources, workspaceFingerprint, workspaceNotes } = useChatResponseContext()
+  const conversationTitles = useContext(CreatedConversationLinksContext)?.titles
   const noteLinks = interactive && !streaming ? workspaceNotes : undefined
   const rendererPlugins = useMemo<PluginConfig>(() => exportCodeHighlighter
     ? { ...plugins, code: exportCodeHighlighter }
@@ -191,12 +209,13 @@ export function StreamdownRenderer({
     ...Object.values(defaultRemarkPlugins),
     [remarkArtifacts, { targets: artifacts.artifacts, paths: artifacts.paths }],
     [remarkSourceLinks, { sourceKeys: sources.map(source => source.sourceKey) }],
+    [remarkConversationLinks, { titles: conversationTitles }],
     [remarkNoteLinks, { links: noteLinks?.links }],
-  ], [artifacts, sources, noteLinks])
+  ], [artifacts, sources, noteLinks, conversationTitles])
   // Streamdown's memo comparison ignores remarkPlugins; new output metadata
   // must also update an otherwise unchanged final reply.
   const artifactKey = JSON.stringify({ paths: artifacts.paths, targets: artifacts.allowedPaths,
-    sources: sources.map(source => source.sourceKey), workspaceFingerprint, noteRevision: noteLinks?.revision })
+    sources: sources.map(source => source.sourceKey), workspaceFingerprint, noteRevision: noteLinks?.revision, conversationTitles })
   return (
     <div className={cn('streamdown-document w-full text-foreground', className)}>
       <MarkdownInteractionContext.Provider value={interactive}>

@@ -31,6 +31,7 @@ import {
 } from './canvas-sync'
 import {
   CONVERSATION_SYNC_INDEX_PATH, LEGACY_CHATS_SYNC_PATH, getPlatformSwitchConversationItems,
+  conversationSyncIndexEntry,
   getMessageImageReferences, legacyChatsToItems, parseConversationSyncIndex,
   parseConversationSyncItem, replacePlatformSwitchConversations, acceptPlatformSwitchConversationVersions, acceptPlatformSwitchConversationTagIds, getConversationSyncTagIds, getConversationSyncTagIdentity, type ConversationSyncItem,
 } from './conversation-sync'
@@ -960,7 +961,7 @@ async function wireFiles(snapshot: Snapshot, selected: SwitchModule[], plan: Pla
       })),
     } : item)
     for (const item of items) put(`.data/conversations/items/${safePath(item.syncId)}.json`, item)
-    put(CONVERSATION_SYNC_INDEX_PATH, { format: 'notegen-conversations-index', version: 1, updatedAt: Date.now(), deleted: plan.conversationTombstones.filter(entry => !items.some(item => item.syncId === entry.syncId)), conversations: items.map(item => ({ syncId: item.syncId, syncUpdatedAt: item.syncUpdatedAt, title: item.title, createdAt: item.createdAt, updatedAt: item.updatedAt, messageCount: item.messages.length, isPinned: item.isPinned, path: `.data/conversations/items/${item.syncId}.json` })) })
+    put(CONVERSATION_SYNC_INDEX_PATH, { format: 'notegen-conversations-index', version: 1, updatedAt: Date.now(), deleted: plan.conversationTombstones.filter(entry => !items.some(item => item.syncId === entry.syncId)), conversations: items.map(conversationSyncIndexEntry) })
   }
   for (const [path, bytes] of files) {
     const old = plan.remoteDataFiles.find(entry => entry.id === path)

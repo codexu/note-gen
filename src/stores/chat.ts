@@ -3,10 +3,12 @@ import { Chat, clearChatsByConversationId, clearChatsByTagId, deleteChat, insert
 import { initAllDatabases } from '@/db'
 import { Store } from '@tauri-apps/plugin-store';
 import { locales } from '@/lib/locales';
-import { AgentState, ToolCall } from '@/lib/agent/types'
+import type { AgentState } from '@/lib/agent/types'
+import { agentSessionManager } from '@/lib/agent/agent-session-manager'
 import { LinkedResource } from '@/lib/files'
 import type { Conversation } from '@/db/conversations'
 import type { ChatReasoningOverride } from '@/lib/ai/chat-reasoning'
+import { redactPotentialSecrets } from '@/lib/memory/safety'
 
 export interface PendingQuote {
   quote: string
@@ -64,7 +66,10 @@ interface ChatState {
   // 兼容旧代码：按标签加载（内部映射到默认会话）
   chats: Chat[]
   init: (tagId: number) => Promise<void> // 初始化 chats
-  insert: (chat: Omit<Chat, 'id' | 'createdAt'>) => Promise<Chat | null> // 插入一条 chat
+  insert: (
+    chat: Omit<Chat, 'id' | 'createdAt'>,
+    generateTitle?: (text: string) => Promise<string | null>
+  ) => Promise<Chat | null>
   updateChat: (chat: Chat) => void // 更新一条 chat
   saveChat: (chat: Chat, isSave?: boolean) => Promise<void> // 保存一条 chat，用于动态 AI 回复结束后保存数据库
   deleteChat: (id: number) => Promise<void> // 删除一条 chat
@@ -93,10 +98,10 @@ interface ChatState {
 
   // Agent 模式
   agentState: AgentState
-  setAgentState: (state: Partial<AgentState>) => void
-  resetAgentState: () => void
-  addAgentToolCall: (toolCall: ToolCall) => void
-  updateAgentToolCall: (id: string, updates: Partial<ToolCall>) => void
+  backgroundAgents: ReadonlyMap<number, AgentState>
+  getAgentState: (conversationId: number | null) => AgentState
+  setAgentState: (state: Partial<AgentState>, conversationId?: number | null) => void
+  resetAgentState: (conversationId?: number | null) => void
   agentAutoApproveConversationId: number | null
   setAgentAutoApproveConversationId: (conversationId: number | null) => void
   agentAutoApproveRuntimeScriptKey: string | null
@@ -140,17 +145,68 @@ interface ChatState {
   createConversation: (title?: string) => Promise<number> // 创建新会话
   switchConversation: (id: number) => Promise<void> // 切换会话
   updateConversationTitle: (id: number, title: string) => Promise<void> // 更新会话标题
-  deleteConversation: (id: number) => Promise<void> // 删除会话
+  setConversationArchived: (id: number, archived: boolean) => Promise<void>
   toggleConversationPin: (id: number) => Promise<boolean> // 切换会话置顶状态
   startNewConversation: () => Promise<void> // 开始新对话（保存当前会话后创建新会话）
   startTemporaryConversation: () => void // 开始不保存记录的临时会话
 }
 
+export function currentArchivedConversation(state: ChatState) {
+  if (!state.currentConversationId) return undefined
+  return state.conversations.find(item => item.id === state.currentConversationId && item.archivedAt != null)
+}
+
 let nextTemporaryChatId = -1
+let conversationListRequest = 0
+let appliedConversationListRequest = 0
 
 // Advance only on explicit new chats. The first message just assigns a database ID.
 let placeholderSequence = 0
 const conversationPlaceholders = new Map<number, number>()
+
+function idleAgent(): AgentState {
+  return {
+    status: 'idle',
+    isRunning: false,
+    isThinking: false,
+    currentThought: '',
+    thoughtHistory: [],
+    completedSteps: [],
+    toolCalls: [],
+    traceEvents: [],
+    changes: [],
+    maxIterations: 15,
+    currentIteration: 0,
+    confirmationHistory: [],
+  }
+}
+
+// Swap the visible snapshot together with the messages, including any pending
+// approvals. Only running sessions need to keep a full trace in memory.
+function activateAgent(store: ChatState, id: number | null) {
+  const previous = store.currentConversationId
+  const backgroundAgents = new Map(store.backgroundAgents)
+  if (previous && previous !== id && agentSessionManager.get(`conversation:${previous}`)?.isStreaming) {
+    backgroundAgents.set(previous, store.agentState)
+  }
+  const agentState = id ? store.getAgentState(id) : idleAgent()
+  if (id) backgroundAgents.delete(id)
+  return {
+    currentConversationId: id,
+    agentState,
+    backgroundAgents,
+    loading: Boolean(id && agentSessionManager.get(`conversation:${id}`)?.isStreaming),
+  }
+}
+
+function agentSnapshot(store: ChatState, id: number | null, agentState: AgentState) {
+  if (id === store.currentConversationId) return { agentState }
+  if (id === null) return store
+  const backgroundAgents = new Map(store.backgroundAgents)
+  if (!agentState.isRunning && agentState.activeChatId === undefined && agentState.status !== 'preparing_context') backgroundAgents.delete(id)
+  else backgroundAgents.set(id, agentState)
+  return { backgroundAgents }
+}
 
 const useChatStore = create<ChatState>((set, get) => ({
   reasoningOverride: null,
@@ -161,97 +217,22 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ loading })
   },
 
-  agentState: {
-    activeChatId: undefined,
-    activeModelId: undefined,
-    activeModelName: undefined,
-    runId: undefined,
-    status: 'idle',
-    isRunning: false,
-    isThinking: false,
-    currentThought: '',
-    thoughtHistory: [],
-    completedSteps: [],
-    currentAction: undefined,
-    currentObservation: undefined,
-    toolCalls: [],
-    traceEvents: [],
-    changes: [],
-    maxIterations: 15,
-    currentIteration: 0,
-    pendingConfirmation: undefined,
-    pendingUiInteraction: undefined,
-    responsePreview: undefined,
-    confirmationHistory: [],
-    loadedSkills: undefined,
-    selectedSkills: undefined,
-    currentStepStartTime: undefined,
-    ragSources: undefined,
-    ragSourceDetails: undefined,
+  agentState: idleAgent(),
+  backgroundAgents: new Map(),
+  getAgentState: id => {
+    const state = get()
+    if (id === state.currentConversationId) return state.agentState
+    return (id && state.backgroundAgents.get(id)) || idleAgent()
   },
-
-  setAgentState: (state: Partial<AgentState>) => {
-    set({ agentState: { ...get().agentState, ...state } })
+  setAgentState: (patch, id = get().currentConversationId) => {
+    if (id && patch.status) agentSessionManager.setStatus(id, patch.status)
+    set(state => agentSnapshot(state, id, { ...state.getAgentState(id), ...patch }))
   },
-
-  resetAgentState: () => {
-    set({
-      agentState: {
-        activeChatId: undefined,
-        activeModelId: undefined,
-        activeModelName: undefined,
-        runId: undefined,
-        status: 'idle',
-        isRunning: false,
-        isThinking: false,
-        currentThought: '',
-        thoughtHistory: [],
-        completedSteps: [],
-        currentAction: '',
-        currentObservation: '',
-        toolCalls: [],
-        traceEvents: [],
-        changes: [],
-        maxIterations: 15,
-        currentIteration: 0,
-        pendingConfirmation: undefined,
-        pendingQuestion: undefined,
-        pendingUiInteraction: undefined,
-        responsePreview: undefined,
-        confirmationHistory: [],
-        loadedSkills: undefined,
-        selectedSkills: undefined,
-        currentStepStartTime: undefined,
-        // 每次运行由 Agent 按需检索，不能沿用上一轮的参考笔记。
-        ragSources: undefined,
-        ragSourceDetails: undefined,
-        // 重置 Final Answer 模式
-        isFinalAnswerMode: false,
-        finalAnswerContent: undefined,
-      }
-    })
-  },
-
-  addAgentToolCall: (toolCall: ToolCall) => {
-    const agentState = get().agentState
-    set({
-      agentState: {
-        ...agentState,
-        toolCalls: [...agentState.toolCalls, toolCall]
-      }
-    })
-  },
-
-  updateAgentToolCall: (id: string, updates: Partial<ToolCall>) => {
-    const agentState = get().agentState
-    set({
-      agentState: {
-        ...agentState,
-        toolCalls: agentState.toolCalls.map(call =>
-          call.id === id ? { ...call, ...updates } : call
-        )
-      }
-    })
+  resetAgentState: (id = get().currentConversationId) => {
+    if (id && !agentSessionManager.get(`conversation:${id}`)?.isStreaming) {
+      agentSessionManager.setStatus(id, 'idle')
+    }
+    set(state => agentSnapshot(state, id, idleAgent()))
   },
 
   agentAutoApproveConversationId: null,
@@ -333,21 +314,22 @@ const useChatStore = create<ChatState>((set, get) => ({
 
     // 如果没有当前会话
     if (!currentConversationId) {
-      if (conversations.length > 0) {
-        // 有历史会话，切换到第一个
-        await get().switchConversation(conversations[0].id)
-      }
+      const latest = conversations.find(item => !item.archivedAt && item.messageCount > 0)
+      if (latest) await get().switchConversation(latest.id)
       // 如果没有历史会话，保持空状态，不创建新会话
     } else {
       // 加载当前会话的聊天记录
       const data = await getChatsByConversation(currentConversationId)
-      set({ chats: data })
+      if (get().currentConversationId === currentConversationId) set({ chats: data })
     }
   },
-  insert: async (chat) => {
+  insert: async (chat, generateTitle) => {
     const { currentConversationId, isTemporaryConversation } = get()
+    // Clipboard and context events target the visible chat implicitly. An already
+    // running task supplies its own conversation ID and can still finish.
+    if (!chat.conversationId && currentArchivedConversation(get())) return null
 
-    if (isTemporaryConversation) {
+    if (isTemporaryConversation && !chat.conversationId) {
       const data: Chat = {
         ...chat,
         id: nextTemporaryChatId--,
@@ -360,52 +342,58 @@ const useChatStore = create<ChatState>((set, get) => ({
 
     // 确保有 conversationId，如果没有则创建新会话
     let conversationId = chat.conversationId || currentConversationId
+    const firstText = !conversationId && chat.type === 'chat' && chat.role === 'user'
+      ? chat.content?.trim()
+      : undefined
+    const initialTitle = firstText
+      ? Array.from(redactPotentialSecrets(firstText).replace(/\s+/g, ' ').slice(0, 60)).slice(0, 30).join('')
+      : '新对话'
     if (!conversationId) {
       // 没有当前会话，创建一个新会话
       const { createConversation } = await import('@/db/conversations')
-      conversationId = await createConversation('新对话')
+      conversationId = await createConversation(initialTitle)
       // 设置为当前会话并刷新会话列表
       conversationPlaceholders.set(conversationId, get().placeholderSequence)
+      if (chat.tagId !== undefined) {
+        agentSessionManager.rekey(`draft:${chat.tagId}`, `conversation:${conversationId}`)
+      }
       set({ currentConversationId: conversationId })
       await get().initConversations()
     }
 
     const res = await insertChat({ ...chat, conversationId })
-    let data: Chat
     if (res.lastInsertId) {
-      data =  {
+      const data: Chat = {
         id: res.lastInsertId,
         createdAt: Date.now(),
         ...chat,
         conversationId
       }
-      const chats = get().chats
-      const newChats = [...chats, data]
-      set({ chats: newChats })
+      if (get().currentConversationId === conversationId && !get().chats.some(item => item.id === data.id)) {
+        set({ chats: [...get().chats, data] })
+      }
 
       // 更新会话的消息数量和更新时间
       if (conversationId) {
-        const { updateConversationMessageCount, updateConversationTime, updateConversationTitle, getConversation } = await import('@/db/conversations')
+        const { updateConversationMessageCount, updateConversationTime, saveGeneratedConversationTitle } = await import('@/db/conversations')
         await updateConversationMessageCount(conversationId, 1)
         await updateConversationTime(conversationId)
+        await get().initConversations()
 
-        // 如果是当前会话的第一条用户消息，用消息内容作为标题
-        // 从数据库获取最新的会话状态，而不是使用内存中的旧数据
-        const currentConv = await getConversation(conversationId)
-        if (currentConv && currentConv.messageCount === 1 && chat.role === 'user' && chat.content) {
-          // 直接使用用户输入的前30个字符作为标题
-          const title = chat.content
-            .replace(/\n/g, ' ')  // 移除换行符
-            .trim()
-            .slice(0, 30)
-
-          if (title && title !== currentConv.title) {
-            await updateConversationTitle(conversationId, title)
+        // 仅为本次发送新建的会话拟标题，不阻塞首轮回复，也不覆盖已有会话的名称。
+        if (firstText && generateTitle) {
+          const created = get().conversations.find(item => item.id === conversationId)
+          if (created?.title === initialTitle && created.messageCount === 1) {
+            void generateTitle(firstText).then(async title => {
+              if (!title || title === initialTitle) return
+              if (await saveGeneratedConversationTitle(created, data.id, title)) {
+                await get().initConversations()
+              }
+            }).catch(() => {
+              // 标题生成或回写失败时保留本地短标题。
+            })
           }
         }
-
-        // 刷新会话列表
-        await get().initConversations()
       }
 
       return data
@@ -414,6 +402,7 @@ const useChatStore = create<ChatState>((set, get) => ({
   },
   updateChat: (chat) => {
     const chats = get().chats
+    if (!chats.some(item => item.id === chat.id)) return
     const newChats = chats.map(item => {
       if (item.id === chat.id) {
         // 合并更新，只覆盖非 undefined 的字段，保留已存在的字段（如 ragSources）
@@ -430,14 +419,15 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ chats: newChats })
   },
   saveChat: async (chat, isSave = false) => {
-    get().updateChat(chat)
-    // A background run still owns its persisted message after the user switches chats.
+    // A background run can become visible while its response is being written.
     if (isSave && chat.id >= 0) {
       await updateChat(chat)
     }
+    get().updateChat(chat)
   },
   deleteChat: async (id) => {
-    const chats = get().chats
+    const { chats, currentConversationId } = get()
+    if (currentArchivedConversation(get()) || !chats.some(chat => chat.id === id)) return
     const newChats = chats.filter(item => item.id !== id)
     set({ chats: newChats })
 
@@ -448,7 +438,6 @@ const useChatStore = create<ChatState>((set, get) => ({
     await deleteChat(id)
 
     // 更新会话的消息数量
-    const { currentConversationId } = get()
     if (currentConversationId) {
       const { deleteConversationCompactions } = await import('@/db/conversation-compactions')
       await deleteConversationCompactions(currentConversationId)
@@ -473,7 +462,8 @@ const useChatStore = create<ChatState>((set, get) => ({
 
   // 兼容旧代码：clearChats 现在会清空当前会话的聊天记录
   clearChats: async (tagId) => {
-    const isTemporaryConversation = get().isTemporaryConversation
+    if (currentArchivedConversation(get())) return
+    const { currentConversationId, isTemporaryConversation, chats } = get()
     set({ chats: [] })
     // 清空聊天记录时同步清理 Agent 状态
     get().resetAgentState()
@@ -486,10 +476,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     }
 
     // 更新会话的消息数量
-    const { currentConversationId } = get()
     if (currentConversationId) {
       // 获取当前消息数量
-      const { chats } = get()
       const count = chats.length
 
       // 删除数据库中的记录
@@ -579,8 +567,12 @@ const useChatStore = create<ChatState>((set, get) => ({
   isTemporaryConversation: false,
 
   initConversations: async () => {
+    const request = ++conversationListRequest
     const { getAllConversations } = await import('@/db/conversations')
     const conversations = await getAllConversations()
+    // Background replies can refresh the list concurrently with an archive or restore.
+    if (request < appliedConversationListRequest) return
+    appliedConversationListRequest = request
     set({ conversations })
   },
 
@@ -589,7 +581,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     const id = await createConv(title)
     // 设置为当前会话并刷新会话列表
     conversationPlaceholders.set(id, ++placeholderSequence)
-    set({ currentConversationId: id, placeholderSequence, isTemporaryConversation: false, reasoningOverride: null })
+    set({ ...activateAgent(get(), id), chats: [], placeholderSequence, isTemporaryConversation: false, reasoningOverride: null })
     await get().initConversations()
     return id
   },
@@ -601,13 +593,14 @@ const useChatStore = create<ChatState>((set, get) => ({
       scheduleConversationMemoryExtraction(previousConversationId)
     }
     // 先同步消息数量，确保 messageCount 与实际消息数量一致
-    const { syncConversationMessageCount } = await import('@/db/conversations')
-    await syncConversationMessageCount(id)
+    if (!agentSessionManager.get(`conversation:${id}`)?.isStreaming) {
+      const { syncConversationMessageCount } = await import('@/db/conversations')
+      await syncConversationMessageCount(id)
+    }
     // 然后加载消息
-    const { getChatsByConversation } = await import('@/db/chats')
     const data = await getChatsByConversation(id)
     set({
-      currentConversationId: id,
+      ...activateAgent(get(), id),
       placeholderSequence: conversationPlaceholders.get(id) ?? 0,
       reasoningOverride: previousConversationId === id ? get().reasoningOverride : null,
       chats: data,
@@ -626,48 +619,10 @@ const useChatStore = create<ChatState>((set, get) => ({
     await get().initConversations()
   },
 
-  deleteConversation: async (id: number) => {
-    const { agentSessionManager } = await import('@/lib/agent/agent-session-manager')
-    const sessionId = `conversation:${id}`
-    const session = agentSessionManager.get(sessionId)
-    session?.abort()
-    if (session) await session.waitForIdle()
-    agentSessionManager.dispose(sessionId)
-    const state = get().agentState
-    get().setAgentState({
-      ...(state.pendingConfirmation?.conversationId === id ? { pendingConfirmation: undefined } : {}),
-      ...(state.pendingQuestion?.conversationId === id ? { pendingQuestion: undefined } : {}),
-      ...(state.pendingUiInteraction?.conversationId === id ? { pendingUiInteraction: undefined } : {}),
-    })
-    const { deleteConversation: deleteConv } = await import('@/db/conversations')
-    await deleteConv(id)
-    conversationPlaceholders.delete(id)
-
-    const { currentConversationId, conversations, switchConversation } = get()
-
-    // 如果删除的是当前会话，切换到另一个会话
-    if (id === currentConversationId) {
-      const remainingConversations = conversations.filter(c => c.id !== id)
-      if (remainingConversations.length > 0) {
-        await switchConversation(remainingConversations[0].id)
-      } else {
-        // 没有其他会话了，清空状态，不创建新会话
-        set({
-          currentConversationId: null,
-          reasoningOverride: null,
-          chats: [],
-          isTemporaryConversation: false,
-          pendingQuote: null,
-          editorSelectionQuote: null,
-          agentAutoApproveConversationId: null,
-          agentAutoApproveRuntimeScriptKey: null
-        })
-        get().resetAgentState()
-        get().clearMcpToolCalls()
-      }
-    }
-
-    // 刷新会话列表
+  setConversationArchived: async (id, archived) => {
+    const { setConversationArchived } = await import('@/db/conversations')
+    // 归档只更改列表归属，当前正在查看的消息、队列和确认请求都保持原状。
+    await setConversationArchived(id, archived)
     await get().initConversations()
   },
 
@@ -690,7 +645,9 @@ const useChatStore = create<ChatState>((set, get) => ({
     if (currentConversationId) {
       const { getConversation } = await import('@/db/conversations')
       const currentConv = await getConversation(currentConversationId)
-      if (currentConv && currentConv.messageCount === 0) {
+      if (currentConv && !currentConv.archivedAt && currentConv.messageCount === 0
+        && !(await getChatsByConversation(currentConversationId)).length
+        && !agentSessionManager.get(`conversation:${currentConversationId}`)?.isStreaming) {
         // 空会话，直接删除
         const { deleteConversation: deleteConv } = await import('@/db/conversations')
         await deleteConv(currentConversationId)
@@ -703,7 +660,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     // 清空聊天，不立即创建新会话
     // 等到用户发送第一条消息时才创建会话
     set({
-      currentConversationId: null,
+      ...activateAgent(get(), null),
       placeholderSequence: ++placeholderSequence,
       chats: [],
       isTemporaryConversation: false,
@@ -713,14 +670,12 @@ const useChatStore = create<ChatState>((set, get) => ({
       agentAutoApproveConversationId: null,
       agentAutoApproveRuntimeScriptKey: null
     })
-    // 清空 Agent 状态
-    get().resetAgentState()
     get().clearMcpToolCalls()
   },
 
   startTemporaryConversation: () => {
     set({
-      currentConversationId: null,
+      ...activateAgent(get(), null),
       placeholderSequence: ++placeholderSequence,
       chats: [],
       isTemporaryConversation: true,
@@ -730,9 +685,14 @@ const useChatStore = create<ChatState>((set, get) => ({
       agentAutoApproveConversationId: null,
       agentAutoApproveRuntimeScriptKey: null,
     })
-    get().resetAgentState()
     get().clearMcpToolCalls()
   },
 }))
+
+useChatStore.subscribe((state, previous) => {
+  if (state.currentConversationId !== previous.currentConversationId) {
+    agentSessionManager.setVisibleConversation(state.currentConversationId)
+  }
+})
 
 export default useChatStore

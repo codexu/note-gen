@@ -12,6 +12,13 @@ export interface ChatWorkspaceNotes {
   revision: number
 }
 
+/** Navigation is scoped to the chats actually created by this reply. */
+export const CreatedConversationLinksContext = createContext<{
+  titles: string[]
+  open: (index: number) => void
+  disabled: boolean
+} | null>(null)
+
 export interface ChatResponseContextValue {
   artifacts: AgentArtifactPaths
   sources: ChatResponseSource[]

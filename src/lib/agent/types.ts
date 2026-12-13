@@ -1,4 +1,5 @@
 import type OpenAI from 'openai'
+import type { Chat } from '@/db/chats'
 import type { AiConfig } from '@/app/core/setting/config'
 import type { RuntimeChatAttachment } from '@/lib/chat-attachments'
 import type { AgentImageAttachment } from '@/lib/chat-image-context'
@@ -77,6 +78,7 @@ export type AgentPermissionMode = 'read-only' | 'ask' | 'auto-edit'
 
 export interface AgentContextSnapshot {
   activeChatId?: number
+  conversationId?: number
   activeFilePath?: string
   activeCanvasId?: string
   currentEditorState?: AgentEditorStateSnapshot
@@ -126,6 +128,7 @@ export interface AgentSkillSummary {
 }
 
 export interface AgentToolExecutionContext {
+  startConversationTask?: (firstMessage: Chat) => void
   requestUserQuestion?: (questions: AgentUserQuestion[], signal?: AbortSignal) => Promise<AgentUserAnswer[] | null>
   requestUserInteraction?: RequestChatUi
   signal?: AbortSignal
@@ -300,6 +303,7 @@ export interface AgentUserAnswer {
 }
 
 export interface AgentRuntimeCallbacks {
+  startConversationTask?: AgentToolExecutionContext['startConversationTask']
   requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion']
   requestUserInteraction?: RequestChatUi
   onStatus?: (status: AgentRunStatus) => void

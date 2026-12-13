@@ -1,0 +1,373 @@
+'use client'
+
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Archive, ChevronDown, ChevronRight, CirclePause, History, Loader2, Pin, Search, SearchX, X } from 'lucide-react'
+import { useLocale, useTranslations } from 'next-intl'
+import { toast } from 'sonner'
+import {
+  ResponsiveDialog, ResponsiveDialogContent, ResponsiveDialogHeader,
+  ResponsiveDialogTitle, ResponsiveDialogTrigger,
+} from '@/components/responsive-dialog'
+import { Button } from '@/components/ui/button'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { getConversationPreviews, type ConversationPreview } from '@/db/chats'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent/agent-session-manager'
+import emitter from '@/lib/emitter'
+import { cn } from '@/lib/utils'
+import useChatStore from '@/stores/chat'
+import { LeaveTemporaryConversationDialog, RestoreConversationButton } from './conversation-actions'
+import { ConversationRow, taskGroup } from './conversation-row'
+import { useConversationTasks } from './use-conversation-tasks'
+
+const PAGE_SIZE = 40
+const groups = ['attention', 'running', 'unread', 'pinned', 'today', 'yesterday', 'week', 'earlier'] as const
+
+type HistoryTarget = { conversationId: number; chatId?: number }
+
+export function ConversationHistory({ variant = 'header' }: { variant?: 'header' | 'icon' | 'all' }) {
+  const t = useTranslations()
+  const [open, setOpen] = useState(false)
+  const mobile = useIsMobile()
+  const current = useChatStore(state => state.conversations.find(item => item.id === state.currentConversationId))
+  const temporary = useChatStore(state => state.isTemporaryConversation)
+  const creating = useChatStore(state => state.loading && state.currentConversationId === null)
+  const tasks = useConversationTasks()
+  const allTasks = Array.from(tasks.values())
+  const active = allTasks.filter(isActiveTask)
+  const unread = allTasks.filter(task => task.unread).length
+  const waiting = active.some(needsAttention)
+  const history = t('record.chat.empty.conversationHistory')
+  const title = temporary ? t('record.chat.input.temporaryChat') : current?.messageCount ? current.title : history
+  const label = [
+    history,
+    active.length > 0 && t('record.chat.history.activeCount', { count: active.length }),
+    unread > 0 && t('record.chat.history.unreadCount', { count: unread }),
+  ].filter(Boolean).join(' · ')
+  const iconOnly = variant === 'icon'
+
+  return (
+    <ResponsiveDialog open={open} onOpenChange={setOpen}>
+      <ResponsiveDialogTrigger asChild>
+        {variant === 'all' ? (
+          <Button size="xs" variant="ghost" className="text-muted-foreground pointer-coarse:h-11" disabled={creating}>
+            {t('record.chat.history.viewAll')}<ChevronRight />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            size={iconOnly ? 'icon' : 'default'}
+            className={cn('relative', iconOnly ? 'size-11' : 'min-w-0 shrink justify-start px-2')}
+            aria-label={label}
+            title={iconOnly || title === history ? label : `${label} · ${title}`}
+            disabled={creating}
+          >
+            <span className="relative shrink-0">
+              <History className="text-muted-foreground" />
+              {unread > 0 && <span className="absolute -bottom-0.5 -left-0.5 size-2 rounded-full bg-info ring-2 ring-background" />}
+            </span>
+            {!iconOnly && <span className="truncate">{title}</span>}
+            {active.length > 0 && (
+              <span className={cn(
+                'inline-flex shrink-0 items-center justify-center gap-1 rounded-full text-xs tabular-nums',
+                waiting ? 'bg-warning/15 text-warning-foreground' : 'bg-info/10 text-info-foreground',
+                iconOnly ? 'absolute top-0.5 right-0 min-w-4 bg-background px-1 text-[10px] ring-1 ring-border' : 'px-1.5 py-0.5',
+              )}>
+                {!iconOnly && (waiting ? <CirclePause className="size-3" /> : <Loader2 className="size-3 motion-safe:animate-spin" />)}
+                {active.length}
+              </span>
+            )}
+            {!iconOnly && <ChevronDown className="size-3.5 text-muted-foreground" />}
+          </Button>
+        )}
+      </ResponsiveDialogTrigger>
+      <ResponsiveDialogContent
+        aria-describedby={undefined}
+        className={cn('flex min-h-0 flex-col gap-0 overflow-hidden p-0', mobile
+          ? 'h-[78dvh]' : 'h-[min(38rem,82dvh)] sm:max-w-xl')}
+        onOpenAutoFocus={event => { if (mobile) event.preventDefault() }}
+      >
+        <HistoryBrowser tasks={tasks} activeCount={active.length} onClose={() => setOpen(false)} />
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  )
+}
+
+function usePreviews(query: string, activeCount: number) {
+  const conversations = useChatStore(state => state.conversations)
+  const [result, setResult] = useState<{
+    query: string
+    previews: Map<number, ConversationPreview>
+    failed: boolean
+  }>()
+  useEffect(() => {
+    if (!conversations.length) return
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = await getConversationPreviews(query)
+        if (!cancelled) setResult({ query, previews: new Map(rows.map(row => [row.conversationId, row])), failed: false })
+      } catch {
+        if (!cancelled) setResult({ query, previews: new Map(), failed: true })
+      }
+    }, query ? 180 : 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [query, conversations, activeCount])
+
+  return result?.query === query ? result : undefined
+}
+
+function HistoryBrowser({ tasks, activeCount, onClose }: {
+  tasks: ReadonlyMap<number, ConversationTask>
+  activeCount: number
+  onClose: () => void
+}) {
+  const t = useTranslations()
+  const locale = useLocale()
+  const conversations = useChatStore(state => state.conversations)
+  const currentId = useChatStore(state => state.currentConversationId)
+  const [archived, setArchived] = useState(() =>
+    conversations.some(item => item.archivedAt) && !conversations.some(item => !item.archivedAt && item.messageCount > 0)
+  )
+  const [lastArchivedId, setLastArchivedId] = useState<number>()
+  const lastArchived = conversations.find(item => item.id === lastArchivedId && item.archivedAt)
+  const [search, setSearch] = useState('')
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  const [switching, setSwitching] = useState(false)
+  const [leaveTarget, setLeaveTarget] = useState<HistoryTarget>()
+  const input = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const submittedQuery = useRef<string | null>(null)
+  const query = search.trim()
+  const result = usePreviews(query, activeCount)
+  const searching = !!query && !result && conversations.length > 0
+
+  useEffect(() => {
+    if (lastArchivedId === undefined) return
+    const timer = window.setTimeout(() => setLastArchivedId(undefined), 7000)
+    return () => window.clearTimeout(timer)
+  }, [lastArchivedId])
+
+  useEffect(() => {
+    if (!result || submittedQuery.current !== query) return
+    submittedQuery.current = null
+    if (document.activeElement === input.current) {
+      list.current?.querySelector<HTMLButtonElement>('[data-conversation-id]')?.click()
+    }
+  }, [query, result])
+
+  const matches = useMemo(() => {
+    const keyword = query.toLowerCase()
+    const visible = conversations.filter(item => (item.messageCount > 0 || item.archivedAt) && (
+      !keyword || item.title.toLowerCase().includes(keyword) || result?.previews.has(item.id)
+    ))
+    return {
+      history: visible.filter(item => !item.archivedAt),
+      archive: visible.filter(item => item.archivedAt),
+    }
+  }, [conversations, query, result])
+
+  const scope = archived ? 'archive' : 'history'
+  const otherCount = archived ? matches.history.length : matches.archive.length
+  const rows = useMemo(() => {
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const yesterday = new Date(today).setDate(today.getDate() - 1)
+    const week = new Date(today).setDate(today.getDate() - 6)
+    const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' })
+    const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
+    const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+    return matches[scope].map(item => {
+      const task = tasks.get(item.id)
+      const timestamp = item.archivedAt ?? item.updatedAt
+      const group: (typeof groups)[number] = taskGroup(task) ?? (item.isPinned && !item.archivedAt ? 'pinned'
+        : timestamp >= today.getTime() ? 'today' : timestamp >= yesterday ? 'yesterday'
+          : timestamp >= week ? 'week' : 'earlier')
+      const formatter = timestamp >= today.getTime() ? clock : new Date(timestamp).getFullYear() === now.getFullYear() ? date : fullDate
+      return { item, task, group, timestamp, time: formatter.format(timestamp) }
+    }).sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || b.timestamp - a.timestamp)
+  }, [matches, scope, locale, tasks])
+
+  function changeSearch(value: string) {
+    submittedQuery.current = null
+    setSearch(value)
+    setLimit(PAGE_SIZE)
+    if (list.current) list.current.scrollTop = 0
+  }
+
+  function switchList(showArchive: boolean) {
+    setArchived(showArchive)
+    setLastArchivedId(undefined)
+    changeSearch(search)
+  }
+
+  async function openConversation(target: HistoryTarget, confirmed = false) {
+    const state = useChatStore.getState()
+    if (switching || (state.loading && state.currentConversationId === null)) return
+    if (state.isTemporaryConversation && state.chats.length && !confirmed) {
+      setLeaveTarget(target)
+      return
+    }
+    setSwitching(true)
+    try {
+      if (target.conversationId !== state.currentConversationId) await state.switchConversation(target.conversationId)
+      if (target.chatId !== undefined) {
+        emitter.emit('chat-history-focus', { conversationId: target.conversationId, chatId: target.chatId })
+      }
+      onClose()
+    } catch {
+      toast.error(t('record.chat.history.openFailed'))
+      setSwitching(false)
+    }
+  }
+
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !list.current) return
+    const fromInput = event.target === input.current
+    if (!fromInput && !(event.target instanceof HTMLElement && event.target.hasAttribute('data-conversation-id'))) return
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && !(fromInput && event.key === 'Enter')) return
+    event.preventDefault()
+    if (searching && event.key === 'Enter') {
+      submittedQuery.current = query
+      return
+    }
+    const buttons = Array.from(list.current.querySelectorAll<HTMLButtonElement>('[data-conversation-id]'))
+    if (event.key === 'Enter') return buttons[0]?.click()
+    const index = fromInput ? -1 : buttons.indexOf(event.target as HTMLButtonElement)
+    const next = index + (event.key === 'ArrowDown' ? 1 : -1)
+    if (next < 0) input.current?.focus()
+    else buttons[next]?.focus()
+  }
+
+  return (
+    <Tabs
+      className="min-h-0 flex-1 gap-0"
+      value={scope}
+      onValueChange={value => switchList(value === 'archive')}
+      onKeyDown={navigate}
+    >
+      <ResponsiveDialogHeader className="gap-3 border-b px-4 pt-4 pb-1">
+        <ResponsiveDialogTitle className="flex items-center gap-2">
+          {t('record.chat.empty.conversationHistory')}
+          <span className="text-xs font-normal tabular-nums text-muted-foreground" aria-live="polite">
+            {searching ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : query && t('search.results', { count: rows.length })}
+          </span>
+        </ResponsiveDialogTitle>
+        <InputGroup focusRing="subtle" className="h-11 md:h-9">
+          <InputGroupAddon><Search /></InputGroupAddon>
+          <InputGroupInput
+            ref={input}
+            value={search}
+            onChange={event => changeSearch(event.target.value)}
+            placeholder={t('record.chat.empty.searchPlaceholder')}
+            aria-label={t('record.chat.empty.searchPlaceholder')}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {search && (
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                size="icon-xs"
+                aria-label={t('search.clear')}
+                onClick={() => { changeSearch(''); input.current?.focus() }}
+              >
+                <X />
+              </InputGroupButton>
+            </InputGroupAddon>
+          )}
+        </InputGroup>
+        <TabsList variant="line" className="gap-3 pointer-coarse:h-11" aria-label={t('record.chat.empty.conversationHistory')}>
+          {(['history', 'archive'] as const).map(key => {
+            const hasUpdates = matches[key].some(item => {
+              const task = tasks.get(item.id)
+              return isActiveTask(task) || task?.unread
+            })
+            return (
+              <TabsTrigger key={key} value={key} className="gap-1.5 px-1.5">
+                {key === 'archive' && <Archive className="size-3.5" />}
+                {t(key === 'archive' ? 'record.chat.history.archivedTab' : 'record.chat.history.historyTab')}
+                <span className="text-xs tabular-nums text-muted-foreground">{matches[key].length}</span>
+                {hasUpdates && <span className="size-1.5 rounded-full bg-info" />}
+              </TabsTrigger>
+            )
+          })}
+        </TabsList>
+      </ResponsiveDialogHeader>
+      <TabsContent
+        key={scope}
+        value={scope}
+        ref={list}
+        aria-busy={searching || switching}
+        className="app-panel-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
+        onScroll={event => {
+          const { scrollTop, clientHeight, scrollHeight } = event.currentTarget
+          if (limit < rows.length && scrollHeight - scrollTop - clientHeight < 240) setLimit(limit + PAGE_SIZE)
+        }}
+      >
+        {result?.failed && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{t('record.chat.history.previewFailed')}</p>}
+        {!rows.length && !searching && (
+          <Empty className="min-h-44">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">{query ? <SearchX /> : archived ? <Archive /> : <History />}</EmptyMedia>
+              <EmptyTitle>{t(query ? 'record.chat.empty.noMatchingConversations' : archived ? 'record.chat.history.noArchive' : 'record.chat.empty.noConversationHistory')}</EmptyTitle>
+              {otherCount > 0 && (query || !archived) ? (
+                <Button variant="outline" size="sm" onClick={() => switchList(!archived)}>
+                  {t(archived ? 'record.chat.history.showChats' : 'record.chat.history.showArchive', { count: otherCount })}
+                  <ChevronRight />
+                </Button>
+              ) : (
+                <EmptyDescription>{t(query ? 'search.tryDifferentKeywords' : archived ? 'record.chat.history.archiveHint' : 'record.chat.history.emptyHint')}</EmptyDescription>
+              )}
+            </EmptyHeader>
+          </Empty>
+        )}
+        {rows.slice(0, limit).map(({ item, group, task, time }, index) => {
+          const preview = result?.previews.get(item.id)
+          return (
+            <Fragment key={item.id}>
+              {group !== rows[index - 1]?.group && (
+                <h3 className="flex items-center gap-1.5 px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+                  {group === 'pinned' && <Pin className="size-3" />}
+                  {group === 'today' || group === 'yesterday' ? t(`common.${group}`) : t(`record.chat.history.groups.${group}`)}
+                </h3>
+              )}
+              <ConversationRow
+                conversation={item}
+                current={item.id === currentId}
+                disabled={switching}
+                task={task}
+                time={time}
+                query={query}
+                preview={preview?.preview}
+                onArchived={setLastArchivedId}
+                onOpen={() => void openConversation({ conversationId: item.id, chatId: query ? preview?.chatId : undefined })}
+              />
+            </Fragment>
+          )
+        })}
+        {limit < rows.length && (
+          <Button className="w-full" variant="ghost" onClick={() => setLimit(limit + PAGE_SIZE)}>{t('record.chat.empty.viewMore')}</Button>
+        )}
+      </TabsContent>
+      {lastArchived && !archived && (
+        <div role="status" className="flex shrink-0 items-center gap-2 border-t bg-muted/40 px-4 py-2 text-sm">
+          <Archive className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{t('record.chat.history.archivedNamed', { title: lastArchived.title })}</span>
+          <RestoreConversationButton conversation={lastArchived} undo />
+        </div>
+      )}
+      {leaveTarget && (
+        <LeaveTemporaryConversationDialog
+          onClose={() => setLeaveTarget(undefined)}
+          onConfirm={() => void openConversation(leaveTarget, true)}
+        />
+      )}
+    </Tabs>
+  )
+}

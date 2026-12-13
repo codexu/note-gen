@@ -209,6 +209,8 @@ interface SettingState {
 
   autoLinkOpenContent: boolean
   setAutoLinkOpenContent: (enabled: boolean) => Promise<void>
+  autoConversationTitle: boolean
+  setAutoConversationTitle: (enabled: boolean) => Promise<void>
   dictationMode: DictationMode
   setDictationMode: (mode: DictationMode) => Promise<void>
   speechToTextMode: SpeechMode
@@ -1145,6 +1147,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
     const store = await Store.load('store.json')
     await store.set('autoLinkOpenContent', enabled)
     await store.save()
+  },
+
+  autoConversationTitle: true,
+  setAutoConversationTitle: async (enabled) => {
+    const store = await Store.load('store.json')
+    await store.set('autoConversationTitle', enabled)
+    await store.save()
+    set({ autoConversationTitle: enabled })
   },
 
   dictationMode: 'auto',

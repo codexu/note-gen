@@ -17,6 +17,7 @@ const businessWriteTools = new Set([
   'editor_insert_at_cursor', 'editor_replace_range', 'editor_replace_lines', 'editor_apply_transaction',
   'note_create_file', 'note_update_file', 'note_delete_file', 'note_rename_file', 'note_move_file', 'note_copy_file',
   'folder_create', 'folder_delete', 'tag_create', 'tag_update', 'tag_delete',
+  'conversation_create', 'conversation_rename', 'conversation_archive', 'conversation_restore',
   'mark_create', 'mark_update', 'mark_delete', 'memory_create', 'memory_delete', 'memory_clear_all',
 ])
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -52,6 +53,12 @@ function readToolCalls(input: unknown): ToolCall[] {
         message: optionalString(rawResult.message),
         error: optionalString(rawResult.error),
         changes: readChanges(rawResult.changes),
+      }
+      // Older create calls only recorded the original device's row ID. Keep
+      // the timestamp from that same write for matching the first message.
+      if (value.toolName === 'conversation_create' && isRecord(rawResult.data) && isRecord(rawResult.data.conversation)) {
+        const { id, updatedAt } = rawResult.data.conversation
+        if (Number.isSafeInteger(id) && Number.isSafeInteger(updatedAt)) result.data = { conversation: { id, updatedAt } }
       }
     }
     return [{

@@ -21,6 +21,38 @@ export interface ConfirmationPreview {
 }
 
 const TOOL_CONFIRMATION_DISPLAY: Record<string, ToolConfirmationDisplayConfig> = {
+  conversation_archive: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.conversation_archive.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.conversation_archive.description',
+    summaryFields: ['id'],
+    parameterLabels: { id: 'record.chat.input.agent.confirmation.tools.conversation_rename.id' },
+  },
+  conversation_restore: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.conversation_restore.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.conversation_restore.description',
+    summaryFields: ['id'],
+    parameterLabels: { id: 'record.chat.input.agent.confirmation.tools.conversation_rename.id' },
+  },
+  conversation_create: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.conversation_create.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.conversation_create.description',
+    summaryFields: ['title', 'content'],
+    hiddenFields: ['mode'],
+    contentFields: ['content'],
+    parameterLabels: {
+      title: 'record.chat.input.agent.confirmation.tools.conversation_create.conversationTitle',
+      content: 'record.chat.input.agent.confirmation.tools.conversation_create.content',
+    },
+  },
+  conversation_rename: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.conversation_rename.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.conversation_rename.description',
+    summaryFields: ['id', 'title'],
+    parameterLabels: {
+      id: 'record.chat.input.agent.confirmation.tools.conversation_rename.id',
+      title: 'record.chat.input.agent.confirmation.tools.conversation_create.conversationTitle',
+    },
+  },
   memory_create: {
     titleKey: 'record.chat.input.agent.confirmation.tools.create_memory.title',
     descriptionKey: 'record.chat.input.agent.confirmation.tools.create_memory.description',
@@ -216,8 +248,9 @@ export function formatConfirmationPreview(
 
   return {
     titleKey: config?.titleKey ?? 'record.chat.input.agent.confirmation.fallback.title',
-    descriptionKey:
-      config?.descriptionKey ?? 'record.chat.input.agent.confirmation.fallback.description',
+    descriptionKey: toolName === 'conversation_create' && params.mode === 'handoff'
+      ? 'record.chat.input.agent.confirmation.tools.conversation_create.handoff'
+      : config?.descriptionKey ?? 'record.chat.input.agent.confirmation.fallback.description',
     fields: fieldNames.map((name) => ({
       name,
       labelKey: config?.parameterLabels?.[name]

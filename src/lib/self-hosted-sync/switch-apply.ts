@@ -8,6 +8,7 @@ import { markEditorPathMutation, prepareActiveEditorPathMutationDurably, runEdit
 import emitter from '@/lib/emitter'
 import { syncStaleError } from '@/lib/sync/sync-stale-error'
 import { normalizeSettingsSnapshot } from '@/lib/sync/settings-snapshot'
+import { conversationArchiveFields } from '@/lib/sync/conversation-archive'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
 import { ensureWorkspaceDirectory } from '@/lib/managed-workspace'
 import type { SwitchOperationProgress } from '@/lib/sync/platform-switch-plan'
@@ -187,6 +188,7 @@ async function validateDependencies(input: ReplacementInput, enabled: Set<string
         memory: ['content', 'category'], canvas: ['title', 'content', 'canvasType'],
       }
       if ((required[domain] ?? []).some(key => typeof value[key] !== 'string')) throw new Error('SELF_HOSTED_PREVIEW_CONTENT_REQUIRED')
+      if (domain === 'conversation') conversationArchiveFields(value)
       if (domain === 'memory' && !['memory', 'preference'].includes(String(value.category))) throw new Error('SELF_HOSTED_PREVIEW_CONTENT_REQUIRED')
       if (['conversation', 'message', 'canvas'].includes(domain)
         && (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt))) throw new Error('SELF_HOSTED_PREVIEW_CONTENT_REQUIRED')
@@ -387,7 +389,7 @@ async function replacePersonal(input: ReplacementInput, workspace: SelfHostedRep
     const entry = live[index]
     input.assertActive()
     input.onProgress({ phase: 'apply', source: 'remote', kind: 'module', path: String(entry.payload.localKey ?? entry.object.objectId), current: index, total: live.length })
-    await applyStructuredPayload(workspace.workspaceId, entry.object.objectId, entry.object.kind, entry.payload)
+    await applyStructuredPayload(workspace.workspaceId, entry.object.objectId, entry.object.kind, entry.payload, true)
   }
   for (const entry of workspace.objects) {
     if (entry.object.deletedAt === null || !enabled.has(String(entry.payload.domain))) continue

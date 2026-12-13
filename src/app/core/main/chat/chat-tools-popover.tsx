@@ -11,7 +11,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { Badge } from "@/components/ui/badge"
-import { AutoLinkOpenContent, ChatToolItem } from "./chat-tool-item"
+import { AutoConversationTitle, AutoLinkOpenContent, ChatToolItem } from "./chat-tool-item"
 import { Separator } from "@/components/ui/separator"
 import { useMcpStore } from "@/stores/mcp"
 import { ClipboardMonitor } from "./clipboard-monitor"
@@ -45,6 +45,7 @@ export function ChatToolsPopover() {
           <ModelSelect display="panel" />
           <PromptSelect display="panel" />
           <ReasoningSelect />
+          <AutoConversationTitle />
           <Separator className="my-1.5" />
           <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">{tTools('groups.extensions')}</p>
           <Popover>

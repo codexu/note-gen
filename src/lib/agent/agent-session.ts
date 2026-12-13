@@ -1,4 +1,4 @@
-import type { AgentSteeringPayload } from './types'
+import type { AgentRunStatus, AgentSteeringPayload } from './types'
 import { PendingMessageQueue } from './pending-message-queue'
 
 export type AgentStreamingBehavior = 'steer' | 'followUp'
@@ -51,6 +51,9 @@ interface FollowUpRequest<TRequest> {
  * and context preparation.
  */
 export class AgentSessionController<TRequest> {
+  // A draft acquires its persistent identity before the first message is published.
+  conversationId?: number
+  status: AgentRunStatus = 'idle'
   private driver: AgentSessionDriver<TRequest> | null = null
   private readonly followUpQueue = new PendingMessageQueue<FollowUpRequest<TRequest>>('one-at-a-time')
   private readonly steeringRequests = new Map<number, SteeringRequest<TRequest>>()
@@ -63,7 +66,6 @@ export class AgentSessionController<TRequest> {
   private stopRequested = false
   private generation = 0
   private steeringSequence = 0
-  private pendingMessageSequence = 0
 
   configure(driver: AgentSessionDriver<TRequest>) {
     this.driver = driver
@@ -80,6 +82,10 @@ export class AgentSessionController<TRequest> {
 
   get isStreaming() {
     return this.streaming
+  }
+
+  get isStopRequested() {
+    return this.stopRequested
   }
 
   get pendingMessages(): AgentPendingMessage<TRequest>[] {
@@ -287,8 +293,7 @@ export class AgentSessionController<TRequest> {
   }
 
   private createPendingMessageId() {
-    this.pendingMessageSequence += 1
-    return `pending-${this.pendingMessageSequence}`
+    return `pending-${crypto.randomUUID()}`
   }
 
   private getQueueCounts() {

@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Button } from '@/components/ui/button'
 import { useInitialSetupStore } from '@/stores/initial-setup'
 import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
-import useChatStore from "@/stores/chat"
+import useChatStore, { currentArchivedConversation } from "@/stores/chat"
 import useArticleStore from "@/stores/article"
 import useCanvasStore from "@/stores/canvas"
 import { getCanvasProject } from "@/db/canvases"
@@ -24,7 +24,8 @@ import emitter from "@/lib/emitter"
 import { ChatToolsDrawer } from "@/app/mobile/chat/components/chat-tools-drawer"
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ImageAttachments, ImageAttachment } from "./image-attachments"
-import { ImageIcon } from "lucide-react"
+import { Archive, ImageIcon, Play } from "lucide-react"
+import { RestoreConversationButton } from "./conversation-actions"
 import { isMobileDevice } from '@/lib/check'
 import type { PendingQuote } from "@/stores/chat"
 import { AgentPermissionModeSelect } from "./agent-permission-mode"
@@ -146,6 +147,18 @@ export const ChatInput = React.memo(function ChatInput() {
   }), [setText])
 
   const { primaryModel, aiModelList, autoLinkOpenContent } = useSettingStore()
+  const archivedConversation = useChatStore(currentArchivedConversation)
+  const savedTaskId = useChatStore(state => {
+    if (state.loading || !state.currentConversationId || state.chats.length !== 1) return
+    const [message] = state.chats
+    if (message.type !== 'chat' || message.agentHistory || !message.content?.trim()) return
+    // The conversation tool saves the conversation and its initial message
+    // together. Don't offer to run arbitrary old replies or imported UI blocks.
+    const conversation = state.conversations.find(item => item.id === message.conversationId)
+    if (conversation?.createdAt === message.createdAt && !message.uiBlocks && !message.attachments && !message.images) {
+      return message.id
+    }
+  })
   const settingsReady = useSettingsHydrationStore(state => state.status === 'ready')
   const hasChatModel = React.useMemo(() => Boolean(findGroupedChatModel(collectGroupedChatModels(aiModelList), primaryModel)), [aiModelList, primaryModel])
   const {
@@ -1593,6 +1606,20 @@ ${previewLines.join('\n')}
       }
     : onboardingDraft ? null : undefined
 
+  if (archivedConversation) {
+    return (
+      <footer className="w-full shrink-0 border-t bg-muted/30 px-3 py-2">
+        {loading && <AgentPendingMessageList />}
+        <div className="flex flex-wrap items-center gap-2">
+          <Archive className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 text-sm text-muted-foreground">{t('record.chat.history.archiveNotice')}</span>
+          {loading && <ChatSend inputValue="" dockStyle={isMobile} />}
+          <RestoreConversationButton conversation={archivedConversation} />
+        </div>
+      </footer>
+    )
+  }
+
   return (
     <footer
       className={cn(
@@ -1600,6 +1627,18 @@ ${previewLines.join('\n')}
         isMobile ? "min-h-0 px-2 pb-1 pt-0" : "p-1"
       )}
     >
+      {savedTaskId && primaryModel && !voiceActive && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mb-2 self-start pointer-coarse:h-11"
+          onClick={() => chatSendRef.current?.runSavedTask(savedTaskId)}
+        >
+          <Play />
+          {t('record.chat.history.runSavedTask')}
+        </Button>
+      )}
       {showModelSetup && (
         <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 pb-1">
           <p className="text-xs text-muted-foreground">{t('initialSetup.model.chatHint')}</p>

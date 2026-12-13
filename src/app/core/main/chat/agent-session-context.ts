@@ -2,6 +2,7 @@ import { readTextFile } from '@tauri-apps/plugin-fs'
 import useChatStore from '@/stores/chat'
 import useSettingStore from '@/stores/setting'
 import type { AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
+import type { Chat } from '@/db/chats'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { isLinkedFolder, type LinkedResource, type MarkdownFile } from '@/lib/files'
 import type { RuntimeChatAttachment } from '@/lib/chat-attachments'
@@ -53,6 +54,7 @@ export interface AgentQuoteData {
 }
 
 export interface AgentRequestSnapshot {
+  savedTask?: Chat
   onboardingAttempt?: AgentOnboardingAttempt
   reasoningOverride?: ChatReasoningOverride | null
   inputValue: string
@@ -68,7 +70,7 @@ export interface AgentRequestSnapshot {
   mentionedRecords: AgentQuoteData[]
   mentionedCanvases: CanvasSelectionContext[]
   browserTabId: string | null
-  browserPageContext: string
+  browserPageContext: string | Promise<string>
 }
 
 export function getContextualArticleSnapshot(articleState: {
@@ -195,7 +197,7 @@ export async function buildAgentSteeringContext(request: AgentRequestSnapshot, i
   }
 
   context += buildCanvasSelectionContext(request.canvasSelectionContext)
-  context += request.browserPageContext
+  context += await request.browserPageContext
   context += await buildMentionedContext({
     files: request.mentionedFiles,
     records: request.mentionedRecords,

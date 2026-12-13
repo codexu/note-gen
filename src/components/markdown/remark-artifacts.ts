@@ -31,6 +31,7 @@ export function linkMarkdownPaths(
   getNativeToken: (path: string) => string | null | undefined,
   getUrlToken: (url: string) => string | null | undefined,
   getLabel = (path: string) => path,
+  isBoundary = isPathBoundary,
 ) {
   const textPaths = [...paths].sort((left, right) => right.length - left.length)
 
@@ -42,7 +43,7 @@ export function linkMarkdownPaths(
       for (const path of textPaths) {
         let index = value.indexOf(path, offset)
         while (index !== -1) {
-          if (isPathBoundary(value[index - 1]) && isPathBoundary(value[index + path.length])) {
+          if (isBoundary(value[index - 1]) && isBoundary(value[index + path.length])) {
             const token = getNativeToken(path)
             if (token && (!found || index < found.index)) found = { index, path, token }
             break

@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { ChevronRight, Link2, type LucideIcon } from 'lucide-react'
+import { ChevronRight, Link2, TextCursorInput, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslations } from 'next-intl'
 import useSettingStore from '@/stores/setting'
@@ -59,6 +59,22 @@ export function ChatToolSwitch({ icon: Icon, title, description, checked, onChec
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <Switch id={id} checked={checked} aria-description={description} onCheckedChange={onCheckedChange} />
     </label>
+  )
+}
+
+export function AutoConversationTitle() {
+  const t = useTranslations('record.chat.input.toolsMenu.autoTitle')
+  const enabled = useSettingStore(state => state.autoConversationTitle)
+  const setEnabled = useSettingStore(state => state.setAutoConversationTitle)
+
+  return (
+    <ChatToolSwitch
+      icon={TextCursorInput}
+      title={t('title')}
+      description={t('description')}
+      checked={enabled}
+      onCheckedChange={setEnabled}
+    />
   )
 }
 

@@ -4470,11 +4470,10 @@
         "noPrompt": "No prompt set",
         "configureModel": "Configure Model",
         "recentConversations": "Recent Conversations",
-        "deleteConversation": "Delete Conversation",
         "conversationHistory": "History",
         "viewMore": "View More",
         "messages": "messages",
-        "searchPlaceholder": "Search conversations...",
+        "searchPlaceholder": "Search titles or messages",
         "noMatchingConversations": "No matching conversations found",
         "noConversationHistory": "No conversation history yet",
         "quickPrompts": {
@@ -4483,6 +4482,66 @@
           "summarize": "Help me summarize this content",
           "brainstorm": "Help me brainstorm some ideas",
           "explain": "Help me explain this concept"
+        }
+      },
+      "history": {
+        "viewAll": "View all",
+        "current": "Current",
+        "activeCount": "{count, plural, one {# active task} other {# active tasks}}",
+        "unreadCount": "{count, plural, one {# new result} other {# new results}}",
+        "queued": "{count} queued",
+        "messageCount": "{count, plural, one {# message} other {# messages}}",
+        "actions": "Manage “{title}”",
+        "rename": "Rename conversation",
+        "suggest": "Suggest title",
+        "suggestHint": "Ask the current model to suggest a title from the first text message. Save to apply it.",
+        "suggestFailed": "Couldn’t suggest a title. Check your model and chat content, or enter a title manually.",
+        "historyTab": "Chats",
+        "archivedTab": "Archived",
+        "showChats": "View chats ({count})",
+        "showArchive": "View archived chats ({count})",
+        "archive": "Archive",
+        "restore": "Restore",
+        "undo": "Undo",
+        "archived": "Conversation archived",
+        "archivedNamed": "Archived “{title}”",
+        "archivedAt": "Archived {time}",
+        "restoreNamed": "Restore “{title}”",
+        "restored": "Restored to chats",
+        "noArchive": "No archived conversations",
+        "archiveHint": "Choose Archive from a chat’s menu to move it here. You can open or restore it anytime.",
+        "archiveNotice": "This chat is archived. Restore it to continue.",
+        "runSavedTask": "Run the task above",
+        "taskNotStarted": "Task didn’t start. Open this chat to run it.",
+        "actionFailed": "Couldn’t update the conversation. Try again.",
+        "openFailed": "Couldn’t open the conversation. Try again.",
+        "openCreated": "Open",
+        "previewFailed": "Messages are unavailable. You can still search by title.",
+        "emptyHint": "Saved chats appear here after you send your first message.",
+        "leaveTemporary": "Leave this temporary chat?",
+        "switch": "Switch chats",
+        "groups": {
+          "attention": "Needs your input",
+          "running": "In progress",
+          "unread": "New results",
+          "pinned": "Pinned",
+          "week": "Last 7 days",
+          "earlier": "Earlier"
+        },
+        "status": {
+          "idle": "Idle",
+          "analyzing_images": "Reading images",
+          "preparing_context": "Preparing",
+          "thinking": "Thinking",
+          "calling_tool": "Using tools",
+          "waiting_approval": "Needs approval",
+          "waiting_answer": "Needs a reply",
+          "applying_change": "Editing",
+          "recovering": "Recovering",
+          "steering": "Adjusting",
+          "completed": "Completed",
+          "stopped": "Stopped",
+          "failed": "Failed"
         }
       },
       "newChat": "New Chat with New Tag",
@@ -4677,6 +4736,10 @@
           "mcp": {
             "title": "MCP servers",
             "description": "Connect external services and tools"
+          },
+          "autoTitle": {
+            "title": "Generate chat titles with AI",
+            "description": "New chats make one extra request to the current model using the first text message. Temporary chats are excluded."
           },
           "autoLink": {
             "title": "Auto-link open content",
@@ -4878,6 +4941,26 @@
               "script_id": "Registered script"
             },
             "tools": {
+              "conversation_archive": {
+                "title": "Archive conversation",
+                "description": "The assistant will move this conversation to Archived. Messages and running tasks will be preserved."
+              },
+              "conversation_restore": {
+                "title": "Restore conversation",
+                "description": "The assistant will move this archived conversation back to your chat list."
+              },
+              "conversation_create": {
+                "title": "Create a conversation",
+                "description": "The assistant will run this task in a new chat. You can follow its progress here.",
+                "handoff": "The assistant will save this message in a new chat without starting a task.",
+                "conversationTitle": "Conversation title",
+                "content": "First message"
+              },
+              "conversation_rename": {
+                "title": "Rename conversation",
+                "description": "The AI will update the title of this conversation.",
+                "id": "Conversation ID"
+              },
               "update_file": {
                 "title": "Modify file",
                 "description": "Changes will be saved to the target file."

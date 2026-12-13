@@ -34,7 +34,19 @@ export function remarkSourceLinks({ sourceKeys }: { sourceKeys: string[] }) {
         if (token) node.url = token
         return
       }
-      node.children?.forEach(child => visit(child, depth + 1))
+      if (!node.children) return
+      for (let index = 0; index < node.children.length; index++) {
+        const child = node.children[index]
+        // Older replies sometimes invented chat URLs. Keep their label, but
+        // leave navigation exclusively to the app's saved conversation button.
+        if (child.type === 'link' && child.url && /^(?:(?:chat|conversation):|notegen:\/{0,2}(?:chats?|conversations?)\b)/i.test(child.url)) {
+          const label = child.children ?? []
+          node.children.splice(index, 1, ...label)
+          index += label.length - 1
+          continue
+        }
+        visit(child, depth + 1)
+      }
     }
     visit(tree)
   }

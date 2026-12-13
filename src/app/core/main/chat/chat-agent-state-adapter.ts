@@ -1,17 +1,21 @@
 import useChatStore from '@/stores/chat'
 import type { AgentStateAdapter } from '@/lib/agent/agent-state-adapter'
 
-export const chatAgentStateAdapter: AgentStateAdapter = {
-  getState: () => useChatStore.getState().agentState,
-  reset: () => useChatStore.getState().resetAgentState(),
-  setState: state => useChatStore.getState().setAgentState(state),
-  upsertToolCall: toolCall => {
-    const store = useChatStore.getState()
-    const exists = store.agentState.toolCalls.some(item => item.id === toolCall.id)
-    if (exists) {
-      store.updateAgentToolCall(toolCall.id, toolCall)
-    } else {
-      store.addAgentToolCall(toolCall)
-    }
-  },
+export function createChatAgentStateAdapter(owner: { conversationId?: number }): AgentStateAdapter {
+  const getState = () => useChatStore.getState().getAgentState(owner.conversationId ?? null)
+  const setState: AgentStateAdapter['setState'] = state =>
+    useChatStore.getState().setAgentState(state, owner.conversationId ?? null)
+  return {
+    getState,
+    reset: () => useChatStore.getState().resetAgentState(owner.conversationId ?? null),
+    setState,
+    upsertToolCall: call => {
+      const { toolCalls } = getState()
+      setState({
+        toolCalls: toolCalls.some(item => item.id === call.id)
+          ? toolCalls.map(item => item.id === call.id ? { ...item, ...call } : item)
+          : [...toolCalls, call],
+      })
+    },
+  }
 }

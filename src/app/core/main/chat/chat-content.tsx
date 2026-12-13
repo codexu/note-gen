@@ -1,5 +1,7 @@
+'use client'
+
 import React from 'react'
-import useChatStore from '@/stores/chat'
+import useChatStore, { currentArchivedConversation } from '@/stores/chat'
 import useTagStore from '@/stores/tag'
 import { BotMessageSquare, ChevronDown, X, Loader2, QuoteIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -23,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { McpToolCallCard } from './mcp-tool-call'
 import { AgentExecutionStatus } from './agent-execution-status'
 import { AgentPanelWithRag } from './agent-panel-with-rag'
+import { CreatedConversations } from './created-conversations'
 import { ChatImages } from "./chat-images"
 import {
   buildChatImageContext,
@@ -34,7 +37,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { parsePersistedChatAttachments } from '@/lib/chat-attachments'
 import { ChatAttachmentSummary } from './chat-file-attachments'
-import emitter from '@/lib/emitter'
+import emitter, { type Events } from '@/lib/emitter'
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -42,6 +45,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from '@/components/ui/message-scroller'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Badge } from '@/components/ui/badge'
@@ -68,10 +72,50 @@ interface DisplayedConversationCompaction {
   summary: string
 }
 
+function ChatHistoryFocus({ onHighlight }: { onHighlight: (id: number | null) => void }) {
+  const { scrollToMessage } = useMessageScroller()
+
+  useEffect(() => {
+    let frame = 0
+    let timer: number | undefined
+    const focusMessage = ({ conversationId, chatId }: Events['chat-history-focus']) => {
+      const scrollToMatch = () => useChatStore.getState().currentConversationId === conversationId
+        && scrollToMessage(String(chatId), { align: 'start' })
+      // 等新会话的消息挂载并完成默认滚动，再定位搜索结果。
+      cancelAnimationFrame(frame)
+      let attempts = 0
+      const focus = () => {
+        if (useChatStore.getState().currentConversationId !== conversationId) return
+        if (!scrollToMatch() && ++attempts < 5) {
+          frame = requestAnimationFrame(focus)
+          return
+        }
+        // 离屏消息使用 content-visibility，进入视口后再按实际高度对齐一次。
+        frame = requestAnimationFrame(scrollToMatch)
+        window.clearTimeout(timer)
+        onHighlight(chatId)
+        timer = window.setTimeout(() => onHighlight(null), 1800)
+      }
+      frame = requestAnimationFrame(focus)
+    }
+
+    emitter.on('chat-history-focus', focusMessage)
+    return () => {
+      emitter.off('chat-history-focus', focusMessage)
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [onHighlight, scrollToMessage])
+
+  return null
+}
+
 const ChatContent = React.memo(function ChatContent() {
   const { chats, init, agentState, loading, currentConversationId } = useChatStore()
+  const archived = !!useChatStore(currentArchivedConversation)
   const { currentTagId } = useTagStore()
   const t = useTranslations()
+  const [highlightedChatId, setHighlightedChatId] = useState<number | null>(null)
   const [compactionRunning, setCompactionRunning] = useState(false)
   const [latestCompaction, setLatestCompaction] = useState<DisplayedConversationCompaction | null>(null)
   const [expandedCompactionRevision, setExpandedCompactionRevision] = useState<number | null>(null)
@@ -232,9 +276,12 @@ const ChatContent = React.memo(function ChatContent() {
                 <MessageScrollerItem
                   messageId={String(chat.id)}
                   scrollAnchor={chat.role === 'user'}
-                  className="w-full"
+                  className={cn(
+                    'w-full transition-[background-color,box-shadow] duration-300 motion-reduce:transition-none',
+                    highlightedChatId === chat.id && 'rounded-lg bg-primary/5 ring-4 ring-primary/10'
+                  )}
                 >
-                  <Message chat={chat} workspaceNotes={notes} />
+                  <Message chat={chat} workspaceNotes={notes} archived={archived} />
                 </MessageScrollerItem>
                 {activeCompaction?.coveredThroughChatId === chat.id && (
                   <MessageScrollerItem className="w-full">
@@ -304,13 +351,14 @@ const ChatContent = React.memo(function ChatContent() {
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton />
+        <ChatHistoryFocus onHighlight={setHighlightedChatId} />
       </MessageScroller>
     </MessageScrollerProvider>
   )
 })
 ChatContent.displayName = 'ChatContent'
 
-const MessageWrapper = React.memo(function MessageWrapper({ chat, children }: { chat: Chat, children: React.ReactNode }) {
+const MessageWrapper = React.memo(function MessageWrapper({ chat, children, archived }: { chat: Chat, children: React.ReactNode, archived: boolean }) {
   const { deleteChat } = useChatStore()
   const [showActions, setShowActions] = useState(false)
   const isMobile = useIsMobile()
@@ -347,7 +395,7 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children }: { 
             <MessageInfo chat={chat} format="time" />
             <CopyControl chat={chat} variant="ghost" />
             {chat.type === 'chat' && <ReadAloudControl chat={chat} />}
-            <TooltipButton icon={<X />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={handleDelete} />
+            {!archived && <TooltipButton icon={<X />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={handleDelete} />}
             <PluginChatMessageActions conversationId={chat.conversationId} messageId={chat.id} role={chat.role} messageType={chat.type} />
           </div>
         </div>
@@ -374,11 +422,13 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children }: { 
 })
 MessageWrapper.displayName = 'MessageWrapper'
 
-const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Chat; workspaceNotes?: ChatWorkspaceNotes }) {
+const Message = React.memo(function Message({ chat, workspaceNotes, archived }: { chat: Chat; workspaceNotes?: ChatWorkspaceNotes; archived: boolean }) {
   const t = useTranslations()
   const { chats, deleteChat, getMcpToolCallsByChatId, loading, agentState, saveChat } = useChatStore()
   const content = chat.content
   const isActiveAgentMessage = chat.role === 'system' && agentState.activeChatId === chat.id
+  const hasCreatedConversation = (isActiveAgentMessage && agentState.toolCalls.some(call => call.toolName === 'conversation_create'))
+    || chat.agentHistory?.includes('conversation_create')
   const latestChatId = chats[chats.length - 1]?.id
   const isLatestSystemMessage = chat.role === 'system' && latestChatId === chat.id
   const isGeneratingMessage = chat.role === 'system' && (
@@ -549,7 +599,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
         <Separator className='flex-1' />
         <div className="flex justify-center items-center gap-2 w-32 group h-8">
           <p className="text-sm text-center text-muted-foreground">{t('record.chat.input.clearContext.tooltip')}</p>
-          <Button
+          {!archived && <Button
             type="button"
             variant="ghost"
             size="icon-sm"
@@ -558,18 +608,18 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
             onClick={handleRemoveClearContext}
           >
             <X />
-          </Button>
+          </Button>}
         </div>
         <Separator className='flex-1' />
       </div>
 
     case 'clipboard':
-      return <MessageWrapper chat={chat}>
-        <ChatClipboard chat={chat} />
+      return <MessageWrapper chat={chat} archived={archived}>
+        <ChatClipboard chat={chat} archived={archived} />
       </MessageWrapper>
 
     case 'note':
-      return <MessageWrapper chat={chat}>
+      return <MessageWrapper chat={chat} archived={archived}>
         {
           <div className='w-full overflow-x-hidden'>
             <div className='flex justify-between'>
@@ -582,7 +632,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
               </div>
             }
             {!isGeneratingMessage && (
-              <MessageControl chat={chat}>
+              <MessageControl chat={chat} archived={archived}>
                 <NoteOutput chat={chat} />
               </MessageControl>
             )}
@@ -608,7 +658,16 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
         return null
       }
 
-      return <MessageWrapper chat={chat}>
+      const reply = (
+        <ChatResponse
+          chat={chat}
+          text={isStreamingAgentTimeline ? '' : liveAgentContent ?? content ?? ''}
+          streaming={isGeneratingMessage && !isStreamingAgentTimeline}
+          artifacts={artifacts}
+          workspaceNotes={workspaceNotes}
+        />
+      )
+      return <MessageWrapper chat={chat} archived={archived}>
         {chat.role === 'system' ? (
           // AI 消息：所有内容放在一个容器中
           <div className="w-full space-y-2">
@@ -641,16 +700,18 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
             )}
 
             <ChatThinking chat={chat} />
-            <ChatResponse
-              chat={chat}
-              text={isStreamingAgentTimeline ? '' : liveAgentContent ?? content ?? ''}
-              streaming={isGeneratingMessage && !isStreamingAgentTimeline}
-              artifacts={artifacts}
-              workspaceNotes={workspaceNotes}
-            />
+            {hasCreatedConversation ? (
+              <CreatedConversations
+                parentId={chat.conversationId}
+                agentHistory={chat.agentHistory}
+                toolCalls={isActiveAgentMessage ? agentState.toolCalls : undefined}
+              >
+                {reply}
+              </CreatedConversations>
+            ) : reply}
             {!chat.agentHistory && !isLiveAgentVisible && <ChatUiMessages chat={chat} />}
             {!isGeneratingMessage && (
-              <MessageControl chat={chat}>
+              <MessageControl chat={chat} archived={archived}>
                 <MarkText chat={chat} />
               </MessageControl>
             )}
@@ -663,7 +724,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes }: { chat: Ch
               <ChatImages
                 images={images}
                 analyses={displayImageAnalyses}
-                onRetry={retryImageAnalysis}
+                onRetry={archived ? undefined : retryImageAnalysis}
               />
             )}
             <ChatAttachmentSummary attachments={attachments} />

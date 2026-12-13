@@ -5,7 +5,7 @@ import useChatStore from "@/stores/chat"
 import { getDesktopOnboardingWorkspaceIdentity, useDesktopOnboardingStore, type AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import useTagStore from "@/stores/tag"
 import { TooltipButton } from "@/components/tooltip-button"
-import { useEffect, useImperativeHandle, forwardRef, useRef } from "react"
+import { useCallback, useEffect, useImperativeHandle, forwardRef } from "react"
 import { useTranslations } from "next-intl"
 import { LinkedResource, isLinkedFolder, type MarkdownFile } from "@/lib/files"
 import { exists, readTextFile } from "@tauri-apps/plugin-fs"
@@ -16,6 +16,7 @@ import { requestChatUiInteraction } from '@/lib/chat-ui/interaction'
 import { getChatResponseCompletion } from '@/lib/chat-ui/serialization'
 import { fingerprintWorkspaceIdentity } from '@/lib/chat-ui/workspace'
 import { getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
+import type { AgentSessionController } from '@/lib/agent/agent-session'
 import { agentSessionManager } from '@/lib/agent/agent-session-manager'
 import { isRequestAbortError } from "@/lib/agent/runtime"
 import { agentDebugLog, previewText } from "@/lib/agent/debug-log"
@@ -24,12 +25,13 @@ import { getToolByName } from "@/lib/agent/tools"
 import { getSessionApprovalScope, matchesSessionApproval } from "@/lib/agent/session-approval"
 import { ImageAttachment } from "./image-attachments"
 import { cn } from "@/lib/utils"
-import type { AgentChange, AgentEditPreview, AgentTraceEvent, ConfirmationRecord } from "@/lib/agent/types"
-import type { AgentApprovalDecision, AgentSteeringPayload } from "@/lib/agent/types"
+import type { AgentChange, AgentEditPreview, AgentTraceEvent, ConfirmationRecord, ToolCall } from "@/lib/agent/types"
+import type { AgentApprovalDecision, AgentPermissionMode, AgentSteeringPayload } from "@/lib/agent/types"
 import { serializeChatAttachments, type RuntimeChatAttachment } from '@/lib/chat-attachments'
 import { retainCompletedAgentTraceEvents } from '@/lib/agent/trace-retention'
 import { noteGenModelDisplayName } from '@/components/notegen-model-label'
 import { getAISettingsByModelId } from '@/lib/ai/utils'
+import { generateConversationTitle } from '@/lib/ai/conversation-title'
 import { applyChatReasoningOverride } from '@/lib/ai/chat-reasoning'
 import type { AiConfig } from '@/app/core/setting/config'
 import {
@@ -40,7 +42,7 @@ import {
   serializeChatImageAnalyses,
   type PersistedChatImageAnalysis,
 } from '@/lib/chat-image-context'
-import type { Chat } from '@/db/chats'
+import { getChatsByConversation, type Chat } from '@/db/chats'
 import {
   confirmEstimatedContextWindow,
   learnContextWindow,
@@ -49,7 +51,7 @@ import {
 } from '@/lib/ai/model-capacity'
 import type { CanvasSelectionContext } from '@/types/canvas'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { chatAgentStateAdapter } from './chat-agent-state-adapter'
+import { createChatAgentStateAdapter } from './chat-agent-state-adapter'
 import { chatAgentResourceAdapter } from './chat-agent-resource-adapter'
 import {
   buildAgentSteeringContext,
@@ -61,6 +63,26 @@ import {
   type AgentRequestSnapshot,
 } from './agent-session-context'
 import { useChatAgentSession } from './use-chat-agent-session'
+
+// These controls must follow the session even if the composer switches to
+// another conversation, unmounts, or returns during a long-running request.
+class RunControls {
+  imageAnalysis: AbortController | null = null
+  steeringImageAnalysis: AbortController | null = null
+  onboarding = false
+  repeatedApproval = { signature: '', count: 0 }
+}
+
+const sessionControls = new WeakMap<AgentSessionController<AgentRequestSnapshot>, RunControls>()
+
+function getRunControls(session: AgentSessionController<AgentRequestSnapshot>) {
+  let controls = sessionControls.get(session)
+  if (!controls) {
+    controls = new RunControls()
+    sessionControls.set(session, controls)
+  }
+  return controls
+}
 
 function resolveRecordedApprovalEvent(event: AgentTraceEvent, records: ConfirmationRecord[]): AgentTraceEvent {
   if (event.type !== 'approval' || event.approvalDecision) return event
@@ -188,73 +210,68 @@ interface ChatSendProps {
 export interface ChatSendHandle {
   sendChat: () => void
   sendPrompt: (prompt: string) => void
+  runSavedTask: (id: number) => void
 }
 
-export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
-  inputValue,
-  guidedSend,
-  preparingAttachments = false,
-  onSent,
-  linkedResource,
-  attachedImages = [],
-  fileAttachments = [],
-  quoteData = null,
-  canvasSelectionContext = null,
-  selectedSkillIds = [],
-  mentionedFiles = [],
-  mentionedRecords = [],
-  mentionedCanvases = [],
-  browserTabId = null,
-  browserPageContextOverrides = [],
-  browserExpectedUrl = null,
-  dockStyle = false,
-}, ref) => {
-  const { primaryModel, agentPermissionMode } = useSettingStore()
-  const { currentTagId } = useTagStore()
-  const {
-    insert,
-    loading,
-    setLoading,
-    saveChat,
-    setAgentState,
-    linkedResourcePreview,
-  } = useChatStore()
-  const abortControllerRef = useRef<AbortController | null>(null)
-  const imageAnalysisAbortControllerRef = useRef<AbortController | null>(null)
-  const steeringImageAnalysisAbortControllerRef = useRef<AbortController | null>(null)
-  const manualStopRequestedRef = useRef(false)
-  const onboardingRunRef = useRef(false)
-  const repeatedScriptApprovalRef = useRef<{ signature: string; count: number }>({ signature: '', count: 0 })
-  const contextOverflowRetryRef = useRef(0)
-  const t = useTranslations()
-  const isMobile = useIsMobile()
-  const { session: agentSession, sessionId: agentSessionId } = useChatAgentSession()
+interface ChatModelSnapshot {
+  id: string
+  name: string
+  config?: AiConfig
+}
 
-  useEffect(() => agentSession.subscribe(event => {
-    if (event.type === 'streaming_changed') {
-      setLoading(event.isStreaming)
-    }
-  }), [agentSession])
+interface ChatSessionOptions {
+  t: ReturnType<typeof useTranslations>
+  isMobile: boolean
+  currentTagId: number
+  agentPermissionMode: AgentPermissionMode
+}
 
-  const createRequestSnapshot = (overrideText?: string): AgentRequestSnapshot => ({
-    reasoningOverride: useChatStore.getState().reasoningOverride,
-    inputValue: overrideText ?? inputValue,
-    requestText: (overrideText ?? inputValue).trim() || t('record.chat.input.addAttachment.attachmentOnlyPrompt'),
-    linkedResource,
-    linkedResourcePreview,
-    images: [...attachedImages],
-    fileAttachments: [...fileAttachments],
-    quoteData,
-    canvasSelectionContext,
-    selectedSkillIds: [...selectedSkillIds],
-    mentionedFiles: [...mentionedFiles],
-    mentionedRecords: [...mentionedRecords],
-    mentionedCanvases: [...mentionedCanvases],
-    browserTabId,
+function textRequest(text: string): AgentRequestSnapshot {
+  return {
+    inputValue: text,
+    requestText: text,
+    images: [],
+    fileAttachments: [],
+    quoteData: null,
+    canvasSelectionContext: null,
+    selectedSkillIds: [],
+    mentionedFiles: [],
+    mentionedRecords: [],
+    mentionedCanvases: [],
+    browserTabId: null,
     browserPageContext: '',
-  })
+  }
+}
 
-  const buildPartialSuccessContent = (result: string, toolCalls: { result?: { success?: boolean; data?: any; error?: string } }[]) => {
+function startConversationTask(message: Chat, model: ChatModelSnapshot, options: ChatSessionOptions) {
+  if (!message.conversationId || message.role !== 'user' || !message.content?.trim()) {
+    throw new Error('INVALID_CONVERSATION_TASK')
+  }
+  const session = agentSessionManager.getOrCreate<AgentRequestSnapshot>(`conversation:${message.conversationId}`)
+  if (session.isStreaming) throw new Error('CONVERSATION_BUSY')
+  configureChatSession(session, { ...options, currentTagId: message.tagId ?? options.currentTagId }, model)
+  // prompt claims this session synchronously. The parent must not block on a
+  // background task that may itself need the user's approval.
+  void session.prompt({ ...textRequest(message.content), savedTask: message }).catch(error => {
+    console.error('Failed to run conversation task:', error)
+  })
+  if (!session.isStreaming) throw new Error('CONVERSATION_TASK_NOT_STARTED')
+}
+
+// Bind persistence, approvals and cancellation to a session, independently of
+// which composer is mounted. A delegated task already has a saved user turn.
+function configureChatSession(
+  agentSession: AgentSessionController<AgentRequestSnapshot>,
+  options: ChatSessionOptions,
+  inheritedModel?: ChatModelSnapshot,
+) {
+  const { t, isMobile, currentTagId, agentPermissionMode } = options
+  const { insert, saveChat } = useChatStore.getState()
+  const controls = getRunControls(agentSession)
+  const stateAdapter = createChatAgentStateAdapter(agentSession)
+  const { getState: getAgentState, setState: setAgentState } = stateAdapter
+
+  const buildPartialSuccessContent = (result: string, toolCalls: ToolCall[]) => {
     const generatedOutputFiles = toolCalls.flatMap((toolCall) => {
       const outputFiles = toolCall.result?.data?.output_files
       return Array.isArray(outputFiles) ? outputFiles : []
@@ -306,7 +323,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   const startProactiveCompaction = () => {
     const chatState = useChatStore.getState()
     if (
-      chatState.isTemporaryConversation
+      chatState.currentConversationId !== agentSession.conversationId
       || !chatState.currentConversationId
     ) {
       return
@@ -343,15 +360,10 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       })
   }
 
-  useImperativeHandle(ref, () => ({
-    sendChat: () => void handleSubmit(),
-    sendPrompt: (prompt: string) => void handleSubmit(prompt),
-  }))
-
   // Agent 确认回调 - 使用内联确认而不是弹窗
   const requestConfirmation = (
     toolName: string,
-    params: Record<string, any>,
+    params: Record<string, unknown>,
     context?: AgentEditPreview,
     target?: { chatId: number; conversationId?: number; workspacePath: string },
   ): Promise<AgentApprovalDecision> => {
@@ -362,18 +374,18 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       ? `${toolName}:${JSON.stringify(params)}`
       : ''
     if (approvalSignature) {
-      repeatedScriptApprovalRef.current = repeatedScriptApprovalRef.current.signature === approvalSignature
-        ? { signature: approvalSignature, count: repeatedScriptApprovalRef.current.count + 1 }
+      controls.repeatedApproval = controls.repeatedApproval.signature === approvalSignature
+        ? { signature: approvalSignature, count: controls.repeatedApproval.count + 1 }
         : { signature: approvalSignature, count: 1 }
     }
-    const requiresRepeatConfirmation = repeatedScriptApprovalRef.current.count >= 3
+    const requiresRepeatConfirmation = controls.repeatedApproval.count >= 3
     if (requiresRepeatConfirmation) {
-      repeatedScriptApprovalRef.current = { signature: '', count: 0 }
+      controls.repeatedApproval = { signature: '', count: 0 }
     }
 
     const currentChatState = useChatStore.getState()
     const activeConversationId = target ? target.conversationId ?? null : currentChatState.currentConversationId
-    const activeState = currentChatState.agentState
+    const activeState = getAgentState()
     const workspacePath = target?.workspacePath ?? useSettingStore.getState().workspacePath
     if ((target && activeState.activeChatId !== target.chatId)
       || useSettingStore.getState().workspacePath !== workspacePath) return Promise.resolve('denied')
@@ -410,9 +422,8 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         settled = true
         unsubscribeChat()
         unsubscribeSettings()
-        const latest = useChatStore.getState()
-        if (latest.agentState.pendingConfirmation?.id === id) {
-          latest.setAgentState({ pendingConfirmation: undefined })
+        if (getAgentState().pendingConfirmation?.id === id) {
+          setAgentState({ pendingConfirmation: undefined })
         }
         resolve(decision)
       }
@@ -429,11 +440,12 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         },
       })
       unsubscribeChat = useChatStore.subscribe(state => {
-        if (state.agentState.pendingConfirmation?.id !== id) {
-          const record = state.agentState.confirmationHistory.findLast(item => item.id === id)
+        const agent = getAgentState()
+        if (agent.pendingConfirmation?.id !== id) {
+          const record = agent.confirmationHistory.findLast(item => item.id === id)
           finish(record?.status === 'confirmed' ? 'approved' : record?.status === 'superseded' ? 'steered' : 'denied')
-        } else if (state.agentState.runId !== runId || state.agentState.activeChatId !== chatId
-          || !state.agentState.isRunning
+        } else if (agent.runId !== runId || agent.activeChatId !== chatId
+          || !agent.isRunning
           || (chatId !== undefined && chatId < 0 && (!state.isTemporaryConversation || !state.chats.some(chat => chat.id === chatId)))) {
           finish('denied')
         }
@@ -453,7 +465,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     if (signal?.aborted) return Promise.resolve(null)
     return new Promise((resolve) => {
       const id = crypto.randomUUID()
-      const source = useChatStore.getState().agentState
+      const source = getAgentState()
       const chatId = source.activeChatId
       const runId = source.runId
       const workspacePath = useSettingStore.getState().workspacePath
@@ -468,16 +480,18 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         unsubscribe()
         unsubscribeSettings()
         signal?.removeEventListener('abort', abort)
-        if (useChatStore.getState().agentState.pendingQuestion?.id === id) {
-          setAgentState({ pendingQuestion: undefined, ...(useChatStore.getState().agentState.runId === runId && useChatStore.getState().agentState.isRunning ? { status: 'calling_tool' as const } : {}) })
+        const latest = getAgentState()
+        if (latest.pendingQuestion?.id === id) {
+          setAgentState({ pendingQuestion: undefined, ...(latest.runId === runId && latest.isRunning ? { status: 'calling_tool' as const } : {}) })
         }
         resolve(answers)
       }
       const abort = () => finish(null)
       setAgentState({ pendingQuestion: { id, conversationId, chatId, runId, traceEventId, toolCallId, workspacePath, questions }, status: 'waiting_answer', isThinking: false })
       unsubscribe = useChatStore.subscribe((state) => {
-        const pending = state.agentState.pendingQuestion
-        if (pending?.id !== id || state.agentState.runId !== runId || !state.agentState.isRunning
+        const agent = getAgentState()
+        const pending = agent.pendingQuestion
+        if (pending?.id !== id || agent.runId !== runId || !agent.isRunning
           || (chatId !== undefined && chatId < 0 && (!state.isTemporaryConversation || !state.chats.some(chat => chat.id === chatId)))) finish(null)
         else if (pending.response !== undefined) finish(pending.response)
       })
@@ -494,15 +508,19 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   async function handleAgentMode(
     request: AgentRequestSnapshot,
     userMessage: Chat,
-    modelSnapshot: { id: string; name: string; config?: AiConfig }
+    modelSnapshot: ChatModelSnapshot,
+    delegated = false,
   ) {
+    const agentWorkspacePath = useSettingStore.getState().workspacePath
     const onboardingAttempt = request.onboardingAttempt
     const onboardingWorkspaceRoot = onboardingAttempt ? await getCurrentEditorWorkspaceRoot() : undefined
-    if (onboardingAttempt && (!await isOnboardingTargetActive(onboardingAttempt) || manualStopRequestedRef.current)) return
+    if (onboardingAttempt && (!await isOnboardingTargetActive(onboardingAttempt) || agentSession.isStopRequested)) return
     let onboardingRunWasSteered = false
     let onboardingTargetUnavailable = false
     // 先创建一个占位的 AI 消息
+    const conversationId = userMessage.conversationId
     const placeholderMessage = await insert({
+      conversationId,
       tagId: currentTagId,
       role: 'system',
       content: '',
@@ -512,45 +530,57 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
 
     if (!placeholderMessage) return
 
+    const visible = useChatStore.getState()
+    // Keep history bound to the submitted turn across all asynchronous preparation and retries.
+    const chats = onboardingAttempt || delegated ? []
+      : conversationId && visible.currentConversationId !== conversationId
+        ? await getChatsByConversation(conversationId)
+        : visible.chats
+    const previousChats = chats.filter(chat => chat.id !== userMessage.id)
+    let contextOverflowRetry = 0
     setAgentState({
       activeChatId: placeholderMessage.id,
+      activeModelId: modelSnapshot.id,
+      activeModelName: modelSnapshot.name,
+      status: 'preparing_context',
     })
 
     const useArticleStore = (await import('@/stores/article')).default
     const articleStore = useArticleStore.getState()
-    const activeArticle = getContextualArticleSnapshot(articleStore, isMobile)
+    const activeArticle = delegated
+      ? { activeFilePath: '', currentArticle: '' }
+      : getContextualArticleSnapshot(articleStore, isMobile)
     const useCanvasStore = (await import('@/stores/canvas')).default
     const canvasStore = useCanvasStore.getState()
     const mobileContexts = useChatStore.getState().mobileActiveContexts
-    const activeCanvasId = !onboardingAttempt && useSettingStore.getState().autoLinkOpenContent
+    const activeCanvasId = !delegated && !onboardingAttempt && useSettingStore.getState().autoLinkOpenContent
       && (!isMobile || mobileContexts.canvasId)
       ? canvasStore.activeCanvasId
       : null
     let pendingCapacityProbe: { contextWindow: number } | undefined
     let deferredOverflowError: string | undefined
     let contextCapacityProbeActive = false
-    const agentImageAttachments = onboardingAttempt ? [] : collectAgentImageAttachments(
-      useChatStore.getState().chats.filter(chat => chat.id !== userMessage.id)
-    )
+    const agentImageAttachments = collectAgentImageAttachments(previousChats)
 
     const persistAgentError = async (error: string) => {
+      const agentState = getAgentState()
       const currentState = useChatStore.getState()
       const currentMessage = currentState.chats.find(c => c.id === placeholderMessage.id)
-      const resolvedRagSources = currentState.agentState.ragSources?.length
-        ? JSON.stringify(currentState.agentState.ragSources)
+      const resolvedRagSources = agentState.ragSources?.length
+        ? JSON.stringify(agentState.ragSources)
         : currentMessage?.ragSources
-      const resolvedRagSourceDetails = currentState.agentState.ragSourceDetails?.length
-        ? JSON.stringify(currentState.agentState.ragSourceDetails)
+      const resolvedRagSourceDetails = agentState.ragSourceDetails?.length
+        ? JSON.stringify(agentState.ragSourceDetails)
         : currentMessage?.ragSourceDetails
-      const aborted = manualStopRequestedRef.current || isRequestAbortError(error)
+      const aborted = agentSession.isStopRequested || isRequestAbortError(error)
       const preservedContent = getLastDisplayableAgentContent(
-        currentState.agentState.finalAnswerContent,
-        currentState.agentState.traceEvents || []
+        agentState.finalAnswerContent,
+        agentState.traceEvents || []
       )
       const stoppedAt = Date.now()
-      const completedTraceEvents = (currentState.agentState.traceEvents || []).map(rawEvent => {
+      const completedTraceEvents = (agentState.traceEvents || []).map(rawEvent => {
         const event = finalizeInterruptedAgentEvent(
-          resolveRecordedApprovalEvent(rawEvent, currentState.agentState.confirmationHistory), stoppedAt
+          resolveRecordedApprovalEvent(rawEvent, agentState.confirmationHistory), stoppedAt
         )
         if (event.status !== 'running') {
           return event
@@ -566,16 +596,16 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       const agentHistory = {
         modelId: modelSnapshot.id,
         modelName: modelSnapshot.name,
-        steps: currentState.agentState.completedSteps || [],
-        toolCalls: currentState.agentState.toolCalls,
+        steps: agentState.completedSteps || [],
+        toolCalls: agentState.toolCalls,
         traceEvents,
-        changes: currentState.agentState.changes || [],
-        runId: currentState.agentState.runId,
+        changes: agentState.changes || [],
+        runId: agentState.runId,
         workspaceFingerprint,
         status: aborted ? 'stopped' : 'failed',
-        loadedSkills: currentState.agentState.loadedSkills || [],
-        selectedSkills: currentState.agentState.selectedSkills || [],
-        iterations: currentState.agentState.currentIteration,
+        loadedSkills: agentState.loadedSkills || [],
+        selectedSkills: agentState.selectedSkills || [],
+        iterations: agentState.currentIteration,
       }
 
       await saveChat({
@@ -606,11 +636,10 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     }
 
     // 每次都创建新的 AgentHandler，使用当前的 placeholderMessage
-    const agentWorkspacePath = useSettingStore.getState().workspacePath
     const workspaceFingerprint = await fingerprintWorkspaceIdentity(getSkillWorkspaceIdentity(await getWorkspacePath()))
     if (useSettingStore.getState().workspacePath !== agentWorkspacePath) throw new Error('WORKSPACE_CHANGED')
     const agentHandler = new AgentHandler({
-      stateAdapter: chatAgentStateAdapter,
+      stateAdapter,
       resourceAdapter: onboardingAttempt ? {
         ...chatAgentResourceAdapter,
         initializeMcp: async () => {},
@@ -635,11 +664,17 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       aiConfig: modelSnapshot.config,
       conversationId: placeholderMessage.conversationId,
       workspaceId: useSettingStore.getState().workspacePath.trim().replace(/\\/g, '/').replace(/\/+$/, '') || 'default',
-      useMemories: !onboardingAttempt && !useChatStore.getState().isTemporaryConversation,
+      useMemories: !onboardingAttempt && Boolean(conversationId),
       activeFilePath: onboardingAttempt?.notePath ?? activeArticle.activeFilePath,
       activeEditorOnly: Boolean(onboardingAttempt),
       activeCanvasId: activeCanvasId || undefined,
       permissionMode: agentPermissionMode,
+      startConversationTask: delegated || onboardingAttempt ? undefined : message => {
+        if (agentSession.isStopRequested || useSettingStore.getState().workspacePath !== agentWorkspacePath) {
+          throw new Error('CONVERSATION_TASK_CANCELLED')
+        }
+        startConversationTask(message, modelSnapshot, options)
+      },
       requestConfirmation: (toolName, params, context) => requestConfirmation(toolName, params, context, { chatId: placeholderMessage.id, conversationId: placeholderMessage.conversationId, workspacePath: agentWorkspacePath }),
       requestUserQuestion: (questions, signal) => requestUserQuestion(questions, signal, placeholderMessage.conversationId),
       requestUserInteraction: (uiRequest, context) => requestChatUiInteraction(uiRequest, context, {
@@ -673,15 +708,15 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           finalAnswerContent: markdownContent
         })
       },
-      formatAutoFinalAnswer: (key, values) => t(key as any, values),
+      formatAutoFinalAnswer: (key, values) => t(key, values),
       onComplete: async (result, steps, stopped) => {
         deferredOverflowError = undefined
         // 获取 Agent 执行历史，保存结构化运行轨迹
-        const { agentState } = useChatStore.getState()
+        const agentState = getAgentState()
         const agentTrace = agentState.traceEvents ?? []
         const renderedResponseCompleted = Boolean(getChatResponseCompletion(agentState))
         const effectivelyStopped = Boolean(stopped)
-          || manualStopRequestedRef.current
+          || agentSession.isStopRequested
           || (!renderedResponseCompleted && isRequestAbortError(result))
         if (onboardingAttempt && onboardingWorkspaceRoot && !effectivelyStopped && !onboardingRunWasSteered
           && agentState.status === 'completed' && agentState.activeChatId === placeholderMessage.id
@@ -790,13 +825,14 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         // 清空 Final Answer 模式状态
         setAgentState({
           activeChatId: undefined,
+          status: effectivelyStopped ? 'stopped' : 'completed',
           isFinalAnswerMode: false,
           finalAnswerContent: undefined,
           traceEvents,
         })
 
         if (!effectivelyStopped && !onboardingAttempt) {
-          startProactiveCompaction()
+          if (!delegated) startProactiveCompaction()
           const { scheduleConversationMemoryExtraction } = await import('@/lib/memory/auto-memory')
           scheduleConversationMemoryExtraction(placeholderMessage.conversationId)
         }
@@ -828,18 +864,16 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
           }
         }
 
-        const currentState = useChatStore.getState()
         const canRecoverFromOverflow =
           !onboardingAttempt
           && overflow.detected
-          && contextOverflowRetryRef.current === 0
-          && currentState.agentState.toolCalls.length === 0
-          && !currentState.isTemporaryConversation
-          && Boolean(currentState.currentConversationId)
+          && contextOverflowRetry === 0
+          && getAgentState().toolCalls.length === 0
+          && Boolean(conversationId)
         if (canRecoverFromOverflow) {
           deferredOverflowError = error
           agentDebugLog('context_overflow_error_deferred', {
-            conversationId: currentState.currentConversationId,
+            conversationId,
             contextWindow: overflow.contextWindow || null,
           })
           return
@@ -850,7 +884,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       },
     })
 
-    if (onboardingAttempt && manualStopRequestedRef.current) {
+    if (agentSession.isStopRequested) {
       await persistAgentError(t('record.chat.input.stopped'))
       return
     }
@@ -864,9 +898,9 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       // 1. 图片先由专用视觉模型识别，失败时回退 OCR。
       // 主聊天模型只接收结构化识别结果，不依赖自身的视觉能力。
       if (request.images.length > 0) {
-        imageAnalysisAbortControllerRef.current?.abort()
+        controls.imageAnalysis?.abort()
         const imageAnalysisAbortController = new AbortController()
-        imageAnalysisAbortControllerRef.current = imageAnalysisAbortController
+        controls.imageAnalysis = imageAnalysisAbortController
         let liveAnalyses = createPendingChatImageAnalyses(request.images, request.requestText)
         const updatePersistedAnalysis = (analyses: PersistedChatImageAnalysis[], persist: boolean) => {
           const updatedMessage = {
@@ -902,7 +936,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
             updatePersistedAnalysis(liveAnalyses, false)
           },
         })
-        imageAnalysisAbortControllerRef.current = null
+        controls.imageAnalysis = null
         await updatePersistedAnalysis(imageResult.analyses, true)
         agentImageAttachments.push(...imageResult.analyses.map(analysis => ({
           ...analysis,
@@ -919,9 +953,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         })
       }
 
-      const historicalImageContext = onboardingAttempt ? '' : buildHistoricalImageContext(
-        useChatStore.getState().chats.filter(chat => chat.id !== userMessage.id)
-      )
+      const historicalImageContext = buildHistoricalImageContext(previousChats)
       if (historicalImageContext) {
         context += `${historicalImageContext}\n`
       }
@@ -1084,7 +1116,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
       }
 
       context += buildCanvasSelectionContext(request.canvasSelectionContext)
-      context += request.browserPageContext
+      context += await request.browserPageContext
       context += await buildMentionedContext({
         files: request.mentionedFiles,
         records: request.mentionedRecords,
@@ -1096,17 +1128,15 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         context,
         activeArticle.activeFilePath ? activeArticle.currentArticle : '',
       ].filter(Boolean).join('\n\n')
-      const chatState = useChatStore.getState()
-      const chats = onboardingAttempt ? [] : chatState.chats
       const {
         buildMessagesWithHistory,
         prepareConversationHistory,
       } = await import('@/lib/ai/condense')
       let preparedHistory: Awaited<ReturnType<typeof prepareConversationHistory>> | null = null
-      if (!onboardingAttempt && !chatState.isTemporaryConversation && chatState.currentConversationId) {
+      if (!onboardingAttempt && conversationId) {
         try {
           preparedHistory = await prepareConversationHistory({
-            conversationId: chatState.currentConversationId,
+            conversationId,
             aiConfig: modelSnapshot.config,
             chats,
             currentUserInput: request.requestText,
@@ -1169,21 +1199,20 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         const canRetry =
           !onboardingAttempt
           && overflow.detected
-          && contextOverflowRetryRef.current === 0
-          && useChatStore.getState().agentState.toolCalls.length === 0
-          && !chatState.isTemporaryConversation
-          && Boolean(chatState.currentConversationId)
+          && contextOverflowRetry === 0
+          && getAgentState().toolCalls.length === 0
+          && Boolean(conversationId)
 
-        if (!canRetry || !chatState.currentConversationId) {
+        if (!canRetry || !conversationId) {
           throw error
         }
 
-        contextOverflowRetryRef.current = 1
+        contextOverflowRetry = 1
         const previousCompactionRevision = preparedHistory?.compaction?.revision
         preparedHistory = await prepareConversationHistory({
-          conversationId: chatState.currentConversationId,
+          conversationId,
           aiConfig: modelSnapshot.config,
-          chats: useChatStore.getState().chats,
+          chats,
           currentUserInput: request.requestText,
           additionalContext: compactionContext,
           imageCount: 0,
@@ -1198,7 +1227,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
           throw error
         }
         messages = buildMessagesWithHistory(
-          useChatStore.getState().chats,
+          chats,
           undefined,
           context,
           undefined,
@@ -1214,10 +1243,12 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     } catch (error) {
       if (onboardingTargetUnavailable) {
         await persistAgentError(t('article.emptyState.onboarding.agentPrompt.unavailable'))
-      }
-      if (deferredOverflowError) {
+      } else if (deferredOverflowError) {
         await persistAgentError(deferredOverflowError)
         deferredOverflowError = undefined
+      } else if (getAgentState().activeChatId === placeholderMessage.id) {
+        // A preparation error can occur before the runtime installs its error callback.
+        await persistAgentError(error instanceof Error ? error.message : String(error))
       }
       console.error('Agent execution error:', error)
     } finally {
@@ -1225,9 +1256,10 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     }
   }
 
-  const insertUserRequest = async (request: AgentRequestSnapshot) => {
+  const insertUserRequest = async (request: AgentRequestSnapshot, config?: AiConfig) => {
     const imageUrls = request.images.map(image => image.url)
     return insert({
+      conversationId: agentSession.conversationId,
       tagId: currentTagId,
       role: 'user',
       content: request.inputValue,
@@ -1241,7 +1273,9 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         ? serializeChatAttachments(request.fileAttachments)
         : undefined,
       quoteData: request.quoteData ? JSON.stringify(request.quoteData) : undefined,
-    })
+    }, config && !request.onboardingAttempt && useSettingStore.getState().autoConversationTitle
+      ? text => generateConversationTitle(text, config)
+      : undefined)
   }
 
   const prepareSteering = async (
@@ -1258,9 +1292,9 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     }
 
     if (request.images.length > 0) {
-      steeringImageAnalysisAbortControllerRef.current?.abort()
+      controls.steeringImageAnalysis?.abort()
       const controller = new AbortController()
-      steeringImageAnalysisAbortControllerRef.current = controller
+      controls.steeringImageAnalysis = controller
       try {
         const imageResult = await buildChatImageContext(request.images, request.requestText, {
           signal: controller.signal,
@@ -1268,8 +1302,8 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         additionalContext = [additionalContext, imageResult.context].filter(Boolean).join('\n\n')
         steeringImageAttachments = imageResult.analyses
       } finally {
-        if (steeringImageAnalysisAbortControllerRef.current === controller) {
-          steeringImageAnalysisAbortControllerRef.current = null
+        if (controls.steeringImageAnalysis === controller) {
+          controls.steeringImageAnalysis = null
         }
       }
     }
@@ -1296,40 +1330,118 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
 
   agentSession.configure({
     execute: async (request) => {
-      const modelId = useSettingStore.getState().primaryModel
-      const aiConfig = applyChatReasoningOverride(
-        await getAISettingsByModelId(modelId), modelId, request.reasoningOverride ?? null,
-      )
-      if (request.onboardingAttempt && (!aiConfig
-        || !await isOnboardingTargetActive(request.onboardingAttempt)
-        || manualStopRequestedRef.current)) return
-      const modelSnapshot = {
-        id: modelId,
-        name: noteGenModelDisplayName(aiConfig?.model || modelId, aiConfig?.key === 'note-gen-free'),
-        config: aiConfig,
+      let modelSnapshot = inheritedModel
+      inheritedModel = undefined
+      if (!modelSnapshot) {
+        const modelId = useSettingStore.getState().primaryModel
+        const config = applyChatReasoningOverride(
+          await getAISettingsByModelId(modelId), modelId, request.reasoningOverride ?? null,
+        )
+        modelSnapshot = {
+          id: modelId,
+          name: noteGenModelDisplayName(config?.model || modelId, config?.key === 'note-gen-free'),
+          config,
+        }
       }
+      if (agentSession.isStopRequested || (request.onboardingAttempt && (!modelSnapshot.config
+        || !await isOnboardingTargetActive(request.onboardingAttempt)))) return
       setAgentState({
+        status: 'preparing_context',
         activeModelId: modelSnapshot.id,
         activeModelName: modelSnapshot.name,
       })
-      const userMessage = await insertUserRequest(request)
+      const userMessage = request.savedTask?.role === 'user'
+        ? request.savedTask
+        : await insertUserRequest(request, modelSnapshot.config)
       if (userMessage) {
-        if (typeof userMessage.conversationId === 'number') {
-          agentSessionManager.rekey(
-            agentSessionId,
-            `conversation:${userMessage.conversationId}`
-          )
-        }
-        await handleAgentMode(request, userMessage, modelSnapshot)
+        await handleAgentMode(request, userMessage, modelSnapshot, !!request.savedTask)
       }
     },
     prepareSteering,
     onSteeringError: error => console.error('Failed to prepare steering message:', error),
   })
+}
+
+export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
+  inputValue,
+  guidedSend,
+  preparingAttachments = false,
+  onSent,
+  linkedResource,
+  attachedImages = [],
+  fileAttachments = [],
+  quoteData = null,
+  canvasSelectionContext = null,
+  selectedSkillIds = [],
+  mentionedFiles = [],
+  mentionedRecords = [],
+  mentionedCanvases = [],
+  browserTabId = null,
+  browserPageContextOverrides = [],
+  browserExpectedUrl = null,
+  dockStyle = false,
+}, ref) => {
+  const { primaryModel, agentPermissionMode } = useSettingStore()
+  const { currentTagId } = useTagStore()
+  const {
+    loading,
+    linkedResourcePreview,
+  } = useChatStore()
+  const t = useTranslations()
+  const isMobile = useIsMobile()
+  const { session: agentSession } = useChatAgentSession()
+  const controls = getRunControls(agentSession)
+  configureChatSession(agentSession, { t, isMobile, currentTagId, agentPermissionMode })
+
+  const setLoading = useCallback((loading: boolean) => {
+    const store = useChatStore.getState()
+    if (store.currentConversationId === (agentSession.conversationId ?? null)) store.setLoading(loading)
+  }, [agentSession])
+
+  useEffect(() => agentSession.subscribe(event => {
+    if (event.type === 'streaming_changed') setLoading(event.isStreaming)
+  }), [agentSession, setLoading])
+
+  const createRequestSnapshot = (overrideText?: string): AgentRequestSnapshot => ({
+    reasoningOverride: useChatStore.getState().reasoningOverride,
+    inputValue: overrideText ?? inputValue,
+    requestText: (overrideText ?? inputValue).trim() || t('record.chat.input.addAttachment.attachmentOnlyPrompt'),
+    linkedResource,
+    linkedResourcePreview,
+    images: [...attachedImages],
+    fileAttachments: [...fileAttachments],
+    quoteData,
+    canvasSelectionContext,
+    selectedSkillIds: [...selectedSkillIds],
+    mentionedFiles: [...mentionedFiles],
+    mentionedRecords: [...mentionedRecords],
+    mentionedCanvases: [...mentionedCanvases],
+    browserTabId,
+    browserPageContext: '',
+  })
+
+  useImperativeHandle(ref, () => ({
+    sendChat: () => void handleSubmit(),
+    sendPrompt: (prompt: string) => void handleSubmit(prompt),
+    runSavedTask: (id: number) => {
+      const state = useChatStore.getState()
+      const [message] = state.chats
+      if (agentSession.isStreaming || state.loading || !primaryModel || state.chats.length !== 1
+        || !message?.conversationId || message.conversationId !== agentSession.conversationId
+        || message.id !== id || !message.content?.trim() || message.agentHistory) return
+      // Older versions saved the task as an assistant handoff. Record the user's
+      // explicit action, without duplicating the text or sending a composer draft.
+      void agentSession.prompt({
+        ...textRequest(message.content),
+        inputValue: t('record.chat.history.runSavedTask'),
+        savedTask: message,
+      }).catch(error => console.error('Failed to run saved task:', error))
+    },
+  }))
 
   // 对话（Agent 模式）
   async function handleSubmit(overrideText?: string) {
-    if (preparingAttachments || onboardingRunRef.current) return
+    if (preparingAttachments || controls.onboarding) return
     if (overrideText === undefined && guidedSend !== undefined) {
       if (!guidedSend) return
       const result = await handleOnboardingSubmit(inputValue, guidedSend)
@@ -1339,21 +1451,17 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     const request = createRequestSnapshot(overrideText)
     if (!request.inputValue.trim() && request.images.length === 0 && request.fileAttachments.length === 0) return
     const wasStreaming = agentSession.isStreaming
-    const waitingState = useChatStore.getState().agentState
+    const waitingState = useChatStore.getState().getAgentState(agentSession.conversationId ?? null)
     const isReplacingPendingApproval = Boolean(waitingState.pendingConfirmation || waitingState.pendingQuestion || waitingState.pendingUiInteraction)
     if (!wasStreaming) {
-      manualStopRequestedRef.current = false
-      contextOverflowRetryRef.current = 0
-      repeatedScriptApprovalRef.current = { signature: '', count: 0 }
+      controls.repeatedApproval = { signature: '', count: 0 }
       setLoading(true)
     }
-    request.browserPageContext = [
-      ...browserPageContextOverrides,
-      await buildBrowserPageContext(request.browserTabId, browserExpectedUrl ?? undefined),
-    ].filter(Boolean).join('\n\n')
-    onSent?.()
-
     try {
+      // Claim the session immediately so a slow page capture can't delay stop or queue ownership.
+      request.browserPageContext = buildBrowserPageContext(request.browserTabId, browserExpectedUrl ?? undefined)
+        .then(page => [...browserPageContextOverrides, page].filter(Boolean).join('\n\n'))
+      onSent?.()
       await agentSession.prompt(request, {
         streamingBehavior: wasStreaming
           ? isReplacingPendingApproval ? 'steer' : 'followUp'
@@ -1370,8 +1478,8 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
     prompt: string,
     { attempt, onSent: onGuidedSent }: NonNullable<ChatSendProps['guidedSend']>,
   ): Promise<'unavailable' | 'retry' | undefined> {
-    if (onboardingRunRef.current || agentSession.isStreaming || useChatStore.getState().loading) return
-    onboardingRunRef.current = true
+    if (controls.onboarding || agentSession.isStreaming || useChatStore.getState().loading) return
+    controls.onboarding = true
     let started = false
     try {
       const { path, baseDir } = await getFilePathOptions(attempt.notePath)
@@ -1379,24 +1487,11 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
       if (agentSession.isStreaming || useChatStore.getState().loading) return
 
       const request: AgentRequestSnapshot = {
+        ...textRequest(prompt),
         onboardingAttempt: attempt,
         reasoningOverride: useChatStore.getState().reasoningOverride,
-        inputValue: prompt,
-        requestText: prompt,
-        images: [],
-        fileAttachments: [],
-        quoteData: null,
-        canvasSelectionContext: null,
-        selectedSkillIds: [],
-        mentionedFiles: [],
-        mentionedRecords: [],
-        mentionedCanvases: [],
-        browserTabId: null,
-        browserPageContext: '',
       }
-      manualStopRequestedRef.current = false
-      contextOverflowRetryRef.current = 0
-      repeatedScriptApprovalRef.current = { signature: '', count: 0 }
+      controls.repeatedApproval = { signature: '', count: 0 }
       started = true
       setLoading(true)
       onGuidedSent()
@@ -1406,32 +1501,24 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
       console.error('Failed to run the onboarding Agent prompt:', error)
       return started ? 'retry' : 'unavailable'
     } finally {
-      onboardingRunRef.current = false
+      controls.onboarding = false
       if (started) setLoading(false)
     }
   }
 
   const handleStop = async () => {
-    manualStopRequestedRef.current = true
-    imageAnalysisAbortControllerRef.current?.abort()
-    imageAnalysisAbortControllerRef.current = null
-    steeringImageAnalysisAbortControllerRef.current?.abort()
-    steeringImageAnalysisAbortControllerRef.current = null
-
-    // 停止普通对话的流式输出
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-      abortControllerRef.current = null
-    }
+    controls.imageAnalysis?.abort()
+    controls.imageAnalysis = null
+    controls.steeringImageAnalysis?.abort()
+    controls.steeringImageAnalysis = null
 
     agentSession.abort()
 
-    // 重置 loading 状态
-    setLoading(false)
+    if (!agentSession.isStreaming) setLoading(false)
   }
 
   const hasInput = Boolean(inputValue.trim() || attachedImages.length > 0 || fileAttachments.length > 0)
-  const showStop = loading && (!hasInput || onboardingRunRef.current)
+  const showStop = loading && (!hasInput || controls.onboarding)
 
   return (
     <span className="relative inline-flex">

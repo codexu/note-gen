@@ -138,6 +138,7 @@ interface Events {
   'record-assets-downloaded': { paths: string[] };
   'quick-prompt-insert': string;
   'quick-prompt-send': string;
+  'chat-history-focus': { conversationId: number; chatId: number };
   'conversation-compaction-status': {
     conversationId: number;
     status: 'running' | 'completed' | 'failed';

@@ -1,10 +1,13 @@
 'use client'
 
-import { useTranslations } from 'next-intl'
+import { useFormatter, useTranslations } from 'next-intl'
 import useChatStore from '@/stores/chat'
-import { useMemo } from 'react'
-import { Trash2, FileEdit, FileText, Lightbulb, ArrowRight, MessageCircle, MessageSquareDashed } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { useMemo, useState } from 'react'
+import { FileEdit, FileText, Lightbulb, ArrowRight, MessageCircle, MessageSquareDashed } from 'lucide-react'
+import { toast } from 'sonner'
+import { ConversationHistory } from './conversation-history'
+import { ConversationRow, taskGroup } from './conversation-row'
+import { useConversationTasks } from './use-conversation-tasks'
 import {
   Empty,
   EmptyDescription,
@@ -13,37 +16,19 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import emitter from '@/lib/emitter'
-import dayjs from 'dayjs'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import 'dayjs/locale/zh-cn'
-import 'dayjs/locale/en'
-import 'dayjs/locale/ja'
-import 'dayjs/locale/pt-br'
-import 'dayjs/locale/de'
-import useSettingStore from '@/stores/setting'
-
-// 初始化 dayjs 插件
-dayjs.extend(relativeTime)
-
-// 格式化相对时间
-function formatRelativeTime(timestamp: number, locale: string): string {
-  let dayjsLocale = 'en'
-  if (locale === '简体中文' || locale === 'zh') dayjsLocale = 'zh-cn'
-  else if (locale === '日本語' || locale === 'ja') dayjsLocale = 'ja'
-  else if (locale === 'Português' || locale === 'pt-BR') dayjsLocale = 'pt-br'
-  else if (locale === 'Deutsch' || locale === 'de') dayjsLocale = 'de'
-  return dayjs(timestamp).locale(dayjsLocale).fromNow()
-}
 
 export default function ChatEmpty() {
   const t = useTranslations('record.chat.empty')
-  const { language } = useSettingStore()
+  const format = useFormatter()
+  const tasks = useConversationTasks()
+  const history = useTranslations('record.chat.history')
+  const [opening, setOpening] = useState(false)
 
   const {
     conversations,
     currentConversationId,
+    loading,
     switchConversation,
-    deleteConversation,
     isTemporaryConversation,
   } = useChatStore()
 
@@ -59,20 +44,26 @@ export default function ChatEmpty() {
     emitter.emit('quick-prompt-insert', prompt)
   }
 
-  // 获取最近 3 条会话（排除当前会话和空会话）
+  // 与完整列表保持一致，优先显示等你处理的任务和后台新结果。
   const recentConversations = useMemo(() => {
+    const priority = { attention: 0, running: 1, unread: 2, recent: 3 }
+    const rank = (id: number) => priority[taskGroup(tasks.get(id)) ?? 'recent']
     return conversations
-      .filter(c => c.id !== currentConversationId && c.messageCount > 0)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .filter(c => !c.archivedAt && c.id !== currentConversationId && c.messageCount > 0)
+      .sort((a, b) => rank(a.id) - rank(b.id) || b.updatedAt - a.updatedAt)
       .slice(0, 3)
-  }, [conversations, currentConversationId])
+  }, [conversations, currentConversationId, tasks])
 
-  const handleSwitchConversation = async (id: number) => {
-    await switchConversation(id)
-  }
-
-  const handleDelete = async (id: number) => {
-    await deleteConversation(id)
+  async function openRecent(id: number) {
+    if (opening || useChatStore.getState().loading) return
+    setOpening(true)
+    try {
+      await switchConversation(id)
+    } catch {
+      toast.error(history('openFailed'))
+    } finally {
+      setOpening(false)
+    }
   }
 
   if (isTemporaryConversation) {
@@ -90,7 +81,7 @@ export default function ChatEmpty() {
   }
 
   return (
-    <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
+    <div className="relative flex min-h-full w-full flex-col items-center">
       {/* Dashed background pattern - only visible when empty */}
       <div
         className="absolute inset-0 opacity-[0.03] dark:opacity-[0.05] pointer-events-none"
@@ -115,7 +106,7 @@ export default function ChatEmpty() {
         }}
       />
 
-      <div className="relative max-w-[340px] w-full px-2 space-y-6">
+      <div className="relative my-auto w-full max-w-[340px] space-y-5 px-2 py-3">
         {/* Header */}
         <div className="text-center space-y-3">
           <div className="flex items-center justify-center gap-2">
@@ -152,47 +143,22 @@ export default function ChatEmpty() {
           ))}
         </div>
 
-        {/* Recent Conversations */}
-        {recentConversations.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground px-1">{t('recentConversations')}</p>
-            {recentConversations.map(conv => (
-              <div
-                key={conv.id}
-                className="group flex min-h-11 w-full items-stretch rounded-lg px-1 text-left transition-colors md:min-h-5"
-              >
-                <button
-                  type="button"
-                  className="flex min-h-11 min-w-0 flex-1 items-center text-left md:min-h-5"
-                  onClick={() => void handleSwitchConversation(conv.id)}
-                >
-                  <div className="flex items-center gap-2 flex-1 min-w-0">
-                    <span className="text-xs font-medium truncate group-hover:text-primary transition-colors pr-14">
-                      {conv.title}
-                    </span>
-                  </div>
-                </button>
-                <div className="relative ml-auto flex shrink-0 items-center justify-end">
-                    {/* 时间戳 - 悬停时隐藏 */}
-                    <span className="absolute right-0 hidden whitespace-nowrap text-xs text-muted-foreground opacity-100 transition-opacity duration-200 ease-out md:inline md:group-hover:opacity-0">
-                      {formatRelativeTime(conv.updatedAt, language)}
-                    </span>
-                    {/* 删除按钮 - 悬停时显示 */}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void handleDelete(conv.id)
-                      }}
-                      className="z-50 size-8 opacity-100 transition-all duration-200 ease-out hover:text-destructive md:size-6 md:opacity-0 md:group-hover:opacity-100"
-                      aria-label={t('deleteConversation')}
-                      title={t('deleteConversation')}
-                    >
-                      <Trash2 className="w-3 h-3 transition-transform duration-150 group-hover/button:scale-110" />
-                    </Button>
-                </div>
-              </div>
+        {(recentConversations.length > 0 || conversations.some(item => item.archivedAt && item.messageCount > 0)) && (
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between pl-1">
+              <p className="text-xs text-muted-foreground">{t(recentConversations.length ? 'recentConversations' : 'conversationHistory')}</p>
+              <ConversationHistory variant="all" />
+            </div>
+            {recentConversations.map(conversation => (
+              <ConversationRow
+                key={conversation.id}
+                compact
+                disabled={loading || opening}
+                conversation={conversation}
+                task={tasks.get(conversation.id)}
+                time={format.relativeTime(conversation.updatedAt, Date.now())}
+                onOpen={() => void openRecent(conversation.id)}
+              />
             ))}
           </div>
         )}

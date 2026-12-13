@@ -593,11 +593,11 @@ fn tool_definitions() -> Vec<Value> {
             "annotations": write_annotations(false),
         }),
         json!({
-            "name": "conversation_list", "description": "List NoteGen conversations.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }, "annotations": read_annotations(),
+            "name": "conversation_list", "description": "List unarchived NoteGen conversations by default. Set archived to true to list only archived conversations.",
+            "inputSchema": { "type": "object", "properties": { "archived": { "type": "boolean", "default": false } }, "additionalProperties": false }, "annotations": read_annotations(),
         }),
         json!({
-            "name": "conversation_read", "description": "Read a NoteGen conversation and a page of its messages.",
+            "name": "conversation_read", "description": "Read a NoteGen conversation, its archive status and a page of its messages. Reading an archived conversation keeps it archived.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 }, "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 200 } }, "required": ["id"], "additionalProperties": false },
             "annotations": read_annotations(),
         }),
@@ -606,7 +606,7 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false }, "annotations": write_annotations(false),
         }),
         json!({
-            "name": "conversation_append", "description": "Append a user or assistant message to a NoteGen conversation. The system alias is accepted for compatibility.",
+            "name": "conversation_append", "description": "Append a user or assistant message to an unarchived NoteGen conversation. Restore archived conversations with conversation_restore first. The system alias is accepted for compatibility.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 }, "role": { "type": "string", "enum": ["user", "assistant", "system"] }, "content": { "type": "string" } }, "required": ["id", "role", "content"], "additionalProperties": false }, "annotations": write_annotations(false),
         }),
         json!({
@@ -614,13 +614,18 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 }, "title": { "type": "string" } }, "required": ["id", "title"], "additionalProperties": false }, "annotations": write_annotations(true),
         }),
         json!({
-            "name": "conversation_open", "description": "Open a NoteGen conversation in the app.",
+            "name": "conversation_open", "description": "Open a NoteGen conversation for viewing in the app and report its archive status. Archived conversations stay archived.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 } }, "required": ["id"], "additionalProperties": false }, "annotations": read_annotations(),
         }),
         json!({
-            "name": "conversation_delete", "description": "Permanently delete a NoteGen conversation and its messages.",
+            "name": "conversation_archive", "description": "Move a NoteGen conversation to the archive, keeping its messages. Use conversation_restore to bring it back.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 } }, "required": ["id"], "additionalProperties": false },
-            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+            "annotations": write_annotations(true),
+        }),
+        json!({
+            "name": "conversation_restore", "description": "Restore an archived NoteGen conversation to the regular history list.",
+            "inputSchema": { "type": "object", "properties": { "id": { "type": "integer", "minimum": 1 } }, "required": ["id"], "additionalProperties": false },
+            "annotations": write_annotations(true),
         }),
         json!({
             "name": "canvas_list", "description": "List NoteGen canvas projects.",
@@ -783,7 +788,14 @@ async fn handle_mcp(
         "tools/call" => {
             let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if !tool_exists(name) {
+            if name == "conversation_delete" {
+                jsonrpc_error(
+                    id,
+                    -32602,
+                    "conversation_delete was removed. Use conversation_archive to archive a conversation and conversation_restore to recover it.",
+                    Some(json!({ "code": "tool_removed" })),
+                )
+            } else if !tool_exists(name) {
                 jsonrpc_error(
                     id,
                     -32602,

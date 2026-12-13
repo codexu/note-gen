@@ -1,3 +1,4 @@
+import type { SpeechOptions } from '@/lib/speech/types'
 import {
   BotMessageSquare,
   LayoutTemplate,
@@ -148,12 +149,14 @@ export type WebSearchApiProvider = Exclude<WebSearchProvider, 'auto'>;
 export type WebSearchApiKeys = Partial<Record<WebSearchApiProvider, string>>;
 
 export interface ModelConfig {
+  speech?: SpeechOptions
   id: string
   model: string
   modelType: ModelType
   temperature?: number
   topP?: number
   voice?: string
+  speed?: number
   enableStream?: boolean
   maxTokens?: number
   contextWindow?: number

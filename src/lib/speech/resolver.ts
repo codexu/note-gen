@@ -33,12 +33,12 @@ export function resolveSpeechEngine(
       : { available: false, engine: 'model', reason: 'model-unavailable' }
   }
 
-  if (availability.local) {
-    return { available: true, engine: 'local', reason: 'local-preferred' }
+  if (availability.model) {
+    return { available: true, engine: 'model', reason: 'model-preferred' }
   }
 
-  if (availability.model) {
-    return { available: true, engine: 'model', reason: 'model-fallback' }
+  if (availability.local) {
+    return { available: true, engine: 'local', reason: 'local-preferred' }
   }
 
   return { available: false, engine: 'local', reason: 'local-unavailable' }

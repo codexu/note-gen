@@ -1,8 +1,11 @@
 'use client'
 
 import * as React from 'react'
-import { ChevronRight, type LucideIcon } from 'lucide-react'
+import { ChevronRight, Link2, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { useTranslations } from 'next-intl'
+import useSettingStore from '@/stores/setting'
+import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
 type ChatToolItemProps = Omit<React.ComponentProps<typeof Button>, 'children' | 'title' | 'value'> & {
@@ -26,15 +29,51 @@ export const ChatToolItem = React.forwardRef<HTMLButtonElement, ChatToolItemProp
       ref={ref}
       type="button"
       variant="ghost"
-      className={cn('h-auto min-h-14 w-full min-w-0 max-w-full justify-start gap-3 px-2 py-2.5', className)}
+      title={description}
+      aria-description={description}
+      className={cn('h-11 w-full min-w-0 justify-start gap-3 px-2 md:h-10', className)}
     >
-      <Icon data-icon="inline-start" />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-        <span className="truncate">{title}</span>
-        <span className="truncate text-xs font-normal text-muted-foreground" title={description}>{description}</span>
-      </span>
-      {value && <span className="min-w-0 max-w-24 shrink truncate text-xs font-normal text-muted-foreground">{value}</span>}
-      <ChevronRight data-icon="inline-end" />
+      <Icon aria-hidden className="size-4" />
+      <span className="min-w-0 flex-1 truncate text-left">{title}</span>
+      {value && <span className="max-w-[52%] truncate text-xs font-normal text-muted-foreground">{value}</span>}
+      <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
     </Button>
   )
 })
+
+type ChatToolSwitchProps = Pick<ChatToolItemProps, 'icon' | 'title' | 'description'> & {
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
+}
+
+export function ChatToolSwitch({ icon: Icon, title, description, checked, onCheckedChange }: ChatToolSwitchProps) {
+  const id = React.useId()
+
+  return (
+    <label
+      htmlFor={id}
+      title={description}
+      className="flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-lg px-2 text-sm font-medium hover:bg-muted md:h-10"
+    >
+      <Icon aria-hidden className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      <Switch id={id} checked={checked} aria-description={description} onCheckedChange={onCheckedChange} />
+    </label>
+  )
+}
+
+export function AutoLinkOpenContent() {
+  const t = useTranslations('record.chat.input.toolsMenu.autoLink')
+  const enabled = useSettingStore(state => state.autoLinkOpenContent)
+  const setEnabled = useSettingStore(state => state.setAutoLinkOpenContent)
+
+  return (
+    <ChatToolSwitch
+      icon={Link2}
+      title={t('title')}
+      description={t('description')}
+      checked={enabled}
+      onCheckedChange={setEnabled}
+    />
+  )
+}

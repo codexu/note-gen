@@ -20,6 +20,7 @@ import { useToast } from '@/hooks/use-toast'
 import type { Mark } from '@/db/marks'
 import { searchKnowledge } from '@/lib/knowledge-search'
 import { search, type SearchableItem } from '@/lib/search-utils'
+import { normalizeRelativePath } from '@/lib/path'
 import { downloadRemoteLibraryFile } from '@/lib/sync/remote-library'
 import { cn } from '@/lib/utils'
 import type { KnowledgeSearchCandidate } from '@/types/knowledge'
@@ -367,12 +368,15 @@ export function SidebarSearch({ activeTab, children }: { activeTab: SidebarTab; 
       return
     }
 
-    const articleItems: SearchableItem[] = allArticle.map((item, index) => ({
-      id: `article-${index}`,
-      title: extractTitleFromPath(item.path || ''),
-      content: item.article || '',
-      metadata: { path: item.path },
-    }))
+    const articleItems: SearchableItem[] = allArticle.map((item, index) => {
+      const normalizedPath = normalizeRelativePath(item.path || '')
+      return {
+        id: `article-${index}`,
+        title: extractTitleFromPath(normalizedPath),
+        content: item.article || '',
+        metadata: { path: normalizedPath },
+      }
+    })
     const articleMatches = search(articleItems, trimmedValue, { maxResults: 50 })
       .filter(result => result.matchType === 'exact')
     const articleResultMap = new Map<string, SidebarSearchResult>()
@@ -396,7 +400,7 @@ export function SidebarSearch({ activeTab, children }: { activeTab: SidebarTab; 
       })
 
     articleMatches.forEach(result => {
-      const path = String(result.item.metadata?.path || '')
+      const path = normalizeRelativePath(String(result.item.metadata?.path || ''))
       if (!path) return
       const contentMatchIndex = result.item.content.toLocaleLowerCase().indexOf(trimmedValue.toLocaleLowerCase())
       const existing = articleResultMap.get(path)
@@ -567,13 +571,15 @@ export function SidebarSearch({ activeTab, children }: { activeTab: SidebarTab; 
     }
 
     if (!result.path) return
+    const targetPath = normalizeRelativePath(result.path)
+    if (!targetPath) return
     try {
       if (result.isLocale === false) {
-        await downloadRemoteLibraryFile(result.path)
+        await downloadRemoteLibraryFile(targetPath)
         if (!isDeferredFileActivationCurrent(activationIntent)) return
-        markFileLocal(result.path)
+        markFileLocal(targetPath)
       }
-      const parts = result.path.split('/')
+      const parts = targetPath.split('/')
       if (!useArticleStore.getState().fileTreeInitialized) {
         await useArticleStore.getState().loadFileTree({ skipRemoteSync: true })
         if (!isDeferredFileActivationCurrent(activationIntent)) return
@@ -590,9 +596,9 @@ export function SidebarSearch({ activeTab, children }: { activeTab: SidebarTab; 
       if (!isDeferredFileActivationCurrent(activationIntent)) return
       setMatchPosition(result.firstMatchIndex ?? null)
       setPendingSearchKeyword(result.firstMatchIndex !== undefined ? normalizedQuery : '')
-      await setActiveFilePath(result.path, true, { tabOpenMode: 'preview' })
-      if (useArticleStore.getState().activeFilePath !== result.path) return
-      useArticleStore.getState().setPendingFileRevealPath(result.path)
+      await setActiveFilePath(targetPath, true, { tabOpenMode: 'preview' })
+      if (useArticleStore.getState().activeFilePath !== targetPath) return
+      useArticleStore.getState().setPendingFileRevealPath(targetPath)
       setQuery('')
     } catch (error) {
       console.error('Failed to open sidebar search result:', error)

@@ -45,8 +45,8 @@ mod system_trash;
 mod system_permissions;
 
 use ai::{
-    ai_binary_request, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
-    cancel_ai_request, AiRequestManager,
+    ai_binary_request, ai_speech_stream, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
+    ai_transcribe_stream, ai_transcribe_append, cancel_ai_request, AiRequestManager,
 };
 use backup::{export_app_data, import_app_data, import_app_data_from_file};
 use backup_manager::{create_managed_backup, list_managed_backups, restore_managed_backup};
@@ -137,7 +137,7 @@ pub fn run() {
     let builder = builder.plugin(android_cloud_folder::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android_ocr::init());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.plugin(mobile_system_bars::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(record_file::init());
@@ -259,6 +259,9 @@ pub fn run() {
             install_skill_node_dependencies,
             ai_json_request,
             ai_binary_request,
+            ai_speech_stream,
+            ai_transcribe_stream,
+            ai_transcribe_append,
             ai_multipart_request,
             ai_chat_completion_stream,
             cancel_ai_request,

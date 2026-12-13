@@ -6,26 +6,39 @@ import { EditorLayout } from './editor/editor-layout'
 import { PluginRightSidebar } from '@/components/plugins/plugin-right-sidebar'
 import dynamic from 'next/dynamic'
 import { useSidebarStore } from "@/stores/sidebar"
-import { useCallback, useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
-import { Layout, PanelImperativeHandle } from 'react-resizable-panels'
+import type { GroupImperativeHandle, Layout, PanelImperativeHandle } from 'react-resizable-panels'
 import { restoreEditorWindows } from '@/lib/editor-windows'
 import { MainStatusBar } from './main-status-bar'
 
-function getDefaultLayout(layoutKey: string) {
+function canMeasureLayout() {
+  return !document.hidden && window.innerWidth > 0 && window.innerHeight > 0
+}
+
+const panelIds = ['left', 'center', 'right'] as const
+
+function saveLayout(layoutKey: string, layout: Layout) {
+  if (!canMeasureLayout()) return
+  const sizes = panelIds.map(id => layout[id])
+  if (!sizes.every(Number.isFinite)) return
+  localStorage.setItem(`react-resizable-panels:main-layout:${layoutKey}`, JSON.stringify(sizes))
+}
+
+function getDefaultLayout(layoutKey: string): number[] {
   const storageKey = `react-resizable-panels:main-layout:${layoutKey}`
   const layout = localStorage.getItem(storageKey);
   
   if (layout) {
     try {
-      const parsed = JSON.parse(layout);
-      // 验证总和是否为 100
-      const sum = parsed.reduce((a: number, b: number) => a + b, 0);
-      if (Math.abs(sum - 100) < 0.1) {
-        return parsed;
+      const parsed: unknown = JSON.parse(layout)
+      const visible = layoutKey.split('-')
+      if (Array.isArray(parsed) && parsed.length === panelIds.length
+        && parsed.every((size, index) => Number.isFinite(size) && size >= 0
+          && (size === 0 || visible.includes(panelIds[index])))
+        && Math.abs(parsed.reduce((sum, size) => sum + size, 0) - 100) < 0.1) {
+        return parsed
       }
-      // 如果总和不是 100，清除这个无效的值
-      console.warn(`Invalid layout sum ${sum} for ${layoutKey}, using defaults`);
       localStorage.removeItem(storageKey);
     } catch (e) {
       console.error('Failed to parse layout:', e);
@@ -61,6 +74,7 @@ function ResizableWrapper() {
     initSidebarState,
   } = useSidebarStore()
   
+  const groupRef = useRef<GroupImperativeHandle>(null)
   const leftPanelRef = useRef<PanelImperativeHandle>(null)
   const centerPanelRef = useRef<PanelImperativeHandle>(null)
   const rightPanelRef = useRef<PanelImperativeHandle>(null)
@@ -86,7 +100,29 @@ function ResizableWrapper() {
   ].filter(Boolean)
   const layoutKey = visiblePanels.join('-')
   
+  const restoreLayout = useCallback(() => {
+    if (!canMeasureLayout() || !groupRef.current) return
+    const current = groupRef.current.getLayout()
+    if (!panelIds.every(id => Number.isFinite(current[id]))) return
+
+    // defaultSize 只用于初始化，窗口恢复时需要更新已挂载的面板组。
+    const [left, center, right] = getDefaultLayout(layoutKey)
+    const applied = groupRef.current.setLayout({ left, center, right })
+    // 窄窗口下，库会把低于最小宽度一半的面板吸附到零。
+    if (left > 0 && applied.left === 0) leftPanelRef.current?.expand()
+    if (center > 0 && applied.center === 0) centerPanelRef.current?.expand()
+    if (right > 0 && applied.right === 0) rightPanelRef.current?.expand()
+  }, [layoutKey])
+
+  // 等面板库应用新的最小宽度后再恢复，避免沿用缩小窗口时的临时比例。
+  useLayoutEffect(() => {
+    restoreLayout()
+  }, [restoreLayout, minLeftSidebarSize, minEditorSize, minRightSidebarSize])
+
   const calculateMinSizes = () => {
+    // Windows 最小化时可能上报零尺寸，保留上一次有效的面板约束。
+    if (!canMeasureLayout()) return
+
     const windowWidth = window.innerWidth
     const preferredSizes = {
       left: Math.min(Math.max(18, (MIN_LEFT_SIDEBAR_WIDTH_PX / windowWidth) * 100), 40),
@@ -114,91 +150,53 @@ function ResizableWrapper() {
   useEffect(() => {
     calculateMinSizes()
 
-    window.addEventListener('resize', calculateMinSizes)
-    return () => window.removeEventListener('resize', calculateMinSizes)
-  }, [centerPanelVisible, leftSidebarVisible, rightSidebarVisible])
-
-  // 当面板可见性变化时，控制面板的折叠和展开
-  useEffect(() => {
-    const expandPanel = (panel: PanelImperativeHandle, fallbackSize: number) => {
-      panel.expand()
-      if (panel.getSize().asPercentage < 1) {
-        panel.resize(`${fallbackSize}%`)
-      }
+    let frame: number | undefined
+    const scheduleMeasure = () => {
+      if (frame !== undefined) return
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined
+        calculateMinSizes()
+        restoreLayout()
+      })
     }
 
-    const timer = setTimeout(() => {
-      // 左侧面板
-      if (leftPanelRef.current) {
-        if (leftSidebarVisible) {
-          expandPanel(leftPanelRef.current, minLeftSidebarSize)
-        } else {
-          leftPanelRef.current.collapse()
-        }
-      }
-      
-      // 中间面板
-      if (centerPanelRef.current) {
-        if (centerPanelVisible) {
-          expandPanel(centerPanelRef.current, minEditorSize)
-        } else {
-          centerPanelRef.current.collapse()
-        }
-      }
-      
-      // 右侧面板
-      if (rightPanelRef.current) {
-        if (rightSidebarVisible) {
-          expandPanel(rightPanelRef.current, minRightSidebarSize)
-        } else {
-          rightPanelRef.current.collapse()
-        }
-      }
-    }, 100)
-    return () => clearTimeout(timer)
-  }, [leftSidebarVisible, centerPanelVisible, rightSidebarVisible, minEditorSize, minLeftSidebarSize, minRightSidebarSize])
-
-  // 根据面板可见性渲染布局
-  // 注意：左侧面板始终渲染，所以 layoutKey 用于存储，但实际布局计算需要考虑左侧始终存在
-  
-  // 计算实际需要的默认尺寸（所有面板始终存在）
-  const getActualLayout = () => {
-    const savedLayout = getDefaultLayout(layoutKey)
-    
-    // 所有面板都始终渲染，直接返回保存的布局或默认布局
-    if (savedLayout.length === 3) {
-      return savedLayout
+    window.addEventListener('focus', scheduleMeasure)
+    window.addEventListener('resize', scheduleMeasure)
+    document.addEventListener('visibilitychange', scheduleMeasure)
+    return () => {
+      window.removeEventListener('focus', scheduleMeasure)
+      window.removeEventListener('resize', scheduleMeasure)
+      document.removeEventListener('visibilitychange', scheduleMeasure)
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
     }
-    
-    // 如果保存的布局不是3个值，使用默认布局
-    return [30, 40, 30] // 左侧30%，中间40%，右侧30%
-  }
-  
-  const actualLayout = getActualLayout()
+  }, [centerPanelVisible, leftSidebarVisible, rightSidebarVisible, restoreLayout])
+
+  const actualLayout = getDefaultLayout(layoutKey)
+
+  // 分隔条拖到零后，点击展开也属于用户主动修改布局。
+  const expandPanel = useCallback((panel: PanelImperativeHandle | null) => {
+    if (!panel?.isCollapsed() || !groupRef.current) return
+    panel.expand()
+    saveLayout(layoutKey, groupRef.current.getLayout())
+  }, [layoutKey])
 
   const revealLeftPanel = useCallback(async () => {
     const sidebar = useSidebarStore.getState()
     if (!sidebar.leftSidebarVisible) await sidebar.toggleLeftSidebar()
-    leftPanelRef.current?.expand()
-  }, [])
+    else expandPanel(leftPanelRef.current)
+  }, [expandPanel])
 
   const revealEditorPanel = useCallback(async () => {
-    await useSidebarStore.getState().showCenterPanel()
-    centerPanelRef.current?.expand()
-  }, [])
+    const sidebar = useSidebarStore.getState()
+    if (!sidebar.centerPanelVisible) await sidebar.showCenterPanel()
+    else expandPanel(centerPanelRef.current)
+  }, [expandPanel])
 
   const revealRightPanel = useCallback(async () => {
     const sidebar = useSidebarStore.getState()
     if (!sidebar.rightSidebarVisible) await sidebar.toggleRightSidebar()
-    rightPanelRef.current?.expand()
-  }, [])
-  
-  const onLayout = (layout: Layout) => {
-    // 保存当前面板布局
-    const storageKey = `react-resizable-panels:main-layout:${layoutKey}`
-    const sizes = ['left', 'center', 'right'].map((id) => layout[id] ?? 0)
-    localStorage.setItem(storageKey, JSON.stringify(sizes));
-  };
+    else expandPanel(rightPanelRef.current)
+  }, [expandPanel])
 
   // 根据可见面板数量动态构建布局
   const renderLayout = () => {
@@ -295,7 +293,10 @@ function ResizableWrapper() {
     <div className="flex h-full min-h-0 flex-col">
       <ResizablePanelGroup
         orientation="horizontal"
-        onLayoutChanged={onLayout}
+        groupRef={groupRef}
+        onLayoutChanged={(layout, { isUserInteraction }) => {
+          if (isUserInteraction) saveLayout(layoutKey, layout)
+        }}
         className="min-h-0 flex-1"
       >
         {renderLayout()}

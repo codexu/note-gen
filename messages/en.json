@@ -1797,10 +1797,10 @@
       "tts": {
         "title": "Text-to-Speech (TTS)",
         "desc": "Configure read aloud functionality to provide voice playback for chat content.",
-        "modeDesc": "Prefer browser and system voices by default, and use a model only when needed for a better experience.",
+        "modeDesc": "Auto mode uses the selected model first and falls back to a system voice.",
         "model": {
           "title": "TTS Model",
-          "desc": "Optional. Configure a model to enhance auto mode or to power model-only mode."
+          "desc": "Your own configured model takes priority by default. Otherwise, NoteGen TTS sends the text to the cloud for speech synthesis."
         },
         "speed": {
           "title": "Speech Rate",
@@ -1810,27 +1810,35 @@
       "stt": {
         "title": "Speech-to-Text (STT)",
         "desc": "Configure voice recognition to convert speech to text records.",
+        "dictation": {
+          "title": "Chat dictation",
+          "desc": "Auto streams with recognized realtime models and transcribes other recordings after you stop. Pause detection uploads one clip per phrase, each counting as a request. Cancelling cannot retract audio already sent in either live mode.",
+          "auto": "Auto",
+          "realtime": "OpenAI Realtime",
+          "segmented": "Split at pauses",
+          "file": "After recording"
+        },
         "modeDesc": "Prefer native browser recognition by default, and fall back to a model when local support is unavailable.",
         "model": {
           "title": "STT Model",
-          "desc": "Optional. Configure a model for auto fallback or for model-only mode."
+          "desc": "Your configured model takes priority. Otherwise, NoteGen STT uploads recordings to the cloud for transcription."
         }
       }
     },
     "readAloud": {
       "title": "Read Aloud",
-      "desc": "Configure read aloud behavior. System voices are preferred by default, with model speech as an enhancement.",
+      "desc": "Choose a voice model and playback mode.",
       "options": {
         "mode": {
           "title": "Mode",
-          "desc": "Auto mode prefers system voices and only tries a model when local speech is unavailable.",
+          "desc": "Auto mode uses the selected model first and falls back to a system voice.",
           "auto": "Auto (Recommended)",
           "local": "Local only",
           "model": "Model only"
         },
         "audioModel": {
           "title": "Read Aloud Model",
-          "desc": "Optional. Configure a model to enhance auto mode or to power model-only mode."
+          "desc": "Your own configured model takes priority by default. Otherwise, NoteGen TTS sends the text to the cloud for speech synthesis."
         },
         "speed": {
           "title": "Speed",
@@ -3315,21 +3323,36 @@
     },
     "localMcp": {
       "title": "Let AI access NoteGen",
-      "desc": "Allow other local AI tools to access the current workspace through MCP.",
+      "desc": "Allow AI tools to access the current workspace via MCP. Access is local by default.",
       "serviceTitle": "NoteGen MCP Server",
       "running": "Running",
       "stopped": "Stopped",
-      "error": "Port error",
+      "error": "Failed to start",
       "portErrorTitle": "Could not start the Local MCP Server",
       "permissionDesc": "External AI can manage every Markdown file in the current workspace ({workspace}) and automatically follows workspace changes.",
       "defaultWorkspace": "Default workspace",
       "defaultConnectionName": "NoteGen",
       "portTitle": "Service port",
-      "portDesc": "Listens only on this device and takes effect immediately. Existing agents must update their connection address.",
+      "portDesc": "Takes effect immediately. Existing agents must update their connection address.",
       "save": "Save",
       "portInvalid": "The port must be an integer between 1024 and 65535",
       "portSaved": "Service port updated",
       "portUpdateFailed": "Could not update the service port",
+      "hostTitle": "Listen on",
+      "hostDesc": "Local access uses 127.0.0.1. For other devices, use this computer’s LAN IP.",
+      "localOnly": "This device only",
+      "unsavedHost": "Unsaved changes. The saved address is {host}.",
+      "allIpv4": "All IPv4 interfaces (0.0.0.0)",
+      "customHost": "Custom IP",
+      "hostInvalid": "Enter a valid IPv4 or IPv6 address",
+      "hostSaved": "Listen address updated",
+      "hostUpdateFailed": "Could not update the listen address",
+      "confirmTitle": "Allow network access to MCP?",
+      "confirmDesc": "The server will listen on {host} when running. 0.0.0.0 and :: listen on all interfaces for their IP version. HTTP sends the key and notes without encryption. Anyone with the key can read, edit and delete notes. Use a trusted network and switch back to local access before changing networks.",
+      "enableServer": "Enable server",
+      "exposedTitle": "Network access enabled",
+      "exposedDesc": "Listening on {host}. HTTP sends keys and notes without encryption. Use only on trusted networks.",
+      "wildcardHint": "The copied configuration uses the local URL {endpoint}. On other devices, replace the loopback address with this computer’s LAN IP.",
       "connect": "Enable and copy configuration",
       "copyConfig": "Copy connection configuration",
       "configCopied": "Connection configuration copied",
@@ -3523,6 +3546,31 @@
       "connectionSuccess": "AI connection test passed",
       "voice": "Voice Type",
       "voiceDesc": "Specify the voice type for audio models, such as 'alloy', 'echo', 'fable', etc.",
+      "speech": {
+        "convertRecordingToWav": "Convert recordings to WAV before uploading",
+        "connected": "Transcription endpoint responded. The silent sample does not measure accuracy.",
+        "auto": "Auto",
+        "playback": "Speech delivery",
+        "pcm": "PCM stream (OpenAI)",
+        "sse": "SSE (stream_format)",
+        "gateway": "Streaming gateway (stream=true)",
+        "file": "Audio file",
+        "format": "Audio format",
+        "formatHint": "Auto tries 24 kHz mono PCM first in automatic playback mode. Choosing a file format enables playback by segment.",
+        "omitVoice": "Omit voice and use the server default",
+        "omitSpeed": "Omit speed",
+        "inherit": "Use speech settings",
+        "handshake": "Realtime connection parameters",
+        "intent": "OpenAI (intent)",
+        "model": "Gateway (intent + model)",
+        "language": "Transcription language",
+        "languageHint": "Auto-detect if empty, e.g. zh or en",
+        "prompt": "Transcription prompt",
+        "temperature": "File transcription temperature (0–1)",
+        "parameters": "Extra request parameters (JSON)",
+        "parametersHint": "Add provider-specific fields. Omit credentials and fields already configured above.",
+        "invalid": "Enter a JSON object without model, audio or other reserved fields."
+      },
       "voicePlaceholder": "Enter voice type, e.g.: alloy",
       "defaultModels": {
         "title": "NoteGen",
@@ -4540,7 +4588,13 @@
         "unlockContext": "Unlock context",
         "removeContext": "Remove context",
         "placeholder": {
-          "default": "Type a message...",
+          "default": "Ask a question or turn your notes into an article…",
+          "chat": "What would you like to chat about?",
+          "write": "What would you like to write today?",
+          "create": "Ask a question, organize your notes, or write an article…",
+          "task": "Ask a question or describe a task…",
+          "help": "How can I help?",
+          "shortcuts": "Ask a question, type @ to reference content or / to use a skill",
           "pending": "Type a message, then adjust it in the pending list...",
           "approval": "Type revised instructions to replace the pending action...",
           "noApiKey": "No API Key configured, can't use AI chat...",
@@ -4626,6 +4680,10 @@
           "mcp": {
             "title": "MCP servers",
             "description": "Connect external services and tools"
+          },
+          "autoLink": {
+            "title": "Auto-link open content",
+            "description": "Include the current note, record, canvas, or web page in chat."
           },
           "clipboard": {
             "title": "Clipboard monitoring",
@@ -5097,6 +5155,8 @@
         "words": "words",
         "summary": "Summary",
         "readAloud": "Read Aloud",
+        "speechFallback": "Using a system voice for this reading.",
+        "speechFailed": "Unable to read aloud. Check your speech settings or try again later.",
         "playing": "Playing",
         "loading": "Loading",
         "stop": "Stop Playing",
@@ -5953,6 +6013,10 @@
       },
       "context": {
         "viewDirectory": "View Directory",
+        "copyPath": "Copy Path",
+        "copyRelativePath": "Copy Relative Path",
+        "pathCopied": "Path copied",
+        "copyPathFailed": "Failed to copy path",
         "cut": "Cut",
         "copy": "Copy",
         "paste": "Paste",
@@ -6349,6 +6413,19 @@
     "disconnected": "Disconnected"
   },
   "recording": {
+    "voiceInput": "Voice input",
+    "partialTranscriptSaved": "Transcription stopped. Review the partial transcript in your draft before sending.",
+    "voiceGesture": "Tap to record or hold to talk",
+    "openingMic": "Starting microphone…",
+    "releaseTranscribe": "Release to transcribe, slide up to cancel",
+    "releaseCancel": "Release to cancel, slide back to keep recording",
+    "transcribeAndSend": "Transcribe and send",
+    "pauseRecording": "Pause recording",
+    "resumeRecording": "Resume recording",
+    "finishRecording": "Stop and transcribe",
+    "readSelection": "Read selection aloud",
+    "readDocument": "Read selection or entire document aloud",
+    "nothingToRead": "No text to read aloud",
     "title": "Voice Recording",
     "description": "Click the microphone button to start recording, the system will automatically recognize and convert to text",
     "recording": "Recording",
@@ -6365,6 +6442,8 @@
     "noAudioData": "No audio data recorded",
     "transcriptionSuccess": "Speech recognition completed",
     "transcriptionEmpty": "Recognition result is empty",
+    "transcriptionLimit": "NoteGen STT limit reached. Try again later or use your own model.",
+    "transcriptionTooLarge": "NoteGen STT supports audio files up to 25 MB.",
     "transcriptionError": "Speech recognition failed",
     "configureModel": "Configure model",
     "retryTranscription": "Retry transcription",
@@ -7052,6 +7131,7 @@
     "syncProgress": "Checked {checked} of {total} files",
     "syncInProgress": "Syncing Wiki…",
     "syncWaiting": "Waiting for Wiki sync",
+    "syncMissingPages": "Some Wiki files are missing or unreadable. Retry when the files are available.",
     "syncManual": "Automatic Wiki downloads are off.",
     "syncNow": "Sync Wiki",
     "retrySync": "Retry sync",

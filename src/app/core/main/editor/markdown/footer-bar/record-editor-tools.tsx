@@ -114,7 +114,7 @@ export function MobileRecordEditorTools({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <CopyButton editor={editor} getMarkdown={getMarkdown} kind="record" submenuLabel={t('copyBody')} />
+          <CopyButton editor={editor} sourceMode={viewMode === 'source'} getMarkdown={getMarkdown} kind="record" submenuLabel={t('copyBody')} />
           <ExportButton editor={editor} getMarkdown={getMarkdown} recordExportName={exportName} submenuLabel={t('exportBody')} />
         </DropdownMenuGroup>
       </DropdownMenuContent>

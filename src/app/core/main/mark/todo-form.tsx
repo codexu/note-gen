@@ -46,6 +46,7 @@ export function TodoForm({
   const t = useTranslations()
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       onSubmit?.()

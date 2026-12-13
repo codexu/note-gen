@@ -28,6 +28,7 @@ const STORE_PATH: &str = "local-mcp.json";
 const STORE_ENABLED_KEY: &str = "enabled";
 const STORE_CONNECTIONS_KEY: &str = "connections";
 const STORE_PORT_KEY: &str = "port";
+const STORE_HOST_KEY: &str = "host";
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const RATE_LIMIT_WINDOW_MS: u64 = 60_000;
@@ -73,8 +74,10 @@ pub struct LocalMcpState {
     enabled: AtomicBool,
     ready: AtomicBool,
     port: AtomicU16,
+    host: Mutex<IpAddr>,
     server_error: Mutex<Option<String>>,
-    server_shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    lifecycle: tokio::sync::Mutex<()>,
+    server_shutdown: Mutex<Option<ServerShutdown>>,
     connections: Mutex<Vec<LocalMcpConnection>>,
     pending: Mutex<HashMap<String, PendingRequest>>,
     rate_limits: Mutex<HashMap<String, VecDeque<u64>>>,
@@ -87,12 +90,21 @@ impl LocalMcpState {
             enabled: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             port: AtomicU16::new(LOCAL_MCP_PORT),
+            host: Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             server_error: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
             server_shutdown: Mutex::new(None),
             connections: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             rate_limits: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn host(&self) -> Result<IpAddr, String> {
+        self.host
+            .lock()
+            .map(|host| *host)
+            .map_err(|_| "Local MCP state is unavailable".to_string())
     }
 
     fn app(&self) -> Result<AppHandle, ApiError> {
@@ -142,6 +154,22 @@ impl LocalMcpState {
         let store = app.store(STORE_PATH).map_err(|error| error.to_string())?;
         store.set(STORE_PORT_KEY, json!(port));
         store.save().map_err(|error| error.to_string())
+    }
+
+    fn persist_host(&self, host: IpAddr) -> Result<(), String> {
+        let app = self
+            .app
+            .lock()
+            .map_err(|_| "Local MCP state is unavailable".to_string())?
+            .clone()
+            .ok_or_else(|| "NoteGen is starting".to_string())?;
+        let store = app.store(STORE_PATH).map_err(|error| error.to_string())?;
+        let previous = self.host()?;
+        store.set(STORE_HOST_KEY, json!(host.to_string()));
+        store.save().map_err(|error| {
+            store.set(STORE_HOST_KEY, json!(previous.to_string()));
+            error.to_string()
+        })
     }
 }
 
@@ -784,23 +812,60 @@ async fn handle_mcp(
     Ok(Json(response).into_response())
 }
 
-fn install_server(app: AppHandle, listener: tokio::net::TcpListener, port: u16) -> Result<(), String> {
-    let (shutdown_sender, shutdown_receiver) = oneshot::channel();
+struct ServerShutdown {
+    stop: oneshot::Sender<()>,
+    released: oneshot::Receiver<()>,
+}
+
+// Axum 释放监听端口后仍会等待在途请求。按字段顺序析构，确保先关闭 socket 再通知。
+struct McpListener {
+    socket: tokio::net::TcpListener,
+    _released: oneshot::Sender<()>,
+}
+
+impl axum::serve::Listener for McpListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        axum::serve::Listener::accept(&mut self.socket).await
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.socket.local_addr()
+    }
+}
+
+fn install_server(
+    app: AppHandle,
+    listener: tokio::net::TcpListener,
+    port: u16,
+    host: IpAddr,
+) -> Result<(), String> {
+    let (stop, shutdown_receiver) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let listener = McpListener {
+        socket: listener,
+        _released: release,
+    };
     let previous_shutdown = {
         let state = app.state::<LocalMcpState>();
         let mut shutdown = state
             .server_shutdown
             .lock()
             .map_err(|_| "Local MCP server state is unavailable".to_string())?;
-        let previous = shutdown.replace(shutdown_sender);
+        let previous = shutdown.replace(ServerShutdown { stop, released });
         state.port.store(port, Ordering::Relaxed);
+        if let Ok(mut current) = state.host.lock() {
+            *current = host;
+        }
         if let Ok(mut error) = state.server_error.lock() {
             *error = None;
         }
         previous
     };
     if let Some(shutdown) = previous_shutdown {
-        let _ = shutdown.send(());
+        let _ = shutdown.stop.send(());
     }
 
     tauri::async_runtime::spawn(async move {
@@ -815,7 +880,7 @@ fn install_server(app: AppHandle, listener: tokio::net::TcpListener, port: u16) 
             .await;
         if let Err(error) = result {
             let state = app.state::<LocalMcpState>();
-            if state.port.load(Ordering::Relaxed) == port {
+            if state.port.load(Ordering::Relaxed) == port && state.host() == Ok(host) {
                 *state
                     .server_error
                     .lock()
@@ -826,14 +891,15 @@ fn install_server(app: AppHandle, listener: tokio::net::TcpListener, port: u16) 
     Ok(())
 }
 
-fn stop_server(state: &LocalMcpState) -> Result<(), String> {
-    if let Some(shutdown) = state
+async fn stop_server(state: &LocalMcpState) -> Result<(), String> {
+    let shutdown = state
         .server_shutdown
         .lock()
         .map_err(|_| "Local MCP server state is unavailable".to_string())?
-        .take()
-    {
-        let _ = shutdown.send(());
+        .take();
+    if let Some(shutdown) = shutdown {
+        let _ = shutdown.stop.send(());
+        let _ = shutdown.released.await;
     }
     if let Ok(mut error) = state.server_error.lock() {
         *error = None;
@@ -841,12 +907,16 @@ fn stop_server(state: &LocalMcpState) -> Result<(), String> {
     Ok(())
 }
 
-async fn bind_server(app: AppHandle, port: u16) -> Result<(), String> {
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let listener = tokio::net::TcpListener::bind(address)
+async fn bind_listener(host: IpAddr, port: u16) -> Result<tokio::net::TcpListener, String> {
+    let address = SocketAddr::new(host, port);
+    tokio::net::TcpListener::bind(address)
         .await
-        .map_err(|error| error.to_string())?;
-    install_server(app, listener, port)
+        .map_err(|error| error.to_string())
+}
+
+async fn bind_server(app: AppHandle, port: u16, host: IpAddr) -> Result<(), String> {
+    let listener = bind_listener(host, port).await?;
+    install_server(app, listener, port, host)
 }
 
 pub fn start_server(app: &AppHandle) {
@@ -876,6 +946,18 @@ pub fn start_server(app: &AppHandle) {
             .filter(|value| *value >= 1024)
             .unwrap_or(LOCAL_MCP_PORT);
         state.port.store(port, Ordering::Relaxed);
+        if let Some(host) = store
+            .get(STORE_HOST_KEY)
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|host| host.trim().parse::<IpAddr>().ok())
+            })
+        {
+            if let Ok(mut current) = state.host.lock() {
+                *current = host;
+            }
+        }
     }
 
     if !state.enabled.load(Ordering::Relaxed) {
@@ -884,11 +966,18 @@ pub fn start_server(app: &AppHandle) {
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let port = app_handle
-            .state::<LocalMcpState>()
-            .port
-            .load(Ordering::Relaxed);
-        if let Err(error) = bind_server(app_handle.clone(), port).await {
+        let state = app_handle.state::<LocalMcpState>();
+        let _guard = state.lifecycle.lock().await;
+        if !state.enabled.load(Ordering::Relaxed)
+            || state.server_shutdown.lock().map_or(true, |server| server.is_some())
+        {
+            return;
+        }
+        let port = state.port.load(Ordering::Relaxed);
+        let Ok(host) = state.host() else {
+            return;
+        };
+        if let Err(error) = bind_server(app_handle.clone(), port, host).await {
             *app_handle
                 .state::<LocalMcpState>()
                 .server_error
@@ -909,6 +998,7 @@ pub async fn set_local_mcp_enabled(
     app: AppHandle,
     state: TauriState<'_, LocalMcpState>,
 ) -> Result<(), String> {
+    let _guard = state.inner().lifecycle.lock().await;
     let current = state.enabled.load(Ordering::Relaxed);
     let server_has_error = state
         .server_error
@@ -922,17 +1012,15 @@ pub async fn set_local_mcp_enabled(
     if !enabled {
         state.persist_enabled(false)?;
         state.enabled.store(false, Ordering::Relaxed);
-        return stop_server(&state);
+        return stop_server(&state).await;
     }
 
     let port = state.port.load(Ordering::Relaxed);
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .map_err(|error| error.to_string())?;
+    let host = state.host()?;
+    let listener = bind_listener(host, port).await?;
     state.persist_enabled(true)?;
     state.enabled.store(true, Ordering::Relaxed);
-    if let Err(error) = install_server(app, listener, port) {
+    if let Err(error) = install_server(app, listener, port, host) {
         state.enabled.store(false, Ordering::Relaxed);
         let _ = state.persist_enabled(false);
         return Err(error);
@@ -946,6 +1034,7 @@ pub fn get_local_mcp_status(state: TauriState<'_, LocalMcpState>) -> Value {
         "enabled": state.enabled.load(Ordering::Relaxed),
         "ready": state.ready.load(Ordering::Relaxed),
         "port": state.port.load(Ordering::Relaxed),
+        "host": state.host().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)).to_string(),
         "serverError": state.server_error.lock().ok().and_then(|value| value.clone()),
     })
 }
@@ -956,6 +1045,7 @@ pub async fn set_local_mcp_port(
     app: AppHandle,
     state: TauriState<'_, LocalMcpState>,
 ) -> Result<Value, String> {
+    let _guard = state.inner().lifecycle.lock().await;
     if port < 1024 {
         return Err("Local MCP port must be between 1024 and 65535".to_string());
     }
@@ -979,12 +1069,80 @@ pub async fn set_local_mcp_port(
         return Ok(get_local_mcp_status(state));
     }
 
-    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .map_err(|error| error.to_string())?;
+    let host = state.host()?;
+    let listener = bind_listener(host, port).await?;
     state.persist_port(port)?;
-    install_server(app, listener, port)?;
+    install_server(app, listener, port, host)?;
+    Ok(get_local_mcp_status(state))
+}
+
+#[tauri::command]
+pub async fn set_local_mcp_host(
+    host: String,
+    app: AppHandle,
+    state: TauriState<'_, LocalMcpState>,
+) -> Result<Value, String> {
+    let _guard = state.inner().lifecycle.lock().await;
+    let host = host.trim();
+    if host.is_empty() {
+        return Err("Local MCP host must not be empty".to_string());
+    }
+    let Ok(host) = host.parse::<IpAddr>() else {
+        return Err(format!("Invalid Local MCP host: {host}"));
+    };
+    let current_host = state.host()?;
+    let enabled = state.enabled.load(Ordering::Relaxed);
+    let server_has_error = state
+        .server_error
+        .lock()
+        .map_err(|_| "Local MCP server state is unavailable".to_string())?
+        .is_some();
+    if current_host == host && (!enabled || !server_has_error) {
+        return Ok(get_local_mcp_status(state));
+    }
+
+    let port = state.port.load(Ordering::Relaxed);
+    if !enabled {
+        state.persist_host(host)?;
+        if let Ok(mut current) = state.host.lock() {
+            *current = host;
+        }
+        if let Ok(mut error) = state.server_error.lock() {
+            *error = None;
+        }
+        return Ok(get_local_mcp_status(state));
+    }
+
+    // 通配地址与具体地址可能占用同一端口。仅在冲突时中断旧监听。
+    let mut stopped = false;
+    let listener = match tokio::net::TcpListener::bind(SocketAddr::new(host, port)).await {
+        Ok(listener) => Ok(listener),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse
+                && (host.is_unspecified() || current_host.is_unspecified())
+                && !server_has_error =>
+        {
+            stop_server(&state).await?;
+            stopped = true;
+            bind_listener(host, port).await
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let result = listener.and_then(|listener| {
+        state.persist_host(host)?;
+        install_server(app.clone(), listener, port, host)
+    });
+    if let Err(error) = result {
+        if stopped {
+            if let Err(restore_error) = bind_server(app, port, current_host).await {
+                let message = format!("{error}. Failed to restore {current_host}:{port}: {restore_error}");
+                *state.server_error.lock().expect("local MCP server error poisoned") =
+                    Some(message.clone());
+                return Err(message);
+            }
+        }
+        return Err(error);
+    }
     Ok(get_local_mcp_status(state))
 }
 

@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { fetch as httpFetch } from '@tauri-apps/plugin-http'
 import type OpenAI from 'openai'
 import type { ModelsPage } from 'openai/resources/models'
 import { Store } from '@tauri-apps/plugin-store'
@@ -382,6 +383,114 @@ export async function invokeAiJson<T = JsonValue>(
   }
 }
 
+// AIHubMix can return a signed DashScope URL instead of inline audio.
+function speechDownloadUrl(bytes: Uint8Array<ArrayBuffer>) {
+  if (!bytes.length) throw new Error('Empty speech response')
+  if (!new TextDecoder().decode(bytes.subarray(0, 32)).trimStart().startsWith('{')) return undefined
+  const payload = JSON.parse(new TextDecoder().decode(bytes))
+  const source = payload?.output?.audio?.url
+  if (typeof source !== 'string') throw new Error('Missing speech audio URL')
+  return source
+}
+
+async function downloadSpeech(source: string, signal?: AbortSignal) {
+  const url = new URL(source)
+  if (!['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password ||
+      !/^dashscope-result-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(url.hostname)) {
+    throw new Error('Unexpected speech audio URL')
+  }
+  url.protocol = 'https:'
+  // Never forward the model API key to the object store.
+  const response = await httpFetch(url.href, { signal, maxRedirections: 0, connectTimeout: 15000 })
+  if (!response.ok) throw new Error('Speech audio download failed')
+  return response
+}
+
+async function readAudioFile(response: Response) {
+  if (!response.headers.get('content-type')?.startsWith('audio/')) throw new Error('Unexpected speech format')
+  return response.arrayBuffer()
+}
+
+interface SpeechChunk {
+  type?: string
+  audio?: string
+  output?: { audio?: { data?: string; url?: string } }
+  error?: unknown
+  code?: string
+}
+
+// A null result means audio was already delivered over the channel.
+export async function invokeSpeechStream(
+  config: AiRequestConfig,
+  body: JsonValue,
+  signal: AbortSignal,
+  onPcm: (bytes: Uint8Array) => void,
+): Promise<ArrayBuffer | null> {
+  const requestId = createRequestId()
+  const detach = attachAbort(signal, requestId)
+  let received = false
+  let cancel: (() => void) | undefined
+  let url: string | undefined
+  try {
+    const result = await new Promise<number[]>((resolve, reject) => {
+      cancel = () => reject(new AbortError())
+      signal.addEventListener('abort', cancel, { once: true })
+      const channel = new Channel<StreamEvent<SpeechChunk>>(event => {
+        if (signal.aborted) return
+        try {
+          if (event.type === 'error') throw new Error(event.data)
+          if (event.type === 'done') {
+            resolve([])
+            return
+          }
+          const chunk = event.data
+          if (chunk.type === 'speech.audio.done') return
+          if (chunk.error || chunk.code || chunk.type === 'error') throw new Error('Speech stream failed')
+          const audio = chunk.output?.audio
+          url = audio?.url || url
+          const data = audio?.data || chunk.audio
+          if (data) {
+            const raw = atob(data)
+            onPcm(Uint8Array.from(raw, c => c.charCodeAt(0)))
+            received = true
+          }
+        } catch (error) {
+          void cancelRequest(requestId)
+          reject(error)
+        }
+      })
+      void invoke<number[]>('ai_speech_stream', {
+        request: { config, path: '/audio/speech', body, requestId },
+        onAudio: channel,
+      }).then(bytes => {
+        // Tauri can deliver the final IPC chunks after the command returns.
+        if (bytes.length) resolve(bytes)
+      }).catch(reject)
+    })
+    if (received) return null
+    const bytes = Uint8Array.from(result)
+    if (!url && !bytes.length) throw new Error('Empty speech stream')
+    const source = url || speechDownloadUrl(bytes)
+    if (!source) return bytes.buffer
+    const response = await downloadSpeech(source, signal)
+    const mime = response.headers.get('content-type')?.split(';')[0].trim()
+    // DashScope labels signed raw PCM files as generic binary data.
+    if (body.response_format === 'pcm' && (mime === 'application/octet-stream' || mime === 'audio/pcm')) {
+      const pcm = new Uint8Array(await response.arrayBuffer())
+      if (!pcm.length || pcm.length % 2) throw new Error('Invalid PCM response')
+      if (signal.aborted) throw new AbortError()
+      onPcm(pcm)
+      return null
+    }
+    return await readAudioFile(response)
+  } catch (error) {
+    throw toAbortError(error)
+  } finally {
+    if (cancel) signal.removeEventListener('abort', cancel)
+    detach()
+  }
+}
+
 export async function invokeAiBinary(
   payload: Omit<JsonRequestPayload, 'requestId'>,
   signal?: AbortSignal
@@ -395,7 +504,9 @@ export async function invokeAiBinary(
         requestId,
       },
     })
-    return Uint8Array.from(response).buffer
+    const bytes = Uint8Array.from(response)
+    const source = payload.path === '/audio/speech' && speechDownloadUrl(bytes)
+    return source ? await readAudioFile(await downloadSpeech(source, signal)) : bytes.buffer
   } catch (error) {
     throw toAbortError(error)
   } finally {
@@ -516,4 +627,98 @@ export async function createTauriOpenAIClient(aiConfig?: AiConfig): Promise<Open
 
 export async function blobToBytes(blob: Blob) {
   return Array.from(new Uint8Array(await blob.arrayBuffer()))
+}
+
+type DictationEvent = { type: 'ready' } | { type: 'delta'; text: string }
+
+export function openRealtimeTranscription(
+  config: AiConfig,
+  transcription: Record<string, unknown>,
+  signal: AbortSignal,
+  preview: (text: string) => void,
+  queryMode = 'auto',
+) {
+  const requestId = createRequestId()
+  const detach = attachAbort(signal, requestId)
+  let ready = false
+  let closed = false
+  let partial = ''
+  let failure: unknown
+  const queue: string[] = []
+  let sending = false
+
+  function fail() {
+    closed = true
+    queue.length = 0
+    void cancelRequest(requestId)
+  }
+
+  async function flush() {
+    if (!ready || sending || closed || signal.aborted) return
+    sending = true
+    try {
+      while (queue.length && !closed && !signal.aborted) {
+        await invoke('ai_transcribe_append', { requestId, audio: queue.shift() })
+      }
+    } catch {
+      fail()
+    } finally {
+      sending = false
+    }
+  }
+
+  const onEvent = new Channel<DictationEvent>(event => {
+    if (signal.aborted || closed) return fail()
+    if (event.type === 'ready') {
+      ready = true
+      void flush()
+    } else {
+      partial += event.text
+      preview(partial)
+    }
+  })
+  const result = resolveAiRequestConfig(config).then(requestConfig => {
+    if (signal.aborted || closed) return null
+    return invoke<string>('ai_transcribe_stream', { config: requestConfig, transcription, queryMode, requestId, onEvent })
+  }).catch(error => {
+    failure = toAbortError(error)
+    return null
+  }).finally(() => {
+    closed = true
+    queue.length = 0
+    detach()
+  })
+
+  return {
+    get unavailable() {
+      return closed && !signal.aborted && !/handshake failed: (401|403|429)/.test(String(failure))
+    },
+    append(pcm: Int16Array) {
+      if (closed || signal.aborted) return
+      if (queue.length >= 128) return fail()
+      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)
+      queue.push(btoa(String.fromCharCode(...bytes)))
+      void flush()
+    },
+    async finish() {
+      if (!closed) {
+        queue.push('') // End of input. Commit after every preceding frame has been sent.
+        void flush()
+      }
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<null>(resolve => {
+        timeout = setTimeout(() => {
+          fail()
+          resolve(null)
+        }, 15_000)
+      })
+      try {
+        const transcript = await Promise.race([result, deadline])
+        if (transcript === null) throw failure ?? new Error('Realtime transcription unavailable')
+        return transcript
+      } finally {
+        clearTimeout(timeout)
+      }
+    },
+  }
 }

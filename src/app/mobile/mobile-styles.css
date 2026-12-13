@@ -176,6 +176,55 @@ select,
   display: none;
 }
 
+/* Portals sit outside .mobile-app-shell. Only the unoccupied part of the
+   layout viewport belongs below them, after WebView resizing and panning. */
+.mobile-keyboard-open [data-slot="drawer-content"],
+.mobile-keyboard-open [data-slot="sheet-content"] {
+  max-height: calc(var(--mobile-viewport-height) - env(safe-area-inset-top));
+}
+
+.mobile-keyboard-open [data-vaul-drawer-direction="bottom"][data-slot="drawer-content"],
+.mobile-keyboard-open [data-slot="sheet-content"][data-side="bottom"] {
+  bottom: max(0px, calc(100% - var(--mobile-viewport-height) - var(--mobile-viewport-offset-top)));
+  margin-top: 0;
+}
+
+.mobile-keyboard-open [data-slot="drawer-content"]:not([data-vaul-drawer-direction="bottom"]),
+.mobile-keyboard-open [data-slot="sheet-content"]:not([data-side="bottom"]) {
+  top: calc(var(--mobile-viewport-offset-top) + env(safe-area-inset-top));
+}
+
+.mobile-keyboard-open :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+  top: calc(var(--mobile-viewport-offset-top) + (var(--mobile-viewport-height) + env(safe-area-inset-top)) / 2);
+  max-height: calc(var(--mobile-viewport-height) - env(safe-area-inset-top) - 1rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mobile-keyboard-compact [data-slot="drawer-scroll-area"] > * {
+  flex-shrink: 0;
+}
+
+.mobile-keyboard-compact :is([data-slot="drawer-header"], [data-slot="drawer-footer"]) {
+  position: static;
+}
+
+.mobile-keyboard-open .mobile-setting-screen {
+  scroll-padding-top: calc(3.5rem + env(safe-area-inset-top));
+}
+
+.mobile-keyboard-open [data-slot="drawer-scroll-area"] textarea {
+  overscroll-behavior: contain;
+}
+
+/* A row count can be much taller than a landscape viewport. Keep the
+   insertion point and at least one adjacent action within reach. */
+.mobile-keyboard-compact :is([data-slot="drawer-scroll-area"], [data-slot="dialog-content"]) textarea {
+  min-height: 2.75rem;
+  max-height: calc(var(--mobile-viewport-height) * 0.55) !important;
+  overflow-y: auto;
+}
+
 .mobile-dock-surface {
   border: 1px solid hsl(var(--border) / 0.6);
   background: hsl(var(--background) / 0.7);
@@ -432,36 +481,49 @@ select,
   }
 }
 
-.mobile-chat-input-wrapper {
-  position: absolute;
-  z-index: 30;
-  right: 0;
-  bottom: var(--mobile-footbar-reserved-space);
-  left: 0;
-  background: transparent;
-  padding-bottom: 0.25rem;
-}
-
-.mobile-keyboard-open .mobile-chat-input-wrapper {
-  position: relative;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  padding-bottom: 0.25rem;
-}
-
+/* Keep the composer in flow so the message list gets the remaining space
+   even when a long draft or attachments change the composer's height. */
 #mobile-chat {
+  --chat-footbar: var(--mobile-footbar-reserved-space);
   position: relative;
+  padding-bottom: var(--chat-footbar);
+}
+
+.mobile-keyboard-open #mobile-chat {
+  --chat-footbar: 0px;
 }
 
 #mobile-chat #chats-wrapper {
-  padding-bottom: calc(var(--mobile-footbar-reserved-space) + 9rem);
-  scroll-padding-bottom: calc(var(--mobile-footbar-reserved-space) + 9rem);
+  scroll-padding-bottom: 1rem;
 }
 
-.mobile-keyboard-open #mobile-chat #chats-wrapper {
-  padding-bottom: 1rem;
-  scroll-padding-bottom: 1rem;
+.mobile-keyboard-open #mobile-chat [data-slot="message-scroller-content"] {
+  padding-bottom: 0;
+}
+
+.mobile-chat-input-wrapper .chat-composer-context {
+  max-height: min(10rem, calc(var(--mobile-viewport-height) * 0.22));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mobile-chat-input-wrapper #onboarding-chat-composer {
+  max-height: min(220px, calc(var(--mobile-viewport-height) * 0.34));
+  overscroll-behavior: contain;
+}
+
+.mobile-chat-input-wrapper > footer > [role="listbox"] {
+  max-height: min(22rem, calc(var(--mobile-viewport-height) - env(safe-area-inset-top) - var(--chat-footbar) - 100% - 0.75rem));
+}
+
+.mobile-keyboard-compact #mobile-chat .mobile-page-header {
+  display: none;
+}
+
+.mobile-keyboard-minimal .mobile-chat-input-wrapper,
+.mobile-keyboard-minimal .mobile-chat-input-wrapper > footer,
+.mobile-keyboard-minimal .mobile-chat-input-wrapper .mobile-dock-surface {
+  padding-block: 0;
 }
 
 .mobile-under-dock-scroll {
@@ -496,6 +558,16 @@ input, textarea, select {
   max-height: 3.5rem;
 }
 
+/* Keep navigation and audio controls reachable in a short landscape viewport. */
+.mobile-keyboard-compact :is(#mobile-writing, #mobile-record-detail) .mobile-page-header {
+  height: 2.75rem;
+  min-height: 2.75rem;
+}
+
+.mobile-keyboard-compact #mobile-record-detail .mobile-record-tools {
+  display: none;
+}
+
 @media (min-width: 768px) {
   .mobile-app-active [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"],
   .mobile-app-active [data-slot="drawer-content"][data-vaul-drawer-direction="top"] {
@@ -510,8 +582,8 @@ input, textarea, select {
 }
 
 @media (orientation: landscape) and (max-height: 520px) {
-  .mobile-app-active [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"],
-  .mobile-app-active [data-slot="drawer-content"][data-vaul-drawer-direction="top"] {
+  .mobile-app-active:not(.mobile-keyboard-open) [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"],
+  .mobile-app-active:not(.mobile-keyboard-open) [data-slot="drawer-content"][data-vaul-drawer-direction="top"] {
     max-height: min(92vh, var(--mobile-viewport-height, 100vh));
   }
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { Node, mergeAttributes, nodeInputRule } from '@tiptap/core'
+import { InputRule, Node, mergeAttributes, nodeInputRule } from '@tiptap/core'
 import { ReactNodeViewRenderer, NodeViewWrapper, ReactNodeViewProps } from '@tiptap/react'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeLatexForKatex } from '@/lib/latex'
@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useViewportActivation } from './viewport-activation'
 import { createViewportWorkQueue } from './viewport-work-scheduler'
 import { updateNodeViewOnMarkupChange } from './node-view-update'
-import { blockMathTokenizer, inlineMathTokenizer } from './markdown-tokenizers'
+import { blockMathTokenizer, inlineMathTokenizer, looksLikeCurrencySpan } from './markdown-tokenizers'
 
 type KatexApi = (typeof import('katex'))['default']
 
@@ -246,6 +246,22 @@ function BlockMathView({ node, updateAttributes }: ReactNodeViewProps) {
   )
 }
 
+// A literal dollar must retain its escape on save, even next to another dollar.
+export const EscapedDollar = Node.create({
+  name: 'escapedDollar',
+  group: 'inline',
+  inline: true,
+  selectable: false,
+  parseHTML: () => [{ tag: 'span[data-type="escaped-dollar"]' }],
+  renderHTML: () => ['span', { 'data-type': 'escaped-dollar' }, '$'],
+  renderText: () => '$',
+  parseMarkdown: () => ({ type: 'escapedDollar' }),
+  renderMarkdown: () => '\\$',
+  addInputRules() {
+    return [nodeInputRule({ find: /(?<!\\)\\\$$/, type: this.type })]
+  },
+})
+
 // Inline Math Extension
 export const InlineMath = Node.create({
   name: 'inlineMath',
@@ -284,13 +300,13 @@ export const InlineMath = Node.create({
 
   addInputRules() {
     return [
-      nodeInputRule({
-        // Convert `$...$` to an inline math node as soon as the closing `$` is typed.
-        find: /(?<!\$)\$[^\$\n]+\$$/,
-        type: this.type,
-        getAttributes: (match) => ({
-          latex: match[0].slice(1, -1),
-        }),
+      new InputRule({
+        find: /(?<![$\\])\$([^$\n]+)(?<!\\)\$$/,
+        handler: ({ state, range, match }) => {
+          // Tiptap includes the rendered "$" of an escaped dollar in input matches.
+          if (!state.doc.nodeAt(range.from)?.isText || looksLikeCurrencySpan(match[1])) return null
+          state.tr.replaceWith(range.from, range.to, this.type.create({ latex: match[1] }))
+        },
       }),
       nodeInputRule({
         // Convert `\(...\)` to an inline math node.
@@ -311,7 +327,8 @@ export const InlineMath = Node.create({
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   renderMarkdown(node, _helpers) {
-    return `$${node.attrs?.latex ?? ''}$`
+    const latex = node.attrs?.latex ?? ''
+    return looksLikeCurrencySpan(latex) ? `\\(${latex}\\)` : `$${latex}$`
   },
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

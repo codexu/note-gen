@@ -47,14 +47,28 @@ A local-first Markdown app that helps you collect scattered information and orga
 
 ## ❤️ Sponsor
 
+### Infrastructure support
+
+Thanks to these providers for supporting NoteGen with model services or cloud servers.
+
 | Name | Description |
 | --- | --- |
 | [SiliconFlow](https://cloud.siliconflow.cn/i/O2ciJeZw) | Provides model service support for the project. |
-| [AIHubMix](https://aihubmix.com/?aff=6rfO) | Sponsors model services for the project. |
-| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | Unified API access to leading AI models, with dedicated Codex and Claude Code routes. |
-| [Infistar.cc](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | OpenAI-compatible model services supporting NoteGen, with multimodal and knowledge base capabilities. |
+| <a href="https://aihubmix.com/cloud?aff=6rfO"><img src="https://files.seeusercontent.com/2026/12/09/m8vN/123.png" alt="AIHubMix" width="160"></a> | The best setup for Chinese users: VPS + Claude subscription.<br>Use Claude at 90% off. |
 | [讯度云](https://xunduyun.com) | High-bandwidth cloud servers in Hong Kong. |
-| [![球球 Token](https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png)](https://go.qiuqiutoken.net/ABK) | One-stop AI API gateway (Claude / GPT / Gemini / Grok) featuring premium routing, failover clusters, and dedicated account pools. Pay-as-you-go with corporate invoicing—claim your free trial credits and starter perks today! |
+
+### Paid partnerships
+
+The listings below are paid partnerships. The proceeds support NoteGen’s ongoing development and maintenance. [View partnership details](https://notegen.top/en/business).
+
+| Name | Description |
+| --- | --- |
+| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | Unified API access to leading AI models, with dedicated Codex and Claude Code routes. |
+| <a href="https://api.nftai.fun/register?aff=NOTE-GEN"><img src="https://files.seeusercontent.com/2026/12/11/Bwc0/nftai-notegen-A-dark-cn.svg" alt="NFTAI" width="160"></a> | **Enterprise AI Coding & Model API Line** — Native routes for Claude Code, Codex & Gemini CLI, with full OpenAI-compatible multimodal & RAG support for NoteGen. 13+ frontier models (Claude / GPT / Gemini / DeepSeek) up to 90% off, 1:1 pay-as-you-go ledger, sub-key quotas & corporate invoicing. Sign up for ¥2.88 free trial credits! |
+| [Infistar.cc](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | OpenAI-compatible model services supporting NoteGen, with multimodal and knowledge base capabilities. |
+| <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | One-stop AI API gateway (Claude / GPT / Gemini / Grok) featuring premium routing, failover clusters, and dedicated account pools. Pay-as-you-go with corporate invoicing—claim your free trial credits and starter perks today! |
+
+Thanks to BrowserStack, [Qiniu](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen), [302.AI](https://share.302.ai/jfFrIP), [ShengSuanYun](https://www.shengsuanyun.com/?from=CH_KAFLGC9O), [Gitee AI](https://ai.gitee.com/), [Netlify](https://www.netlify.com), and [Skywork](https://skywork.ai/p/bY47ky) for their past support.
 
 ## Capture without interrupting your thoughts
 
@@ -229,19 +243,6 @@ Thanks to everyone who has reported a problem, proposed an idea, improved a tran
     <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=956348&theme=light&t=1749194675492" alt="NoteGen on Product Hunt" width="250">
   </a>
 </p>
-
-## Acknowledgements
-
-NoteGen is tested with BrowserStack.
-
-We also appreciate the service support provided by:
-
-- [Qiniu](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)
-- [302.AI](https://share.302.ai/jfFrIP)
-- [ShengSuanYun](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)
-- [Gitee AI](https://ai.gitee.com/)
-- [Netlify](https://www.netlify.com)
-- [Skywork](https://skywork.ai/p/bY47ky)
 
 ## License
 

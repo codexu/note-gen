@@ -1,7 +1,7 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
-import { MoreVertical, FolderOpen, File, Link2, RefreshCw, Trash2, RotateCcw, XCircle } from 'lucide-react'
+import { Volume2, VolumeX, MoreVertical, FolderOpen, File, Link2, RefreshCw, Trash2, RotateCcw, XCircle } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +25,7 @@ interface MarkMobileActionsProps {
   isMultiSelectMode: boolean
   selectedMarkIds: Set<number>
   onTransfer: (tagId: number, e?: React.MouseEvent) => void
+  reading?: { label: string; active: boolean; toggle: () => Promise<void> }
   onCopyLink: (e?: React.MouseEvent) => void
   onRegenerateDesc: (e?: React.MouseEvent) => void
   onShowInFolder: (e?: React.MouseEvent) => void
@@ -42,6 +43,7 @@ export function MarkMobileActions({
   isMultiSelectMode,
   selectedMarkIds,
   onTransfer,
+  reading,
   onCopyLink,
   onRegenerateDesc,
   onShowInFolder,
@@ -90,6 +92,15 @@ export function MarkMobileActions({
           </DropdownMenuSub>
         )}
         
+        {reading && (
+          <DropdownMenuItem onClick={event => {
+            event.stopPropagation()
+            void reading.toggle()
+          }}>
+            {reading.active ? <VolumeX /> : <Volume2 />}
+            {reading.label}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem 
           disabled={isMultiSelectMode || !mark.url}
           onClick={(e) => onCopyLink(e)}

@@ -1,4 +1,6 @@
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
+use reqwest_websocket::{Message, RequestBuilderExt};
+use tokio::sync::mpsc;
 use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE},
     multipart::{Form, Part},
@@ -14,13 +16,12 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub struct AiRequestManager {
     requests: Mutex<HashMap<String, CancellationToken>>,
+    dictation: Mutex<HashMap<String, mpsc::Sender<String>>>,
 }
 
 impl AiRequestManager {
     pub fn new() -> Self {
-        Self {
-            requests: Mutex::new(HashMap::new()),
-        }
+        Self::default()
     }
 
     async fn register(&self, request_id: &str) -> CancellationToken {
@@ -113,6 +114,12 @@ fn abort_error() -> String {
 }
 
 fn build_client(config: &AiConfigPayload, app: &AppHandle) -> Result<Client, String> {
+    client_builder(config, app)?
+        .build()
+        .map_err(|error| format!("Failed to build HTTP client: {error}"))
+}
+
+fn client_builder(config: &AiConfigPayload, app: &AppHandle) -> Result<reqwest::ClientBuilder, String> {
     let user_agent = format!(
         "NoteGen/{} ({}; {})",
         app.package_info().version,
@@ -133,9 +140,7 @@ fn build_client(config: &AiConfigPayload, app: &AppHandle) -> Result<Client, Str
         Some(AiProxyConfig::System) | None => {}
     }
 
-    builder
-        .build()
-        .map_err(|error| format!("Failed to build HTTP client: {error}"))
+    Ok(builder)
 }
 
 fn build_url(base_url: &str, path: &str) -> Result<Url, String> {
@@ -299,57 +304,127 @@ pub async fn ai_binary_request(
     manager: State<'_, AiRequestManager>,
     app: AppHandle,
 ) -> Result<Vec<u8>, String> {
+    receive_binary(request, None, manager, app).await
+}
+
+#[tauri::command]
+pub async fn ai_speech_stream(
+    request: AiJsonRequest,
+    on_audio: Channel<AiStreamEvent>,
+    manager: State<'_, AiRequestManager>,
+    app: AppHandle,
+) -> Result<Vec<u8>, String> {
+    receive_binary(request, Some(on_audio), manager, app).await
+}
+
+fn encoded_speech_or_json(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RIFF") || bytes.starts_with(b"OggS") || bytes.starts_with(b"ID3")
+        || bytes.starts_with(b"fLaC") || bytes.starts_with(b"FORM")
+        || bytes.get(4..8) == Some(b"ftyp".as_slice())
+        // Quiet PCM often starts with ff ff 00 00 (-1, 0). Check the MPEG
+        // layer, bitrate and sample-rate fields, not just the sync bits.
+        || matches!(bytes, [0xff, b, c, ..] if
+            (*b & 0xf6 == 0xf0 && *c & 0x3c != 0x3c) ||
+            (*b & 0xe6 == 0xe2 && *b & 0x18 != 0x08 &&
+                !matches!(*c >> 4, 0 | 15) && *c & 0x0c != 0x0c))
+        || bytes.trim_ascii_start().starts_with(b"{\"")
+        || bytes.trim_ascii_start().starts_with(b"<html")
+        || bytes.trim_ascii_start().starts_with(b"<!DOCTYPE")
+}
+
+async fn receive_binary(
+    request: AiJsonRequest,
+    on_audio: Option<Channel<AiStreamEvent>>,
+    manager: State<'_, AiRequestManager>,
+    app: AppHandle,
+) -> Result<Vec<u8>, String> {
     let client = build_client(&request.config, &app)?;
     let url = build_url(&request.config.base_url, &request.path)?;
     let method = Method::from_str(request.method.as_deref().unwrap_or("POST"))
         .map_err(|error| format!("Invalid HTTP method: {error}"))?;
     let headers = build_headers(&request.config, request.body.is_some())?;
-    let cancellation = if let Some(request_id) = &request.request_id {
-        Some(manager.register(request_id).await)
-    } else {
-        None
-    };
-
     let mut builder = client.request(method, url).headers(headers);
-    if let Some(body) = request.body {
-        builder = builder.json(&body);
+    if let Some(body) = request.body.as_ref() {
+        builder = builder.json(body);
     }
 
-    let send_future = builder.send();
-    let response = if let Some(token) = cancellation {
-        tokio::select! {
-            _ = token.cancelled() => {
-                if let Some(request_id) = &request.request_id {
-                    manager.finish(request_id).await;
-                }
-                return Err(abort_error())
-            },
-            response = send_future => response.map_err(|error| format!("Request failed: {error}"))?,
+    let wants_pcm = request.body.as_ref()
+        .and_then(|body| body.get("response_format"))
+        .and_then(Value::as_str) == Some("pcm");
+    let receive = async {
+        let response = builder.send().await.map_err(|e| format!("Request failed: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let error = response.text().await.unwrap_or_default();
+            return Err(format!("Request failed: {status} {error}"));
         }
-    } else {
-        send_future
-            .await
-            .map_err(|error| format!("Request failed: {error}"))?
+
+        if let Some(channel) = on_audio {
+            let mime = response.headers().get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()).unwrap_or("")
+                .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            let sse = mime == "text/event-stream";
+            let generic_pcm = wants_pcm && mime == "application/octet-stream";
+            if sse || generic_pcm || matches!(mime.as_str(), "audio/pcm" | "audio/x-pcm") {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let mut decoder = SseDecoder::new();
+                let mut stream = response.bytes_stream();
+                let send = |event| channel.send(event).map_err(|e| e.to_string());
+                let mut prefix = Vec::new();
+                let mut sniff = generic_pcm;
+                'audio: while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.map_err(|e| e.to_string())?;
+                    if sse {
+                        for message in decoder.push(&chunk) {
+                            if message == "[DONE]" {
+                                break 'audio;
+                            }
+                            let value = serde_json::from_str(&message).map_err(|e| e.to_string())?;
+                            send(AiStreamEvent::Chunk(value))?;
+                        }
+                    } else {
+                        // A relay may ignore response_format and return a complete
+                        // encoded file or a signed URL with a generic content type.
+                        let data = if sniff {
+                            prefix.extend_from_slice(&chunk);
+                            if prefix.len() < 16 { continue; }
+                            sniff = false;
+                            if encoded_speech_or_json(&prefix) {
+                                while let Some(rest) = stream.next().await {
+                                    prefix.extend_from_slice(&rest.map_err(|e| e.to_string())?);
+                                }
+                                return Ok(prefix);
+                            }
+                            STANDARD.encode(&prefix)
+                        } else {
+                            STANDARD.encode(&chunk)
+                        };
+                        send(AiStreamEvent::Chunk(serde_json::json!({ "audio": data })))?;
+                    }
+                }
+                send(AiStreamEvent::Done)?;
+                return Ok(Vec::new());
+            }
+        }
+        // Signed URL responses and encoded files use the existing download/decoder.
+        let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Err("Empty binary response".into());
+        }
+        Ok(bytes.to_vec())
     };
 
-    let status = response.status();
-    if !status.is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        if let Some(request_id) = &request.request_id {
-            manager.finish(request_id).await;
-        }
-        return Err(format!("Request failed: {status} {error_text}"));
+    if let Some(id) = request.request_id {
+        let token = manager.register(&id).await;
+        let result = tokio::select! {
+            _ = token.cancelled() => Err(abort_error()),
+            result = receive => result,
+        };
+        manager.finish(&id).await;
+        result
+    } else {
+        receive.await
     }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("Failed to read binary response: {error}"))?;
-
-    if let Some(request_id) = &request.request_id {
-        manager.finish(request_id).await;
-    }
-    Ok(bytes.to_vec())
 }
 
 #[tauri::command]
@@ -479,6 +554,111 @@ pub async fn ai_chat_completion_stream(
     let _ = on_event.send(AiStreamEvent::Done);
     manager.finish(&request.request_id).await;
     Ok(())
+}
+
+// One stream per dictation. Only PCM frames cross IPC, never arbitrary socket messages.
+#[tauri::command]
+pub async fn ai_transcribe_append(
+    request_id: String,
+    audio: String,
+    manager: State<'_, AiRequestManager>,
+) -> Result<(), String> {
+    let tx = manager.dictation.lock().await.get(&request_id).cloned()
+        .ok_or("Inactive dictation")?;
+    tx.try_send(audio).map_err(|_| "Dictation queue unavailable".to_owned())
+}
+
+#[tauri::command]
+pub async fn ai_transcribe_stream(
+    app: AppHandle,
+    manager: State<'_, AiRequestManager>,
+    request_id: String,
+    config: AiConfigPayload,
+    transcription: Value,
+    query_mode: String,
+    on_event: Channel<Value>,
+) -> Result<String, String> {
+    let model = transcription["model"].as_str().ok_or("Missing transcription model")?;
+    let mut url = build_url(&config.base_url, "realtime")?;
+    url.query_pairs_mut().append_pair("intent", "transcription");
+    let mut gateway_url = url.clone();
+    gateway_url.query_pairs_mut().append_pair("model", model);
+    let client = client_builder(&config, &app)?
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
+        .build().map_err(|e| e.to_string())?;
+    let headers = build_headers(&config, false)?;
+    let token = manager.register(&request_id).await;
+    let (tx, mut rx) = mpsc::channel::<String>(128);
+    manager.dictation.lock().await.insert(request_id.clone(), tx);
+    let run = async {
+        use serde_json::json;
+        on_event.send(json!({"type":"ready"})).map_err(|e| e.to_string())?;
+        let connect = async {
+            let handshake = |target: Url| client.get(target).headers(headers.clone()).upgrade().send();
+            let target = if query_mode == "model" { gateway_url.clone() } else { url };
+            let mut response = handshake(target).await.map_err(|e| e.to_string())?;
+            // Some relays route by model before the session.update message arrives.
+            if query_mode == "auto" && matches!(response.status().as_u16(), 400 | 422) {
+                response = handshake(gateway_url).await.map_err(|e| e.to_string())?;
+            }
+            if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+                return Err(format!("Realtime handshake failed: {}", response.status()));
+            }
+            response.into_websocket().await.map_err(|e| e.to_string())
+        };
+        let mut socket = tokio::time::timeout(std::time::Duration::from_secs(10), connect)
+            .await.map_err(|_| "Dictation connection timed out")??;
+        let session = json!({
+            "type": "session.update",
+            "session": {"type":"transcription","audio":{"input":{
+                "format":{"type":"audio/pcm","rate":24000},
+                "transcription":transcription, "turn_detection":null
+            }}}
+        });
+        socket.send(Message::Text(session.to_string())).await.map_err(|e| e.to_string())?;
+        let mut committed = false;
+        loop {
+            tokio::select! {
+                Some(audio) = rx.recv(), if !committed => {
+                    committed = audio.is_empty();
+                    let frame = if committed {
+                        json!({"type":"input_audio_buffer.commit"})
+                    } else {
+                        json!({"type":"input_audio_buffer.append","audio":audio})
+                    };
+                    socket.send(Message::Text(frame.to_string())).await.map_err(|e| e.to_string())?;
+                }
+                incoming = socket.next() => {
+                    let message = incoming.ok_or("Dictation disconnected")?.map_err(|e| e.to_string())?;
+                    let Message::Text(text) = message else { continue };
+                    let event: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                    match event["type"].as_str() {
+                        Some("conversation.item.input_audio_transcription.delta") => {
+                            on_event.send(json!({"type":"delta","text":event["delta"]}))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        Some("conversation.item.input_audio_transcription.completed") if committed => {
+                            return event["transcript"].as_str().map(str::to_owned)
+                                .ok_or_else(|| "Missing transcript".to_owned());
+                        }
+                        Some("error" | "conversation.item.input_audio_transcription.failed") => {
+                            return Err("Realtime transcription failed".to_owned());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    };
+    let result = tokio::select! {
+        _ = token.cancelled() => Err("Dictation cancelled".to_owned()),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(1800)) => Err("Dictation timed out".to_owned()),
+        result = run => result,
+    };
+    manager.dictation.lock().await.remove(&request_id);
+    manager.finish(&request_id).await;
+    result
 }
 
 #[tauri::command]

@@ -16,6 +16,7 @@ export const EMPTY_PARAGRAPH_MARKDOWN = '&nbsp;'
 const NBSP_CHAR = '\u00A0'
 const EMPTY_SPACE_ENTITIES = ['&#x20;', '&#32;'] as const
 const TABLE_MARKDOWN_LINE = /^\|(?:[^|\n]*\|)+\s*$/
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/
 const TRAILING_EMPTY_PARAGRAPHS_RE = /(?:^|\n)(?:(?:&nbsp;|&#x20;|&#32;)(?:\n|$))+$/
 // Keep the whitespace controls Markdown uses for formatting, but never persist
 // the remaining C0/C1 controls as note content. In particular, U+001F can be
@@ -27,9 +28,29 @@ export function stripUnsupportedMarkdownControlCharacters(markdown: string): str
 }
 
 export function normalizeMarkdownPlaceholders(markdown: string): string {
+  let fence: { char: string; length: number } | null = null
   const normalized = stripUnsupportedMarkdownControlCharacters(markdown)
     .split('\n')
     .map((line) => {
+      const fenceMatch = FENCE_LINE.exec(line)
+      if (fence) {
+        if (
+          fenceMatch
+          && fenceMatch[1][0] === fence.char
+          && fenceMatch[1].length >= fence.length
+          && /^[ \t]*$/.test(fenceMatch[2])
+        ) {
+          fence = null
+        }
+        return line
+      }
+
+      // Backtick fence info strings cannot contain backticks.
+      if (fenceMatch && (fenceMatch[1][0] === '~' || !fenceMatch[2].includes('`'))) {
+        fence = { char: fenceMatch[1][0], length: fenceMatch[1].length }
+        return line
+      }
+
       if (line.trim() === EMPTY_PARAGRAPH_MARKDOWN) {
         return line
       }
@@ -42,6 +63,8 @@ export function normalizeMarkdownPlaceholders(markdown: string): string {
     })
     .join('\n')
 
+  // An unclosed fence extends to the end of the document.
+  if (fence) return normalized
   return normalized.replace(TRAILING_EMPTY_PARAGRAPHS_RE, '')
 }
 
@@ -97,7 +120,7 @@ export const MarkdownParagraph = Node.create<MarkdownParagraphOptions>({
     const content = Array.isArray(node.content) ? node.content : []
 
     if (content.length === 0) {
-      return EMPTY_PARAGRAPH_MARKDOWN
+      return node.attrs?.clipboardEmpty ? '' : EMPTY_PARAGRAPH_MARKDOWN
     }
 
     return h.renderChildren(content)

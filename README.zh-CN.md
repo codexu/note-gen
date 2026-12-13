@@ -47,14 +47,28 @@
 
 ## ❤️ Sponsor
 
+### 基础设施支持
+
+感谢以下服务商为 NoteGen 提供模型服务或云服务器，支持项目的日常运行。
+
 | 名称 | 介绍 |
 | --- | --- |
 | [硅基流动](https://cloud.siliconflow.cn/i/O2ciJeZw) | 为项目提供模型服务支持。 |
-| [AIHubMix](https://aihubmix.com/?aff=6rfO) | 为项目提供赞助模型服务支持。 |
-| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | 统一 API 接入主流大模型，提供 Codex、Claude Code 专属通道。 |
-| [无限星河](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | 兼容 OpenAI 接口，支持多模态与知识库能力。 |
+| <a href="https://aihubmix.com/cloud?aff=6rfO"><img src="https://files.seeusercontent.com/2026/12/09/m8vN/123.png" alt="AIHubMix" width="160"></a> | 中国人使用 Claude 的最佳实践：海外云主机 + Claude 订阅 ！<br>1折使用Claude |
 | [讯度云](https://xunduyun.com) | 香港大宽带云服务器。 |
-| [![球球 Token](https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png)](https://go.qiuqiutoken.net/ABK) | 一站式主流 AI 聚合 API（Claude / GPT / Gemini / Grok），优质线路、集群容灾、自建号池，按量计费且支持对公开票；注册即享免费试用额度与新人专享套餐！ |
+
+### 付费合作
+
+以下为 NoteGen 的付费合作展示。合作收入用于支持项目的持续开发与维护。[查看商务合作详情](https://notegen.top/cn/business)。
+
+| 名称 | 介绍 |
+| --- | --- |
+| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | 统一 API 接入主流大模型，提供 Codex、Claude Code 专属通道。 |
+| <a href="https://api.nftai.fun/register?aff=NOTE-GEN"><img src="https://files.seeusercontent.com/2026/12/11/Bwc0/nftai-notegen-A-dark-cn.svg" alt="NFTAI" width="160"></a> | **企业 AI 研发与编码团队专线**｜原厂直出 Claude Code / Codex / Gemini CLI，完美支持 NoteGen 多模态识图与知识库写作。聚合 Claude、GPT、Gemini、DeepSeek 等 13+ 家满血模型（低至官价 0.9 折起），国内直连免代理，支持子 Key 限额与数电专票/普票，注册赠 ¥2.88！ |
+| [无限星河](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | 兼容 OpenAI 接口，支持多模态与知识库能力。 |
+| <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | 一站式主流 AI 聚合 API（Claude / GPT / Gemini / Grok），优质线路、集群容灾、自建号池，按量计费且支持对公开票；注册即享免费试用额度与新人专享套餐！ |
+
+感谢 BrowserStack、[七牛云](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)、[302.AI](https://share.302.ai/jfFrIP)、[胜算云](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)、[Gitee AI](https://ai.gitee.com/)、[Netlify](https://www.netlify.com) 和 [Skywork](https://skywork.ai/p/bY47ky) 曾为 NoteGen 提供支持。
 
 ## 记录，不必打断当下的思路
 
@@ -233,19 +247,6 @@ NoteGen 是一个开源项目，欢迎参与代码、翻译、文档和产品体
     <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=956348&theme=light&t=1749194675492" alt="NoteGen on Product Hunt" width="250">
   </a>
 </p>
-
-## 致谢
-
-NoteGen 使用 BrowserStack 进行兼容性测试。
-
-同时感谢以下服务对 NoteGen 的支持：
-
-- [七牛云](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen)
-- [302.AI](https://share.302.ai/jfFrIP)
-- [胜算云](https://www.shengsuanyun.com/?from=CH_KAFLGC9O)
-- [Gitee AI](https://ai.gitee.com/)
-- [Netlify](https://www.netlify.com)
-- [Skywork](https://skywork.ai/p/bY47ky)
 
 ## 开源协议
 

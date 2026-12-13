@@ -5,11 +5,14 @@ import { giteaConnectionStoreKeys } from '@/lib/sync/gitea-connection'
 import { getWorkspacePath, getDefaultArticleAbsolutePath } from '@/lib/workspace'
 import type { CloudFolderConfig } from '@/types/sync'
 import type { WikiContext, WikiSourceReference, WikiSyncPhase, WikiSyncStatus } from '@/types/wiki'
-import { captureWikiWorkspaceGuard, getWikiContext } from './context'
+import { captureWikiWorkspaceGuard, getWikiContext, subscribeWikiWorkspaceChanges } from './context'
 import { getWikiFileCacheRevision, noteWikiFileStructureChanged, noteWikiMarkdownFileChanged } from './files'
+import { getWikiSettings } from './settings'
 import { resolveWikiSourceReference, wikiHash } from './sources'
 
 const REFRESH_DELAY = 500
+const POLL_INTERVAL = 60_000
+const MAX_RETRY_DELAY = 5 * POLL_INTERVAL
 interface WikiRecovery {
   contextId: string
   provider: string
@@ -19,7 +22,11 @@ interface WikiRecovery {
 let running: Promise<WikiRecovery> | null = null
 let recent: { recovery: WikiRecovery; at: number; revision: number } | undefined
 let timer: ReturnType<typeof setTimeout> | null = null
-let rerunRequested = false
+let refreshRequested = false
+let receivedPaths: Set<string> | undefined
+let enabled = true
+let toggleRevision = 0
+let retry: { at: number; delay: number; isCurrent: () => boolean; missing: Set<string> } | undefined
 let attached = false
 let targetRevision = 0
 const targetSettings = new Set([
@@ -32,6 +39,15 @@ const targetSettings = new Set([
 ])
 
 function foreground() { return typeof document === 'undefined' || document.visibilityState === 'visible' }
+
+export function getWikiSyncRetryDelay() {
+  return retry?.isCurrent() ? Math.max(0, retry.at - Date.now()) : 0
+}
+
+function deferRetry(isCurrent: () => boolean, missing: string[] = []) {
+  const delay = retry?.isCurrent() ? Math.min(retry.delay * 2, MAX_RETRY_DELAY) : POLL_INTERVAL
+  retry = { at: Date.now() + delay, delay, isCurrent, missing: new Set(missing) }
+}
 
 async function assertContext(context: WikiContext) {
   const current = await getWikiContext()
@@ -73,7 +89,7 @@ interface WikiReceipt {
 
 async function receiveWikiFiles(
   context: WikiContext, store: Store, manual: boolean, forCompilation: boolean, guard: () => boolean,
-  onProgress: (checked?: number, total?: number) => Promise<void>,
+  onProgress: (checked?: number, total?: number, transferring?: boolean) => Promise<void>,
 ): Promise<WikiReceipt> {
   const receipt: WikiReceipt = { phase: 'idle', writable: true, isCurrent: guard, pending: [] }
   if (await store.get('platformSwitchRecovery')) return { ...receipt, phase: 'waiting', writable: false }
@@ -129,8 +145,8 @@ async function receiveWikiFiles(
       checkpointValid = false
       await setWikiMeta(context.id, 'received-target', null)
     }
-    await onProgress(checked, total)
-  })
+    await onProgress(checked, total, transferring)
+  }, guard)
   receipt.pending.push(...batch.conflicts, ...batch.pending)
   receipt.checkpoint = remoteKey
   if (batch.conflicts.length) return { ...receipt, phase: 'failed', error: 'WIKI_SYNC_FILE_CONFLICT', writable: false }
@@ -139,26 +155,70 @@ async function receiveWikiFiles(
   return receipt
 }
 
+// Tracked Wiki writes bypass the normal note upload queue. Keep them deliverable
+// after disabling Wiki without starting a download or a local inventory.
+async function finishPendingUploads(context: WikiContext, isCurrent: () => boolean) {
+  const previous = await getWikiMeta<WikiSyncStatus>(context.id, 'sync-status')
+  if (!isCurrent()) return
+  const clearStatus = async () => {
+    await setWikiMeta<WikiSyncStatus>(context.id, 'sync-status', { phase: 'idle', error: null })
+    emitWikiUpdated()
+  }
+  if (previous?.phase === 'syncing' || (previous?.phase === 'waiting' && !previous.mode)) await clearStatus()
+  if (context.provider === 'local' || context.provider === 'selfHosted' || !foreground()
+    || (typeof navigator !== 'undefined' && !navigator.onLine)) return
+  const { isSyncConfigured } = await import('@/lib/sync/sync-manager')
+  if (!await isSyncConfigured() || !isCurrent()) return
+  const { flushPendingWikiUploads } = await import('./pending-uploads')
+  if (!isCurrent()) return
+  const result = await flushPendingWikiUploads(context, false)
+  if (!isCurrent()) return
+  if (result.pending.length) {
+    deferRetry(isCurrent)
+    await setWikiMeta<WikiSyncStatus>(context.id, 'sync-status', {
+      mode: 'upload', phase: result.error ? 'failed' : 'waiting', error: result.error ?? null,
+      paths: result.pending.slice(0, 5), completedAt: Date.now(),
+    })
+    emitWikiUpdated()
+  } else {
+    retry = undefined
+    if (previous?.mode === 'upload') await clearStatus()
+  }
+}
+
 async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompilation: boolean): Promise<WikiRecovery> {
   const workspaceIsCurrent = captureWikiWorkspaceGuard()
   const revision = targetRevision
-  const guard = () => workspaceIsCurrent() && revision === targetRevision
+  const toggle = toggleRevision
+  const guard = () => workspaceIsCurrent() && revision === targetRevision && (manual || toggle === toggleRevision)
+  await assertContext(context)
+  const settings = await getWikiSettings(context.id)
+  if (!guard()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
+  if (toggle === toggleRevision) enabled = settings.enabled
+  if (!manual && !enabled) {
+    if (!forCompilation) await finishPendingUploads(context, guard)
+    return { contextId: context.id, provider: context.provider, writable: false, isCurrent: () => false }
+  }
   const assertCurrent = async () => {
     await assertContext(context)
     if (!guard()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
   }
-  await assertCurrent()
   const { reconcileWikiFiles, getMissingWikiIndexPagePaths, flushWikiFiles } = await import('./files')
   const status = async (state: WikiSyncStatus) => {
     await assertCurrent()
-    await setWikiMeta(context.id, 'sync-status', { ...state, paths: state.paths?.slice(0, 5), completedAt: Date.now() })
+    await setWikiMeta<WikiSyncStatus>(context.id, 'sync-status', { ...state, mode: manual ? 'manual' : undefined,
+      paths: state.paths?.slice(0, 5), completedAt: Date.now() })
     emitWikiUpdated()
   }
   const store = await Store.load('store.json')
   const dirtyVersion = await getWikiMeta<number>(context.id, 'dirty-version') ?? 0
   const previous = await getWikiMeta<WikiSyncStatus>(context.id, 'sync-status')
-  const onProgress = (checked?: number, total?: number) => status({ phase: 'syncing', error: null, checked, total })
+  // An automatic retry must not replace the actionable paths with a new counter.
+  const quietRetry = !manual && (previous?.phase === 'waiting' || previous?.phase === 'failed')
+  const onProgress = (checked?: number, total?: number, transferring?: boolean) => quietRetry && !transferring
+    ? Promise.resolve() : status({ phase: 'syncing', error: null, checked, total })
   let receipt: WikiReceipt
+  receivedPaths = new Set()
   try {
     receipt = await receiveWikiFiles(context, store, manual, forCompilation, guard, onProgress)
   } catch (cause) {
@@ -166,14 +226,17 @@ async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompil
     await assertCurrent()
     receipt = { phase: 'failed', error: cause instanceof Error ? cause.message : String(cause),
       writable: false, pending: [], isCurrent: guard }
+  } finally {
+    receivedPaths = undefined
   }
   const { checkpoint, isCurrent } = receipt
   let { pending, phase, writable } = receipt
   try {
     await assertCurrent()
-    await reconcileWikiFiles(context, { passive: true })
+    await reconcileWikiFiles(context, { passive: true, isCurrent: guard })
+    await assertCurrent()
     const missing = await getMissingWikiIndexPagePaths(context)
-    pending = [...new Set([...pending, ...missing])]
+    pending = [...new Set(receipt.error ? [...pending, ...missing] : [...missing, ...pending])]
     if (pending.length) {
       if (receipt.error) phase = 'failed'
       else if (phase !== 'syncing' && phase !== 'failed') phase = 'waiting'
@@ -205,7 +268,12 @@ async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompil
     }
     if (phase === 'idle' && !isCurrent()) phase = 'waiting'
     const complete = phase === 'idle' || (phase === 'manual' && writable)
-    await status({ phase, error: receipt.error ?? null, paths: pending, complete })
+    await assertCurrent()
+    // A confirmed offline copy can still be writable. Do not stall its jobs.
+    if (enabled && !writable && (phase === 'waiting' || phase === 'failed')) deferRetry(guard, missing)
+    else retry = undefined
+    await status({ phase, error: receipt.error ?? null, paths: pending, complete,
+      missingPages: phase === 'waiting' && missing.length > 0 })
     const wasIncomplete = previous?.phase === 'waiting' || previous?.phase === 'failed' || previous?.phase === 'syncing'
       || (previous?.phase === 'manual' && !previous.complete)
     if (writable && isCurrent() && (phase === 'idle' || phase === 'manual') && wasIncomplete) {
@@ -214,6 +282,7 @@ async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompil
     return { contextId: context.id, provider: context.provider, writable, isCurrent }
   } catch (cause) {
     if (guard() && (await getWikiContext()).provider === context.provider) {
+      if (enabled) deferRetry(guard)
       await status({ phase: 'failed', error: cause instanceof Error ? cause.message : String(cause) })
     }
     throw cause
@@ -221,21 +290,27 @@ async function refreshWikiFiles(context: WikiContext, manual: boolean, forCompil
 }
 
 function startRefresh(context: WikiContext, manual = false, forCompilation = false) {
+  if (timer) { clearTimeout(timer); timer = null }
+  // A compilation check skips uploads and index maintenance. It cannot consume
+  // a full refresh requested by an earlier save.
+  if (!forCompilation) refreshRequested = false
   const operation = refreshWikiFiles(context, manual, forCompilation).then(recovery => {
     recent = { recovery, at: Date.now(), revision: getWikiFileCacheRevision(context.id) }
     return recovery
   })
   running = operation.finally(() => {
     running = null
-    if (rerunRequested) { rerunRequested = false; notifyWikiChanged() }
+    scheduleRefresh()
   })
   return running
 }
 
 /** Explicit user action also works when automatic downloads are disabled. */
 export async function syncWikiNow(): Promise<void> {
+  const isCurrent = captureWikiWorkspaceGuard()
   const context = await getWikiContext()
   while (running) await running.catch(() => {})
+  if (!isCurrent()) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
   await startRefresh(context, true)
 }
 
@@ -247,6 +322,7 @@ export async function pullWikiBeforeCompilation(context?: WikiContext, manual = 
     const result = await running
     if (!manual && matches(result)) { recovery = result; break }
   }
+  if (!manual && !recovery && getWikiSyncRetryDelay()) throw new Error('WIKI_SYNC_INCOMPLETE')
   if (!manual && !recovery && recent && matches(recent.recovery) && recent.recovery.isCurrent()
     && Date.now() - recent.at < 1000 && recent.revision === getWikiFileCacheRevision(current.id)) {
     recovery = recent.recovery
@@ -256,43 +332,90 @@ export async function pullWikiBeforeCompilation(context?: WikiContext, manual = 
   return recovery.isCurrent
 }
 
-export function notifyWikiChanged(): void {
-  recent = undefined
-  if (timer) clearTimeout(timer)
+// Poll from completion, never from the start of a potentially long inventory.
+// Only actual changes during the run can request an earlier follow-up.
+function scheduleRefresh() {
+  if (timer) { clearTimeout(timer); timer = null }
+  if (!attached || running || !foreground()) return
+  const retryDelay = getWikiSyncRetryDelay()
+  if (!enabled && !refreshRequested && !retryDelay) return
+  const delay = retryDelay || (refreshRequested ? REFRESH_DELAY : POLL_INTERVAL)
   timer = setTimeout(() => {
     timer = null
-    if (running) { rerunRequested = true; return }
+    const isCurrent = captureWikiWorkspaceGuard()
+    const revision = targetRevision
     void getWikiContext().then(context => {
-      if (running) { rerunRequested = true; return }
+      if (!attached || running || !isCurrent() || revision !== targetRevision || !foreground()) return
       return startRefresh(context)
-    }).catch(error => console.warn('Wiki file refresh deferred:', error))
-  }, REFRESH_DELAY)
+    }).catch(error => {
+      if (!attached || revision !== targetRevision || !isCurrent()) return
+      if (enabled) console.warn('Wiki file refresh deferred:', error)
+      if (!timer && !running && (enabled || refreshRequested)) {
+        deferRetry(() => revision === targetRevision && isCurrent())
+        scheduleRefresh()
+      }
+    })
+  }, delay)
+}
+
+function requestRefresh() {
+  recent = undefined
+  refreshRequested = true
+  scheduleRefresh()
+}
+
+export function notifyWikiChanged(): void {
+  if (enabled) requestRefresh()
 }
 
 export function initWikiSyncRuntime(): () => void {
   if (attached || typeof window === 'undefined') return () => {}
   attached = true
+  const onTargetChanged = () => {
+    targetRevision++
+    retry = undefined
+    requestRefresh()
+  }
+  const unsubscribeWorkspace = subscribeWikiWorkspaceChanges(onTargetChanged)
   const watchTarget = Store.load('store.json').then(store => store.onChange(key => {
-    if (targetSettings.has(key)) {
-      targetRevision++
-      notifyWikiChanged()
-    }
+    if (targetSettings.has(key)) onTargetChanged()
   })).catch(error => { console.warn('Wiki sync settings listener unavailable:', error) })
-  const onForeground = () => { if (foreground()) notifyWikiChanged() }
+  let settingsRequest = 0
+  const onSettings = () => {
+    const request = ++settingsRequest
+    const revision = targetRevision
+    void getWikiSettings().then(settings => {
+      if (!attached || request !== settingsRequest || revision !== targetRevision || enabled === settings.enabled) return
+      enabled = settings.enabled
+      toggleRevision++
+      retry = undefined
+      requestRefresh()
+    }).catch(error => console.warn('Wiki sync settings unavailable:', error))
+  }
+  const onForeground = () => { if (foreground()) requestRefresh() }
+  const onOnline = () => { retry = undefined; onForeground() }
   const onLibraryActivity = ({ localRoot }: { localRoot: string }) => {
     void import('@/lib/self-hosted-sync/initial-library-choice').then(async ({ getInitialLibraryLocation, sameLibraryRoot }) => {
       const current = await getInitialLibraryLocation()
-      if (attached && sameLibraryRoot(current.localRoot, localRoot)) notifyWikiChanged()
+      if (attached && enabled && sameLibraryRoot(current.localRoot, localRoot)) {
+        retry = undefined
+        notifyWikiChanged()
+      }
     }).catch(error => console.warn('Wiki library activity unavailable:', error))
   }
-  const onArticle = ({ path }: { path: string }) => {
+  const onArticle = ({ path, wikiUploadTracked }: { path: string; wikiUploadTracked?: boolean }) => {
     noteWikiMarkdownFileChanged(path)
-    notifyWikiChanged()
+    if (retry?.missing.has(path)) retry = undefined
+    if (enabled || wikiUploadTracked) requestRefresh()
   }
   const onRemote = ({ path, workspaceRoot, kind = 'changed', previousPath, localMove = false }: {
     path: string; workspaceRoot?: string; kind?: string; previousPath?: string; localMove?: boolean
   }) => {
     const isCurrent = captureWikiWorkspaceGuard()
+    // pullFile publishes sync-pulled synchronously, before the second event
+    // checks its workspace root. Its path is already in the upcoming scan.
+    const contentChange = kind === 'changed' || kind === 'created'
+    const alreadyReceived = contentChange && receivedPaths?.has(path)
     void (async () => {
       if (workspaceRoot) {
         const workspace = await getWorkspacePath()
@@ -309,9 +432,15 @@ export function initWikiSyncRuntime(): () => void {
           if (!isCurrent()) return
           await relocatePendingWikiUploads(context, previousPath || path, previousPath ? path : undefined)
         }
+        if (alreadyReceived) return
+        if (contentChange && retry?.missing.has(path)) retry = undefined
         notifyWikiChanged()
       }
     })().catch(error => console.warn('Wiki file refresh deferred:', error))
+  }
+  const onPulled = ({ path }: { path: string }) => {
+    receivedPaths?.add(path)
+    onRemote({ path })
   }
   const onMoved = ({ oldPath, newPath }: { oldPath: string; newPath: string }) => {
     onRemote({ path: newPath, previousPath: oldPath, kind: 'moved', localMove: true })
@@ -321,7 +450,7 @@ export function initWikiSyncRuntime(): () => void {
   }
   emitter.on('article-saved', onArticle)
   emitter.on('sync-content-updated', onRemote)
-  emitter.on('sync-pulled', onRemote)
+  emitter.on('sync-pulled', onPulled)
   emitter.on('workspace-file-changed', onRemote)
   emitter.on('sync-success', notifyWikiChanged)
   emitter.on('sync-engine-completed', notifyWikiChanged)
@@ -329,19 +458,22 @@ export function initWikiSyncRuntime(): () => void {
   emitter.on('editor-file-path-changed', onMoved)
   emitter.on('editor-navigation-path-moved', onMoved)
   emitter.on('editor-navigation-path-deleted', onDeleted)
-  window.addEventListener('online', onForeground)
+  window.addEventListener('wiki-settings-changed', onSettings)
+  window.addEventListener('online', onOnline)
   document.addEventListener('visibilitychange', onForeground)
-  const interval = setInterval(onForeground, 60_000)
-  notifyWikiChanged()
+  requestRefresh()
   return () => {
     attached = false
     targetRevision++
+    unsubscribeWorkspace()
+    refreshRequested = false
+    retry = undefined
+    recent = undefined
     void watchTarget.then(unlisten => unlisten?.())
     if (timer) { clearTimeout(timer); timer = null }
-    clearInterval(interval)
     emitter.off('article-saved', onArticle)
     emitter.off('sync-content-updated', onRemote)
-    emitter.off('sync-pulled', onRemote)
+    emitter.off('sync-pulled', onPulled)
     emitter.off('workspace-file-changed', onRemote)
     emitter.off('sync-success', notifyWikiChanged)
     emitter.off('sync-engine-completed', notifyWikiChanged)
@@ -349,7 +481,8 @@ export function initWikiSyncRuntime(): () => void {
     emitter.off('editor-file-path-changed', onMoved)
     emitter.off('editor-navigation-path-moved', onMoved)
     emitter.off('editor-navigation-path-deleted', onDeleted)
-    window.removeEventListener('online', onForeground)
+    window.removeEventListener('wiki-settings-changed', onSettings)
+    window.removeEventListener('online', onOnline)
     document.removeEventListener('visibilitychange', onForeground)
   }
 }

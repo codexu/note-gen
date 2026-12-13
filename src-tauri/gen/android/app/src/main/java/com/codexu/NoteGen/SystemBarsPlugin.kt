@@ -8,6 +8,7 @@ import android.view.WindowInsetsController
 import android.webkit.WebView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -28,30 +29,44 @@ class SystemBarsArgs {
 class SystemBarsPlugin(private val activity: Activity) : Plugin(activity) {
     override fun load(webView: WebView) {
         activity.runOnUiThread {
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
             val content = activity.findViewById<View>(android.R.id.content)
             val initialLeft = content.paddingLeft
             val initialTop = content.paddingTop
             val initialRight = content.paddingRight
             val initialBottom = content.paddingBottom
+            val systemTypes = WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout()
+            val imeType = WindowInsetsCompat.Type.ime()
+            var imeDocked = false
 
-            // Older WebViews report zero CSS safe-area insets even when Tauri
-            // draws behind the system bars. Size the WebView's container instead.
+            // Size the container even on WebViews that ignore IME insets.
+            // The keyboard and navigation bar overlap at the window bottom.
             ViewCompat.setOnApplyWindowInsetsListener(content) { view, windowInsets ->
-                val types = WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout()
-                val insets = windowInsets.getInsets(types)
+                val insets = windowInsets.getInsets(systemTypes)
+                val imeBottom = windowInsets.getInsets(imeType).bottom
                 view.setPadding(
                     initialLeft + insets.left,
                     initialTop + insets.top,
                     initialRight + insets.right,
-                    initialBottom + insets.bottom
+                    initialBottom + maxOf(insets.bottom, imeBottom)
                 )
 
-                // Forward zero system insets to avoid double spacing on newer
-                // WebViews, while preserving keyboard insets and resize events.
+                // A zero initial IME inset can also mean unavailable on older devices.
+                val docked = imeBottom > insets.bottom
+                if (docked != imeDocked) {
+                    imeDocked = docked
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('notegen:android-ime', {detail: $docked}))",
+                        null
+                    )
+                }
+
+                // Forward changes with handled insets zeroed to avoid a second resize.
+                // Android does not support querying a visibility-independent IME size.
                 WindowInsetsCompat.Builder(windowInsets)
-                    .setInsets(types, Insets.NONE)
-                    .setInsetsIgnoringVisibility(types, Insets.NONE)
+                    .setInsets(systemTypes or imeType, Insets.NONE)
+                    .setInsetsIgnoringVisibility(systemTypes, Insets.NONE)
                     .build()
             }
             ViewCompat.requestApplyInsets(content)

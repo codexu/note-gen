@@ -126,12 +126,6 @@ export function ControlTodo() {
     }
   }, [fetchTags, initTags, open])
 
-  const handleDrawerAnimationEnd = useCallback((drawerOpen: boolean) => {
-    if (!drawerOpen) return
-
-    titleInputRef.current?.focus()
-  }, [])
-
   const formContent = (
     <TodoForm
       mode="create"
@@ -152,21 +146,27 @@ export function ControlTodo() {
   return (
     <>
       {isMobile ? (
-        <Drawer open={open} onOpenChange={handleOpenChange} onAnimationEnd={handleDrawerAnimationEnd}>
+        <Drawer open={open} onOpenChange={handleOpenChange}>
           <DrawerTrigger asChild>
             <TooltipButton icon={<CheckSquare />} tooltipText={t('record.mark.type.todo')} />
           </DrawerTrigger>
-          <DrawerContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
-            <DrawerHeader>
+          <DrawerContent
+            onOpenAutoFocus={event => {
+              event.preventDefault()
+              titleInputRef.current?.focus({ preventScroll: true })
+            }}
+            onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}
+          >
+            <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
               <DrawerTitle>{t('record.mark.todo.title')}</DrawerTitle>
-              <DrawerDescription>
+              <DrawerDescription className="[.mobile-keyboard-open_&]:sr-only">
                 {t('record.mark.todo.description')}
               </DrawerDescription>
             </DrawerHeader>
             <div className="px-4">
               {formContent}
             </div>
-            <DrawerFooter>
+            <DrawerFooter className="[.mobile-keyboard-open_&]:py-2">
               <Button
                 type="submit"
                 onClick={handleSuccess}

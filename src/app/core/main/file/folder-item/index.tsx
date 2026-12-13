@@ -45,6 +45,7 @@ import { debugSyncPath } from "@/lib/sync/remote-file";
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { BatchSelectionContextMenu } from "../batch-selection-context-menu";
+import { CopyPathMenu } from "../copy-path-menu";
 import { getTopLevelSelectionEntries, toFileSelectionEntry, type FileSelectionEntry } from "../file-selection";
 import { useShallow } from 'zustand/react/shallow';
 import { FileTreeRenameProgress, FileTreeRow, type FileTreeItemProps } from "../file-tree-row";
@@ -1089,6 +1090,7 @@ export function FolderItem({
             <CopyFolder item={item} shortcut={`${modKey}C`} />
             <DuplicateFolder item={item} />
             <PasteInFolder item={item} shortcut={`${modKey}V`} />
+            <CopyPathMenu path={path} disabled={!item.isLocale || operationPending || !item.name} />
             <ContextMenuSeparator />
             <UploadFolder item={item} />
             <DownloadFolder item={item} />

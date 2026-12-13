@@ -3,16 +3,18 @@
 import * as React from "react"
 import { Drawer as DrawerPrimitive } from "vaul"
 
+import { useIsMobileApp } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 
 function Drawer({
-  repositionInputs = true,
+  repositionInputs,
   ...props
 }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
+  const mobileApp = useIsMobileApp()
   return (
     <DrawerPrimitive.Root
       data-slot="drawer"
-      repositionInputs={repositionInputs}
+      repositionInputs={repositionInputs ?? !mobileApp}
       {...props}
     />
   )

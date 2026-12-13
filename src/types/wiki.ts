@@ -11,6 +11,8 @@ export interface WikiSyncStatus {
   complete?: boolean
   error: string | null
   paths?: string[]
+  missingPages?: boolean
+  mode?: 'manual' | 'upload'
   checked?: number
   total?: number
   completedAt?: number

@@ -55,9 +55,11 @@ function getProviderPromotion(config: AiConfig, template?: AiConfig | null) {
   return template?.promotion || config.promotion
 }
 
-function getProviderOptionLabel(config: AiConfig, template?: AiConfig | null) {
-  const count = config.models?.filter(model => model.model.trim()).length || 0
-  return <ProviderTitle config={config} template={template} modelCount={count} />
+function getConfiguredModelCount(config: AiConfig) {
+  if (config.models?.length) {
+    return config.models.filter(model => model.model.trim()).length
+  }
+  return config.model?.trim() ? 1 : 0
 }
 
 function ProviderTitle({ config, template, modelCount }: { config: AiConfig; template?: AiConfig | null; modelCount?: number }) {
@@ -166,20 +168,41 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     : getProviderTemplateMatch(currentConfig, providerTemplates)
   const currentPlatformNameEditable = currentConfig?.templateSource === 'custom' || !currentProviderTemplate
   const proxyURLInvalid = currentConfig?.proxyMode === 'custom' && !isValidProxyURL(currentConfig.proxyURL)
-  const getConfiguredModelCount = (config: AiConfig) => config.models?.filter(model => model.model.trim()).length || 0
-  const sortedUserCustomModels = [...userCustomModels].sort((left, right) => (
-    getConfiguredModelCount(right) - getConfiguredModelCount(left)
-  ))
   const configuredModelCount = currentConfig ? getConfiguredModelCount(currentConfig) : 0
   const providerConfigured = Boolean(currentConfig?.baseURL && configuredModelCount > 0)
-  const configuredTemplateKeys = new Set(userCustomModels.flatMap(config => {
-    if (config.templateSource === 'custom') return []
-    const template = getProviderTemplateMatch(config, providerTemplates)
+  const savedProviders = userCustomModels.map(provider => ({
+    provider,
+    template: provider.templateSource === 'custom'
+      ? null
+      : getProviderTemplateMatch(provider, providerTemplates),
+    modelCount: getConfiguredModelCount(provider),
+    value: provider.key,
+    needsAdding: false,
+  }))
+  const configuredTemplateKeys = new Set(savedProviders.flatMap(({ template }) => {
     return template ? [template.templateKey || template.key] : []
   }))
   const availableProviderTemplates = providerTemplates.filter(template => (
     !configuredTemplateKeys.has(template.templateKey || template.key)
   ))
+  const templatePositions = new Map(providerTemplates.map((template, index) => [template.key, index]))
+  const providerList = [
+    ...savedProviders,
+    ...availableProviderTemplates.map(template => ({
+      provider: template,
+      template,
+      modelCount: 0,
+      value: `template:${template.templateKey || template.key}`,
+      needsAdding: true,
+    })),
+  ].sort((left, right) => {
+    if (left.modelCount > 0 || right.modelCount > 0) {
+      return right.modelCount - left.modelCount
+    }
+    const leftPosition = templatePositions.get(left.template?.key ?? '') ?? providerTemplates.length
+    const rightPosition = templatePositions.get(right.template?.key ?? '') ?? providerTemplates.length
+    return leftPosition - rightPosition
+  })
   
   const parseHeadersToKeyValue = (headers: Record<string, string> = {}) => {
     return Object.entries(headers).map(([key, value]) => ({
@@ -503,48 +526,45 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                         setActiveTab('connection')
                       }
                     }}
-                    options={[
-                      ...sortedUserCustomModels.map(provider => {
-                        const template = provider.templateSource === 'custom'
-                          ? null
-                          : getProviderTemplateMatch(provider, providerTemplates)
-                        return {
-                          value: provider.key,
-                          label: getProviderOptionLabel(provider, template),
-                        }
-                      }),
-                      ...availableProviderTemplates.map(template => ({
-                        value: `template:${template.templateKey || template.key}`,
-                        label: getProviderOptionLabel(template),
-                      })),
-                    ]}
+                    options={providerList.map(({ provider, template, modelCount, value }) => ({
+                      value,
+                      label: <ProviderTitle config={provider} template={template} modelCount={modelCount} />,
+                    }))}
                   />
                 </div>
 
                 {!embedded && <div className="app-panel-scrollbar hidden max-h-[52vh] flex-col gap-3 overflow-y-auto pr-1 lg:flex">
                   <ItemGroup className="gap-2">
-                    {sortedUserCustomModels.map(provider => {
-                      const selected = provider.key === selectedAiConfig
-                      const count = getConfiguredModelCount(provider)
-                      const providerTemplate = provider.templateSource === 'custom'
-                        ? null
-                        : getProviderTemplateMatch(provider, providerTemplates)
+                    {providerList.map(({ provider, template, modelCount, value, needsAdding }) => {
+                      const selected = value === selectedAiConfig
+                      const templateKey = provider.templateKey || provider.key
                       return (
                         <Item
                           className="group/provider flex-nowrap text-left data-[state=on]:border-primary data-[state=on]:bg-primary/5"
                           data-state={selected ? 'on' : 'off'}
-                          key={provider.key}
+                          key={value}
                           asChild
                           variant="outline"
                           size="sm"
                         >
-                          <motion.button initial="rest" whileHover="hovered" whileFocus="hovered" type="button" onClick={() => {
-                            setSelectedAiConfig(provider.key)
-                            setActiveTab('connection')
-                          }}>
+                          <motion.button
+                            initial="rest"
+                            whileHover="hovered"
+                            whileFocus="hovered"
+                            type="button"
+                            disabled={needsAdding && Boolean(addingTemplateKey)}
+                            onClick={() => {
+                              if (needsAdding) {
+                                void addProviderFromTemplate(provider)
+                                return
+                              }
+                              setSelectedAiConfig(value)
+                              setActiveTab('connection')
+                            }}
+                          >
                             <ItemMedia variant="default" className="shrink-0">
                               <Avatar size="sm">
-                                <AvatarImage src={providerTemplate?.icon || provider.icon} alt={provider.title} />
+                                <AvatarImage src={template?.icon || provider.icon} alt={provider.title} />
                                 <AvatarFallback
                                   className={provider.templateSource === 'custom' ? 'text-base font-semibold' : undefined}
                                   style={getCustomPlatformAvatarStyle(provider)}
@@ -554,8 +574,11 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                               </Avatar>
                             </ItemMedia>
                             <ItemContent className="min-w-0">
-                              <ItemTitle className="min-w-0 w-full"><ProviderTitle config={provider} template={providerTemplate} modelCount={count} /></ItemTitle>
+                              <ItemTitle className="min-w-0 w-full"><ProviderTitle config={provider} template={template} modelCount={modelCount} /></ItemTitle>
                             </ItemContent>
+                            {needsAdding && addingTemplateKey === templateKey ? (
+                              <ItemActions><LoaderCircle className="animate-spin" /></ItemActions>
+                            ) : null}
                           </motion.button>
                         </Item>
                       )
@@ -567,35 +590,6 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                       <LoaderCircle className="animate-spin" />{t('loadingProviderTemplates')}
                     </div>
                   ) : null}
-
-                  {availableProviderTemplates.map(template => {
-                    const templateKey = template.templateKey || template.key
-                    return (
-                      <Item className="group/provider flex-nowrap text-left" key={templateKey} asChild variant="outline" size="sm">
-                        <motion.button
-                          initial="rest"
-                          whileHover="hovered"
-                          whileFocus="hovered"
-                          type="button"
-                          disabled={Boolean(addingTemplateKey)}
-                          onClick={() => void addProviderFromTemplate(template)}
-                        >
-                          <ItemMedia variant="default" className="shrink-0">
-                            <Avatar size="sm">
-                              <AvatarImage src={template.icon} alt={template.title} />
-                              <AvatarFallback>{getPlatformAvatarFallback(template)}</AvatarFallback>
-                            </Avatar>
-                          </ItemMedia>
-                          <ItemContent className="min-w-0">
-                            <ItemTitle className="min-w-0 w-full"><ProviderTitle config={template} modelCount={0} /></ItemTitle>
-                          </ItemContent>
-                          {addingTemplateKey === templateKey ? (
-                            <ItemActions><LoaderCircle className="animate-spin" /></ItemActions>
-                          ) : null}
-                        </motion.button>
-                      </Item>
-                    )
-                  })}
                 </div>}
 
                 <div className={embedded ? undefined : "border-t pt-3 [&>button]:w-full"}>

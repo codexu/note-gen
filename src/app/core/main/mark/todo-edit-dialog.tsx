@@ -61,20 +61,14 @@ export function TodoEditDialog({ mark, open, onOpenChange }: TodoEditDialogProps
 
   const handleOpenAutoFocus = useCallback((event: Event) => {
     event.preventDefault()
+    titleInputRef.current?.focus({ preventScroll: true })
   }, [])
-
-  const handleAnimationEnd = useCallback((event: React.AnimationEvent<HTMLDivElement>) => {
-    if (!open || event.currentTarget.dataset.state !== 'open') return
-
-    titleInputRef.current?.focus()
-  }, [open])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="min-w-full md:min-w-[550px]"
         onOpenAutoFocus={handleOpenAutoFocus}
-        onAnimationEnd={handleAnimationEnd}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">

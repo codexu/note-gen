@@ -77,7 +77,7 @@ function SyncAction({ sync }: { sync: WikiSyncState }) {
   return <Button variant={sync.phase === 'failed' || sync.phase === 'manual' ? 'outline' : 'ghost'} size="sm"
     className="w-fit self-start" onClick={() => void sync.synchronize()}>
     <RefreshCw data-icon="inline-start" />
-    {t(sync.phase === 'failed' ? 'retrySync' : 'syncNow')}
+    {t(sync.phase === 'failed' || sync.phase === 'waiting' ? 'retrySync' : 'syncNow')}
   </Button>
 }
 
@@ -90,6 +90,7 @@ function SyncDetails({ status, sync }: { status: WikiSyncStatus | null; sync: Wi
     {phase === 'syncing' && status?.phase === 'syncing' && status.total !== undefined && status.checked !== undefined &&
       <span>{t('syncProgress', { checked: status.checked, total: status.total })}</span>}
     {phase === 'failed' && error && <span className="break-words">{formatSyncDataError(errorMessage(error), syncError)}</span>}
+    {phase === 'waiting' && status?.missingPages && <span>{t('syncMissingPages')}</span>}
     {(phase === 'failed' || phase === 'waiting') && Boolean(status?.paths?.length) && <ul className="list-disc pl-4">
       {status?.paths?.map(path => <li key={path} className="break-all">{path}</li>)}
     </ul>}

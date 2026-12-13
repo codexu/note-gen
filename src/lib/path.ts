@@ -1,8 +1,46 @@
+import { sep } from '@tauri-apps/api/path'
 import type { DirTree } from "@/stores/article"
+
+// POSIX 文件名可以包含反斜杠。预渲染和非 Tauri 环境也保留原名。
+export function normalizePathSeparators(path: string) {
+  if (!path.includes('\\') || typeof window === 'undefined') return path
+  try {
+    return sep() === '\\' ? path.replace(/\\/g, '/') : path
+  } catch {
+    return path
+  }
+}
+
+export function getPathName(path: string) {
+  return normalizePathSeparators(path).split('/').pop() || ''
+}
+
+function isAbsoluteOrVirtualPath(path: string) {
+  return (
+    path.startsWith('/')
+    || /^[a-zA-Z]:[\\/]/.test(path)
+    || path.startsWith('\\\\')
+    || /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(path)
+  )
+}
+
+/**
+ * 规范化工作区相对路径，统一使用 `/` 分隔符。
+ * 保留绝对路径（含 Windows 盘符与 UNC 路径）及虚拟标签路径（如 `record://`、`canvas://`）。
+ */
+export function normalizeRelativePath(path: string) {
+  if (!path || isAbsoluteOrVirtualPath(path)) {
+    return path
+  }
+  return normalizePathSeparators(path)
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+}
 
 export function joinRelativePath(...parts: string[]) {
   return parts
-    .map(part => part.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+    .map(part => normalizePathSeparators(part.trim()).replace(/^\/+|\/+$/g, ''))
     .filter(Boolean)
     .join('/')
 }
@@ -23,11 +61,12 @@ export function computedParentPath(item: DirTree) {
 }
 
 export function getCurrentFolder(path: string, fileTree: DirTree[]) {
-  if (path === '') {
+  const normalizedPath = normalizeRelativePath(path)
+  if (normalizedPath === '') {
     return undefined
   }
   let currentFolder: DirTree | undefined
-  const levels = path.split('/')
+  const levels = normalizedPath.split('/')
 
   for (let index = 0; index < levels.length; index++) {
     const level = levels[index]

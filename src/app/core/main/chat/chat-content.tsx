@@ -11,6 +11,7 @@ import { NoteOutput } from './message-control/note-output'
 import { MarkText } from './message-control/mark-text'
 import { ChatClipboard } from './chat-clipboard'
 import MessageControl from './message-control'
+import { ReadAloudControl } from './message-control/read-aloud-control'
 import { CopyControl } from './message-control/copy-control'
 import { MessageInfo } from './message-control/message-info'
 import { TooltipButton } from '@/components/tooltip-button'
@@ -345,6 +346,7 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children }: { 
             onClick={event => event.stopPropagation()}>
             <MessageInfo chat={chat} format="time" />
             <CopyControl chat={chat} variant="ghost" />
+            {chat.type === 'chat' && <ReadAloudControl chat={chat} />}
             <TooltipButton icon={<X />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={handleDelete} />
             <PluginChatMessageActions conversationId={chat.conversationId} messageId={chat.id} role={chat.role} messageType={chat.type} />
           </div>

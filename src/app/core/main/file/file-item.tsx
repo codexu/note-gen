@@ -28,6 +28,7 @@ import type { MarkdownExportFormat } from "../editor/markdown/markdown-export";
 import { setFileManagerDragData } from "./file-dnd";
 import { debugSyncPath } from "@/lib/sync/remote-file";
 import { BatchSelectionContextMenu } from "./batch-selection-context-menu";
+import { CopyPathMenu } from "./copy-path-menu";
 import { getTopLevelSelectionEntries, toFileSelectionEntry, type FileSelectionEntry } from "./file-selection";
 import { pasteIntoFolder } from "./folder-item/paste-into-folder";
 import { downloadRemoteLibraryFile, uploadLocalLibraryFile } from "@/lib/sync/remote-library";
@@ -1119,6 +1120,7 @@ export function FileItem({
                   <Kbd>{modKey}V</Kbd>
                 </ContextMenuShortcut>
               </ContextMenuItem>
+              <CopyPathMenu path={path} disabled={!item.isLocale || operationPending || !item.name} />
               <ContextMenuSeparator />
               <ContextMenuItem disabled={!item.isLocale} inset onClick={handleStartRename} menuType="file">
                 <File className="mr-2 h-4 w-4" />

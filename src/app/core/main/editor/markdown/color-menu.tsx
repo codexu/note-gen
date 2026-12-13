@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/core'
 import { useTranslations } from 'next-intl'
 import { Type, Highlighter } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ButtonTooltip } from '@/components/tooltip-button'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu'
 import { TEXT_COLORS, HIGHLIGHT_COLORS, normalizeTextColor } from './color-marks'
 
@@ -34,12 +35,14 @@ export function ColorMenu({ editor, highlight = false, owner }: { editor: Editor
       selection.current = { from, to, doc: editor.state.doc }
       restoreFocus.current = false
     }}>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant={editor.isActive(mark) ? 'secondary' : 'ghost'} size="icon-sm" title={t(highlight ? 'highlight' : 'text')} aria-label={t(highlight ? 'highlight' : 'text')} className="relative">
-          <Icon />
-          <span aria-hidden="true" className="pointer-events-none absolute bottom-0.5 left-1/2 h-0.5 w-4 -translate-x-1/2 rounded-full" style={{ backgroundColor: indicatorColor }} />
-        </Button>
-      </DropdownMenuTrigger>
+      <ButtonTooltip label={t(highlight ? 'highlight' : 'text')}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant={editor.isActive(mark) ? 'secondary' : 'ghost'} size="icon-sm" className="relative">
+            <Icon />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-0.5 left-1/2 h-0.5 w-4 -translate-x-1/2 rounded-full" style={{ backgroundColor: indicatorColor }} />
+          </Button>
+        </DropdownMenuTrigger>
+      </ButtonTooltip>
       <DropdownMenuContent data-editor-bubble-menu-owner={owner} align="start" collisionPadding={8}
         onEscapeKeyDown={() => { restoreFocus.current = true }}
         onCloseAutoFocus={event => {

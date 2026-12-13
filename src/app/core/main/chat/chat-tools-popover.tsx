@@ -11,7 +11,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { Badge } from "@/components/ui/badge"
-import { ChatToolItem } from "./chat-tool-item"
+import { AutoLinkOpenContent, ChatToolItem } from "./chat-tool-item"
 import { Separator } from "@/components/ui/separator"
 import { useMcpStore } from "@/stores/mcp"
 import { ClipboardMonitor } from "./clipboard-monitor"
@@ -65,6 +65,7 @@ export function ChatToolsPopover() {
               </div>
             </PopoverContent>
           </Popover>
+          <AutoLinkOpenContent />
           <ClipboardMonitor display="panel" />
         </div>
       </PopoverContent>

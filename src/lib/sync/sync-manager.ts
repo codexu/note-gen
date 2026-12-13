@@ -23,6 +23,7 @@ import { toast } from '@/hooks/use-toast'
 import { BaseDirectory, exists, mkdir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs'
 import { dirname, join } from '@tauri-apps/api/path'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
+import { normalizeRelativePath } from '@/lib/path'
 import { decodeSyncText, isBinaryFilePath, syncContentBytes } from './file-content'
 import { isBM25CacheFile, shouldExclude } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
@@ -177,7 +178,7 @@ export class SyncManager {
    * 获取本地文件 SHA
    */
   async getLocalSha(path: string): Promise<string | null> {
-    const meta = await getLocalFileMetadata(path)
+    const meta = await getLocalFileMetadata(normalizeRelativePath(path))
     return meta.localSha || null
   }
 
@@ -185,14 +186,15 @@ export class SyncManager {
    * 获取远程文件 SHA
    */
   async getRemoteSha(path: string): Promise<string | null> {
-    const info = await getRemoteFileInfo(path)
+    const info = await getRemoteFileInfo(normalizeRelativePath(path))
     return info.sha || null
   }
 
   /**
    * 推送文件到远程
    */
-  async pushFile(path: string, content: string | Uint8Array, overwrite = false): Promise<SyncResult> {
+  async pushFile(rawPath: string, content: string | Uint8Array, overwrite = false): Promise<SyncResult> {
+    const path = normalizeRelativePath(rawPath)
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
     if (isFileDeletionPending(path)) {
       return { success: true, action: 'none', message: '文件正在删除' }
@@ -265,12 +267,13 @@ export class SyncManager {
    * 从远程拉取文件
    */
   async pullFile(
-    path: string,
+    rawPath: string,
     // Direct pulls capture at function entry. Callers that perform version
     // checks first pass the revision captured before those awaits.
-    initialEditorMutationRevision = getEditorPathMutationRevision(path),
+    initialEditorMutationRevision = getEditorPathMutationRevision(normalizeRelativePath(rawPath)),
     localGuard?: { expectedHash?: string; expectedMissing?: boolean; proofKey?: string | null; expectedRemoteHash?: string },
   ): Promise<SyncResult> {
+    const path = normalizeRelativePath(rawPath)
     if (isBM25CacheFile(path)) return { success: true, action: 'none', message: '文件被排除在同步之外' }
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
     if (isFileDeletionPending(path)) return { success: true, action: 'none', message: '文件正在删除' }

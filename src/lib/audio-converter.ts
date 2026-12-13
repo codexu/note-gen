@@ -30,8 +30,6 @@ export async function convertToWav(audioBlob: Blob): Promise<Blob> {
 function audioBufferToWav(audioBuffer: AudioBuffer): Blob {
   const numberOfChannels = audioBuffer.numberOfChannels
   const sampleRate = audioBuffer.sampleRate
-  const format = 1 // PCM
-  const bitDepth = 16
   
   let result
   if (numberOfChannels === 2) {
@@ -43,6 +41,12 @@ function audioBufferToWav(audioBuffer: AudioBuffer): Blob {
     result = audioBuffer.getChannelData(0)
   }
   
+  return pcmToWav(result, sampleRate, numberOfChannels)
+}
+
+export function pcmToWav(result: Float32Array, sampleRate: number, numberOfChannels = 1): Blob {
+  const format = 1 // PCM
+  const bitDepth = 16
   const buffer = new ArrayBuffer(44 + result.length * 2)
   const view = new DataView(buffer)
   

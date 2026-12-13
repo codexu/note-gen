@@ -132,7 +132,7 @@ export function RecordDescriptionDialog({ mark, open, onOpenChange, onSaved, onC
               </AlertDescription>
             </Alert>
           ) : null}
-          <DialogFooter>
+          <DialogFooter className="[.mobile-keyboard-open_&]:flex-row [.mobile-keyboard-open_&]:justify-end [.mobile-keyboard-open_&]:py-2">
             <Button type="button" variant="outline" disabled={isSaving} onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
             <Button type="submit" disabled={!canSave}>{isSaving ? t('common.saving') : t('common.save')}</Button>
           </DialogFooter>

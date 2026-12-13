@@ -4,7 +4,7 @@ import { useId } from 'react'
 import { Brain } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { Slider } from '@/components/ui/slider'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import useSettingStore from '@/stores/setting'
 import useChatStore from '@/stores/chat'
 import { getReasoningEfforts, normalizeReasoningEffort, REASONING_EFFORTS } from '@/lib/ai/tauri-client'
@@ -37,14 +37,12 @@ export function ReasoningSelect() {
   const selectedIndex = Math.max(0, options.findIndex(option => option.value === (value || 'default')))
 
   return (
-    <FieldGroup className="min-w-0 px-2 py-2.5">
-      <Field className="min-w-0">
+    <FieldGroup className="min-w-0 px-2 pt-2.5 pb-3.5" title={tTools('reasoning.description')}>
+      <Field className="min-w-0 gap-3">
         <div className="flex min-w-0 items-center justify-between gap-3">
           <Brain aria-hidden="true" className="size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <FieldLabel id={`${id}-label`}>{t('title')}</FieldLabel>
-            <FieldDescription id={`${id}-description`} className="truncate text-xs">{tTools('reasoning.description')}</FieldDescription>
-          </div>
+          <FieldLabel id={`${id}-label`} className="min-w-0 flex-1">{t('title')}</FieldLabel>
+          <span id={`${id}-description`} className="sr-only">{tTools('reasoning.description')}</span>
           <output className="shrink-0 text-xs text-muted-foreground" aria-live="polite">
             {options[selectedIndex].label}
           </output>

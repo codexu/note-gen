@@ -299,9 +299,9 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
             <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
           </DrawerTrigger>
           <DrawerContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
-            <DrawerHeader>
+            <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
               <DrawerTitle>{t('record.mark.link.title') || '链接记录'}</DrawerTitle>
-              <DrawerDescription>
+              <DrawerDescription className="[.mobile-keyboard-open_&]:sr-only">
                 {t('record.mark.link.description') || '输入网页链接，系统将自动爬取页面内容并保存'}
               </DrawerDescription>
             </DrawerHeader>
@@ -316,6 +316,10 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
               <div className="relative">
                 <Input
                   placeholder="https://example.com"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   disabled={loading}
@@ -331,8 +335,8 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                 )}
               </div>
             </div>
-            <DrawerFooter className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
+            <DrawerFooter className="items-center justify-between gap-3 [.mobile-keyboard-open_&]:flex-row [.mobile-keyboard-open_&]:py-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Checkbox
                   id="auto-read-clipboard-mobile"
                   checked={autoReadClipboard}
@@ -346,7 +350,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
                   {t('record.mark.link.autoReadClipboard') || '自动读取剪贴板链接'}
                 </Label>
               </div>
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
                 <p className="text-sm text-zinc-500">
                   {loading ? '正在爬取页面内容...' : ''}
                 </p>

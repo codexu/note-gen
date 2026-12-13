@@ -1,5 +1,6 @@
 'use client'
 
+import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
@@ -10,6 +11,7 @@ import Link from '@tiptap/extension-link'
 import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import { MarkdownTaskList } from './markdown-task-list'
+import { hasEmptyParagraph, serializeMarkdownSelection, writeClipboardBlocks } from './markdown-selection'
 import CharacterCount from '@tiptap/extension-character-count'
 import { ColorHighlight, TextColor, normalizeTextColor } from './color-marks'
 import Underline from '@tiptap/extension-underline'
@@ -32,7 +34,7 @@ import { closeHistory, redoDepth, undoDepth } from '@tiptap/pm/history'
 import { StepMap } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import 'katex/dist/katex.min.css'
-import { InlineMath, BlockMath } from './math-extension'
+import { InlineMath, BlockMath, EscapedDollar } from './math-extension'
 import { MermaidDiagram } from './mermaid-extension'
 import { WikiMetadata } from './wiki-metadata-extension'
 import { WikiCitations } from './wiki-citation-extension'
@@ -67,6 +69,7 @@ import { ImageBubbleMenu } from './image-bubble-menu'
 import { toast } from '@/hooks/use-toast'
 import { TableContextToolbar } from './table-context-toolbar'
 import { TableScrollbar } from './table-scrollbar'
+import { useMobileCaret } from './use-mobile-caret'
 import { AgentDiffNavigation } from './agent-diff-navigation'
 import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-views'
 import { FooterBar } from './footer-bar/index'
@@ -695,23 +698,6 @@ function moveEditorBlockByOffset(target: EditorBlockTarget | null, direction: -1
   })
 }
 
-function getEditorBlockMarkdown(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return null
-  }
-
-  const { editor, from, to } = resolvedTarget
-  if (!editor.markdown) {
-    return null
-  }
-
-  return editor.markdown.serialize({
-    type: 'doc',
-    content: editor.state.doc.slice(from, to).content.toJSON(),
-  })
-}
-
 function copyEditorBlockContent(target: EditorBlockTarget | null) {
   const resolvedTarget = resolveEditorBlockTarget(target)
   if (!resolvedTarget) {
@@ -728,10 +714,12 @@ function copyEditorBlockContent(target: EditorBlockTarget | null) {
 }
 
 function copyEditorBlockMarkdown(target: EditorBlockTarget | null) {
-  const markdown = getEditorBlockMarkdown(target)
-  if (markdown !== null) {
-    void navigator.clipboard.writeText(markdown)
-  }
+  const resolvedTarget = resolveEditorBlockTarget(target)
+  if (!resolvedTarget) return
+
+  const { editor, from, to } = resolvedTarget
+  if (!editor.markdown) return
+  void writeClipboardBlocks(editor.view, editor.markdown, editor.state.doc.slice(from, to))
 }
 
 function clearEditorBlockFormatting(target: EditorBlockTarget | null) {
@@ -1735,28 +1723,6 @@ function normalizePastedTableFragment(
   return Fragment.fromArray(nodes)
 }
 
-function isInlineCodeOnlySelection(selection: Selection, slice: Slice): boolean {
-  if (!selection.$from.sameParent(selection.$to)) return false
-
-  let hasText = false
-  let containsOnlyInlineCode = true
-
-  slice.content.descendants(node => {
-    if (node.isText) {
-      hasText = true
-      if (!node.marks.some(mark => mark.type.name === 'code')) {
-        containsOnlyInlineCode = false
-      }
-    } else if (node.isInline) {
-      containsOnlyInlineCode = false
-    }
-
-    return containsOnlyInlineCode
-  })
-
-  return hasText && containsOnlyInlineCode
-}
-
 // 自定义扩展：处理粘贴 Markdown 文本
 const PasteMarkdown = Extension.create({
   name: 'pasteMarkdown',
@@ -1775,9 +1741,9 @@ const PasteMarkdown = Extension.create({
               ? slice
               : new Slice(content, slice.openStart, slice.openEnd)
           },
-          handlePaste(_view, event, _slice) {
-            void _slice
-            const rawText = (event as ClipboardEvent).clipboardData?.getData('text/plain')
+          handlePaste(_view, event, slice) {
+            const clipboard = event.clipboardData
+            const rawText = clipboard?.getData('text/plain')
 
             if (!rawText) {
               return false
@@ -1801,6 +1767,12 @@ const PasteMarkdown = Extension.create({
             if (table) {
               editor.commands.insertContent(table)
               return true
+            }
+
+            // Leave the parsed ProseMirror slice intact. Markdown treats a
+            // deliberate empty paragraph and a block separator identically.
+            if (hasEmptyParagraph(slice) && clipboard?.getData('text/html').includes('data-pm-slice=')) {
+              return false
             }
 
             // 检查文本是否看起来像 Markdown
@@ -2333,6 +2305,7 @@ function looksLikeMarkdown(text: string): boolean {
     /^>\s/.test(text) || // 引用
     /^```[\s\S]*```$/.test(text) || // 代码块
     /`[^`]+`/.test(text) || // 行内代码
+    text.includes('\\$') || // 转义的美元符号
     /\$\$[\s\S]+?\$\$/.test(text) || // 块级公式
     /(^|[^\$])\$[^\$\n]+\$(?!\$)/.test(text) // 行内公式
   )
@@ -2974,6 +2947,7 @@ export function TipTapEditor({
           imageDescription: tAgentDiff('imageDescription'), title: tAgentDiff('title'),
         },
       }),
+      EscapedDollar,
       InlineMath,
       BlockMath,
       MermaidDiagram,
@@ -3666,6 +3640,19 @@ export function TipTapEditor({
     flushMarkdownChange(editor)
     return getVisualMarkdownSnapshot(editor)
   }, [editor, flushMarkdownChange, getVisualMarkdownSnapshot, isSourceView])
+
+  const getReadingText = useCallback(() => {
+    if (isSourceView) {
+      const { from, to } = sourceSelectionRef.current
+      const markdown = getCurrentMarkdownSnapshot()
+      return from !== to ? markdown.slice(from, to) : markdown
+    }
+    if (editor && !editor.isDestroyed && !editor.state.selection.empty) {
+      const { from, to } = editor.state.selection
+      return editor.state.doc.textBetween(from, to, '\n', '\n')
+    }
+    return getCurrentMarkdownSnapshot()
+  }, [editor, getCurrentMarkdownSnapshot, isSourceView])
 
   useLayoutEffect(() => {
     if (!markdownFlushRef) return
@@ -4535,7 +4522,7 @@ export function TipTapEditor({
       if (isMobile) {
         scrollContainerRef.current.scrollTop = initialScrollTop
         requestAnimationFrame(() => {
-          if (!isCurrentOperation()) return
+          if (!isCurrentOperation() || editor.isFocused) return
           if (scrollContainerRef.current) {
             scrollContainerRef.current.scrollTop = initialScrollTop
           }
@@ -4596,21 +4583,20 @@ export function TipTapEditor({
           return
         }
 
-        scrollContainerRef.current.scrollTop = savedViewState.scrollTop
+        if (!isMobile || !editor.isFocused) {
+          scrollContainerRef.current.scrollTop = savedViewState.scrollTop
+        }
         setIsRestoringMobileView(false)
         if (isMobile) {
-          window.setTimeout(() => {
-            if (!isCurrentOperation()) return
+          // Once editing starts the live caret owns scrolling.
+          const restoreScroll = () => {
+            if (!isCurrentOperation() || editor.isFocused) return
             if (scrollContainerRef.current && restoredViewPathRef.current === path) {
               scrollContainerRef.current.scrollTop = savedViewState.scrollTop
             }
-          }, 0)
-          window.setTimeout(() => {
-            if (!isCurrentOperation()) return
-            if (scrollContainerRef.current && restoredViewPathRef.current === path) {
-              scrollContainerRef.current.scrollTop = savedViewState.scrollTop
-            }
-          }, 50)
+          }
+          window.setTimeout(restoreScroll, 0)
+          window.setTimeout(restoreScroll, 50)
         }
         restoredViewPathRef.current = path
         lastViewStateRef.current = {
@@ -4636,108 +4622,37 @@ export function TipTapEditor({
     restoreEditorViewState(activeFilePath)
   }, [activeFilePath, isActive, isSourceView, restoreEditorViewState])
 
-  const scrollMobileSelectionIntoView = useCallback(() => {
-    if (!isMobile || !editor || editor.isDestroyed || !editor.isFocused || !scrollContainerRef.current) {
-      return
+  const followMobileCaret = useMobileCaret(useCallback(() => {
+    const scroller = scrollContainerRef.current
+    if (!isMobile || !isActive || !editable || isSourceView || !scroller || !editor || editor.isDestroyed) {
+      return null
     }
 
-    const scrollContainer = scrollContainerRef.current
-    let selectionCoords: { top: number; bottom: number }
-
-    try {
-      selectionCoords = editor.view.coordsAtPos(editor.state.selection.from)
-    } catch {
-      return
+    const isCurrent = captureEditorOperation()
+    const view = editor.view
+    return {
+      scroller,
+      content: view.dom,
+      canFollow: () => isCurrent() && editor.isEditable && !view.isDestroyed
+        && !externalUpdateCounterRef.current && !applyingReadOnlySnapshotRef.current,
+      isComposing: () => view.composing,
+      readCaret: () => {
+        const { selection } = view.state
+        if (!selection.empty) return null
+        return view.coordsAtPos(selection.head)
+      },
     }
-
-    const containerRect = scrollContainer.getBoundingClientRect()
-    const visualViewport = window.visualViewport
-    const viewportTop = visualViewport?.offsetTop ?? 0
-    const viewportBottom = viewportTop + (visualViewport?.height ?? window.innerHeight)
-    const visibleTop = Math.max(containerRect.top, viewportTop) + 16
-    const visibleBottom = Math.min(containerRect.bottom, viewportBottom) - 24
-
-    if (visibleBottom <= visibleTop) {
-      return
-    }
-
-    let nextScrollTop = scrollContainer.scrollTop
-
-    if (selectionCoords.bottom > visibleBottom) {
-      nextScrollTop += selectionCoords.bottom - visibleBottom
-    } else if (selectionCoords.top < visibleTop) {
-      nextScrollTop -= visibleTop - selectionCoords.top
-    } else {
-      return
-    }
-
-    const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight)
-    const clampedScrollTop = Math.max(0, Math.min(maxScrollTop, nextScrollTop))
-
-    if (Math.abs(clampedScrollTop - scrollContainer.scrollTop) < 1) {
-      return
-    }
-
-    scrollContainer.scrollTo({
-      top: clampedScrollTop,
-      behavior: 'auto',
-    })
-  }, [editor, isMobile])
+  }, [activeFilePath, captureEditorOperation, editable, editor, isActive, isMobile, isSourceView]))
 
   useEffect(() => {
-    if (!editor || !isMobile) {
-      return
-    }
-
-    let scrollTimer: number | null = null
-    let viewportSettleAt = 0
-    let scrollFrame: number | null = null
-    const isCurrentOperation = captureEditorOperation()
-
-    const scheduleSelectionScroll = (minimumDelay = 0) => {
-      if (!editor.isFocused || externalUpdateCounterRef.current > 0 || applyingReadOnlySnapshotRef.current) {
-        return
-      }
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer)
-      }
-
-      const delay = Math.max(minimumDelay, viewportSettleAt - Date.now())
-      scrollTimer = window.setTimeout(() => {
-        scrollTimer = null
-        if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
-        scrollFrame = requestAnimationFrame(() => {
-          scrollFrame = null
-          if (isCurrentOperation()) scrollMobileSelectionIntoView()
-        })
-      }, delay)
-    }
-    const handleEditorFocus = () => {
-      viewportSettleAt = Date.now() + 320
-      scheduleSelectionScroll()
-    }
-    const handleSelectionUpdate = () => scheduleSelectionScroll()
-    const handleViewportChange = () => {
-      viewportSettleAt = Date.now() + 120
-      scheduleSelectionScroll()
-    }
-
-    editor.on('focus', handleEditorFocus)
-    editor.on('selectionUpdate', handleSelectionUpdate)
-    window.visualViewport?.addEventListener('resize', handleViewportChange)
-    window.visualViewport?.addEventListener('scroll', handleViewportChange)
-
+    if (!editor || !isMobile || !isActive || !editable || isSourceView) return
+    editor.on('selectionUpdate', followMobileCaret)
+    editor.on('update', followMobileCaret)
     return () => {
-      if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer)
-      }
-      editor.off('focus', handleEditorFocus)
-      editor.off('selectionUpdate', handleSelectionUpdate)
-      window.visualViewport?.removeEventListener('resize', handleViewportChange)
-      window.visualViewport?.removeEventListener('scroll', handleViewportChange)
+      editor.off('selectionUpdate', followMobileCaret)
+      editor.off('update', followMobileCaret)
     }
-  }, [activeFilePath, captureEditorOperation, editor, isActive, isMobile, scrollMobileSelectionIntoView])
+  }, [editable, editor, followMobileCaret, isActive, isMobile, isSourceView])
 
   // 普通点击编辑链接；组合键点击直接打开链接。
   useEffect(() => {
@@ -5703,23 +5618,22 @@ export function TipTapEditor({
         return
       }
 
-      // Preserve Markdown for mixed selections, but expose inline code itself when copied alone.
       const slice = editor.state.doc.slice(from, to)
-      const selectionJson = slice.content.toJSON()
       const plainTextTable = getPlainTextTableClipboardContent(slice)
-      const clipboardText = plainTextTable ?? (isInlineCodeOnlySelection(selection, slice)
-        ? slice.content.textBetween(0, slice.content.size, '\n')
-        // A same-block slice already contains inline nodes. Wrapping them in a doc
-        // makes the Markdown renderer join every text node as a separate block.
-        : selection.$from.sameParent(selection.$to)
-          ? editor.markdown.renderNodes(selectionJson)
-          : editor.markdown.serialize({
-              type: 'doc',
-              content: selectionJson,
-            }))
+      const clipboardText = plainTextTable ?? serializeMarkdownSelection(editor.markdown, selection, slice)
 
       // Write Markdown to clipboard
       if (event.clipboardData) {
+        // Copy already has ProseMirror's HTML. Cut runs in capture phase
+        // before the native handler, so supply the same slice ourselves.
+        if (isCut && plainTextTable === null && hasEmptyParagraph(slice)) {
+          try {
+            const { dom } = editor.view.serializeForClipboard(selection.content())
+            event.clipboardData.setData('text/html', dom.innerHTML)
+          } catch {
+            // Continue with Markdown if the webview rejects rich clipboard data.
+          }
+        }
         event.clipboardData.setData('text/plain', clipboardText)
         event.preventDefault()
         if (isCut) {
@@ -8204,7 +8118,7 @@ export function TipTapEditor({
                 : "overflow-x-clip overflow-y-visible",
             scrollable && !isMobile && "editor-scroll-container-custom",
             contentHeader && isSourceView && "flex flex-col",
-            isMobile && (isRecordDocument ? 'mobile-record-editor-scroll' : 'mobile-under-dock-scroll mobile-writing-editor-scroll'),
+            isMobile && (isRecordDocument ? 'mobile-record-editor-scroll' : 'mobile-writing-editor-scroll'),
             isMobile && activeFilePath && isRestoringMobileView && "opacity-0"
           )}
           onScroll={handleEditorScroll}
@@ -8306,6 +8220,7 @@ export function TipTapEditor({
             ) : null}
             <SourceMarkdownEditor
               key={activeFilePath}
+              mobileActive={isMobile && isActive}
               value={sourceMarkdown}
               editable={editable}
               showLineNumbers={showSourceLineNumbers}
@@ -8501,6 +8416,7 @@ export function TipTapEditor({
           {editable && showEditorUndoRedo ? (
             <RecordEditorHistory {...recordUndoRedo} onAction={runRecordHistoryAction} mobile={hasMobileRecordFormat} />
           ) : null}
+          {hasMobileRecordFormat && <ReadAloudButton source={editor} getText={getReadingText} size="icon" />}
           {hasMobileRecordFormat ? (
             <MobileRecordEditorTools
               editor={editor}

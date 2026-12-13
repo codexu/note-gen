@@ -1,5 +1,6 @@
 'use client'
 
+import { ReadAloudButton } from '@/components/read-aloud-button'
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import { Editor } from '@tiptap/react'
@@ -40,6 +41,7 @@ import { cn } from '@/lib/utils'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
+import { ButtonTooltip } from '@/components/tooltip-button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import {
@@ -83,9 +85,14 @@ const POPULAR_LANGUAGES = [
 
 function ToolbarButton({
   active = false,
+  title,
   ...props
-}: React.ComponentProps<typeof Button> & { active?: boolean }) {
-  return <Button type="button" variant={active ? "secondary" : "ghost"} size="icon-sm" {...props} />
+}: React.ComponentProps<typeof Button> & { active?: boolean; title: string }) {
+  return (
+    <ButtonTooltip label={title}>
+      <Button type="button" variant={active ? "secondary" : "ghost"} size="icon-sm" {...props} />
+    </ButtonTooltip>
+  )
 }
 
 function ToolbarSeparator() {
@@ -763,14 +770,11 @@ export function BubbleMenu({
                   aria-label={t('bubbleMenu.linkUrl')}
                 />
                 <InputGroupAddon align="inline-end">
-                  <InputGroupButton
-                    size="icon-xs"
-                    onClick={openCurrentLink}
-                    disabled={!linkEditor.url.trim()}
-                    title={t('bubbleMenu.openLink')}
-                  >
-                    <ExternalLink />
-                  </InputGroupButton>
+                  <ButtonTooltip label={t('bubbleMenu.openLink')}>
+                    <InputGroupButton size="icon-xs" onClick={openCurrentLink} disabled={!linkEditor.url.trim()}>
+                      <ExternalLink />
+                    </InputGroupButton>
+                  </ButtonTooltip>
                 </InputGroupAddon>
               </InputGroup>
             </Field>
@@ -975,6 +979,11 @@ export function BubbleMenu({
           <ToolbarButton active={isActive('codeBlock')} onClick={toggleCodeBlock} title={t('bubbleMenu.codeBlock')}><Code /></ToolbarButton>
         </div>
 
+        <ToolbarSeparator />
+
+        <span onMouseDown={event => event.preventDefault()} className="inline-flex">
+          <ReadAloudButton source={editor} getText={() => getSelectedText(editor)} selection size="icon-sm" />
+        </span>
       </div>
       )}
     </div>

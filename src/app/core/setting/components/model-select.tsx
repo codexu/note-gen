@@ -20,7 +20,7 @@ import {
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { TooltipButton } from "@/components/tooltip-button"
-import { NoteGenModelLabel } from '@/components/notegen-model-label'
+import { NoteGenModelLabel, noteGenModelDisplayName } from '@/components/notegen-model-label'
 
 interface GroupedModel {
   configKey: string
@@ -235,7 +235,7 @@ export function ModelSelect({
     const selectedItem = availableModels.find(isModelSelected)
     
     if (selectedItem) {
-      if (selectedItem.configKey === 'note-gen-free') return <span className="truncate"><NoteGenModelLabel model={selectedItem.model.model} builtin /></span>
+      if (selectedItem.configKey === 'note-gen-free') return <span className="truncate"><NoteGenModelLabel model={selectedItem.model.model} modelType={selectedItem.model.modelType} builtin /></span>
       return `${selectedItem.model.model}(${selectedItem.configTitle})`
     }
     
@@ -295,14 +295,14 @@ export function ModelSelect({
                   <CommandItem
                     key={`${item.configKey}-${item.model.id}`}
                     value={persistSelection ? item.model.id : `${item.configKey}-${item.model.id}`}
-                    keywords={[item.configTitle, item.model.model]}
+                    keywords={[item.configTitle, noteGenModelDisplayName(item.model.model, item.configKey === 'note-gen-free', item.model.modelType)]}
                     data-checked={isModelSelected(item)}
                     onSelect={(currentValue) => {
                       modelSelectChangeHandler(currentValue)
                       setOpen(false)
                     }}
                   >
-                    <NoteGenModelLabel model={item.model.model} builtin={item.configKey === 'note-gen-free'} showFree />
+                    <NoteGenModelLabel model={item.model.model} modelType={item.model.modelType} builtin={item.configKey === 'note-gen-free'} showFree />
                   </CommandItem>
                 ))}
               </CommandGroup>

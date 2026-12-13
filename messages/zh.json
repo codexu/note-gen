@@ -1718,10 +1718,10 @@
       "tts": {
         "title": "文本转语音（TTS）",
         "desc": "配置朗读功能，为聊天内容提供语音播放。",
-        "modeDesc": "默认优先使用浏览器和系统自带语音，必要时再使用模型增强体验。",
+        "modeDesc": "自动模式优先使用所选模型，不可用时改用系统语音。",
         "model": {
           "title": "朗读模型",
-          "desc": "可选。配置后可在自动模式下作为增强体验或在仅模型模式下使用。"
+          "desc": "默认使用已配置的个人模型，否则使用 NoteGen TTS。使用 NoteGen TTS 时，朗读文本会发送至云端。"
         },
         "speed": {
           "title": "语速",
@@ -1731,27 +1731,35 @@
       "stt": {
         "title": "语音转文本（STT）",
         "desc": "配置录音识别功能，将语音转换为文字记录。",
+        "dictation": {
+          "title": "聊天语音输入",
+          "desc": "自动模式对已知实时模型启用流式识别，其他模型停止录音后整段转写。分段识别会在说话停顿时上传音频，每段消耗一次额度。实时或分段录音取消后，已上传的音频无法撤回。",
+          "auto": "自动",
+          "realtime": "实时识别（OpenAI）",
+          "segmented": "停顿分段识别",
+          "file": "整段转写"
+        },
         "modeDesc": "默认优先使用浏览器原生识别，不支持时再回退到模型识别。",
         "model": {
           "title": "识别模型",
-          "desc": "可选。配置后可在自动模式下回退使用，或在仅模型模式下强制使用。"
+          "desc": "优先使用你配置的识别模型，否则使用 NoteGen STT。使用 NoteGen STT 时，录音会上传至云端转写。"
         }
       }
     },
     "readAloud": {
       "title": "朗读",
-      "desc": "配置文本朗读方式，默认优先使用系统语音，模型作为增强能力。",
+      "desc": "选择朗读模型和播放方式。",
       "options": {
         "mode": {
           "title": "运行方式",
-          "desc": "自动模式会优先使用系统语音，不可用时再尝试模型。",
+          "desc": "自动模式优先使用所选模型，不可用时改用系统语音。",
           "auto": "自动（推荐）",
           "local": "仅本地",
           "model": "仅模型"
         },
         "audioModel": {
           "title": "朗读模型",
-          "desc": "可选。配置后可在自动模式下作为增强体验，或在仅模型模式下使用。"
+          "desc": "默认使用已配置的个人模型，否则使用 NoteGen TTS。使用 NoteGen TTS 时，朗读文本会发送至云端。"
         },
         "speed": {
           "title": "语速",
@@ -3292,21 +3300,36 @@
     },
     "localMcp": {
       "title": "让 AI 访问 NoteGen",
-      "desc": "允许其他本机 AI 工具通过 MCP 访问当前工作区。",
+      "desc": "允许 AI 工具通过 MCP 访问当前工作区，默认仅限本机。",
       "serviceTitle": "NoteGen MCP Server",
       "running": "运行中",
       "stopped": "已停止",
-      "error": "端口错误",
+      "error": "启动失败",
       "portErrorTitle": "无法启动本地 MCP Server",
       "permissionDesc": "外部 AI 可管理当前工作区（{workspace}）中的全部 Markdown 文件，切换工作区后自动跟随。",
       "defaultWorkspace": "默认工作区",
       "defaultConnectionName": "NoteGen",
       "portTitle": "服务端口",
-      "portDesc": "仅监听本机，保存后立即生效；已有 Agent 需要更新连接地址。",
+      "portDesc": "保存后立即生效；已有 Agent 需要更新连接地址。",
       "save": "保存",
       "portInvalid": "端口必须是 1024 到 65535 之间的整数",
       "portSaved": "服务端口已更新",
       "portUpdateFailed": "无法更新服务端口",
+      "hostTitle": "监听范围",
+      "hostDesc": "仅本机使用 127.0.0.1。跨设备访问时，建议指定这台电脑的局域网 IP。",
+      "localOnly": "仅本机",
+      "unsavedHost": "更改尚未保存，当前配置为 {host}。",
+      "allIpv4": "所有 IPv4 接口 (0.0.0.0)",
+      "customHost": "自定义 IP",
+      "hostInvalid": "请输入有效的 IPv4 或 IPv6 地址",
+      "hostSaved": "监听地址已更新",
+      "hostUpdateFailed": "无法更新监听地址",
+      "confirmTitle": "允许其他设备访问 MCP 服务？",
+      "confirmDesc": "服务运行时将监听 {host}。0.0.0.0 或 :: 会监听所有对应的网络接口。HTTP 明文传输密钥和笔记内容，获得密钥的人可以读写和删除笔记。请仅在可信网络中使用，切换网络前改回「仅本机」。",
+      "enableServer": "开启服务",
+      "exposedTitle": "已允许网络访问",
+      "exposedDesc": "正在监听 {host}。HTTP 不加密密钥和笔记内容，请仅在可信网络中使用。",
+      "wildcardHint": "复制的配置使用本机地址 {endpoint}。在其他设备上，请将其中的回环地址替换为这台电脑的局域网 IP。",
       "connect": "开启并复制配置",
       "copyConfig": "复制连接配置",
       "configCopied": "连接配置已复制",
@@ -3501,6 +3524,31 @@
       "connectionFailed": "连接失败",
       "voice": "语音类型",
       "voiceDesc": "指定音频模型使用的语音类型，如 'alloy'、'echo'、'fable' 等。",
+      "speech": {
+        "convertRecordingToWav": "上传前将录音转换为 WAV",
+        "connected": "转写接口已响应。检测使用静音音频，未评估识别准确率。",
+        "auto": "自动",
+        "playback": "朗读方式",
+        "pcm": "流式 PCM（OpenAI）",
+        "sse": "流式 SSE（stream_format）",
+        "gateway": "流式网关（stream=true）",
+        "file": "音频文件",
+        "format": "音频格式",
+        "formatHint": "自动时优先尝试 24 kHz 单声道 PCM。指定文件格式后，按段生成并播放。",
+        "omitVoice": "使用服务端默认音色，不发送 voice",
+        "omitSpeed": "不发送语速参数 speed",
+        "inherit": "沿用语音设置",
+        "handshake": "实时连接参数",
+        "intent": "OpenAI（intent）",
+        "model": "兼容网关（intent + model）",
+        "language": "识别语言",
+        "languageHint": "留空自动检测，例如 zh、en",
+        "prompt": "识别提示词",
+        "temperature": "文件转写采样温度（0–1）",
+        "parameters": "附加请求参数（JSON）",
+        "parametersHint": "填写服务商支持的额外参数。请勿填写密钥或重复配置已有字段。",
+        "invalid": "请填写有效的 JSON 对象，并移除模型、音频或其他保留字段。"
+      },
       "voicePlaceholder": "请输入语音类型，如：alloy",
       "enableStream": "流式响应",
       "enableStreamDesc": "启用流式响应可以实时显示生成内容，但某些模型可能不支持此功能。",
@@ -4453,7 +4501,13 @@
         "unlockContext": "取消锁定",
         "removeContext": "移除关联",
         "placeholder": {
-          "default": "你可以提问或将记录整理为文章...",
+          "default": "提问，或将记录整理成文章…",
+          "chat": "想聊些什么？",
+          "write": "今天想写点什么？",
+          "create": "提问、整理记录或创作文章…",
+          "task": "输入问题，或描述你想完成的任务…",
+          "help": "有什么可以帮你的？",
+          "shortcuts": "提问，输入 @ 引用内容，/ 使用技能",
           "pending": "输入消息，发送后可在待处理列表中调整...",
           "approval": "输入修改要求以替代当前待确认操作...",
           "noApiKey": "未配置 API Key，无法使用 AI 对话功能...",
@@ -4539,6 +4593,10 @@
           "mcp": {
             "title": "MCP 服务",
             "description": "连接外部服务与工具"
+          },
+          "autoLink": {
+            "title": "自动关联当前内容",
+            "description": "将当前笔记、记录、画布或网页加入对话上下文"
           },
           "clipboard": {
             "title": "剪贴板监听",
@@ -5010,6 +5068,8 @@
         "words": "字",
         "summary": "摘要",
         "readAloud": "朗读",
+        "speechFallback": "本次改用系统语音朗读。",
+        "speechFailed": "朗读失败，请检查语音设置或稍后再试。",
         "playing": "播放中",
         "loading": "准备中",
         "stop": "停止播放",
@@ -5953,6 +6013,10 @@
       },
       "context": {
         "viewDirectory": "查看目录",
+        "copyPath": "复制路径",
+        "copyRelativePath": "复制相对路径",
+        "pathCopied": "路径已复制",
+        "copyPathFailed": "复制路径失败",
         "cut": "剪切",
         "copy": "复制",
         "paste": "粘贴",
@@ -6349,6 +6413,19 @@
     "disconnected": "未连接"
   },
   "recording": {
+    "voiceInput": "语音输入",
+    "partialTranscriptSaved": "转写中断，已将部分识别结果保留在草稿中，请检查后再发送。",
+    "voiceGesture": "点击录音，或按住说话",
+    "openingMic": "正在打开麦克风…",
+    "releaseTranscribe": "松开转文字，上滑取消",
+    "releaseCancel": "松开取消，移回继续",
+    "transcribeAndSend": "转写并发送",
+    "pauseRecording": "暂停录音",
+    "resumeRecording": "继续录音",
+    "finishRecording": "停止录音并转写",
+    "readSelection": "朗读选中文字",
+    "readDocument": "朗读选区或全文",
+    "nothingToRead": "没有可朗读的文字",
     "title": "录音识别",
     "description": "点击麦克风按钮开始录音，系统将自动识别并转换为文字记录",
     "recording": "录音中",
@@ -6365,6 +6442,8 @@
     "noAudioData": "未录制到音频数据",
     "transcriptionSuccess": "语音识别完成",
     "transcriptionEmpty": "识别结果为空",
+    "transcriptionLimit": "已达到 NoteGen STT 的使用上限，请稍后重试或使用个人模型。",
+    "transcriptionTooLarge": "NoteGen STT 支持最大 25 MB 的音频文件。",
     "transcriptionError": "语音识别失败",
     "configureModel": "配置模型",
     "retryTranscription": "重新识别",
@@ -7052,6 +7131,7 @@
     "syncProgress": "已检查 {checked} / {total} 个文件",
     "syncInProgress": "正在同步 Wiki…",
     "syncWaiting": "等待 Wiki 同步",
+    "syncMissingPages": "部分 Wiki 文件尚未下载或暂时无法读取。请在文件就绪后重试。",
     "syncManual": "Wiki 自动下载已关闭。",
     "syncNow": "同步 Wiki",
     "retrySync": "重试同步",

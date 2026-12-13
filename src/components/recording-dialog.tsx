@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -11,7 +11,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Mic, Square, Play, Pause, Loader2 } from 'lucide-react';
 import useRecordingStore from '@/stores/recording';
-import { NO_TRANSCRIPTION_MESSAGE, transcribeRecording } from '@/lib/audio';
+import { transcriptionErrorKey, transcribeRecording } from '@/lib/audio';
 import { useTranslations } from 'next-intl';
 import { toast } from '@/hooks/use-toast';
 
@@ -36,6 +36,11 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
 
   const [isProcessing, setIsProcessing] = useState(false);
 
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    pending.current?.abort()
+  }, [])
+
   // 格式化录音时长
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -48,7 +53,6 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
     try {
       await startRecording();
     } catch (error) {
-      cancelRecording();
       toast({
         title: t('error'),
         description: error instanceof Error ? error.message : t('startError'),
@@ -68,11 +72,15 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
 
   // 停止录音并识别
   const handleStop = async () => {
+    if (pending.current) return
+    const controller = new AbortController()
+    pending.current = controller
     try {
       setIsProcessing(true);
       const audioBlob = await stopRecording();
       
-      if (!audioBlob) {
+      if (controller.signal.aborted) return
+      if (!audioBlob?.size) {
         toast({
           title: t('error'),
           description: t('noAudioData'),
@@ -81,7 +89,8 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
         return;
       }
 
-      const transcription = await transcribeRecording(audioBlob);
+      const transcription = await transcribeRecording(audioBlob, controller.signal);
+      if (controller.signal.aborted) return
       
       if (transcription) {
         toast({
@@ -93,30 +102,33 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
       } else {
         toast({
           title: t('error'),
-          description: NO_TRANSCRIPTION_MESSAGE,
+          description: t('transcriptionEmpty'),
           variant: 'destructive',
         });
       }
     } catch (error) {
+      if (controller.signal.aborted) return
       console.error('语音识别失败:', error);
       toast({
         title: t('error'),
-        description: error instanceof Error ? error.message : t('transcriptionError'),
+        description: t(transcriptionErrorKey(error)),
         variant: 'destructive',
       });
     } finally {
+      pending.current = null
       setIsProcessing(false);
     }
   };
 
   // 取消录音
   const handleCancel = () => {
+    pending.current?.abort()
     cancelRecording();
     onOpenChange(false);
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => next ? onOpenChange(true) : handleCancel()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
@@ -159,6 +171,7 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
             {!isRecording && !isProcessing && (
               <Button
                 size="lg"
+                aria-label={t('voiceInput')}
                 onClick={handleStart}
                 className="size-16 rounded-full"
               >
@@ -171,6 +184,7 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
                 <Button
                   size="lg"
                   variant="outline"
+                  aria-label={t(isPaused ? 'resumeRecording' : 'pauseRecording')}
                   onClick={handlePauseResume}
                   className="size-16 rounded-full"
                 >
@@ -180,6 +194,7 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
                 <Button
                   size="lg"
                   variant="destructive"
+                  aria-label={t('finishRecording')}
                   onClick={handleStop}
                   className="size-16 rounded-full"
                   disabled={isProcessing}
@@ -195,7 +210,6 @@ export function RecordingDialog({ open, onOpenChange, onTranscriptionComplete }:
             <Button
               variant="ghost"
               onClick={handleCancel}
-              disabled={isProcessing}
             >
               {t('cancel')}
             </Button>

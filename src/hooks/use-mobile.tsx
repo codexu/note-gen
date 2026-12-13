@@ -57,6 +57,12 @@ export function MobileModeProvider({
   )
 }
 
+// A narrow desktop window can use the mobile layout without the app's
+// keyboard/viewport controller. Only the mobile route provides this context.
+export function useIsMobileApp() {
+  return React.useContext(MobileModeContext) === true
+}
+
 export function useIsMobile() {
   const forcedMobileMode = React.useContext(MobileModeContext)
   const viewportMobile = React.useSyncExternalStore(

@@ -10,7 +10,7 @@ export default function Chat() {
       <MobileChatHeader />
       <ChatContent />
       <ClipboardListener />
-      <div className="mobile-chat-input-wrapper shrink-0 px-1 pb-1">
+      <div className="mobile-chat-input-wrapper relative z-30 flex min-h-0 flex-col px-1 pb-1">
         <ChatInput />
       </div>
     </div>

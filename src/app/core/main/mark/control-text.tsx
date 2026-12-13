@@ -300,13 +300,13 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
             }}
             onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}
           >
-            <DrawerHeader>
+            <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
               <DrawerTitle>{t('record.mark.text.title')}</DrawerTitle>
-              <DrawerDescription>
+              <DrawerDescription className="[.mobile-keyboard-open_&]:sr-only">
                 {t('record.mark.text.description')}
               </DrawerDescription>
             </DrawerHeader>
-            <div className="space-y-4 px-4">
+            <div className="shrink-0 px-4">
               <RecordSaveTarget
                 mobile
                 selectedTagId={selectedTagId}
@@ -314,17 +314,18 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
                 onTagChange={setSelectedTagId}
                 onCreatingChange={setCreatingTag}
               />
-              <Textarea
-                ref={textAreaRef}
-                id="username"
-                rows={10}
-                maxRows={24}
-                value={text}
-                onChange={handleTextChange}
-              />
             </div>
-            <DrawerFooter className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
+            <Textarea
+              ref={textAreaRef}
+              aria-label={t('record.mark.text.title')}
+              className="mx-4 mt-3 w-auto resize-none"
+              rows={10}
+              maxRows={24}
+              value={text}
+              onChange={handleTextChange}
+            />
+            <DrawerFooter className="items-center justify-between gap-3 [.mobile-keyboard-open_&]:flex-row [.mobile-keyboard-open_&]:py-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Checkbox
                   id="auto-read-clipboard-mobile"
                   checked={autoReadClipboard}
@@ -337,7 +338,7 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
                   {t('record.mark.text.autoReadClipboard')}
                 </Label>
               </div>
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
                 <p className="text-sm text-zinc-500">{t('record.mark.text.characterCount', { count: text.length })}</p>
                 <Button type="submit" disabled={creatingTag || saving} onClick={handleSuccess}>{t('record.mark.text.save')}</Button>
               </div>

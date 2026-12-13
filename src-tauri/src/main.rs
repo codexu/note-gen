@@ -51,8 +51,8 @@ mod window;
 mod windows_installer;
 
 use ai::{
-    ai_binary_request, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
-    cancel_ai_request, AiRequestManager,
+    ai_binary_request, ai_speech_stream, ai_chat_completion_stream, ai_json_request, ai_multipart_request,
+    ai_transcribe_stream, ai_transcribe_append, cancel_ai_request, AiRequestManager,
 };
 use backup::{export_app_data, import_app_data, import_app_data_from_file};
 use backup_manager::{create_managed_backup, list_managed_backups, restore_managed_backup};
@@ -68,7 +68,8 @@ use local_mcp::{
     create_local_mcp_connection, get_local_mcp_status, get_or_create_local_mcp_connection,
     list_local_mcp_connections, rename_local_mcp_connection, reset_local_mcp_access_token,
     reset_local_mcp_connection_token, resolve_local_mcp_request, revoke_local_mcp_connection,
-    set_local_mcp_enabled, set_local_mcp_port, set_local_mcp_ready, LocalMcpState,
+    set_local_mcp_enabled, set_local_mcp_host, set_local_mcp_port, set_local_mcp_ready,
+    LocalMcpState,
 };
 use mcp::{
     send_mcp_message, send_mcp_notification, start_mcp_stdio_server, stop_mcp_server,
@@ -308,6 +309,9 @@ fn main() {
             analytics::track_analytics_event,
             ai_json_request,
             ai_binary_request,
+            ai_speech_stream,
+            ai_transcribe_stream,
+            ai_transcribe_append,
             ai_multipart_request,
             ai_chat_completion_stream,
             cancel_ai_request,
@@ -337,6 +341,7 @@ fn main() {
             resolve_local_mcp_request,
             revoke_local_mcp_connection,
             set_local_mcp_enabled,
+            set_local_mcp_host,
             set_local_mcp_port,
             set_local_mcp_ready,
             self_hosted_crypto::self_hosted_generate_workspace_key,

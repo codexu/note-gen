@@ -20,40 +20,371 @@ const agentDiffTokenEncoder: TokenEncoder<string> = {
   compareTokens: (left, right) => left === right,
 }
 
-export function documentChanges(before: ProseMirrorNode, after: ProseMirrorNode) {
-  const maps: StepMap[] = []
-  const collect = (oldNode: ProseMirrorNode, newNode: ProseMirrorNode, position: number): boolean => {
-    if (oldNode.eq(newNode)) return true
-    if (oldNode.type !== newNode.type) return false
-    if (oldNode.isAtom) {
-      maps.push(new StepMap([position, oldNode.nodeSize, newNode.nodeSize]))
-      return true
+export interface DocumentChange {
+  fromA: number
+  toA: number
+  fromB: number
+  toB: number
+}
+
+interface ChildEntry {
+  node: ProseMirrorNode
+  pos: number
+  key: string
+}
+
+function collectChildren(node: ProseMirrorNode, parentPos: number): ChildEntry[] {
+  const entries: ChildEntry[] = []
+  let pos = parentPos + 1
+  for (let index = 0; index < node.childCount; index += 1) {
+    const child = node.child(index)
+    entries.push({ node: child, pos, key: JSON.stringify(child.toJSON()) })
+    pos += child.nodeSize
+  }
+  return entries
+}
+
+function alignEqualChildren(
+  oldChildren: ChildEntry[],
+  newChildren: ChildEntry[],
+): Array<{ oldIndex: number; newIndex: number }> {
+  const matches: Array<{ oldIndex: number; newIndex: number }> = []
+
+  const align = (a: number, endA: number, b: number, endB: number, depth = 0) => {
+    while (a < endA && b < endB && oldChildren[a].node.eq(newChildren[b].node)) {
+      matches.push({ oldIndex: a, newIndex: b })
+      a += 1
+      b += 1
     }
-    if (!oldNode.sameMarkup(newNode)) return false
-    if (oldNode.isTextblock) {
-      // Keep adjacent text edits from merging across list items or table cells.
-      maps.push(new StepMap([position + 1, oldNode.content.size, newNode.content.size]))
-      return true
+    let suffix = 0
+    while (
+      a < endA - suffix
+      && b < endB - suffix
+      && oldChildren[endA - suffix - 1].node.eq(newChildren[endB - suffix - 1].node)
+    ) {
+      suffix += 1
     }
-    if (oldNode.childCount !== newNode.childCount) return false
-    let childPosition = position + 1
-    for (let index = 0; index < oldNode.childCount; index += 1) {
-      const child = oldNode.child(index)
-      if (!collect(child, newNode.child(index), childPosition)) return false
-      childPosition += child.nodeSize
+    const tailA = endA - suffix
+    const tailB = endB - suffix
+
+    if (a < tailA && b < tailB) {
+      const oldPositions = new Map<string, number>()
+      const newPositions = new Map<string, number>()
+      for (let i = a; i < tailA; i += 1) {
+        const key = oldChildren[i].key
+        oldPositions.set(key, oldPositions.has(key) ? -1 : i)
+      }
+      for (let j = b; j < tailB; j += 1) {
+        const key = newChildren[j].key
+        newPositions.set(key, newPositions.has(key) ? -1 : j)
+      }
+
+      const pairs: Array<{ oldIndex: number; newIndex: number }> = []
+      for (let i = a; i < tailA; i += 1) {
+        const key = oldChildren[i].key
+        const next = newPositions.get(key)
+        if (
+          oldPositions.get(key) === i
+          && next !== undefined
+          && next >= 0
+          && oldChildren[i].node.eq(newChildren[next].node)
+        ) {
+          pairs.push({ oldIndex: i, newIndex: next })
+        }
+      }
+
+      const tails: number[] = []
+      const previous = new Int32Array(pairs.length).fill(-1)
+      pairs.forEach((pair, index) => {
+        let low = 0
+        let high = tails.length
+        while (low < high) {
+          const middle = (low + high) >>> 1
+          if (pairs[tails[middle]].newIndex < pair.newIndex) low = middle + 1
+          else high = middle
+        }
+        if (low > 0) previous[index] = tails[low - 1]
+        tails[low] = index
+      })
+
+      const anchors: Array<{ oldIndex: number; newIndex: number }> = []
+      for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]) {
+        anchors.push(pairs[index])
+      }
+      anchors.reverse()
+
+      if (anchors.length > 0 && depth < 64) {
+        let curA = a
+        let curB = b
+        for (const anchor of anchors) {
+          align(curA, anchor.oldIndex, curB, anchor.newIndex, depth + 1)
+          matches.push(anchor)
+          curA = anchor.oldIndex + 1
+          curB = anchor.newIndex + 1
+        }
+        align(curA, tailA, curB, tailB, depth + 1)
+      } else if ((tailA - a + 1) * (tailB - b + 1) <= 10_000) {
+        const width = tailB - b + 1
+        const matrix = new Uint32Array((tailA - a + 1) * width)
+        for (let i = tailA - 1; i >= a; i -= 1) {
+          for (let j = tailB - 1; j >= b; j -= 1) {
+            const offset = (i - a) * width + j - b
+            matrix[offset] = oldChildren[i].node.eq(newChildren[j].node)
+              ? matrix[offset + width + 1] + 1
+              : Math.max(matrix[offset + width], matrix[offset + 1])
+          }
+        }
+        let curA = a
+        let curB = b
+        while (curA < tailA && curB < tailB) {
+          if (oldChildren[curA].node.eq(newChildren[curB].node)) {
+            matches.push({ oldIndex: curA, newIndex: curB })
+            curA += 1
+            curB += 1
+          } else {
+            const offset = (curA - a) * width + curB - b
+            if (matrix[offset + width] >= matrix[offset + 1]) curA += 1
+            else curB += 1
+          }
+        }
+      } else {
+        const positions = new Map<string, number[]>()
+        for (let j = b; j < tailB; j += 1) {
+          const list = positions.get(newChildren[j].key) ?? []
+          list.push(j)
+          positions.set(newChildren[j].key, list)
+        }
+        let curB = b
+        for (let i = a; i < tailA; i += 1) {
+          const list = positions.get(oldChildren[i].key)
+          if (!list) continue
+          let low = 0
+          let high = list.length
+          while (low < high) {
+            const middle = (low + high) >>> 1
+            if (list[middle] < curB) low = middle + 1
+            else high = middle
+          }
+          const match = list[low]
+          if (match !== undefined && oldChildren[i].node.eq(newChildren[match].node)) {
+            matches.push({ oldIndex: i, newIndex: match })
+            curB = match + 1
+          }
+        }
+      }
     }
-    return true
+
+    for (let index = 0; index < suffix; index += 1) {
+      matches.push({ oldIndex: tailA + index, newIndex: tailB + index })
+    }
   }
 
-  // Apply from right to left so every map uses its original position.
-  const mapping = collect(before, after, -1)
-    ? maps.reverse()
-    : [new StepMap([0, before.content.size, after.content.size])]
-  return ChangeSet.create(before, undefined, agentDiffTokenEncoder).addSteps(
-    after,
-    mapping,
+  align(0, oldChildren.length, 0, newChildren.length)
+  return matches
+}
+
+function nodeTextSimilarity(left: ProseMirrorNode, right: ProseMirrorNode): number {
+  const a = left.textContent.trim()
+  const b = right.textContent.trim()
+  if (!a || !b) return !a && !b && left.sameMarkup(right) ? 1 : 0
+  if (a === b) return 1
+  if (a.length < 2 || b.length < 2) return 0
+  const bigrams = new Map<string, number>()
+  for (let i = 0; i < a.length - 1; i += 1) {
+    const gram = a.slice(i, i + 2)
+    bigrams.set(gram, (bigrams.get(gram) ?? 0) + 1)
+  }
+  let shared = 0
+  for (let i = 0; i < b.length - 1; i += 1) {
+    const gram = b.slice(i, i + 2)
+    const count = bigrams.get(gram) ?? 0
+    if (count > 0) {
+      shared += 1
+      bigrams.set(gram, count - 1)
+    }
+  }
+  return (2 * shared) / ((a.length - 1) + (b.length - 1))
+}
+
+const SIMILAR_NODE_THRESHOLD = 0.4
+
+function pairSimilarChildren(
+  oldSlice: ChildEntry[],
+  newSlice: ChildEntry[],
+): Array<{ oldIndex: number; newIndex: number }> {
+  const rows = oldSlice.length
+  const cols = newSlice.length
+  if (rows === 0 || cols === 0 || rows * cols > 2_500) return []
+
+  const width = cols + 1
+  const dp = new Float64Array((rows + 1) * width)
+  const choice = new Uint8Array((rows + 1) * width) // 1 = match, 2 = skip old, 3 = skip new
+
+  for (let i = rows - 1; i >= 0; i -= 1) {
+    for (let j = cols - 1; j >= 0; j -= 1) {
+      const offset = i * width + j
+      let best = dp[(i + 1) * width + j]
+      let action = 2
+      const skipNew = dp[i * width + (j + 1)]
+      if (skipNew > best) {
+        best = skipNew
+        action = 3
+      }
+      if (oldSlice[i].node.sameMarkup(newSlice[j].node)) {
+        const similarity = nodeTextSimilarity(oldSlice[i].node, newSlice[j].node)
+        if (similarity >= SIMILAR_NODE_THRESHOLD) {
+          const matched = similarity + dp[(i + 1) * width + (j + 1)]
+          if (matched > best) {
+            best = matched
+            action = 1
+          }
+        }
+      }
+      dp[offset] = best
+      choice[offset] = action
+    }
+  }
+
+  const pairs: Array<{ oldIndex: number; newIndex: number }> = []
+  let i = 0
+  let j = 0
+  while (i < rows && j < cols) {
+    const action = choice[i * width + j]
+    if (action === 1) {
+      pairs.push({ oldIndex: i, newIndex: j })
+      i += 1
+      j += 1
+    } else if (action === 2) {
+      i += 1
+    } else {
+      j += 1
+    }
+  }
+  return pairs
+}
+
+function diffTextblock(
+  oldNode: ProseMirrorNode,
+  newNode: ProseMirrorNode,
+  posA: number,
+  posB: number,
+  out: DocumentChange[],
+) {
+  const changes = ChangeSet.create(oldNode, undefined, agentDiffTokenEncoder).addSteps(
+    newNode,
+    [new StepMap([0, oldNode.content.size, newNode.content.size])],
     'agent'
   ).changes
+  for (const change of changes) {
+    out.push({
+      fromA: posA + 1 + change.fromA,
+      toA: posA + 1 + change.toA,
+      fromB: posB + 1 + change.fromB,
+      toB: posB + 1 + change.toB,
+    })
+  }
+}
+
+export function documentChanges(before: ProseMirrorNode, after: ProseMirrorNode): DocumentChange[] {
+  const changes: DocumentChange[] = []
+
+  const emitGap = (
+    oldChildren: ChildEntry[],
+    oldStart: number,
+    oldEnd: number,
+    oldFallbackPos: number,
+    newChildren: ChildEntry[],
+    newStart: number,
+    newEnd: number,
+    newFallbackPos: number,
+    allowPairing: boolean,
+  ) => {
+    const oldCount = oldEnd - oldStart
+    const newCount = newEnd - newStart
+    if (oldCount === 0 && newCount === 0) return
+
+    const fromA = oldCount > 0 ? oldChildren[oldStart].pos : oldFallbackPos
+    const toA = oldCount > 0
+      ? oldChildren[oldEnd - 1].pos + oldChildren[oldEnd - 1].node.nodeSize
+      : oldFallbackPos
+    const fromB = newCount > 0 ? newChildren[newStart].pos : newFallbackPos
+    const toB = newCount > 0
+      ? newChildren[newEnd - 1].pos + newChildren[newEnd - 1].node.nodeSize
+      : newFallbackPos
+
+    if (oldCount === 0 || newCount === 0) {
+      changes.push({ fromA, toA, fromB, toB })
+      return
+    }
+    if (oldCount === 1 && newCount === 1) {
+      collect(oldChildren[oldStart].node, newChildren[newStart].node, oldChildren[oldStart].pos, newChildren[newStart].pos)
+      return
+    }
+    if (allowPairing) {
+      const oldSlice = oldChildren.slice(oldStart, oldEnd)
+      const newSlice = newChildren.slice(newStart, newEnd)
+      const pairs = pairSimilarChildren(oldSlice, newSlice)
+      if (pairs.length > 0) {
+        let curOld = oldStart
+        let curNew = newStart
+        let curOldPos = fromA
+        let curNewPos = fromB
+        for (const pair of pairs) {
+          const matchOld = oldStart + pair.oldIndex
+          const matchNew = newStart + pair.newIndex
+          emitGap(oldChildren, curOld, matchOld, curOldPos, newChildren, curNew, matchNew, curNewPos, false)
+          const oldEntry = oldChildren[matchOld]
+          const newEntry = newChildren[matchNew]
+          collect(oldEntry.node, newEntry.node, oldEntry.pos, newEntry.pos)
+          curOld = matchOld + 1
+          curNew = matchNew + 1
+          curOldPos = oldEntry.pos + oldEntry.node.nodeSize
+          curNewPos = newEntry.pos + newEntry.node.nodeSize
+        }
+        emitGap(oldChildren, curOld, oldEnd, curOldPos, newChildren, curNew, newEnd, curNewPos, false)
+        return
+      }
+    }
+    changes.push({ fromA, toA, fromB, toB })
+  }
+
+  const collect = (oldNode: ProseMirrorNode, newNode: ProseMirrorNode, posA: number, posB: number) => {
+    if (oldNode.eq(newNode)) return
+    if (oldNode.isAtom || !oldNode.sameMarkup(newNode)) {
+      changes.push({
+        fromA: posA,
+        toA: posA + oldNode.nodeSize,
+        fromB: posB,
+        toB: posB + newNode.nodeSize,
+      })
+      return
+    }
+    if (oldNode.isTextblock) {
+      diffTextblock(oldNode, newNode, posA, posB, changes)
+      return
+    }
+
+    const oldChildren = collectChildren(oldNode, posA)
+    const newChildren = collectChildren(newNode, posB)
+    const matches = alignEqualChildren(oldChildren, newChildren)
+    let curOld = 0
+    let curNew = 0
+    let curOldPos = posA + 1
+    let curNewPos = posB + 1
+    for (const match of matches) {
+      emitGap(oldChildren, curOld, match.oldIndex, curOldPos, newChildren, curNew, match.newIndex, curNewPos, true)
+      const oldEntry = oldChildren[match.oldIndex]
+      const newEntry = newChildren[match.newIndex]
+      curOld = match.oldIndex + 1
+      curNew = match.newIndex + 1
+      curOldPos = oldEntry.pos + oldEntry.node.nodeSize
+      curNewPos = newEntry.pos + newEntry.node.nodeSize
+    }
+    emitGap(oldChildren, curOld, oldChildren.length, curOldPos, newChildren, curNew, newChildren.length, curNewPos, true)
+  }
+
+  collect(before, after, -1, -1)
+  return changes
 }
 
 export interface DiffPreviewRange {
@@ -155,13 +486,53 @@ function assertAgentMetadataPreserved(before: ProseMirrorNode, after: ProseMirro
   })
 }
 
+function collectDirectChildren(doc: ProseMirrorNode, from: number, to: number, depth: number): ProseMirrorNode[] {
+  const $from = doc.resolve(from)
+  const safeDepth = Math.min(depth, $from.depth)
+  const container = $from.node(safeDepth)
+  const containerStart = safeDepth === 0 ? 0 : $from.start(safeDepth)
+  const children: ProseMirrorNode[] = []
+  let offset = containerStart
+  for (let index = 0; index < container.childCount; index += 1) {
+    const child = container.child(index)
+    const end = offset + child.nodeSize
+    if (offset >= from && end <= to) {
+      children.push(child)
+    }
+    offset = end
+  }
+  return children
+}
+
+function isWholeDocumentStructuralReformat(before: ProseMirrorNode, after: ProseMirrorNode): boolean {
+  const retained = new Set<string>()
+  after.nodesBetween(0, after.content.size, node => {
+    if ((node.isTextblock && node.content.size > 0) || (node.isAtom && !node.isText)) {
+      retained.add(JSON.stringify(node.toJSON()))
+      return false
+    }
+  })
+  if (retained.size === 0) return false
+  let preserved = false
+  before.nodesBetween(0, before.content.size, node => {
+    if (preserved) return false
+    if (((node.isTextblock && node.content.size > 0) || (node.isAtom && !node.isText))
+      && retained.has(JSON.stringify(node.toJSON()))) {
+      preserved = true
+      return false
+    }
+  })
+  return preserved
+}
+
 /** Structural parsing must not pull unchanged blocks into a local replacement. */
 export function assertAgentChangeLocal(
   before: ProseMirrorNode,
   after: ProseMirrorNode,
   range: DiffPreviewRange
 ) {
-  if (before.childCount > 1 && range.fromA === 0 && range.toA === before.content.size) {
+  if (before.childCount > 1 && range.fromA === 0 && range.toA === before.content.size
+    && !isWholeDocumentStructuralReformat(before, after)) {
     throw new EditorEditSkipped('本次修改会替换整个文档，已拒绝执行；请拆分为局部修改。')
   }
   if (range.inline || range.fromA === range.toA || range.fromB === range.toB) return
@@ -172,29 +543,22 @@ export function assertAgentChangeLocal(
   if (oldNode && newNode && oldNode.type === newNode.type
     && range.toA === range.fromA + oldNode.nodeSize
     && range.toB === range.fromB + newNode.nodeSize) return
-  let oldBlocks = 0
-  before.nodesBetween(range.fromA, range.toA, node => {
-    if (node.isTextblock || (node.isAtom && !node.isText)) {
-      oldBlocks += 1
-      return false
-    }
-  })
-  // Converting a single paragraph to a heading/quote/list is still local.
-  if (oldBlocks <= 1) return
+  const oldChildren = collectDirectChildren(before, range.fromA, range.toA, range.depth)
+  // Converting or replacing a single block/container (for example a paragraph
+  // to a heading/quote/list, or a bullet list to an ordered list) is local.
+  if (oldChildren.length <= 1) return
+  const newChildren = collectDirectChildren(after, range.fromB, range.toB, range.depth)
   const retained = new Set<string>()
-  after.nodesBetween(range.fromB, range.toB, (node, position) => {
-    if (position >= range.fromB && position + node.nodeSize <= range.toB
-      && ((node.isTextblock && node.content.size > 0) || (node.isAtom && !node.isText))) {
-      retained.add(JSON.stringify(node.toJSON()))
-      return false
+  for (const child of newChildren) {
+    if (!child.isTextblock || child.content.size > 0) {
+      retained.add(JSON.stringify(child.toJSON()))
     }
-  })
-  before.nodesBetween(range.fromA, range.toA, (node, position) => {
-    if (position >= range.fromA && position + node.nodeSize <= range.toA
-      && retained.has(JSON.stringify(node.toJSON()))) {
+  }
+  for (const child of oldChildren) {
+    if ((!child.isTextblock || child.content.size > 0) && retained.has(JSON.stringify(child.toJSON()))) {
       throw new EditorEditSkipped('局部修改扩大到了未修改的内容，已拒绝整段替换，未写入笔记。请使用更小的行范围或精确选区重试，并保留原有缩进和结构。')
     }
-  })
+  }
 }
 
 export function assertAgentDocumentChangeLocal(
@@ -203,12 +567,13 @@ export function assertAgentDocumentChangeLocal(
   scope?: { from: number; to: number }
 ) {
   assertAgentMetadataPreserved(before, after)
+  const structuralReformat = before.childCount > 1 && isWholeDocumentStructuralReformat(before, after)
   for (const change of documentChanges(before, after)) {
-    if (change.fromA <= 1 && change.toA >= before.content.size - 1 && before.childCount > 1) {
+    if (change.fromA <= 1 && change.toA >= before.content.size - 1 && before.childCount > 1 && !structuralReformat) {
       throw new EditorEditSkipped('本次修改会替换整个文档，已拒绝执行；请拆分为局部修改。')
     }
     const expanded = buildPreviewRange(before, after, change)
-    if (expanded.fromA === 0 && expanded.toA === before.content.size && before.childCount > 1) {
+    if (expanded.fromA === 0 && expanded.toA === before.content.size && before.childCount > 1 && !structuralReformat) {
       throw new EditorEditSkipped('本次修改会替换整个文档，已拒绝执行；请拆分为局部修改。')
     }
     if (scope) {

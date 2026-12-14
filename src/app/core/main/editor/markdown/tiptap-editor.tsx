@@ -7178,7 +7178,7 @@ export function TipTapEditor({
       replaceSelection?: boolean;
       expectedVersion?: number;
       expectedSelection?: string;
-      resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void;
+      resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string; message?: string }) => void;
     }) => {
       if (
         !editor
@@ -7230,7 +7230,12 @@ export function TipTapEditor({
           sourceController.setSelection(nextSelection.from, nextSelection.to)
           sourceSelectionRef.current = nextSelection
         } catch (error) {
-          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
+          resolve({
+            success: false,
+            insertedLength: 0,
+            error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error),
+            message: error instanceof EditorEditSkipped ? error.message : undefined,
+          })
           return
         }
         resolve({
@@ -7285,7 +7290,13 @@ export function TipTapEditor({
             newCursorPosition: newPosition,
           })
         }, (error) => {
-          resolve({ success: false, insertedLength: 0, versionMismatch: String(error).includes('revision changed'), error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : undefined })
+          resolve({
+            success: false,
+            insertedLength: 0,
+            versionMismatch: String(error).includes('revision changed'),
+            error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : undefined,
+            message: error instanceof EditorEditSkipped ? error.message : undefined,
+          })
         })
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       } catch (error) {
@@ -7425,7 +7436,12 @@ export function TipTapEditor({
             newCursorPosition,
           })
         } catch (error) {
-          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
+          resolve({
+            success: false,
+            insertedLength: 0,
+            error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error),
+            message: error instanceof EditorEditSkipped ? error.message : undefined,
+          })
         }
         return
       }
@@ -7571,10 +7587,20 @@ export function TipTapEditor({
             newCursorPosition: editor.state.selection.from,
           })
         }, (error) => {
-          resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
+          resolve({
+            success: false,
+            insertedLength: 0,
+            error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error),
+            message: error instanceof EditorEditSkipped ? error.message : undefined,
+          })
         })
       } catch (error) {
-        resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
+        resolve({
+          success: false,
+          insertedLength: 0,
+          error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error),
+          message: error instanceof EditorEditSkipped ? error.message : undefined,
+        })
       }
     }
 
@@ -7647,7 +7673,7 @@ export function TipTapEditor({
       filePath?: string
       from?: number
       to?: number
-      onSkipped?: () => void
+      onSkipped?: (reason?: string) => void
       version?: number
       baseContent?: string
       parseInlineMarkdown?: boolean
@@ -7682,7 +7708,10 @@ export function TipTapEditor({
       } catch (error) {
         agentDebugLog('editor_diff_preview_failed', { filePath, error: String(error) })
         // A rendering problem is reported in the review card, never as a red toast.
-        onSkipped?.()
+        const reason = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : String(error)
+        onSkipped?.(reason)
         return
       }
 

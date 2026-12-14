@@ -13,7 +13,7 @@ import {
   validateAIService,
 } from './utils'
 import { estimateTokens } from './token-counter'
-import { getChatMessageHistoryText } from './history-messages'
+import { getChatMessageHistoryText, selectConversationHistory } from './history-messages'
 import type { AiConfig } from '@/app/core/setting/config'
 import {
   getNextEstimatedModelCapacity,
@@ -56,6 +56,7 @@ export interface PreparedConversationHistory {
 
 export interface PrepareConversationHistoryInput {
   conversationId: number
+  workspaceFingerprint?: string
   aiConfig?: AiConfig
   chats: Chat[]
   currentUserInput: string
@@ -376,7 +377,13 @@ async function prepareConversationHistoryInternal(
   const aiConfig = input.aiConfig ?? await getAISettings('primaryModel')
   let capacity = await resolveModelCapacity(aiConfig)
   let outputReserve = getConversationOutputReserve(aiConfig, capacity)
-  const completed = getCompletedConversationHistory(input.chats)
+  const { history, report } = selectConversationHistory(input.chats, input.workspaceFingerprint)
+  const completed = getCompletedConversationHistory(report ? history.filter(chat => chat !== report) : history)
+  // The report is retained independently of the summary. Reserve its space
+  // without treating it as a completed user turn or summarizing it.
+  const budgetInput = report
+    ? { ...input, additionalContext: [input.additionalContext, report.content].filter(Boolean).join('\n\n') }
+    : input
 
   let existing = await getLatestConversationCompaction(input.conversationId)
   if (!isCompactionAfterClear(existing, input.chats)) {
@@ -389,7 +396,7 @@ async function prepareConversationHistoryInternal(
   let budget = estimateConversationContextBudget(
     existing?.summary,
     uncovered,
-    input,
+    budgetInput,
     capacity,
     outputReserve
   )
@@ -447,7 +454,7 @@ async function prepareConversationHistoryInternal(
       budget = estimateConversationContextBudget(
         existing?.summary,
         uncovered,
-        input,
+        budgetInput,
         capacity,
         outputReserve
       )
@@ -717,7 +724,7 @@ async function prepareConversationHistoryInternal(
   }
 
   const latestChats = await getChatsByConversation(input.conversationId)
-  const latestBeforeSave = getCompletedConversationHistory(latestChats).at(-1)?.id
+  const latestBeforeSave = getCompletedConversationHistory(selectConversationHistory(latestChats).history).at(-1)?.id
   if (latestBeforeSave !== completed.at(-1)?.id) {
     emitter.emit('conversation-compaction-status', {
       conversationId: input.conversationId,

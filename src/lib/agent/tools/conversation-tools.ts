@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid'
 import { createConversationWithFirstMessage, getConversationPreviews, getConversationTextPage } from '@/db/chats'
 import { getAllConversations, getConversation, type Conversation } from '@/db/conversations'
 import useChatStore from '@/stores/chat'
+import useChatScheduleStore from '@/stores/chat-schedule'
 import useTagStore from '@/stores/tag'
 import { agentSessionManager, isActiveTask } from '../agent-session-manager'
 import type { AgentTool, AgentToolResult } from '../types'
@@ -30,12 +31,14 @@ function readTitle(value: unknown) {
   return title.length <= titleField.maxLength ? title : ''
 }
 
-function summary({ id, title, updatedAt, isPinned, messageCount, archivedAt }: Conversation) {
+function summary({ id, syncId, title, updatedAt, isPinned, messageCount, archivedAt }: Conversation) {
   const task = agentSessionManager.getTasks().get(id)
+  const plan = useChatScheduleStore.getState().plans.get(syncId)
   return {
     id, title: title.length > 240 ? title.slice(0, 240) + '…' : title, updatedAt, isPinned: Boolean(isPinned), messageCount,
     archived: Boolean(archivedAt), archivedAt: archivedAt ?? null,
     task: task ? { status: task.status, queued: task.pending } : undefined,
+    schedule: plan ? { enabled: plan.enabled, nextAt: plan.nextAt, lastStatus: plan.lastStatus } : undefined,
   }
 }
 
@@ -64,7 +67,8 @@ async function setArchived(id: unknown, archived: boolean): Promise<AgentToolRes
   if (Boolean(updated.archivedAt) !== archived) {
     return { ok: false, error: 'ARCHIVE_STATE_CHANGED', message: '归档状态已变化，请重新核对。' }
   }
-  return saved(updated, archived ? '已归档对话。' : '已将对话移回历史列表。')
+  const scheduled = useChatScheduleStore.getState().plans.has(updated.syncId)
+  return saved(updated, (archived ? '已归档对话。' : '已将对话移回历史列表。') + (scheduled ? '关联任务已暂停，需要手动恢复。' : ''))
 }
 
 export const conversationTools: AgentTool[] = [
@@ -80,24 +84,27 @@ export const conversationTools: AgentTool[] = [
         ...pageFields,
         archived: { type: 'boolean', default: false, description: 'Set true to search only archived conversations.' },
         activeOnly: { type: 'boolean', description: 'Only include running tasks and tasks waiting for user input.' },
+        scheduledOnly: { type: 'boolean', description: 'Only include chats with a local schedule, including paused plans.' },
       },
       additionalProperties: false,
     },
     execute: async (input, { context }) => {
       const page = pageParams(input)
       if (!page) return invalidPage
-      const { archived = false, activeOnly = false } = input
-      if (typeof archived !== 'boolean' || typeof activeOnly !== 'boolean') {
-        return { ok: false, error: 'INVALID_FILTER', message: 'archived 和 activeOnly 必须是布尔值。' }
+      const { archived = false, activeOnly = false, scheduledOnly = false } = input
+      if (typeof archived !== 'boolean' || typeof activeOnly !== 'boolean' || typeof scheduledOnly !== 'boolean') {
+        return { ok: false, error: 'INVALID_FILTER', message: 'archived、scheduledOnly 和 activeOnly 必须是布尔值。' }
       }
       const { query, offset, limit } = page
       const [all, previews] = await Promise.all([getAllConversations(), query ? getConversationPreviews(query) : []])
       const byId = new Map(previews.map(row => [row.conversationId, row.preview]))
       const keyword = query.toLowerCase()
       const tasks = agentSessionManager.getTasks()
-      const matches = all.filter(item => (item.messageCount > 0 || archived)
+      const plans = useChatScheduleStore.getState().plans
+      const matches = all.filter(item => (item.messageCount > 0 || archived || plans.has(item.syncId))
         && Boolean(item.archivedAt) === archived
         && (!activeOnly || isActiveTask(tasks.get(item.id)))
+        && (!scheduledOnly || plans.has(item.syncId))
         && (!keyword || item.title.toLowerCase().includes(keyword) || byId.has(item.id)))
       const conversations = matches.slice(offset, offset + limit).map(item => ({
         ...summary(item), isCurrent: item.id === context.conversationId, preview: byId.get(item.id),

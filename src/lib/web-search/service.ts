@@ -592,6 +592,7 @@ async function searchBasicWeb(
 }
 
 export interface WebSearchOptions {
+  aiConfig?: AiConfig
   excludeProviders?: WebSearchResponse['provider'][]
 }
 
@@ -604,7 +605,7 @@ export async function searchWeb(
   if (!normalizedQuery) throw new Error('Search query is required')
   if (normalizedQuery.length > 500) throw new Error('Search query is too long')
   const excludedProviders = new Set(options.excludeProviders)
-  const config = await raceWithAbort(signal, () => getAISettings())
+  const config = options.aiConfig ?? await raceWithAbort(signal, () => getAISettings())
   throwIfAborted(signal)
   if (!config?.enableWebSearch) {
     throw new Error('Web search is not enabled for the current model')
@@ -664,6 +665,7 @@ export async function readWebPage(value: string, signal?: AbortSignal): Promise<
   return {
     title: result.title,
     url: result.canonicalUrl || result.finalUrl,
+    publishedAt: result.publishedAt,
     content,
   }
 }

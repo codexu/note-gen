@@ -48,7 +48,7 @@ const searchWebTool: AgentTool = {
         )
       : []
     try {
-      const result = await searchWeb(query, context.signal, { excludeProviders })
+      const result = await searchWeb(query, context.signal, { excludeProviders, aiConfig: context.aiConfig })
       const providers = [...new Set(result.providers?.length ? result.providers : [result.provider])]
       return {
         ok: true,

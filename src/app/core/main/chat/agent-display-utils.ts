@@ -2,7 +2,7 @@ import type { AgentRunStatus, AgentTraceEvent } from "@/lib/agent/types"
 import {
   BookOpen, Brain, CheckCircle2, Copy, FileEdit, FilePlus, Files, FileText,
   FolderOpen, FolderPlus, Globe, Image, LayoutPanelTop, Link2, MessageSquare,
-  Archive, ArchiveRestore, Network, PackagePlus, Pencil, Puzzle, Search, Tag, Terminal, TextSelect,
+  Archive, ArchiveRestore, Clock3, Network, PackagePlus, Pencil, Puzzle, Search, Tag, Terminal, TextSelect,
   Trash2, Wrench, ArrowRightLeft, type LucideIcon,
 } from "lucide-react"
 
@@ -33,6 +33,10 @@ const toolIcons: Record<string, LucideIcon> = {
   conversation_list: Search,
   conversation_read: MessageSquare,
   conversation_create: MessageSquare,
+  conversation_schedule: Clock3,
+  conversation_schedule_read: Clock3,
+  conversation_schedule_update: Clock3,
+  conversation_run: Clock3,
   conversation_rename: Pencil,
   conversation_archive: Archive,
   conversation_restore: ArchiveRestore,

@@ -263,11 +263,11 @@ export async function saveGeneratedConversationTitle(
 }
 
 // 更新会话消息数量
-export async function updateConversationMessageCount(id: number, delta: number): Promise<void> {
+export async function updateConversationMessageCount(id: number, delta: number, preserveOrder = false): Promise<void> {
   const db = await getDb()
   const now = await nextConversationSyncTimestamp()
   await db.execute(
-    "update conversations set messageCount = messageCount + $1, updatedAt = $2, syncUpdatedAt = $2 where id = $3",
+    `update conversations set messageCount = messageCount + $1, ${preserveOrder ? '' : 'updatedAt = $2,'} syncUpdatedAt = $2 where id = $3`,
     [delta, now, id]
   )
   enqueueConversationAutoSync('conversation-messages-updated')

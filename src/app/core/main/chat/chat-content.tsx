@@ -26,6 +26,7 @@ import { McpToolCallCard } from './mcp-tool-call'
 import { AgentExecutionStatus } from './agent-execution-status'
 import { AgentPanelWithRag } from './agent-panel-with-rag'
 import { CreatedConversations } from './created-conversations'
+import { groupScheduledMessages, ScheduledMessage } from './scheduled-message'
 import { ChatImages } from "./chat-images"
 import {
   buildChatImageContext,
@@ -72,40 +73,41 @@ interface DisplayedConversationCompaction {
   summary: string
 }
 
-function ChatHistoryFocus({ onHighlight }: { onHighlight: (id: number | null) => void }) {
+type HistoryTarget = Events['chat-history-focus']
+
+function ChatHistoryFocus({ target, onHighlight }: {
+  target: HistoryTarget | null
+  onHighlight: (id: number | null) => void
+}) {
   const { scrollToMessage } = useMessageScroller()
 
   useEffect(() => {
-    let frame = 0
+    if (!target) return
+    const { conversationId, chatId } = target
+    const scrollToMatch = () => useChatStore.getState().currentConversationId === conversationId
+      && scrollToMessage(String(chatId), { align: 'start' })
+    // 在命中的报告拆组、展开并挂载后，再等待滚动容器完成默认定位。
+    let frame: number
     let timer: number | undefined
-    const focusMessage = ({ conversationId, chatId }: Events['chat-history-focus']) => {
-      const scrollToMatch = () => useChatStore.getState().currentConversationId === conversationId
-        && scrollToMessage(String(chatId), { align: 'start' })
-      // 等新会话的消息挂载并完成默认滚动，再定位搜索结果。
-      cancelAnimationFrame(frame)
-      let attempts = 0
-      const focus = () => {
-        if (useChatStore.getState().currentConversationId !== conversationId) return
-        if (!scrollToMatch() && ++attempts < 5) {
-          frame = requestAnimationFrame(focus)
-          return
-        }
-        // 离屏消息使用 content-visibility，进入视口后再按实际高度对齐一次。
-        frame = requestAnimationFrame(scrollToMatch)
-        window.clearTimeout(timer)
-        onHighlight(chatId)
-        timer = window.setTimeout(() => onHighlight(null), 1800)
+    let attempts = 0
+    const focus = () => {
+      if (useChatStore.getState().currentConversationId !== conversationId) return
+      if (!scrollToMatch() && ++attempts < 5) {
+        frame = requestAnimationFrame(focus)
+        return
       }
-      frame = requestAnimationFrame(focus)
+      // 离屏消息使用 content-visibility，进入视口后再按实际高度对齐一次。
+      frame = requestAnimationFrame(scrollToMatch)
+      onHighlight(chatId)
+      timer = window.setTimeout(() => onHighlight(null), 1800)
     }
-
-    emitter.on('chat-history-focus', focusMessage)
+    frame = requestAnimationFrame(focus)
     return () => {
-      emitter.off('chat-history-focus', focusMessage)
       cancelAnimationFrame(frame)
       window.clearTimeout(timer)
+      onHighlight(null)
     }
-  }, [onHighlight, scrollToMessage])
+  }, [target, onHighlight, scrollToMessage])
 
   return null
 }
@@ -115,7 +117,11 @@ const ChatContent = React.memo(function ChatContent() {
   const archived = !!useChatStore(currentArchivedConversation)
   const { currentTagId } = useTagStore()
   const t = useTranslations()
+  const [searchTarget, setSearchTarget] = useState<HistoryTarget | null>(null)
   const [highlightedChatId, setHighlightedChatId] = useState<number | null>(null)
+  const target = searchTarget?.conversationId === currentConversationId ? searchTarget : null
+  const focusedChatId = target?.chatId ?? null
+  const rows = useMemo(() => groupScheduledMessages(chats, focusedChatId), [chats, focusedChatId])
   const [compactionRunning, setCompactionRunning] = useState(false)
   const [latestCompaction, setLatestCompaction] = useState<DisplayedConversationCompaction | null>(null)
   const [expandedCompactionRevision, setExpandedCompactionRevision] = useState<number | null>(null)
@@ -123,6 +129,15 @@ const ChatContent = React.memo(function ChatContent() {
   useEffect(() => {
     init(currentTagId)
   }, [currentTagId, init])
+
+  useEffect(() => {
+    emitter.on('chat-history-focus', setSearchTarget)
+    return () => emitter.off('chat-history-focus', setSearchTarget)
+  }, [])
+
+  useEffect(() => {
+    setSearchTarget(current => current?.conversationId === currentConversationId ? current : null)
+  }, [currentConversationId])
 
   useEffect(() => {
     let cancelled = false
@@ -271,17 +286,32 @@ const ChatContent = React.memo(function ChatContent() {
               chats.length > 0 && !loading && !agentState.isRunning && !compactionRunning && "pb-[clamp(8rem,30dvh,20rem)]")}
             spacerClassName="shrink-0"
           >
-            {chats.length ? chats.map((chat) => (
+            {chats.length ? rows.map(({ chat, record, emptyRuns, latest }) => (
               <React.Fragment key={chat.id}>
                 <MessageScrollerItem
                   messageId={String(chat.id)}
-                  scrollAnchor={chat.role === 'user'}
+                  scrollAnchor={chat.role === 'user' || Boolean(record && latest)}
                   className={cn(
                     'w-full transition-[background-color,box-shadow] duration-300 motion-reduce:transition-none',
                     highlightedChatId === chat.id && 'rounded-lg bg-primary/5 ring-4 ring-primary/10'
                   )}
                 >
-                  <Message chat={chat} workspaceNotes={notes} archived={archived} />
+                  {record ? (
+                    <ScheduledMessage
+                      chat={chat}
+                      record={record}
+                      running={record.status === 'running' && loading && (agentState.activeChatId === chat.id || chats.at(-1)?.id === chat.id)}
+                      expanded={Boolean(latest)}
+                      focused={focusedChatId === chat.id}
+                      onDismissFocus={() => setSearchTarget(null)}
+                      emptyRuns={emptyRuns}
+                    >
+                      {emptyRuns?.map(previous => (
+                        <Message key={previous.id} chat={previous} workspaceNotes={notes} archived={archived} />
+                      ))}
+                      <Message chat={chat} workspaceNotes={notes} archived={archived} />
+                    </ScheduledMessage>
+                  ) : <Message chat={chat} workspaceNotes={notes} archived={archived} />}
                 </MessageScrollerItem>
                 {activeCompaction?.coveredThroughChatId === chat.id && (
                   <MessageScrollerItem className="w-full">
@@ -351,7 +381,7 @@ const ChatContent = React.memo(function ChatContent() {
           </MessageScrollerContent>
         </MessageScrollerViewport>
         <MessageScrollerButton />
-        <ChatHistoryFocus onHighlight={setHighlightedChatId} />
+        <ChatHistoryFocus target={target} onHighlight={setHighlightedChatId} />
       </MessageScroller>
     </MessageScrollerProvider>
   )

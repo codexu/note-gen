@@ -1,10 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import {
-  isPermissionGranted,
-  sendNotification,
-} from "@tauri-apps/plugin-notification"
+import { invoke } from "@tauri-apps/api/core"
+import { isPermissionGranted } from "@tauri-apps/plugin-notification"
 
-interface ApprovalNotification {
+interface AgentNotification {
   title: string
   body: string
 }
@@ -20,20 +18,17 @@ async function isAppInBackground() {
   }
 }
 
-/**
- * Alerts a backgrounded desktop app when an Agent run cannot continue without
- * user confirmation. Failures are intentionally non-blocking for the run.
- */
-export async function notifyPendingAgentApproval({ title, body }: ApprovalNotification) {
+/** Only notify in the background and never prompt for permission during a run. */
+export async function notifyAgentInBackground({ title, body }: AgentNotification) {
   if (!(await isAppInBackground())) return
 
   try {
     const permissionGranted = await isPermissionGranted()
 
     if (permissionGranted) {
-      sendNotification({ title, body })
+      await invoke('plugin:notification|notify', { options: { title, body } })
     }
   } catch (error) {
-    console.warn("Unable to send Agent approval notification:", error)
+    console.warn("Unable to send Agent notification:", error)
   }
 }

@@ -6,7 +6,7 @@ use crate::screenshot::cleanup_temp_screenshot_dir;
 use crate::tray::create_tray;
 use crate::web_clipper;
 use crate::window;
-use tauri::App;
+use tauri::{App, Emitter};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use tauri::Manager;
 
@@ -48,6 +48,16 @@ pub fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     web_clipper::start_server(&app_handle);
     local_mcp::start_server(&app_handle);
+
+    // The main WebView can throttle JS timers while the app is in the tray.
+    // The scheduler claims due runs in SQLite, including after sleep/resume.
+    let scheduler = app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let _ = scheduler.emit_to("main", "chat-schedule-tick", ());
+        }
+    });
 
     Ok(())
 }

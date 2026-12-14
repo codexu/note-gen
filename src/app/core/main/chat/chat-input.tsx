@@ -25,7 +25,7 @@ import { ChatToolsDrawer } from "@/app/mobile/chat/components/chat-tools-drawer"
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ImageAttachments, ImageAttachment } from "./image-attachments"
 import { Archive, ImageIcon, Play } from "lucide-react"
-import { RestoreConversationButton } from "./conversation-actions"
+import { ConversationActions } from "./conversation-actions"
 import { isMobileDevice } from '@/lib/check'
 import type { PendingQuote } from "@/stores/chat"
 import { AgentPermissionModeSelect } from "./agent-permission-mode"
@@ -1614,7 +1614,7 @@ ${previewLines.join('\n')}
           <Archive className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 text-sm text-muted-foreground">{t('record.chat.history.archiveNotice')}</span>
           {loading && <ChatSend inputValue="" dockStyle={isMobile} />}
-          <RestoreConversationButton conversation={archivedConversation} />
+          <ConversationActions key={archivedConversation.syncId} conversation={archivedConversation} />
         </div>
       </footer>
     )

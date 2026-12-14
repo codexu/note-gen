@@ -53,6 +53,9 @@ interface FollowUpRequest<TRequest> {
 export class AgentSessionController<TRequest> {
   // A draft acquires its persistent identity before the first message is published.
   conversationId?: number
+  automatic = false
+  scheduled = false
+  quietCompletion = false
   status: AgentRunStatus = 'idle'
   private driver: AgentSessionDriver<TRequest> | null = null
   private readonly followUpQueue = new PendingMessageQueue<FollowUpRequest<TRequest>>('one-at-a-time')
@@ -103,6 +106,7 @@ export class AgentSessionController<TRequest> {
   }
 
   steerPendingMessage(id: string) {
+    if (this.scheduled) return false
     const followUp = this.followUpQueue.remove(item => item.id === id)
     if (!followUp) return false
     this.queueSteering(followUp.request, followUp.id)
@@ -160,7 +164,7 @@ export class AgentSessionController<TRequest> {
         throw new Error('Agent is already processing. Specify steer or followUp to queue the message.')
       }
 
-      if (options.streamingBehavior === 'followUp') {
+      if (this.scheduled || options.streamingBehavior === 'followUp') {
         this.enqueueFollowUp(request)
       } else {
         this.queueSteering(request)

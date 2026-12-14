@@ -43,7 +43,7 @@ interface QueuedMessageRowProps {
   onCancelEdit: () => void
   onSaveEdit: () => void
   onDelete: () => void
-  onSteer: () => void
+  onSteer?: () => void
 }
 
 function QueuedMessageRow({
@@ -146,7 +146,7 @@ function QueuedMessageRow({
           </>
         ) : (
           <>
-            <Button
+            {onSteer && <Button
               type="button"
               variant="ghost"
               size="xs"
@@ -156,7 +156,7 @@ function QueuedMessageRow({
             >
               <Zap data-icon="inline-start" />
               <span className="hidden sm:inline">{t("modes.steer.title")}</span>
-            </Button>
+            </Button>}
             <Button
               type="button"
               variant="ghost"
@@ -273,7 +273,7 @@ export function AgentPendingMessageList() {
               }}
               onSaveEdit={() => saveEditing(message)}
               onDelete={() => session.removePendingMessage(message.id)}
-              onSteer={() => session.steerPendingMessage(message.id)}
+              onSteer={session.scheduled ? undefined : () => session.steerPendingMessage(message.id)}
             />
           ))}
         </SortableContext>

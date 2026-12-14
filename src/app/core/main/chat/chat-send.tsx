@@ -20,7 +20,7 @@ import type { AgentSessionController } from '@/lib/agent/agent-session'
 import { agentSessionManager } from '@/lib/agent/agent-session-manager'
 import { isRequestAbortError } from "@/lib/agent/runtime"
 import { agentDebugLog, previewText } from "@/lib/agent/debug-log"
-import { notifyPendingAgentApproval } from "@/lib/agent/approval-notification"
+import { notifyAgentInBackground } from "@/lib/agent/approval-notification"
 import { getToolByName } from "@/lib/agent/tools"
 import { getSessionApprovalScope, matchesSessionApproval } from "@/lib/agent/session-approval"
 import { ImageAttachment } from "./image-attachments"
@@ -63,6 +63,7 @@ import {
   type AgentRequestSnapshot,
 } from './agent-session-context'
 import { useChatAgentSession } from './use-chat-agent-session'
+import { assertScheduledTurn, completeScheduledTurn, scheduledPrompt, type ScheduledTurn } from '@/lib/chat-schedule/turn'
 
 // These controls must follow the session even if the composer switches to
 // another conversation, unmounts, or returns during a long-running request.
@@ -256,6 +257,23 @@ function startConversationTask(message: Chat, model: ChatModelSnapshot, options:
     console.error('Failed to run conversation task:', error)
   })
   if (!session.isStreaming) throw new Error('CONVERSATION_TASK_NOT_STARTED')
+}
+
+// A timer is a turn in the existing chat, not a synthetic message from the
+// user. Resolve this turn before the controller drains any later follow-ups.
+export async function runScheduledChat(turn: ScheduledTurn, t: ChatSessionOptions['t'], isMobile: boolean) {
+  const session = agentSessionManager.getOrCreate<AgentRequestSnapshot>(`conversation:${turn.conversation.id}`)
+  if (session.isStreaming) throw new Error('CONVERSATION_BUSY')
+  session.automatic = !turn.record.manual
+  configureChatSession(session, {
+    t, isMobile,
+    currentTagId: useTagStore.getState().currentTagId,
+    agentPermissionMode: useSettingStore.getState().agentPermissionMode,
+  })
+  await new Promise<void>((resolve, reject) => {
+    turn.done = resolve
+    void session.prompt({ ...textRequest(turn.plan.prompt), scheduled: turn }).then(resolve, reject)
+  })
 }
 
 // Bind persistence, approvals and cancellation to a session, independently of
@@ -453,7 +471,7 @@ function configureChatSession(
       unsubscribeSettings = useSettingStore.subscribe(state => {
         if (state.workspacePath !== workspacePath) finish('denied')
       })
-      void notifyPendingAgentApproval({
+      void notifyAgentInBackground({
         title: t('record.chat.input.agent.confirmation.notification.title'),
         body: t('record.chat.input.agent.confirmation.notification.description'),
       })
@@ -498,7 +516,7 @@ function configureChatSession(
       unsubscribeSettings = useSettingStore.subscribe(state => { if (state.workspacePath !== workspacePath) finish(null) })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
-      void notifyPendingAgentApproval({
+      void notifyAgentInBackground({
         title: t('record.chat.input.agent.question.notificationTitle'),
         body: t('record.chat.input.agent.question.notificationBody'),
       })
@@ -512,6 +530,8 @@ function configureChatSession(
     delegated = false,
   ) {
     const agentWorkspacePath = useSettingStore.getState().workspacePath
+    const scheduled = request.scheduled
+    const scheduleText = (key: string) => t(`scheduleRun.${key}`)
     const onboardingAttempt = request.onboardingAttempt
     const onboardingWorkspaceRoot = onboardingAttempt ? await getCurrentEditorWorkspaceRoot() : undefined
     if (onboardingAttempt && (!await isOnboardingTargetActive(onboardingAttempt) || agentSession.isStopRequested)) return
@@ -519,7 +539,7 @@ function configureChatSession(
     let onboardingTargetUnavailable = false
     // 先创建一个占位的 AI 消息
     const conversationId = userMessage.conversationId
-    const placeholderMessage = await insert({
+    const placeholderMessage = scheduled ? userMessage : await insert({
       conversationId,
       tagId: currentTagId,
       role: 'system',
@@ -593,7 +613,12 @@ function configureChatSession(
         }
       })
       const traceEvents = retainCompletedAgentTraceEvents(completedTraceEvents)
+      if (scheduled) {
+        scheduled.record.status = aborted ? 'stopped' : 'failed'
+        scheduled.summary = aborted ? scheduleText('stopped') : error.slice(0, 240)
+      }
       const agentHistory = {
+        scheduledRun: scheduled?.record,
         modelId: modelSnapshot.id,
         modelName: modelSnapshot.name,
         steps: agentState.completedSteps || [],
@@ -610,6 +635,7 @@ function configureChatSession(
 
       await saveChat({
         id: placeholderMessage.id,
+        syncId: placeholderMessage.syncId,
         tagId: placeholderMessage.tagId,
         conversationId: placeholderMessage.conversationId,
         role: placeholderMessage.role,
@@ -636,11 +662,17 @@ function configureChatSession(
     }
 
     // 每次都创建新的 AgentHandler，使用当前的 placeholderMessage
-    const workspaceFingerprint = await fingerprintWorkspaceIdentity(getSkillWorkspaceIdentity(await getWorkspacePath()))
+    const workspaceFingerprint = await fingerprintWorkspaceIdentity(scheduled?.plan.workspace ?? getSkillWorkspaceIdentity(await getWorkspacePath()))
     if (useSettingStore.getState().workspacePath !== agentWorkspacePath) throw new Error('WORKSPACE_CHANGED')
     const agentHandler = new AgentHandler({
       stateAdapter,
-      resourceAdapter: onboardingAttempt ? {
+      resourceAdapter: scheduled ? {
+        ...chatAgentResourceAdapter,
+        initializeMcp: async () => {},
+        getSelectedMcpServerIds: () => [],
+        getSkillsInfo: async () => [],
+        getCurrentEditorState: async () => undefined,
+      } : onboardingAttempt ? {
         ...chatAgentResourceAdapter,
         initializeMcp: async () => {},
         getSelectedMcpServerIds: () => [],
@@ -664,11 +696,20 @@ function configureChatSession(
       aiConfig: modelSnapshot.config,
       conversationId: placeholderMessage.conversationId,
       workspaceId: useSettingStore.getState().workspacePath.trim().replace(/\\/g, '/').replace(/\/+$/, '') || 'default',
-      useMemories: !onboardingAttempt && Boolean(conversationId),
+      useMemories: !scheduled && !onboardingAttempt && Boolean(conversationId),
+      supportsConversationScheduling: !scheduled && !onboardingAttempt,
+      scheduled: scheduled && {
+        requireWeb: Boolean(scheduled.plan.requireWeb),
+        readWorkspace: Boolean(scheduled.plan.readWorkspace),
+        workspace: scheduled.plan.workspace,
+      },
+      onUsage: scheduled ? tokens => {
+        scheduled.record.tokenCount = (scheduled.record.tokenCount ?? 0) + tokens
+      } : undefined,
       activeFilePath: onboardingAttempt?.notePath ?? activeArticle.activeFilePath,
       activeEditorOnly: Boolean(onboardingAttempt),
       activeCanvasId: activeCanvasId || undefined,
-      permissionMode: agentPermissionMode,
+      permissionMode: scheduled ? 'read-only' : agentPermissionMode,
       startConversationTask: delegated || onboardingAttempt ? undefined : message => {
         if (agentSession.isStopRequested || useSettingStore.getState().workspacePath !== agentWorkspacePath) {
           throw new Error('CONVERSATION_TASK_CANCELLED')
@@ -755,6 +796,7 @@ function configureChatSession(
         const traceEvents = retainCompletedAgentTraceEvents(completedTraceEvents)
         // 使用 agentState.completedSteps 而不是 steps 参数，因为 completedSteps 包含 duration 信息
         const agentHistory = {
+          scheduledRun: scheduled?.record,
           modelId: modelSnapshot.id,
           modelName: modelSnapshot.name,
           steps: agentState.completedSteps || [],
@@ -796,6 +838,11 @@ function configureChatSession(
         if (!renderedResponseCompleted || effectivelyStopped) {
           finalContent = sanitizeAgentFinalContent(finalContent)
         }
+        if (scheduled) {
+          finalContent = await completeScheduledTurn(scheduled, finalContent, agentState.toolCalls, effectivelyStopped, scheduleText)
+          agentSession.quietCompletion = scheduled.record.status === 'empty'
+          if (scheduled.record.status === 'failed') agentHistory.status = 'failed'
+        }
 
         const currentState = useChatStore.getState()
         const currentMessage = currentState.chats.find(c => c.id === placeholderMessage.id)
@@ -809,6 +856,7 @@ function configureChatSession(
         // 更新占位消息，保留 RAG 相关字段
         await saveChat({
           id: placeholderMessage.id,
+          syncId: placeholderMessage.syncId,
           tagId: placeholderMessage.tagId,
           conversationId: placeholderMessage.conversationId,
           role: placeholderMessage.role,
@@ -825,13 +873,13 @@ function configureChatSession(
         // 清空 Final Answer 模式状态
         setAgentState({
           activeChatId: undefined,
-          status: effectivelyStopped ? 'stopped' : 'completed',
+          status: effectivelyStopped ? 'stopped' : scheduled?.record.status === 'failed' ? 'failed' : 'completed',
           isFinalAnswerMode: false,
           finalAnswerContent: undefined,
           traceEvents,
         })
 
-        if (!effectivelyStopped && !onboardingAttempt) {
+        if (!effectivelyStopped && !onboardingAttempt && !scheduled) {
           if (!delegated) startProactiveCompaction()
           const { scheduleConversationMemoryExtraction } = await import('@/lib/memory/auto-memory')
           scheduleConversationMemoryExtraction(placeholderMessage.conversationId)
@@ -866,6 +914,7 @@ function configureChatSession(
 
         const canRecoverFromOverflow =
           !onboardingAttempt
+          && !scheduled
           && overflow.detected
           && contextOverflowRetry === 0
           && getAgentState().toolCalls.length === 0
@@ -892,6 +941,12 @@ function configureChatSession(
     agentSession.setActiveRunner(agentHandler)
 
     try {
+      if (scheduled) {
+        const prompt = await scheduledPrompt(scheduled, modelSnapshot.config, scheduleText)
+        if (agentSession.isStopRequested) return await persistAgentError(t('record.chat.input.stopped'))
+        await agentHandler.execute(prompt, [])
+        return
+      }
       // 构建上下文信息
       let context = ''
 
@@ -1137,6 +1192,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         try {
           preparedHistory = await prepareConversationHistory({
             conversationId,
+            workspaceFingerprint,
             aiConfig: modelSnapshot.config,
             chats,
             currentUserInput: request.requestText,
@@ -1166,6 +1222,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
           // 保留 assistant 历史；已由会话级摘要覆盖的旧回合会在构建阶段排除。
           includeAssistantMessages: true,
           includeLatestUserMessage: false,
+          workspaceFingerprint,
           conversationSummary: preparedHistory?.compaction?.summary,
           coveredThroughChatId: preparedHistory?.compaction?.coveredThroughChatId,
         }
@@ -1211,6 +1268,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
         const previousCompactionRevision = preparedHistory?.compaction?.revision
         preparedHistory = await prepareConversationHistory({
           conversationId,
+          workspaceFingerprint,
           aiConfig: modelSnapshot.config,
           chats,
           currentUserInput: request.requestText,
@@ -1234,6 +1292,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
           {
             includeAssistantMessages: true,
             includeLatestUserMessage: false,
+            workspaceFingerprint,
             conversationSummary: preparedHistory.compaction?.summary,
             coveredThroughChatId: preparedHistory.compaction?.coveredThroughChatId,
           }
@@ -1330,6 +1389,43 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
 
   agentSession.configure({
     execute: async (request) => {
+      agentSession.scheduled = !!request.scheduled
+      agentSession.automatic = Boolean(request.scheduled && !request.scheduled.record.manual)
+      agentSession.quietCompletion = false
+      if (request.scheduled) {
+        const turn = request.scheduled
+        let message: Chat | null = null
+        try {
+          await assertScheduledTurn(turn)
+          message = await insert({
+            syncId: turn.plan.runId,
+            conversationId: turn.conversation.id, tagId: currentTagId, role: 'system',
+            type: 'chat', inserted: false, content: '',
+            agentHistory: JSON.stringify({ scheduledRun: turn.record }),
+          }, undefined, true)
+          if (!message) throw new Error('SCHEDULE_MESSAGE_UNAVAILABLE')
+          turn.messageId = message.id
+          const id = turn.plan.modelId || useSettingStore.getState().primaryModel
+          const config = await getAISettingsByModelId(id)
+          const name = noteGenModelDisplayName(config?.model || id, config?.key === 'note-gen-free')
+          await handleAgentMode(request, message, { id, name, config }, true)
+        } catch (error) {
+          turn.record.status = agentSession.isStopRequested ? 'stopped' : 'failed'
+          turn.summary = t(`scheduleRun.${turn.record.status}`)
+          setAgentState({ status: turn.record.status, activeChatId: undefined, isRunning: false, isThinking: false })
+          if (message) await saveChat({
+            ...message, content: turn.summary, agentHistory: JSON.stringify({
+              scheduledRun: turn.record,
+              workspaceFingerprint: await fingerprintWorkspaceIdentity(turn.plan.workspace),
+            }),
+          }, true)
+          console.error('Scheduled conversation failed:', error)
+        } finally {
+          agentSession.scheduled = false
+          turn.done?.()
+        }
+        return
+      }
       let modelSnapshot = inheritedModel
       inheritedModel = undefined
       if (!modelSnapshot) {

@@ -159,7 +159,9 @@ export function CreatedConversations({ parentId, agentHistory, toolCalls, childr
                   waiting && 'text-warning-foreground',
                   task?.status === 'failed' && 'text-destructive',
                 )}>
-                  <span>{task ? t(`status.${task.status}`) : notStarted ? t('taskNotStarted') : t('messageCount', { count: target.messageCount })}</span>
+                  <span title={task ? t(`status.${task.status}`) : undefined}>
+                    {running ? t('groups.running') : task ? t(`status.${task.status}`) : notStarted ? t('taskNotStarted') : t('messageCount', { count: target.messageCount })}
+                  </span>
                   {task && task.pending > 0 && <span>{t('queued', { count: task.pending })}</span>}
                   {Boolean(target.archivedAt) && <span>{t('archivedTab')}</span>}
                 </span>

@@ -2,6 +2,7 @@ import { AgentSessionController } from './agent-session'
 import type { AgentRunStatus } from './types'
 
 export interface ConversationTask {
+  automatic?: boolean
   status: AgentRunStatus
   pending: number
   unread?: boolean
@@ -41,7 +42,8 @@ class AgentSessionManager {
   // Publish only task transitions, never token-by-token model output.
   private publish(id: number, task?: ConversationTask) {
     const previous = this.tasks.get(id)
-    if (previous?.status === task?.status && previous?.pending === task?.pending && previous?.unread === task?.unread) return
+    if (previous?.status === task?.status && previous?.pending === task?.pending && previous?.unread === task?.unread
+      && previous?.automatic === task?.automatic) return
     this.tasks = new Map(this.tasks)
     if (task) this.tasks.set(id, task)
     else this.tasks.delete(id)
@@ -55,8 +57,8 @@ class AgentSessionManager {
     if (status === 'idle') return this.publish(id)
     // The runtime reports completion before the response has been saved.
     if (session.isStreaming && (status === 'completed' || status === 'failed' || status === 'stopped')) return
-    const unread = id !== this.visibleId && (status === 'completed' || status === 'failed')
-    this.publish(id, { status, pending: this.tasks.get(id)?.pending ?? 0, unread })
+    const unread = id !== this.visibleId && ((status === 'completed' && !session.quietCompletion) || status === 'failed')
+    this.publish(id, { status, pending: this.tasks.get(id)?.pending ?? 0, unread, automatic: session.automatic })
   }
 
   getOrCreate<TRequest>(sessionId: string) {

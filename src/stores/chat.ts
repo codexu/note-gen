@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { Chat, clearChatsByConversationId, clearChatsByTagId, deleteChat, insertChat, updateChat, updateChatsInsertedById, getChatsByConversation } from '@/db/chats'
 import { initAllDatabases } from '@/db'
+import { hasChatSchedule } from '@/db/chat-schedules'
+import useChatScheduleStore from '@/stores/chat-schedule'
 import { Store } from '@tauri-apps/plugin-store';
 import { locales } from '@/lib/locales';
 import type { AgentState } from '@/lib/agent/types'
@@ -68,7 +70,8 @@ interface ChatState {
   init: (tagId: number) => Promise<void> // 初始化 chats
   insert: (
     chat: Omit<Chat, 'id' | 'createdAt'>,
-    generateTitle?: (text: string) => Promise<string | null>
+    generateTitle?: (text: string) => Promise<string | null>,
+    preserveOrder?: boolean,
   ) => Promise<Chat | null>
   updateChat: (chat: Chat) => void // 更新一条 chat
   saveChat: (chat: Chat, isSave?: boolean) => Promise<void> // 保存一条 chat，用于动态 AI 回复结束后保存数据库
@@ -323,7 +326,7 @@ const useChatStore = create<ChatState>((set, get) => ({
       if (get().currentConversationId === currentConversationId) set({ chats: data })
     }
   },
-  insert: async (chat, generateTitle) => {
+  insert: async (chat, generateTitle, preserveOrder = false) => {
     const { currentConversationId, isTemporaryConversation } = get()
     // Clipboard and context events target the visible chat implicitly. An already
     // running task supplies its own conversation ID and can still finish.
@@ -376,8 +379,8 @@ const useChatStore = create<ChatState>((set, get) => ({
       // 更新会话的消息数量和更新时间
       if (conversationId) {
         const { updateConversationMessageCount, updateConversationTime, saveGeneratedConversationTitle } = await import('@/db/conversations')
-        await updateConversationMessageCount(conversationId, 1)
-        await updateConversationTime(conversationId)
+        await updateConversationMessageCount(conversationId, 1, preserveOrder)
+        if (!preserveOrder) await updateConversationTime(conversationId)
         await get().initConversations()
 
         // 仅为本次发送新建的会话拟标题，不阻塞首轮回复，也不覆盖已有会话的名称。
@@ -574,6 +577,14 @@ const useChatStore = create<ChatState>((set, get) => ({
     if (request < appliedConversationListRequest) return
     appliedConversationListRequest = request
     set({ conversations })
+    const schedules = useChatScheduleStore.getState()
+    if (schedules.plans.size) {
+      const bySyncId = new Map(conversations.map(item => [item.syncId, item]))
+      if (Array.from(schedules.plans.values()).some(plan => {
+        const conversation = bySyncId.get(plan.syncId)
+        return !conversation || (conversation.archivedAt != null && plan.enabled)
+      })) await schedules.refresh()
+    }
   },
 
   createConversation: async (title = '新对话') => {
@@ -647,6 +658,7 @@ const useChatStore = create<ChatState>((set, get) => ({
       const currentConv = await getConversation(currentConversationId)
       if (currentConv && !currentConv.archivedAt && currentConv.messageCount === 0
         && !(await getChatsByConversation(currentConversationId)).length
+        && !await hasChatSchedule(currentConv.syncId)
         && !agentSessionManager.get(`conversation:${currentConversationId}`)?.isStreaming) {
         // 空会话，直接删除
         const { deleteConversation: deleteConv } = await import('@/db/conversations')

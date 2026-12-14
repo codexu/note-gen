@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Archive, ChevronDown, ChevronRight, CirclePause, History, Loader2, Pin, Search, SearchX, X } from 'lucide-react'
+import { Archive, ChevronDown, ChevronRight, CirclePause, Clock3, History, Loader2, Pin, Search, SearchX, X } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import {
@@ -17,12 +17,21 @@ import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent
 import emitter from '@/lib/emitter'
 import { cn } from '@/lib/utils'
 import useChatStore from '@/stores/chat'
+import useChatScheduleStore from '@/stores/chat-schedule'
 import { LeaveTemporaryConversationDialog, RestoreConversationButton } from './conversation-actions'
 import { ConversationRow, taskGroup } from './conversation-row'
+import { useVisibleConversation } from './conversation-schedule'
 import { useConversationPreviews } from './use-conversation-previews'
 import { useConversationTasks } from './use-conversation-tasks'
 
 const PAGE_SIZE = 40
+const scopes = ['history', 'scheduled', 'archive'] as const
+type Scope = (typeof scopes)[number]
+const scopeInfo = {
+  history: { icon: History, tab: 'record.chat.history.historyTab', empty: 'record.chat.empty.noConversationHistory', hint: 'record.chat.history.emptyHint' },
+  scheduled: { icon: Clock3, tab: 'record.chat.schedule.tab', empty: 'record.chat.schedule.empty', hint: 'record.chat.schedule.emptyHint' },
+  archive: { icon: Archive, tab: 'record.chat.history.archivedTab', empty: 'record.chat.history.noArchive', hint: 'record.chat.history.archiveHint' },
+} as const
 const groups = ['attention', 'running', 'unread', 'pinned', 'today', 'yesterday', 'week', 'earlier'] as const
 
 type HistoryTarget = { conversationId: number; chatId?: number }
@@ -31,7 +40,7 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
   const t = useTranslations()
   const [open, setOpen] = useState(false)
   const mobile = useIsMobile()
-  const current = useChatStore(state => state.conversations.find(item => item.id === state.currentConversationId))
+  const current = useVisibleConversation()
   const temporary = useChatStore(state => state.isTemporaryConversation)
   const creating = useChatStore(state => state.loading && state.currentConversationId === null)
   const tasks = useConversationTasks()
@@ -40,7 +49,7 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
   const unread = allTasks.filter(task => task.unread).length
   const waiting = active.some(needsAttention)
   const history = t('record.chat.empty.conversationHistory')
-  const title = temporary ? t('record.chat.input.temporaryChat') : current?.messageCount ? current.title : history
+  const title = temporary ? t('record.chat.input.temporaryChat') : current?.title || history
   const label = [
     history,
     active.length > 0 && t('record.chat.history.activeCount', { count: active.length }),
@@ -105,9 +114,12 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
   const locale = useLocale()
   const conversations = useChatStore(state => state.conversations)
   const currentId = useChatStore(state => state.currentConversationId)
-  const [archived, setArchived] = useState(() =>
-    conversations.some(item => item.archivedAt) && !conversations.some(item => !item.archivedAt && item.messageCount > 0)
+  const plans = useChatScheduleStore(state => state.plans)
+  const [scope, setScope] = useState<Scope>(() =>
+    conversations.some(item => item.archivedAt) && !conversations.some(item => !item.archivedAt && (item.messageCount > 0 || plans.has(item.syncId)))
+      ? 'archive' : 'history'
   )
+  const archived = scope === 'archive'
   const [lastArchivedId, setLastArchivedId] = useState<number>()
   const lastArchived = conversations.find(item => item.id === lastArchivedId && item.archivedAt)
   const [search, setSearch] = useState('')
@@ -118,6 +130,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
   const list = useRef<HTMLDivElement>(null)
   const submittedQuery = useRef<string | null>(null)
   const query = search.trim()
+  const EmptyIcon = query ? SearchX : scopeInfo[scope].icon
   const result = useConversationPreviews({ query, activeCount })
   const searching = !!query && !result && conversations.length > 0
 
@@ -137,17 +150,18 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
 
   const matches = useMemo(() => {
     const keyword = query.toLowerCase()
-    const visible = conversations.filter(item => (item.messageCount > 0 || item.archivedAt) && (
+    const visible = conversations.filter(item => (item.messageCount > 0 || item.archivedAt || plans.has(item.syncId)) && (
       !keyword || item.title.toLowerCase().includes(keyword) || result?.previews.has(item.id)
+      || plans.get(item.syncId)?.prompt.toLowerCase().includes(keyword)
     ))
     return {
       history: visible.filter(item => !item.archivedAt),
+      scheduled: visible.filter(item => !item.archivedAt && plans.has(item.syncId)),
       archive: visible.filter(item => item.archivedAt),
     }
-  }, [conversations, query, result])
+  }, [conversations, query, result, plans])
 
-  const scope = archived ? 'archive' : 'history'
-  const otherCount = archived ? matches.history.length : matches.archive.length
+  const otherCount = scope === 'history' ? matches.archive.length : matches.history.length
   const rows = useMemo(() => {
     const now = new Date()
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -158,14 +172,15 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
     const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' })
     return matches[scope].map(item => {
       const task = tasks.get(item.id)
-      const timestamp = item.archivedAt ?? item.updatedAt
-      const group: (typeof groups)[number] = taskGroup(task) ?? (item.isPinned && !item.archivedAt ? 'pinned'
+      const timestamp = item.archivedAt ?? (scope === 'scheduled' ? plans.get(item.syncId)?.lastAt : undefined) ?? item.updatedAt
+      const priority = scope === 'history' && task?.automatic && task.status !== 'failed' ? undefined : taskGroup(task)
+      const group: (typeof groups)[number] = priority ?? (item.isPinned && !item.archivedAt ? 'pinned'
         : timestamp >= today.getTime() ? 'today' : timestamp >= yesterday ? 'yesterday'
           : timestamp >= week ? 'week' : 'earlier')
       const formatter = timestamp >= today.getTime() ? clock : new Date(timestamp).getFullYear() === now.getFullYear() ? date : fullDate
       return { item, task, group, timestamp, time: formatter.format(timestamp) }
     }).sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || b.timestamp - a.timestamp)
-  }, [matches, scope, locale, tasks])
+  }, [matches, scope, locale, tasks, plans])
 
   // Only parse Markdown for displayed rows without a matching search excerpt.
   const visible = useMemo(() => rows.slice(0, limit), [rows, limit])
@@ -181,8 +196,8 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
     if (list.current) list.current.scrollTop = 0
   }
 
-  function switchList(showArchive: boolean) {
-    setArchived(showArchive)
+  function switchList(next: Scope) {
+    setScope(next)
     setLastArchivedId(undefined)
     changeSearch(search)
   }
@@ -229,7 +244,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
     <Tabs
       className="min-h-0 flex-1 gap-0"
       value={scope}
-      onValueChange={value => switchList(value === 'archive')}
+      onValueChange={value => switchList(value as Scope)}
       onKeyDown={navigate}
     >
       <ResponsiveDialogHeader className="gap-3 border-b px-4 pt-4 pb-1">
@@ -262,16 +277,17 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
             </InputGroupAddon>
           )}
         </InputGroup>
-        <TabsList variant="line" className="gap-3 pointer-coarse:h-11" aria-label={t('record.chat.empty.conversationHistory')}>
-          {(['history', 'archive'] as const).map(key => {
+        <TabsList variant="line" className="max-w-full gap-1 sm:gap-3 pointer-coarse:h-11" aria-label={t('record.chat.empty.conversationHistory')}>
+          {scopes.map(key => {
+            const Icon = scopeInfo[key].icon
             const hasUpdates = matches[key].some(item => {
               const task = tasks.get(item.id)
               return isActiveTask(task) || task?.unread
             })
             return (
-              <TabsTrigger key={key} value={key} className="gap-1.5 px-1.5">
-                {key === 'archive' && <Archive className="size-3.5" />}
-                {t(key === 'archive' ? 'record.chat.history.archivedTab' : 'record.chat.history.historyTab')}
+              <TabsTrigger key={key} value={key} className="gap-1 px-1 text-xs sm:gap-1.5 sm:px-1.5 sm:text-sm">
+                {key !== 'history' && <Icon className="hidden size-3.5 sm:block" />}
+                {t(scopeInfo[key].tab)}
                 <span className="text-xs tabular-nums text-muted-foreground">{matches[key].length}</span>
                 {hasUpdates && <span className="size-1.5 rounded-full bg-info" />}
               </TabsTrigger>
@@ -294,15 +310,15 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
         {!rows.length && !searching && (
           <Empty className="min-h-44">
             <EmptyHeader>
-              <EmptyMedia variant="icon">{query ? <SearchX /> : archived ? <Archive /> : <History />}</EmptyMedia>
-              <EmptyTitle>{t(query ? 'record.chat.empty.noMatchingConversations' : archived ? 'record.chat.history.noArchive' : 'record.chat.empty.noConversationHistory')}</EmptyTitle>
-              {otherCount > 0 && (query || !archived) ? (
-                <Button variant="outline" size="sm" onClick={() => switchList(!archived)}>
-                  {t(archived ? 'record.chat.history.showChats' : 'record.chat.history.showArchive', { count: otherCount })}
+              <EmptyMedia variant="icon"><EmptyIcon /></EmptyMedia>
+              <EmptyTitle>{t(query ? 'record.chat.empty.noMatchingConversations' : scopeInfo[scope].empty)}</EmptyTitle>
+              {otherCount > 0 && (query || scope === 'history') ? (
+                <Button variant="outline" size="sm" onClick={() => switchList(scope === 'history' ? 'archive' : 'history')}>
+                  {t(scope === 'history' ? 'record.chat.history.showArchive' : 'record.chat.history.showChats', { count: otherCount })}
                   <ChevronRight />
                 </Button>
               ) : (
-                <EmptyDescription>{t(query ? 'search.tryDifferentKeywords' : archived ? 'record.chat.history.archiveHint' : 'record.chat.history.emptyHint')}</EmptyDescription>
+                <EmptyDescription>{t(query ? 'search.tryDifferentKeywords' : scopeInfo[scope].hint)}</EmptyDescription>
               )}
             </EmptyHeader>
           </Empty>
@@ -338,7 +354,9 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
       {lastArchived && !archived && (
         <div role="status" className="flex shrink-0 items-center gap-2 border-t bg-muted/40 px-4 py-2 text-sm">
           <Archive className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">{t('record.chat.history.archivedNamed', { title: lastArchived.title })}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {t(plans.has(lastArchived.syncId) ? 'record.chat.history.archivedSchedule' : 'record.chat.history.archivedNamed', { title: lastArchived.title })}
+          </span>
           <RestoreConversationButton conversation={lastArchived} undo />
         </div>
       )}

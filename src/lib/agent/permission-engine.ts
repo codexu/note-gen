@@ -89,6 +89,10 @@ export class AgentPermissionEngine {
       }
     }
 
+    if (tool.name === 'conversation_schedule' || tool.name === 'conversation_schedule_update' || tool.name === 'conversation_run') {
+      return { allowed: true, requiresApproval: true }
+    }
+
     if (tool.risk === 'delete') {
       return {
         allowed: true,

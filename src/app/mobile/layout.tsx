@@ -31,6 +31,7 @@ import useCanvasStore from "@/stores/canvas"
 import { PluginHostBridge } from "@/components/plugins/plugin-host-bridge"
 import { InitialSetupScreen } from '@/components/initial-setup/initial-setup-screen'
 import { useInitialSetupStore } from '@/stores/initial-setup'
+import { ChatScheduleRuntime } from '@/components/chat-ui/chat-schedule-runtime'
 
 const WritingScreen = dynamic(
   () => import('./writing/writing-screen').then(module => module.WritingScreen),
@@ -325,6 +326,7 @@ export default function RootLayout({
           <InitialSetupScreen ready={pluginsReady} />
           <MobileUpdateChecker />
           <MemoryAutoNotifications />
+          {pluginsReady && !showSetup && <ChatScheduleRuntime />}
           <PluginHostBridge ready={pluginsReady} locale={currentLocale} />
         </TextSizeProvider>
       </ThemeProvider>

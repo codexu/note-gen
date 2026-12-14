@@ -3,6 +3,7 @@ import useChatStore from '@/stores/chat'
 import useSettingStore from '@/stores/setting'
 import type { AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import type { Chat } from '@/db/chats'
+import type { ScheduledTurn } from '@/lib/chat-schedule/turn'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { isLinkedFolder, type LinkedResource, type MarkdownFile } from '@/lib/files'
 import type { RuntimeChatAttachment } from '@/lib/chat-attachments'
@@ -54,6 +55,7 @@ export interface AgentQuoteData {
 }
 
 export interface AgentRequestSnapshot {
+  scheduled?: ScheduledTurn
   savedTask?: Chat
   onboardingAttempt?: AgentOnboardingAttempt
   reasoningOverride?: ChatReasoningOverride | null

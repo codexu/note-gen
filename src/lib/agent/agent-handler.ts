@@ -11,6 +11,9 @@ import type { AiConfig } from '@/app/core/setting/config'
 import { cancelActiveChatUiInteractions } from '@/lib/chat-ui/interaction'
 
 export interface AgentHandlerConfig {
+  supportsConversationScheduling?: boolean
+  scheduled?: import('./types').AgentRuntimeInput['scheduled']
+  onUsage?: (tokens: number) => void
   startConversationTask?: import('./types').AgentToolExecutionContext['startConversationTask']
   requestUserQuestion?: import('./types').AgentToolExecutionContext['requestUserQuestion']
   requestUserInteraction?: import('./types').AgentToolExecutionContext['requestUserInteraction']
@@ -110,6 +113,8 @@ export class AgentHandler {
 
     try {
       const result = await this.runtime.run({
+        supportsConversationScheduling: this.config.supportsConversationScheduling,
+        scheduled: this.config.scheduled,
         userInput,
         aiConfig: this.config.aiConfig,
         messages,
@@ -130,6 +135,7 @@ export class AgentHandler {
         workspaceId: this.config.workspaceId,
         useMemories: this.config.useMemories,
       }, {
+        onUsage: this.config.onUsage,
         onStatus: (status) => {
           stateAdapter.setState({
             status,

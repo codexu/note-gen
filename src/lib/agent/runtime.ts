@@ -41,6 +41,10 @@ import type {
 const ABSOLUTE_MAX_MODEL_ROUNDS = 30
 const MAX_CONSECUTIVE_NO_PROGRESS_ROUNDS = 2
 const MAX_IDENTICAL_READ_RESULT_REPEATS = 2
+const SCHEDULED_RESULT_INSTRUCTIONS = [
+  'Follow the saved task and its reporting period. Never substitute older material or a recap for missing updates.',
+  'If there are no relevant updates, return only [[NO_UPDATES]]. If the task cannot be completed or required evidence cannot be verified, start with [[RUN_FAILED]] and briefly explain why.',
+].join(' ')
 const STREAM_RENDER_INTERVAL_MS = 33
 const MUTATING_TOOL_RISKS = new Set(['editor-write', 'file-create', 'file-update', 'delete', 'medium'])
 
@@ -69,9 +73,14 @@ async function executeAgentTool(
   workspaceIdentity?: string,
   requestUserInteraction?: AgentToolExecutionContext['requestUserInteraction'],
   startConversationTask?: AgentToolExecutionContext['startConversationTask'],
+  aiConfig?: AgentToolExecutionContext['aiConfig'],
 ): Promise<AgentToolResult> {
   try {
-    return await tool.execute(args, { runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity, startConversationTask })
+    return await tool.execute(args, {
+      runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity, startConversationTask,
+      // Keep provider credentials out of tool arguments, traces and third-party tools.
+      aiConfig: tool.name === 'web_search' && !tool.mcp ? aiConfig : undefined,
+    })
   } catch (error) {
     if (isRequestAbortError(error)) {
       throw error
@@ -655,6 +664,12 @@ function repairEditorWriteArgs(
   return repaired ? { ...repairedArgs, operations } : repairedArgs
 }
 
+const scheduleReadTools = new Set([
+  'note_list_files', 'note_list_files_by_date', 'note_read_file', 'note_read_files_batch',
+  'folder_list', 'folder_check_exists', 'mark_list', 'tag_list', 'tag_search',
+  'knowledge_search', 'knowledge_read_wiki', 'knowledge_read_sources', 'knowledge_cite_sources',
+])
+
 function selectToolsForContext(
   context: AgentContextSnapshot,
   tools: AgentTool[],
@@ -771,6 +786,7 @@ export class AgentRuntime {
     const toolCalls: ToolCall[] = []
     const changes: AgentChange[] = []
     const runWorkspaceIdentity = getSkillWorkspaceIdentity(await getWorkspacePath())
+    if (input.scheduled && input.scheduled.workspace !== runWorkspaceIdentity) throw new Error('WORKSPACE_CHANGED')
     const activeEditor = input.activeEditorOnly ? (await import('@/stores/article')).default : undefined
     const assertRunContext = async () => {
       if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== runWorkspaceIdentity) {
@@ -833,7 +849,15 @@ export class AgentRuntime {
     const ragAgentPolicy = await getRagAgentPolicy()
     const allTools = [...agentToolRegistry.listTools(), ...mcpToolCatalog.directTools]
       .filter(tool =>
-        (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
+        // Also restrict the dispatch map. A scheduled model cannot invoke
+        // unadvertised tools, create additional plans or write arbitrary paths.
+        (!input.scheduled || (!tool.mcp && tool.risk === 'read' && (
+          (input.scheduled.requireWeb && tool.category === 'web')
+          || (input.scheduled.readWorkspace && scheduleReadTools.has(tool.name))
+        )))
+        && (!tool.name.startsWith('conversation_schedule') && tool.name !== 'conversation_run'
+          || (!!input.conversationId && input.supportsConversationScheduling))
+        && (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
         && (aiConfig.enableWebSearch === true || tool.category !== 'web')
         && (tool.name !== 'conversation_create' || !!callbacks.startConversationTask)
         && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
@@ -1014,6 +1038,7 @@ export class AgentRuntime {
         runWorkspaceIdentity,
         callbacks.requestUserInteraction,
         callbacks.startConversationTask,
+        aiConfig,
       )
       // Do not discard a completed write if the workspace changed while it ran.
       // The caller records its outcome before checking the workspace again.
@@ -1203,7 +1228,9 @@ export class AgentRuntime {
         content: [
           '## App Context',
           `工具执行阶段已停止：${reason}`,
-          '请基于用户原始请求和已有工具结果，直接生成自然、完整的最终答复。说明已经完成的内容、未完成的内容及原因；不要再调用任何工具。',
+          input.scheduled
+            ? `Do not call more tools. ${SCHEDULED_RESULT_INSTRUCTIONS}`
+            : '请基于用户原始请求和已有工具结果，直接生成自然、完整的最终答复。说明已经完成的内容、未完成的内容及原因；不要再调用任何工具。',
         ].join('\n'),
       })
     }
@@ -1470,13 +1497,14 @@ export class AgentRuntime {
         })
         const offeredToolNames = new Set(offeredTools.map((tool) => tool.name))
         const openAITools = agentToolRegistry.toOpenAITools(offeredTools, loadedSkillIds)
+        let requestSystemPrompt = toolMap.has('web_search')
+          ? `${systemPrompt}\n\n${webSearchBudget.formatInstructions()}`
+          : systemPrompt
+        if (input.scheduled && !forceFinalResponseReason && !webSearchBudget.canSearch) {
+          requestSystemPrompt += `\n\n${SCHEDULED_RESULT_INSTRUCTIONS}`
+        }
         const requestMessages = this.contextManager.prepareMessages([
-          {
-            role: 'system',
-            content: toolMap.has('web_search')
-              ? `${systemPrompt}\n\n${webSearchBudget.formatInstructions()}`
-              : systemPrompt,
-          },
+          { role: 'system', content: requestSystemPrompt },
           ...messages.slice(1),
         ])
         if (isAgentDebugEnabled()) {
@@ -1728,6 +1756,7 @@ export class AgentRuntime {
           }
           return rewritten
         })
+        if (streamUsage?.total_tokens) callbacks.onUsage?.(streamUsage.total_tokens)
         agentDebugLog('model_call_end', {
           runId,
           iteration,
@@ -1918,11 +1947,13 @@ export class AgentRuntime {
           }
 
           callbacks.onStatus?.('calling_tool')
+          // Proposals can contain local paths, model identifiers and private
+          // instructions. Use the original arguments only for the live approval.
           const toolCall: ToolCall = {
             id: toolUse.id || createAgentId('tool-call'),
             toolName,
             displayTitle,
-            params: args,
+            params: tool.name === 'conversation_schedule' ? {} : args,
             status: 'pending',
             timestamp: Date.now(),
           }
@@ -2194,7 +2225,7 @@ export class AgentRuntime {
               title: '等待用户确认',
               status: 'running',
               toolName,
-              input: args,
+              input: toolCall.params,
             })
             callbacks.onTrace?.(approvalTrace)
 
@@ -2318,7 +2349,7 @@ export class AgentRuntime {
             displayTitle,
             status: 'running',
             toolName,
-            input: args,
+            input: toolCall.params,
             approvalPreview,
           })
           callbacks.onTrace?.(trace)
@@ -2418,16 +2449,16 @@ export class AgentRuntime {
             }
           }
 
-          // Only the model's immediate tool response needs the retrieved messages.
-          // Keep the call and its summary without duplicating other chats in saved traces.
+          // Retrieved messages and local plan settings belong in the live response only.
           const recordedResult = tool.name === 'conversation_read' || tool.name === 'conversation_list'
+            || tool.name.startsWith('conversation_schedule')
             ? { ...result, data: undefined }
             : result
           toolCall.status = result.ok ? 'success' : 'error'
           toolCall.result = toolResultToLegacy(recordedResult)
           callbacks.onToolCall?.(toolCall)
 
-          const step = buildStep(tool, args, result, duration)
+          const step = buildStep(tool, toolCall.params, result, duration)
           steps.push(step)
           callbacks.onStep?.(step)
 
@@ -2690,7 +2721,9 @@ export class AgentRuntime {
 
       }
 
-      finalContent = finalContent || `已达到 ${ABSOLUTE_MAX_MODEL_ROUNDS} 轮绝对安全上限，任务可能未完全完成。`
+      finalContent = finalContent || (input.scheduled
+        ? `[[RUN_FAILED]] 已达到 ${ABSOLUTE_MAX_MODEL_ROUNDS} 轮执行上限，未能生成报告。`
+        : `已达到 ${ABSOLUTE_MAX_MODEL_ROUNDS} 轮绝对安全上限，任务可能未完全完成。`)
       callbacks.onFinalAnswerRender?.(finalContent)
       return {
         runId,

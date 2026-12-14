@@ -57,6 +57,7 @@ import { showUiTool } from './tools/show-ui'
 import { renderResponseTool } from './tools/render-response'
 import { knowledgeTools } from './tools/knowledge-tools'
 import { conversationTools } from './tools/conversation-tools'
+import { scheduleTools } from './tools/schedule-tools'
 import {
   executeRegisteredSkillScript,
   executeSkillScriptTool,
@@ -2088,6 +2089,7 @@ function buildTools(): AgentTool[] {
     }),
     ...knowledgeTools,
     ...conversationTools,
+    ...scheduleTools,
     dateDifferenceTool,
     adaptLegacyTool({
       name: 'note_create_file',

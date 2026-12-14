@@ -42,6 +42,7 @@ import { useTranslations } from "next-intl"
 import { SettingsDialog } from "./setting/components/settings-dialog"
 import { settingSections, type SettingSection, useSettingsDialogStore } from "@/stores/settings-dialog"
 import { MemoryAutoNotifications } from "@/components/memories/memory-auto-notifications"
+import { ChatScheduleRuntime } from '@/components/chat-ui/chat-schedule-runtime'
 import { WebClipperBridge } from "@/components/web-clipper-bridge"
 import { LocalMcpBridge } from "@/components/local-mcp-bridge"
 import { PluginCommandPalette } from "@/components/plugins/plugin-command-palette"
@@ -541,6 +542,7 @@ export default function RootLayout({
         <InitialSetupScreen ready={pluginsReady} />
         <SyncConfirmDialog />
         <MemoryAutoNotifications />
+        {pluginsReady && !showSetup && <ChatScheduleRuntime />}
         <WebClipperBridge />
         <DesktopScreenshotBridge ready={pluginsReady} />
         <LocalMcpBridge />

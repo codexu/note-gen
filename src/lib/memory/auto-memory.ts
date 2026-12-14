@@ -11,6 +11,7 @@ import {
 } from '@/db/memories'
 import { getMemoryPolicy } from '@/db/memory-policy'
 import { getChatsByConversation, type Chat } from '@/db/chats'
+import { readScheduleRecord } from '@/lib/chat-schedule/record'
 import { getAllConversations, getConversation } from '@/db/conversations'
 import {
   createOpenAIClient,
@@ -256,7 +257,7 @@ async function eligibleConversation(conversationId: number, force = false) {
   if (!force && Date.now() - conversation.updatedAt < IDLE_DELAY_MS) {
     return { eligible: false, reason: 'conversation_active' }
   }
-  const chats = await getChatsByConversation(conversationId)
+  const chats = (await getChatsByConversation(conversationId)).filter(chat => !readScheduleRecord(chat.agentHistory))
   if (completedTurnCount(chats) < 3) return { eligible: false, reason: 'conversation_too_short' }
   if (policy.excludeExternalContext && hasExternalContext(chats)) {
     return { eligible: false, reason: 'external_context' }

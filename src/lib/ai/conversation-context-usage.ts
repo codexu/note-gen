@@ -3,8 +3,10 @@ import {
   getLatestConversationCompaction,
   initConversationCompactionsDb,
 } from '@/db/conversation-compactions'
-import { getChatsAfterLastClear } from './history-messages'
+import { selectConversationHistory } from './history-messages'
 import { agentDebugLog } from '@/lib/agent/debug-log'
+import { fingerprintWorkspaceIdentity } from '@/lib/chat-ui/workspace'
+import useChatScheduleStore from '@/stores/chat-schedule'
 import {
   resolveModelCapacity,
   type ModelCapacitySource,
@@ -47,13 +49,10 @@ export async function getConversationContextUsage(
     }
   }
 
-  const history = getChatsAfterLastClear(chats).filter(chat =>
-    (chat.type === 'chat' || chat.type === 'note')
-    && (
-      typeof coveredThroughChatId !== 'number'
-      || chat.id > coveredThroughChatId
-    )
-  )
+  const workspace = useChatScheduleStore.getState().workspace
+  const fingerprint = workspace ? await fingerprintWorkspaceIdentity(workspace) : undefined
+  const { history: selected } = selectConversationHistory(chats, fingerprint, coveredThroughChatId)
+  const history = selected.filter(chat => chat.type === 'chat' || chat.type === 'note')
   const outputReserve = getConversationOutputReserve(aiConfig, capacity)
   const budget = estimateConversationContextBudget(
     summary,

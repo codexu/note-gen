@@ -13,6 +13,7 @@ import type { AgentEditPreview } from "@/lib/agent/types"
 import emitter from "@/lib/emitter"
 import { formatAgentToolName } from "./agent-display-utils"
 import { EditorChangeDiff } from "./agent-change-diff"
+import { ScheduleApproval } from './schedule-approval'
 
 export { EditorChangeDiff } from "./agent-change-diff"
 
@@ -167,9 +168,11 @@ export function AgentApprovalPanel({
     }
   }, [])
 
-  if (!pendingConfirmation || !approvalPreview) {
-    return null
+  if (!pendingConfirmation) return null
+  if (!readOnly && ['conversation_schedule', 'conversation_schedule_update', 'conversation_run'].includes(pendingConfirmation.toolName)) {
+    return <ScheduleApproval key={pendingConfirmation.id} pending={pendingConfirmation} onConfirm={onConfirm} onCancel={onCancel} />
   }
+  if (!approvalPreview) return null
 
   const title = approvalPreview.titleKey === "record.chat.input.agent.confirmation.fallback.title"
     ? formatAgentToolName(pendingConfirmation.toolName)

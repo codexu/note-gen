@@ -128,6 +128,7 @@ export interface AgentSkillSummary {
 }
 
 export interface AgentToolExecutionContext {
+  aiConfig?: AiConfig
   startConversationTask?: (firstMessage: Chat) => void
   requestUserQuestion?: (questions: AgentUserQuestion[], signal?: AbortSignal) => Promise<AgentUserAnswer[] | null>
   requestUserInteraction?: RequestChatUi
@@ -257,6 +258,8 @@ export interface AgentApprovalRequest extends AgentEditPreview {
 }
 
 export interface AgentRuntimeInput {
+  supportsConversationScheduling?: boolean
+  scheduled?: { requireWeb: boolean; readWorkspace: boolean; workspace: string }
   userInput: string
   aiConfig?: AiConfig
   messages?: OpenAI.Chat.ChatCompletionMessageParam[]
@@ -303,6 +306,7 @@ export interface AgentUserAnswer {
 }
 
 export interface AgentRuntimeCallbacks {
+  onUsage?: (tokens: number) => void
   startConversationTask?: AgentToolExecutionContext['startConversationTask']
   requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion']
   requestUserInteraction?: RequestChatUi

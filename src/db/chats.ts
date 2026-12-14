@@ -1,6 +1,7 @@
 import { executeRecordTransaction, getDb } from "./index"
 import { insertActivityEvent } from './activity'
 import { truncateActivityText } from '@/lib/activity/events'
+import { readScheduleRecord } from '@/lib/chat-schedule/record'
 import { markdownBodyPreview } from '@/lib/markdown-to-plain-text'
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
@@ -559,6 +560,21 @@ export async function deleteAllChats() {
 // 更新一条 chat
 export async function updateChat(chat: Chat) {
   const db = await getDb()
+  const scheduled = readScheduleRecord(chat.agentHistory)
+  if (scheduled && chat.syncId && chat.conversationId) {
+    // A clear, sync replacement or archive may have removed the placeholder.
+    // Match its global identity before publishing the result or notifying.
+    const syncUpdatedAt = await nextConversationSyncTimestamp()
+    const result = await db.execute(`update chats set content = $1, agentHistory = $2,
+      ragSources = $3, ragSourceDetails = $4, syncUpdatedAt = $5
+      where id = $6 and syncId = $7 and conversationId = $8`,
+      [chat.content, chat.agentHistory, chat.ragSources, chat.ragSourceDetails,
+        syncUpdatedAt, chat.id, chat.syncId, chat.conversationId])
+    if (!result.rowsAffected) throw new Error('SCHEDULE_MESSAGE_UNAVAILABLE')
+    await touchConversationSyncVersion(chat.conversationId, syncUpdatedAt)
+    enqueueConversationAutoSync('chat-updated')
+    return result
+  }
   const existing = await db.select<Array<{ conversationId: number | null }>>(
     'select conversationId from chats where id = $1',
     [chat.id]

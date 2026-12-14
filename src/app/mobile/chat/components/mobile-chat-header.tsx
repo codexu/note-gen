@@ -8,6 +8,7 @@ import useChatStore from '@/stores/chat'
 import { Button } from '@/components/ui/button'
 import { MobileMeSheet } from '@/app/mobile/components/mobile-me-sheet'
 import { ConversationHistory } from '@/app/core/main/chat/conversation-history'
+import { ScheduleMenu, useVisibleConversation } from '@/app/core/main/chat/conversation-schedule'
 
 const SearchDialog = dynamic(
   () => import('@/components/search-dialog').then(module => module.SearchDialog),
@@ -21,17 +22,18 @@ export function MobileChatHeader() {
   const startTemporaryConversation = useChatStore(state => state.startTemporaryConversation)
   const temporary = useChatStore(state => state.isTemporaryConversation)
   const loading = useChatStore(state => state.loading)
-  const current = useChatStore(state => state.conversations.find(
-    item => item.id === state.currentConversationId && item.messageCount > 0
-  ))
+  const current = useVisibleConversation()
 
   return (
     <>
       <header className="mobile-page-header flex w-full items-center gap-2 border-b bg-background px-2">
         <MobileMeSheet />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">
-          {temporary ? t('record.chat.input.temporaryChat') : current?.title}
-        </span>
+        <div className="@container flex min-w-0 flex-1 items-center gap-1">
+          <span className="min-w-0 truncate text-sm font-medium">
+            {temporary ? t('record.chat.input.temporaryChat') : current?.title}
+          </span>
+          <ScheduleMenu compact />
+        </div>
         <div className="flex shrink-0 items-center">
           <Button
             variant="ghost"

@@ -21,5 +21,6 @@ export interface WebSearchResponse {
 export interface WebPageResponse {
   title: string
   url: string
+  publishedAt?: string
   content: string
 }

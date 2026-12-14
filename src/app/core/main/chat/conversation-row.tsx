@@ -6,6 +6,7 @@ import type { Conversation } from '@/db/conversations'
 import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent/agent-session-manager'
 import { cn } from '@/lib/utils'
 import { ConversationActions, RestoreConversationButton } from './conversation-actions'
+import { ScheduleBadge } from './conversation-schedule'
 
 export function taskGroup(task?: ConversationTask): 'attention' | 'running' | 'unread' | undefined {
   if (needsAttention(task)) return 'attention'
@@ -22,14 +23,14 @@ function TaskStatus({ task }: { task: ConversationTask }) {
     : status === 'failed' ? CircleAlert : status === 'stopped' ? CircleStop : CircleCheck
 
   return (
-    <span className={cn(
+    <span title={t(`status.${status}`)} className={cn(
       'inline-flex max-w-full flex-wrap items-center gap-1 text-xs font-medium',
       active || task.unread ? 'text-info-foreground' : 'text-muted-foreground',
       waiting && 'text-warning-foreground',
       status === 'failed' && 'text-destructive',
     )}>
       <Icon className={cn('size-3.5', active && !waiting && 'motion-safe:animate-spin')} />
-      {t(`status.${status}`)}
+      {active && !waiting ? t('groups.running') : t(`status.${status}`)}
       {pending > 0 && <span className="tabular-nums">· {t('queued', { count: pending })}</span>}
     </span>
   )
@@ -98,6 +99,7 @@ export function ConversationRow({
                 </span>
               )}
             </span>
+            <ScheduleBadge conversation={conversation} compact={compact} showCadence={isActiveTask(task)} />
             {task && showStatus && <TaskStatus task={task} />}
           </span>
           {(!compact || preview) && (

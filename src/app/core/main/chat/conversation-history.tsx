@@ -18,7 +18,7 @@ import emitter from '@/lib/emitter'
 import { cn } from '@/lib/utils'
 import useChatStore from '@/stores/chat'
 import useChatScheduleStore from '@/stores/chat-schedule'
-import { LeaveTemporaryConversationDialog, RestoreConversationButton } from './conversation-actions'
+import { LeaveTemporaryConversationDialog, UndoArchiveButton } from './conversation-actions'
 import { ConversationRow, taskGroup } from './conversation-row'
 import { useVisibleConversation } from './conversation-schedule'
 import { useConversationPreviews } from './use-conversation-previews'
@@ -357,7 +357,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
           <span className="min-w-0 flex-1 truncate">
             {t(plans.has(lastArchived.syncId) ? 'record.chat.history.archivedSchedule' : 'record.chat.history.archivedNamed', { title: lastArchived.title })}
           </span>
-          <RestoreConversationButton conversation={lastArchived} undo />
+          <UndoArchiveButton conversation={lastArchived} />
         </div>
       )}
       {leaveTarget && (

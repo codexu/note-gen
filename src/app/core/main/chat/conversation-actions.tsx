@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { Archive, ArchiveRestore, Ellipsis, Loader2, Pencil, Pin, PinOff, Undo2, WandSparkles } from 'lucide-react'
+import { Archive, ArchiveRestore, Ellipsis, Loader2, Pencil, Pin, PinOff, Trash2, Undo2, WandSparkles } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { ResponsiveActionMenu } from '@/components/responsive-action-menu'
@@ -14,9 +14,11 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { getConversationTextPage } from '@/db/chats'
 import type { Conversation } from '@/db/conversations'
+import { agentSessionManager, isActiveTask } from '@/lib/agent/agent-session-manager'
 import { generateConversationTitle } from '@/lib/ai/conversation-title'
 import { getAISettingsByModelId } from '@/lib/ai/utils'
 import useChatStore from '@/stores/chat'
+import useChatScheduleStore from '@/stores/chat-schedule'
 import useSettingStore from '@/stores/setting'
 
 export function LeaveTemporaryConversationDialog({ onClose, onConfirm }: {
@@ -40,19 +42,25 @@ export function LeaveTemporaryConversationDialog({ onClose, onConfirm }: {
   )
 }
 
-export function RestoreConversationButton({ conversation, undo = false }: {
-  conversation: Conversation
-  undo?: boolean
-}) {
+function useRestoreConversation(conversation: Conversation) {
+  const t = useTranslations('record.chat.history')
+  return async (undo = false) => {
+    await useChatStore.getState().setConversationArchived(conversation.id, false)
+    if (useChatScheduleStore.getState().plans.has(conversation.syncId)) toast.success(t('restoredSchedule'))
+    else if (!undo) toast.success(t('restored'))
+  }
+}
+
+export function UndoArchiveButton({ conversation }: { conversation: Conversation }) {
   const t = useTranslations('record.chat.history')
   const [busy, setBusy] = useState(false)
+  const restoreConversation = useRestoreConversation(conversation)
 
   async function restore() {
     if (busy) return
     setBusy(true)
     try {
-      await useChatStore.getState().setConversationArchived(conversation.id, false)
-      if (!undo) toast.success(t('restored'))
+      await restoreConversation(true)
     } catch {
       toast.error(t('actionFailed'))
     } finally {
@@ -64,40 +72,50 @@ export function RestoreConversationButton({ conversation, undo = false }: {
     <Button
       type="button"
       size="sm"
-      variant={undo ? 'ghost' : 'outline'}
+      variant="ghost"
       className="shrink-0 pointer-coarse:h-11"
       aria-label={t('restoreNamed', { title: conversation.title })}
       disabled={busy}
       onClick={() => void restore()}
     >
-      {busy ? <Loader2 className="motion-safe:animate-spin" /> : undo ? <Undo2 /> : <ArchiveRestore />}
-      {t(undo ? 'undo' : 'restore')}
+      {busy ? <Loader2 className="motion-safe:animate-spin" /> : <Undo2 />}
+      {t('undo')}
     </Button>
   )
 }
 
-export function ConversationActions({ conversation, onArchived }: {
+export function ConversationActions({ conversation, disabled, onArchived }: {
   conversation: Conversation
+  disabled?: boolean
   onArchived?: (id: number) => void
 }) {
   const t = useTranslations()
-  const [renaming, setRenaming] = useState(false)
+  const restoreConversation = useRestoreConversation(conversation)
+  const [dialog, setDialog] = useState<'rename' | 'delete'>()
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
+  const pending = useRef(false)
   const [suggesting, setSuggesting] = useState(false)
   const suggestionId = useRef(0)
   const trigger = useRef<HTMLButtonElement>(null)
   const { id, isPinned } = conversation
 
   async function run(operation: () => Promise<unknown>) {
-    if (busy) return
+    if (disabled || pending.current) return
+    pending.current = true
     setBusy(true)
     try {
       await operation()
-      setRenaming(false)
-    } catch {
-      toast.error(t('record.chat.history.actionFailed'))
+      setDialog(undefined)
+    } catch (error) {
+      if (dialog === 'delete' && error instanceof Error && error.message === 'CONVERSATION_BUSY') {
+        setDialog(undefined)
+        toast.error(t('record.chat.history.deleteBusy'))
+      } else {
+        toast.error(t(dialog === 'delete' ? 'record.chat.history.deleteFailed' : 'record.chat.history.actionFailed'))
+      }
     } finally {
+      pending.current = false
       setBusy(false)
     }
   }
@@ -127,34 +145,57 @@ export function ConversationActions({ conversation, onArchived }: {
   }
 
   function closeDialog() {
-    if (busy) return
+    if (pending.current) return
     invalidateSuggestion()
-    setRenaming(false)
+    setDialog(undefined)
   }
 
   function restoreFocus() {
     trigger.current?.focus({ preventScroll: true })
   }
 
+  function requestDelete() {
+    if (isActiveTask(agentSessionManager.getTasks().get(id)) || useChatScheduleStore.getState().plans.get(conversation.syncId)?.running) {
+      toast.error(t('record.chat.history.deleteBusy'))
+      return
+    }
+    setDialog('delete')
+  }
+
   return (
     <>
       <ResponsiveActionMenu
         title={conversation.title}
-        desktopClassName="w-40"
+        desktopClassName={conversation.archivedAt ? 'w-48' : 'w-40'}
         trigger={
           <Button
             ref={trigger}
             type="button"
             size="icon-sm"
             variant="ghost"
-            disabled={busy}
+            disabled={busy || disabled}
             className="shrink-0 text-muted-foreground hover:bg-background/80 aria-expanded:bg-background/80 pointer-coarse:size-11"
             aria-label={t('record.chat.history.actions', { title: conversation.title })}
           >
             <Ellipsis />
           </Button>
         }
-        items={[
+        items={conversation.archivedAt ? [
+          {
+            key: 'restore',
+            icon: <ArchiveRestore />,
+            label: t('record.chat.history.restore'),
+            onSelect: () => run(() => restoreConversation()),
+          },
+          {
+            key: 'delete',
+            icon: <Trash2 />,
+            label: t('record.chat.history.deletePermanently'),
+            destructive: true,
+            separatorBefore: true,
+            onSelect: requestDelete,
+          },
+        ] : [
           {
             key: 'pin',
             icon: isPinned ? <PinOff /> : <Pin />,
@@ -167,7 +208,7 @@ export function ConversationActions({ conversation, onArchived }: {
             label: t('record.chat.history.rename'),
             onSelect: () => {
               setTitle(conversation.title)
-              setRenaming(true)
+              setDialog('rename')
             },
           },
           {
@@ -181,11 +222,12 @@ export function ConversationActions({ conversation, onArchived }: {
                 onArchived(id)
                 return
               }
-              toast.success(t('record.chat.history.archived'), {
+              const scheduled = useChatScheduleStore.getState().plans.has(conversation.syncId)
+              toast.success(scheduled ? t('record.chat.history.archivedSchedule', { title: conversation.title }) : t('record.chat.history.archived'), {
                 action: {
                   label: t('record.chat.history.undo'),
                   onClick: () => {
-                    void useChatStore.getState().setConversationArchived(id, false)
+                    void restoreConversation(true)
                       .catch(() => toast.error(t('record.chat.history.actionFailed')))
                   },
                 },
@@ -194,7 +236,37 @@ export function ConversationActions({ conversation, onArchived }: {
           },
         ]}
       />
-      {renaming && (
+      {dialog === 'delete' && !!conversation.archivedAt && (
+        <AlertDialog open onOpenChange={closeDialog}>
+          <AlertDialogContent className="max-h-[90dvh] overflow-y-auto" onCloseAutoFocus={restoreFocus}>
+            <AlertDialogHeader>
+              <AlertDialogTitle className="wrap-anywhere">
+                {t('record.chat.history.deleteTitle', { title: conversation.title })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{t('record.chat.history.deleteDescription')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={busy} className="pointer-coarse:h-11">{t('common.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                className="pointer-coarse:h-11"
+                disabled={busy || disabled}
+                onClick={event => {
+                  event.preventDefault()
+                  void run(async () => {
+                    await useChatStore.getState().deleteArchivedConversation(id)
+                    toast.success(t('record.chat.history.deleted'))
+                  })
+                }}
+              >
+                {busy && <Loader2 data-icon="inline-start" className="motion-safe:animate-spin" />}
+                {t('record.chat.history.deletePermanently')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {dialog === 'rename' && (
         <Dialog open onOpenChange={closeDialog}>
           <DialogContent aria-describedby={undefined} onCloseAutoFocus={restoreFocus}>
             <DialogHeader>

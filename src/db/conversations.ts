@@ -1,11 +1,11 @@
-import { getDb } from "./index"
+import { executeRecordTransaction, getDb } from "./index"
+import { hasChatSchedule } from './chat-schedules'
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
 import type { ConversationArchive } from '@/lib/sync/conversation-archive'
 import {
   nextConversationSyncTimestamp,
   observeConversationSyncTimestamp,
-  upsertConversationSyncTombstone,
 } from './conversation-sync-state'
 
 const LEGACY_CONVERSATION_SYNC_NAMESPACE = 'da62245d-39f7-4135-936f-792b8da63706'
@@ -284,43 +284,53 @@ export async function updateConversationTime(id: number): Promise<void> {
   enqueueConversationAutoSync('conversation-updated')
 }
 
-// 删除会话及其相关聊天记录
+// 归档状态下无法领取新任务，但归档前开始的任务可能仍在其他工作区运行。
+export async function deleteArchivedConversation(conversation: Conversation): Promise<void> {
+  if (conversation.archivedAt == null) throw new Error('CONVERSATION_NOT_ARCHIVED')
+  if (await hasChatSchedule(conversation.syncId, true)) throw new Error('CONVERSATION_BUSY')
+  await deleteConversationRecords(conversation)
+}
+
+// 新建对话时仍可清理未归档的空草稿。
 export async function deleteConversation(id: number): Promise<void> {
-  const db = await getDb()
   const conversation = await getConversation(id)
-  if (!conversation) return
-  const messages = await db.select<Array<{ syncId: string }>>(
-    'select syncId from chats where conversationId = $1 and syncId is not null',
-    [id]
-  )
+  if (!conversation || conversation.archivedAt != null || conversation.messageCount !== 0) return
+  await deleteConversationRecords(conversation)
+}
+
+async function deleteConversationRecords(conversation: Conversation) {
+  const { id, syncId, archivedAt, archiveUpdatedAt } = conversation
+  const cleanup = await getOptionalConversationCleanupTables()
+  await observeConversationSyncTimestamp(Math.max(conversation.syncUpdatedAt, archiveUpdatedAt ?? 0))
   const deletedAt = await nextConversationSyncTimestamp()
-  await upsertConversationSyncTombstone({
-    entityType: 'conversation',
-    syncId: conversation.syncId,
-    conversationSyncId: conversation.syncId,
-    deletedAt,
-  })
-  for (const message of messages) {
-    await upsertConversationSyncTombstone({
-      entityType: 'message',
-      syncId: message.syncId,
-      conversationSyncId: conversation.syncId,
-      deletedAt,
-    })
-  }
-  for (const table of await getOptionalConversationCleanupTables()) {
-    await db.execute(`delete from ${table.name} where ${table.column} = $1`, [id])
-  }
-  // 先删除会话的所有聊天记录
-  await db.execute(
-    "delete from chats where conversationId = $1",
-    [id]
-  )
-  // 再删除会话
-  await db.execute(
-    "delete from conversations where id = $1",
-    [id]
-  )
+  // 一次写入会话和消息的同步删除标记。最后核对归档版本，期间恢复或重新
+  // 归档会让整笔事务回滚。会话删除触发器同时清理各工作区的本机计划。
+  await executeRecordTransaction([
+    {
+      sql: `insert into conversation_sync_tombstones (entityType, syncId, conversationSyncId, deletedAt)
+            select 'conversation', $1, $1, $2
+            union all
+            select 'message', syncId, $1, $2 from chats where conversationId = $3 and syncId is not null
+            on conflict(entityType, syncId) do update set
+              conversationSyncId = excluded.conversationSyncId,
+              deletedAt = max(conversation_sync_tombstones.deletedAt, excluded.deletedAt)`,
+      values: [syncId, deletedAt, id],
+    },
+    ...cleanup.map(table => ({
+      sql: `delete from ${table.name} where ${table.column} = $1`, values: [id],
+    })),
+    {
+      sql: 'delete from chats where conversationId = $1', values: [id],
+      // 清理空草稿期间若又收到消息，不允许误删。
+      ...(archivedAt == null ? { expectedRows: 0 } : {}),
+    },
+    {
+      sql: `delete from conversations where id = $1 and syncId = $2
+            and archivedAt is $3 and archiveUpdatedAt is $4`,
+      values: [id, syncId, archivedAt ?? null, archiveUpdatedAt ?? null],
+      expectedRows: 1,
+    },
+  ])
   enqueueConversationAutoSync('conversation-deleted')
 }
 

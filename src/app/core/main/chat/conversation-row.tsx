@@ -5,7 +5,7 @@ import { useTranslations } from 'next-intl'
 import type { Conversation } from '@/db/conversations'
 import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent/agent-session-manager'
 import { cn } from '@/lib/utils'
-import { ConversationActions, RestoreConversationButton } from './conversation-actions'
+import { ConversationActions } from './conversation-actions'
 import { ScheduleBadge } from './conversation-schedule'
 
 export function taskGroup(task?: ConversationTask): 'attention' | 'running' | 'unread' | undefined {
@@ -115,9 +115,7 @@ export function ConversationRow({
         </span>
         {compact && !showStatus && <time className="shrink-0 tabular-nums text-muted-foreground">{time}</time>}
       </button>
-      {conversation.archivedAt
-        ? <RestoreConversationButton conversation={conversation} />
-        : <ConversationActions conversation={conversation} onArchived={onArchived} />}
+      <ConversationActions conversation={conversation} disabled={disabled} onArchived={onArchived} />
     </div>
   )
 }

@@ -6,7 +6,7 @@ import useChatScheduleStore from '@/stores/chat-schedule'
 import { Store } from '@tauri-apps/plugin-store';
 import { locales } from '@/lib/locales';
 import type { AgentState } from '@/lib/agent/types'
-import { agentSessionManager } from '@/lib/agent/agent-session-manager'
+import { agentSessionManager, isActiveTask } from '@/lib/agent/agent-session-manager'
 import { LinkedResource } from '@/lib/files'
 import type { Conversation } from '@/db/conversations'
 import type { ChatReasoningOverride } from '@/lib/ai/chat-reasoning'
@@ -149,6 +149,7 @@ interface ChatState {
   switchConversation: (id: number) => Promise<void> // 切换会话
   updateConversationTitle: (id: number, title: string) => Promise<void> // 更新会话标题
   setConversationArchived: (id: number, archived: boolean) => Promise<void>
+  deleteArchivedConversation: (id: number) => Promise<void>
   toggleConversationPin: (id: number) => Promise<boolean> // 切换会话置顶状态
   startNewConversation: () => Promise<void> // 开始新对话（保存当前会话后创建新会话）
   startTemporaryConversation: () => void // 开始不保存记录的临时会话
@@ -599,6 +600,7 @@ const useChatStore = create<ChatState>((set, get) => ({
 
   switchConversation: async (id: number) => {
     const previousConversationId = get().currentConversationId
+    const target = get().conversations.find(item => item.id === id)
     if (previousConversationId && previousConversationId !== id) {
       const { scheduleConversationMemoryExtraction } = await import('@/lib/memory/auto-memory')
       scheduleConversationMemoryExtraction(previousConversationId)
@@ -610,6 +612,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     }
     // 然后加载消息
     const data = await getChatsByConversation(id)
+    // 加载期间已删除的对话不能再成为当前会话。
+    if (target && !get().conversations.some(item => item.id === id && item.syncId === target.syncId)) return
     set({
       ...activateAgent(get(), id),
       placeholderSequence: conversationPlaceholders.get(id) ?? 0,
@@ -635,6 +639,46 @@ const useChatStore = create<ChatState>((set, get) => ({
     // 归档只更改列表归属，当前正在查看的消息、队列和确认请求都保持原状。
     await setConversationArchived(id, archived)
     await get().initConversations()
+  },
+
+  deleteArchivedConversation: async id => {
+    const { deleteArchivedConversation } = await import('@/db/conversations')
+    const state = get()
+    const conversation = state.conversations.find(item => item.id === id)
+    if (conversation?.archivedAt == null) throw new Error('CONVERSATION_NOT_ARCHIVED')
+    const session = agentSessionManager.get(`conversation:${id}`)
+    if (session?.isStreaming || session?.pendingMessages.length || isActiveTask(agentSessionManager.getTasks().get(id))
+      || state.getAgentState(id).isRunning || (state.currentConversationId === id && state.loading)
+      || useChatScheduleStore.getState().plans.get(conversation.syncId)?.running) {
+      throw new Error('CONVERSATION_BUSY')
+    }
+    await deleteArchivedConversation(conversation)
+    conversationPlaceholders.delete(id)
+    agentSessionManager.dispose(`conversation:${id}`)
+    // 较早发起的列表查询不能再把这条记录带回来。只清空仍在查看的目标会话。
+    appliedConversationListRequest = ++conversationListRequest
+    set(current => {
+      const conversations = current.conversations.filter(item => item.syncId !== conversation.syncId)
+      const backgroundAgents = new Map(current.backgroundAgents)
+      backgroundAgents.delete(id)
+      const changes = { conversations, backgroundAgents }
+      if (current.currentConversationId !== id) return changes
+      return {
+        ...activateAgent(current, null),
+        ...changes,
+        placeholderSequence: ++placeholderSequence,
+        chats: [],
+        isTemporaryConversation: false,
+        reasoningOverride: null,
+        pendingQuote: null,
+        editorSelectionQuote: null,
+        agentAutoApproveConversationId: null,
+        agentAutoApproveRuntimeScriptKey: null,
+        mcpToolCalls: [],
+      }
+    })
+    // 删除已提交，刷新失败不能把它误报为删除失败。
+    await get().initConversations().catch(error => console.warn('Unable to refresh deleted conversation', error))
   },
 
   toggleConversationPin: async (id: number) => {

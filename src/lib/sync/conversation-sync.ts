@@ -1192,10 +1192,15 @@ async function persistMergedConversationItems(
   }
 
   for (const item of items) {
-    await db.execute(
+    // 下载旧快照时用户可能已永久删除该对话。按落库时的删除标记裁决，
+    // 后续逐条保存消息和摘要时也要确保父会话仍存在。
+    const saved = await db.execute(
         `insert into conversations (
            syncId, syncUpdatedAt, title, createdAt, updatedAt, messageCount, isPinned, archivedAt, archiveUpdatedAt
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ) select $1, $2, $3, $4, $5, $6, $7, $8, $9
+         where not exists (
+           select 1 from conversation_sync_tombstones where entityType = 'conversation' and syncId = $1
+         )
          on conflict(syncId) do update set
            ${conversationArchiveAssignment('syncUpdatedAt', replace)},
            title = excluded.title,
@@ -1217,12 +1222,19 @@ async function persistMergedConversationItems(
           item.archiveUpdatedAt ?? null,
         ]
     )
+    if (!saved.rowsAffected) continue
     const conversationRows = await db.select<Array<{ id: number }>>(
         'select id from conversations where syncId = $1',
         [item.syncId]
     )
     const conversationId = conversationRows[0]?.id
-    if (!conversationId) throw new Error(`Failed to persist conversation: ${item.syncId}`)
+    if (!conversationId) {
+      const removed = await db.select<unknown[]>(
+        "select 1 from conversation_sync_tombstones where entityType = 'conversation' and syncId = $1", [item.syncId]
+      )
+      if (removed.length) continue
+      throw new Error(`Failed to persist conversation: ${item.syncId}`)
+    }
 
     for (const message of item.messages) {
       await db.execute(
@@ -1231,10 +1243,10 @@ async function persistMergedConversationItems(
              image, images, imageAnalyses, attachments, inserted, createdAt,
              ragSources, ragSourceDetails, agentHistory, thinking, quoteData,
              condensedContent, condensedAt, uiBlocks, condensedFrom, originalTokenCount, originalMessageCount
-           ) values (
+           ) select
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
-           )
+           where exists (select 1 from conversations where id = $4)
            on conflict(syncId) do update set
              syncUpdatedAt = excluded.syncUpdatedAt,
              tagId = excluded.tagId,
@@ -1320,7 +1332,8 @@ async function persistMergedConversationItems(
                sourceTokenCount, summaryTokenCount, model, promptVersion,
                retainedTurnCount, prunedToolResultCount, prunedToolTokenCount,
                revision, createdAt
-             ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+             ) select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+               where exists (select 1 from conversations where id = $1)`,
             [
               conversationId,
               item.compaction.summary,

@@ -490,7 +490,9 @@ export function isAutoDataSyncApplyingRemote(): boolean {
 
 export function enqueueAutoDataSync(domain: AutoDataSyncDomain, reason = 'change', mode: 'auto' | 'manual' = 'auto') {
   if (useSettingStore.getState().primaryBackupMethod === 'local') return
-  if (repositoryChangePauseDepth > 0 || (applyingRemote && useSettingStore.getState().primaryBackupMethod !== 'selfHosted')) {
+  // 远端删除直接在同步模块落库。这里的会话删除来自本地，下载期间也要保留其上传任务。
+  const localConversationDeletion = domain === 'conversations' && reason === 'conversation-deleted'
+  if (repositoryChangePauseDepth > 0 || (applyingRemote && !localConversationDeletion && useSettingStore.getState().primaryBackupMethod !== 'selfHosted')) {
     return
   }
 

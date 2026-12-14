@@ -128,6 +128,53 @@ export function markdownToPlainText(markdown: string): string {
   return tokensToPlainText(parser.parse(markdown, {}))
 }
 
+const sourceHeading = /^(?:来源(?:链接)?|参考(?:资料|来源|链接|文献)?|信源|sources?|references?)\s*[:：]?$/i
+const metadataLine = /^(?:监测范围|监测时间|检索范围|统计周期|数据来源|来源(?:链接)?|参考(?:资料|来源|链接|文献)|monitoring (?:period|window|scope)|sources?|references?)\s*[:：]/i
+
+/** Keep the final paragraph of a reply, excluding headings and its bibliography. */
+export function markdownBodyPreview(markdown: string): string {
+  const tokens = parser.parse(markdown, {})
+  let inSources = false
+  let body = ''
+  let heading = ''
+  let fallback = ''
+  let row: string[] = []
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'tr_open') row = []
+    if (token.type === 'tr_close' && row.length) body = row.join(' · ')
+    if (!inSources && (token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block')) {
+      fallback = tokensToPlainText([token]).trim() || fallback
+      continue
+    }
+    if (token.type !== 'inline' || tokens[index - 1]?.type === 'th_open') continue
+    const children = token.children ?? []
+    const text = inlineText(children).trim()
+    if (!text) continue
+    if (tokens[index - 1]?.type === 'td_open') {
+      if (!inSources) row.push(text)
+      continue
+    }
+    const sources = sourceHeading.test(text)
+    if (sources || tokens[index - 1]?.type === 'heading_open') {
+      inSources = sources
+      if (!sources) heading = text
+      continue
+    }
+    if (inSources) continue
+    fallback = text
+    // Link-only entries often follow a report without a separate Sources heading.
+    if (children[0]?.type === 'link_open' && children.at(-1)?.type === 'link_close'
+      && children.findIndex(child => child.type === 'link_close') === children.length - 1) continue
+    const paragraph = text.split('\n').map(line => line.trim()).filter(line =>
+      line && !metadataLine.test(line) && !sourceHeading.test(line) && !/^https?:\/\/\S+$/i.test(line)
+    ).join(' ')
+    if (paragraph) body = paragraph
+  }
+  // Code-only replies, HTML and messages containing just a title still have a readable preview.
+  const preview = (body || fallback || heading || tokensToPlainText(tokens)).replace(/\s+/g, ' ').trim()
+  return Array.from(preview).slice(0, 120).join('')
+}
+
 export function markdownPreviewText(markdown: string, preferredHeadings?: ReadonlySet<string>): string {
   const tokens = parser.parse(markdown, {})
   const section = preferredHeadings ? preferSection(tokens, preferredHeadings) : tokens

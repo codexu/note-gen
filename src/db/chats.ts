@@ -1,6 +1,7 @@
 import { executeRecordTransaction, getDb } from "./index"
 import { insertActivityEvent } from './activity'
 import { truncateActivityText } from '@/lib/activity/events'
+import { markdownBodyPreview } from '@/lib/markdown-to-plain-text'
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
 import {
@@ -371,12 +372,16 @@ export interface ConversationPreview {
   preview: string
 }
 
-export async function getConversationPreviews(query: string): Promise<ConversationPreview[]> {
+export async function getConversationPreviews(query: string, ids?: readonly number[]): Promise<ConversationPreview[]> {
+  if (ids?.length === 0) return []
   const db = await getDb()
-  // 按索引从每个会话的最新消息往前找，命中后只返回一小段正文。
+  const keyword = query.trim()
+  const params = [keyword, ' \t\n\r\u00a0\u3000']
+  if (ids) params.push(JSON.stringify(ids))
+  // 浏览时保留最近消息末尾的段落结构，搜索时仍返回命中位置附近的原文。
   const rows = await db.select<ConversationPreview[]>(
     `select c.id as conversationId, m.id as chatId,
-            case when $1 = '' then substr(ltrim(m.content, $2), 1, 120)
+            case when $1 = '' then substr(rtrim(m.content, $2), -4096)
                  else substr(m.content, max(1, instr(lower(m.content), lower($1)) - 8), 120)
             end as preview
      from conversations c
@@ -388,10 +393,14 @@ export async function getConversationPreviews(query: string): Promise<Conversati
        order by createdAt desc, id desc
        limit 1
      )
-     where c.messageCount > 0`,
-    [query.trim(), ' \t\n\r\u00a0\u3000']
+     where c.messageCount > 0
+       ${ids ? 'and c.id in (select value from json_each($3))' : ''}`,
+    params
   )
-  return rows.map(row => ({ ...row, preview: row.preview.replace(/[\r\n\t]+/g, ' ').trim() }))
+  return rows.map(row => ({
+    ...row,
+    preview: keyword ? row.preview.replace(/[\r\n\t]+/g, ' ').trim() : markdownBodyPreview(row.preview),
+  }))
 }
 
 // 仅查询可见的消息正文，避免把推理、工具记录和附件元数据带入其他对话。

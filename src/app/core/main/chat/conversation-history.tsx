@@ -12,7 +12,6 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { getConversationPreviews, type ConversationPreview } from '@/db/chats'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent/agent-session-manager'
 import emitter from '@/lib/emitter'
@@ -20,6 +19,7 @@ import { cn } from '@/lib/utils'
 import useChatStore from '@/stores/chat'
 import { LeaveTemporaryConversationDialog, RestoreConversationButton } from './conversation-actions'
 import { ConversationRow, taskGroup } from './conversation-row'
+import { useConversationPreviews } from './use-conversation-previews'
 import { useConversationTasks } from './use-conversation-tasks'
 
 const PAGE_SIZE = 40
@@ -96,33 +96,6 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
   )
 }
 
-function usePreviews(query: string, activeCount: number) {
-  const conversations = useChatStore(state => state.conversations)
-  const [result, setResult] = useState<{
-    query: string
-    previews: Map<number, ConversationPreview>
-    failed: boolean
-  }>()
-  useEffect(() => {
-    if (!conversations.length) return
-    let cancelled = false
-    const timer = window.setTimeout(async () => {
-      try {
-        const rows = await getConversationPreviews(query)
-        if (!cancelled) setResult({ query, previews: new Map(rows.map(row => [row.conversationId, row])), failed: false })
-      } catch {
-        if (!cancelled) setResult({ query, previews: new Map(), failed: true })
-      }
-    }, query ? 180 : 0)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [query, conversations, activeCount])
-
-  return result?.query === query ? result : undefined
-}
-
 function HistoryBrowser({ tasks, activeCount, onClose }: {
   tasks: ReadonlyMap<number, ConversationTask>
   activeCount: number
@@ -145,7 +118,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
   const list = useRef<HTMLDivElement>(null)
   const submittedQuery = useRef<string | null>(null)
   const query = search.trim()
-  const result = usePreviews(query, activeCount)
+  const result = useConversationPreviews({ query, activeCount })
   const searching = !!query && !result && conversations.length > 0
 
   useEffect(() => {
@@ -193,6 +166,13 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
       return { item, task, group, timestamp, time: formatter.format(timestamp) }
     }).sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || b.timestamp - a.timestamp)
   }, [matches, scope, locale, tasks])
+
+  // Only parse Markdown for displayed rows without a matching search excerpt.
+  const visible = useMemo(() => rows.slice(0, limit), [rows, limit])
+  const previewIds = useMemo(() => searching ? [] : visible
+    .filter(({ item }) => !result?.previews.has(item.id))
+    .map(({ item }) => item.id), [visible, searching, result])
+  const latest = useConversationPreviews({ ids: previewIds, activeCount })
 
   function changeSearch(value: string) {
     submittedQuery.current = null
@@ -310,7 +290,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
           if (limit < rows.length && scrollHeight - scrollTop - clientHeight < 240) setLimit(limit + PAGE_SIZE)
         }}
       >
-        {result?.failed && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{t('record.chat.history.previewFailed')}</p>}
+        {(result?.failed || latest?.failed) && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{t('record.chat.history.previewFailed')}</p>}
         {!rows.length && !searching && (
           <Empty className="min-h-44">
             <EmptyHeader>
@@ -327,7 +307,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
             </EmptyHeader>
           </Empty>
         )}
-        {rows.slice(0, limit).map(({ item, group, task, time }, index) => {
+        {visible.map(({ item, group, task, time }, index) => {
           const preview = result?.previews.get(item.id)
           return (
             <Fragment key={item.id}>
@@ -344,7 +324,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
                 task={task}
                 time={time}
                 query={query}
-                preview={preview?.preview}
+                preview={preview?.preview ?? latest?.previews.get(item.id)?.preview}
                 onArchived={setLastArchivedId}
                 onOpen={() => void openConversation({ conversationId: item.id, chatId: query ? preview?.chatId : undefined })}
               />

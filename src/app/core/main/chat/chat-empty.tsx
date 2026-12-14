@@ -7,6 +7,7 @@ import { FileEdit, FileText, Lightbulb, ArrowRight, MessageCircle, MessageSquare
 import { toast } from 'sonner'
 import { ConversationHistory } from './conversation-history'
 import { ConversationRow, taskGroup } from './conversation-row'
+import { useConversationPreviews } from './use-conversation-previews'
 import { useConversationTasks } from './use-conversation-tasks'
 import {
   Empty,
@@ -53,6 +54,9 @@ export default function ChatEmpty() {
       .sort((a, b) => rank(a.id) - rank(b.id) || b.updatedAt - a.updatedAt)
       .slice(0, 3)
   }, [conversations, currentConversationId, tasks])
+  const recentIds = useMemo(() => isTemporaryConversation ? [] : recentConversations.map(item => item.id),
+    [isTemporaryConversation, recentConversations])
+  const recent = useConversationPreviews({ ids: recentIds })
 
   async function openRecent(id: number) {
     if (opening || useChatStore.getState().loading) return
@@ -155,6 +159,7 @@ export default function ChatEmpty() {
                 compact
                 disabled={loading || opening}
                 conversation={conversation}
+                preview={recent?.previews.get(conversation.id)?.preview}
                 task={tasks.get(conversation.id)}
                 time={format.relativeTime(conversation.updatedAt, Date.now())}
                 onOpen={() => void openRecent(conversation.id)}

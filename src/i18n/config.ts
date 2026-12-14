@@ -69,10 +69,16 @@ export async function loadMessagesWithFallback(
   locale: SupportedLocale
 ): Promise<AbstractIntlMessages> {
   const chinese = await loadLocaleMessages(DEFAULT_LOCALE);
-  let messages = locale === DEFAULT_LOCALE
-    ? chinese
-    : mergeMessages(await loadLocaleMessages('en'), chinese);
+  const english = locale === DEFAULT_LOCALE ? undefined : await loadLocaleMessages('en');
+  return resolveLocaleMessages(locale, chinese, english);
+}
 
+export function resolveLocaleMessages(
+  locale: SupportedLocale,
+  chinese: AbstractIntlMessages,
+  english?: AbstractIntlMessages
+): AbstractIntlMessages {
+  let messages = locale === DEFAULT_LOCALE || !english ? chinese : mergeMessages(english, chinese);
   for (const [, languages] of [...pluginLanguages].sort(([a], [b]) => b.localeCompare(a))) {
     for (const language of languages) {
       if (language.locale === locale) messages = mergeMessages(language.messages, messages);

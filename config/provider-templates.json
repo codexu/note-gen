@@ -188,7 +188,7 @@
       "key": "atlascloud",
       "title": "Atlas Cloud",
       "baseURL": "https://api.atlascloud.ai/v1",
-      "apiKeyUrl": "https://console.atlascloud.ai/api-keys",
+      "apiKeyUrl": "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=note-gen",
       "icon": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.94.0/icons/atlascloud.svg",
       "enabled": true
     },

@@ -3,7 +3,7 @@ import { withToolDisplayTitle } from './tool-display'
 import useArticleStore from '@/stores/article'
 import { useMcpStore } from '@/stores/mcp'
 import { callTool as callMcpTool } from '@/lib/mcp/tools'
-import { normalizeMcpToolResult } from '@/lib/mcp/result-normalizer'
+import { normalizeMcpToolResult, readMcpPage } from '@/lib/mcp/result-normalizer'
 import { buildMcpAgentToolCatalog } from '@/lib/mcp/agent-tools'
 import { mcpServerManager } from '@/lib/mcp/server-manager'
 import { skillManager } from '@/lib/skills'
@@ -1721,8 +1721,8 @@ function buildMcpCallTool(): AgentTool {
         }
       }
 
-      const result = await callMcpTool(serverId, toolName, args)
-      return normalizeMcpToolResult(result)
+      const result = await callMcpTool(serverId, toolName, args, context.signal)
+      return normalizeMcpToolResult(result, serverId, context.runId)
     },
   }
 }
@@ -1744,11 +1744,9 @@ function buildMcpListResourcesTool(): AgentTool {
           server: server.name,
           ...resource,
         })))
-      return {
-        ok: true,
-        message: resources.length ? JSON.stringify(resources, null, 2) : 'Selected MCP servers expose no resources.',
-        data: { resources },
-      }
+      if (!resources.length) return { ok: true, message: 'Selected MCP servers expose no resources.' }
+      return normalizeMcpToolResult({ content: [], structuredContent: { resources } },
+        context.context.selectedMcpServerIds?.[0], context.runId)
     },
   }
 }
@@ -1825,11 +1823,8 @@ function buildMcpListResourceTemplatesTool(): AgentTool {
       }
       try {
         const resourceTemplates = await mcpServerManager.listResourceTemplates(resolved.serverId)
-        return {
-          ok: true,
-          message: JSON.stringify(resourceTemplates, null, 2),
-          data: { server: resolved.serverName, resourceTemplates },
-        }
+        return normalizeMcpToolResult({ content: [], structuredContent: { server: resolved.serverName, resourceTemplates } },
+          resolved.serverId, context.runId)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return { ok: false, message, error: 'MCP_RESOURCE_TEMPLATES_FAILED' }
@@ -1861,14 +1856,8 @@ function buildMcpReadResourceTool(): AgentTool {
         return { ok: false, message: resolved.error, error: 'MCP_SERVER_AMBIGUOUS' }
       }
       try {
-        const result = await mcpServerManager.readResource(resolved.serverId, uri)
-        const content = result.contents.map(item => item.text || `[Binary resource omitted: ${item.uri} (${item.mimeType || 'application/octet-stream'})]`).join('\n\n')
-        const safeContents = result.contents.map(item => item.blob ? { uri: item.uri, mimeType: item.mimeType, blobOmitted: true } : item)
-        return {
-          ok: true,
-          message: content || 'MCP resource returned no content.',
-          data: { server: resolved.serverName, ...result, contents: safeContents },
-        }
+        const result = await mcpServerManager.readResource(resolved.serverId, uri, context.signal)
+        return normalizeMcpToolResult({ content: result.contents.map(resource => ({ type: 'resource', resource })) }, resolved.serverId, context.runId)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return { ok: false, message, error: 'MCP_RESOURCE_READ_FAILED' }
@@ -1881,7 +1870,7 @@ function buildMcpListToolsTool(): AgentTool {
   return {
     name: 'mcp_list_tools',
     title: '列出 MCP 工具',
-    description: 'List configured MCP servers, selected servers, connection state, tools, and resources. This is read-only.',
+    description: 'List selected MCP servers, connection state, tools, and resources. This is read-only.',
     category: 'mcp',
     risk: 'read',
     inputSchema: EMPTY_SCHEMA,
@@ -1892,7 +1881,7 @@ function buildMcpListToolsTool(): AgentTool {
       const selectedServerIds = context.context.selectedMcpServerIds || []
       const selectedServerIdSet = new Set(selectedServerIds)
       const catalog = buildMcpAgentToolCatalog(selectedServerIds)
-      const servers = latestStore.servers.map((server) => {
+      const servers = latestStore.servers.filter(server => server.enabled && selectedServerIdSet.has(server.id)).map((server) => {
         const state = latestStore.serverStates.get(server.id)
         const tools = mcpServerManager.getServerTools(server.id)
         const resources = mcpServerManager.getServerResources(server.id)
@@ -1925,16 +1914,9 @@ function buildMcpListToolsTool(): AgentTool {
         }
       })
 
-      return {
-        ok: true,
-        message: servers.length
-          ? `找到 ${servers.length} 个 MCP 服务，其中 ${servers.filter((server) => server.selected).length} 个已选中。`
-          : '当前没有配置 MCP 服务。',
-        data: {
-          servers,
-          selectedServerIds,
-        },
-      }
+      if (!servers.length) return { ok: true, message: 'No MCP servers are selected.' }
+      return normalizeMcpToolResult({ content: [], structuredContent: { servers, selectedServerIds } },
+        servers[0].id, context.runId)
     },
   }
 }
@@ -2317,6 +2299,12 @@ function buildTools(): AgentTool[] {
     buildMcpListResourceTemplatesTool(),
     buildMcpReadResourceTool(),
     buildMcpCallTool(),
+    {
+      name: 'mcp_read_page', title: '继续读取 MCP 结果', category: 'mcp', risk: 'read',
+      description: 'Read the next page of a truncated MCP result using the exact id and offset from next.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, offset: { type: 'integer' } }, required: ['id', 'offset'] },
+      execute: async (input, context) => readMcpPage(String(input.id), Number(input.offset), context.context.selectedMcpServerIds ?? [], context.runId),
+    },
     ...canvasTools,
     ...attachmentTools,
     ...imageTools,

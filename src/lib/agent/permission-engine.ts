@@ -24,16 +24,8 @@ function getMcpPermissionMetadata(tool: AgentTool, input: Record<string, unknown
   annotations?: MCPToolAnnotations
   trustToolAnnotations: boolean
 } {
-  if (tool.mcp) {
-    return {
-      annotations: tool.mcp.annotations,
-      trustToolAnnotations: tool.mcp.trustToolAnnotations,
-    }
-  }
-
-  const serverId = typeof input.serverId === 'string' ? input.serverId : ''
-  const toolName = typeof input.toolName === 'string' ? input.toolName : ''
-
+  const serverId = tool.mcp?.serverId ?? (typeof input.serverId === 'string' ? input.serverId : '')
+  const toolName = tool.mcp?.toolName ?? (typeof input.toolName === 'string' ? input.toolName : '')
   if (!serverId || !toolName) {
     return { trustToolAnnotations: false }
   }
@@ -41,7 +33,8 @@ function getMcpPermissionMetadata(tool: AgentTool, input: Record<string, unknown
   const server = useMcpStore.getState().servers.find(item => item.id === serverId)
   return {
     annotations: mcpServerManager.getServerTools(serverId).find(item => item.name === toolName)?.annotations,
-    trustToolAnnotations: server?.trustToolAnnotations === true,
+    trustToolAnnotations: server?.toolPolicy?.[toolName] === 'auto-read' ||
+      (!server?.toolPolicy?.[toolName] && server?.trustToolAnnotations === true),
   }
 }
 
@@ -67,7 +60,7 @@ export class AgentPermissionEngine {
       const isReadOnly = metadata.trustToolAnnotations && metadata.annotations?.readOnlyHint === true
       const isDestructive = metadata.annotations?.destructiveHint === true
 
-      if (mode === 'read-only' && !isReadOnly) {
+      if (mode === 'read-only' && (!isReadOnly || isDestructive)) {
         return {
           allowed: false,
           requiresApproval: false,

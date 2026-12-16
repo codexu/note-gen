@@ -87,8 +87,9 @@ function formatMcpCatalog(context: AgentContextSnapshot) {
     return [
       '## Deferred MCP Tools',
       'Use mcp_call_tool only for these selected MCP tools that could not be registered directly because of schema or context limits.',
-      ...catalog.deferredEntries.map(({ server, tool, deferredReason }) =>
-        `- ${server.id}/${tool.name} (${server.name}, reason=${deferredReason}): ${tool.description || tool.name}`
+      ...(catalog.deferredEntries.length > 32 ? ['More tools are available via mcp_list_tools.'] : []),
+      ...catalog.deferredEntries.slice(0, 32).map(({ server, tool, deferredReason }) =>
+        `- ${server.id}/${tool.name} (${server.name}, reason=${deferredReason}): ${(tool.description || tool.name).slice(0, 160)}`
       ),
     ].join('\n')
   } catch {

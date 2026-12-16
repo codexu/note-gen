@@ -53,12 +53,13 @@ function createAgentTool(entry: McpToolCatalogEntry, schema: JsonSchema): AgentT
       serverName: server.name,
       toolName: tool.name,
       annotations: tool.annotations,
-      trustToolAnnotations: server.trustToolAnnotations === true,
+      trustToolAnnotations: server.toolPolicy?.[tool.name] === 'auto-read' ||
+        (!server.toolPolicy?.[tool.name] && server.trustToolAnnotations === true),
     },
     execute: async (input, context) => {
       try {
         const result = await mcpServerManager.callTool(server.id, tool.name, input, context.signal)
-        return normalizeMcpToolResult(result)
+        return normalizeMcpToolResult(result, server.id, context.runId)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return { ok: false, message, error: 'MCP_TOOL_CALL_FAILED' }

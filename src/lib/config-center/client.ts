@@ -65,6 +65,7 @@ function normalizeManifest(payload: unknown): ConfigCenterManifest | null {
       providerTemplatesChina: normalizeManifestEntry(payload.configs.providerTemplatesChina) ?? undefined,
       noteGenDefaultModels: normalizeManifestEntry(payload.configs.noteGenDefaultModels) ?? undefined,
       noteGenModelPolicy: normalizeManifestEntry(payload.configs.noteGenModelPolicy) ?? undefined,
+      recommendedMcpServers: normalizeManifestEntry(payload.configs.recommendedMcpServers) ?? undefined,
       recommendedSkills: normalizeManifestEntry(payload.configs.recommendedSkills) ?? undefined,
     },
   }

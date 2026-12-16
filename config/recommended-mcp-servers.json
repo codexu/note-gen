@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "servers": [
+    {
+      "id": "markdown",
+      "name": "Markdown",
+      "category": "writing",
+      "description": {
+        "zh": "搜索本地 Markdown 文件，按标题提取章节、目录和代码块。",
+        "en": "Search local Markdown files and extract sections, headings and code blocks."
+      },
+      "sourceUrl": "https://github.com/ofershap/mcp-server-markdown",
+      "package": {
+        "registryType": "npm",
+        "identifier": "mcp-server-markdown",
+        "version": "1.0.2"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "word-counter",
+      "name": "Word Counter",
+      "category": "writing",
+      "description": {
+        "zh": "统计本地文本文件的字符数和单词数，检查稿件篇幅。",
+        "en": "Count characters and words in local text files to check draft length."
+      },
+      "sourceUrl": "https://github.com/qpd-v/mcp-wordcounter",
+      "package": {
+        "registryType": "npm",
+        "identifier": "mcp-wordcounter",
+        "version": "0.1.0"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "avoid-ai-writing",
+      "name": "Avoid AI Writing",
+      "category": "writing",
+      "description": {
+        "zh": "在本地标记英文稿件中的套话和重复句式，辅助润色。需要 Node.js 20 或更高版本。",
+        "en": "Flag formulaic phrases and repeated patterns in English drafts locally. Requires Node.js 20 or later."
+      },
+      "sourceUrl": "https://github.com/conorbronsdon/avoid-ai-writing-mcp",
+      "package": {
+        "registryType": "npm",
+        "identifier": "avoid-ai-writing-mcp",
+        "version": "0.3.0"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "markitdown",
+      "name": "MarkItDown",
+      "category": "documents",
+      "description": {
+        "zh": "把本地 PDF、Word 和幻灯片转换为 Markdown，方便摘录。此版本为预览版。",
+        "en": "Convert local PDFs, Word documents and slides to Markdown for excerpts. Preview release."
+      },
+      "sourceUrl": "https://github.com/microsoft/markitdown/tree/main/packages/markitdown-mcp",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "markitdown-mcp",
+        "version": "0.0.1a9"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "paperjsx",
+      "name": "PaperJSX",
+      "category": "documents",
+      "description": {
+        "zh": "将写作素材排成 Word 报告、PDF 或演示文稿，并保存到本机。",
+        "en": "Create Word reports, PDFs or slide decks from writing material and save them locally."
+      },
+      "sourceUrl": "https://github.com/paperjsx/mcp-server",
+      "package": {
+        "registryType": "npm",
+        "identifier": "@paperjsx/mcp-server",
+        "version": "0.3.6"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "zotero",
+      "name": "Zotero",
+      "category": "research",
+      "description": {
+        "zh": "检索本机文献库，提取引文信息和全文。需打开 Zotero 桌面端并允许本地 API 访问。",
+        "en": "Search a local library for citation metadata and full text. Open Zotero Desktop and enable its local API."
+      },
+      "sourceUrl": "https://github.com/kujenga/zotero-mcp",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "zotero-mcp",
+        "version": "0.3.3"
+      },
+      "env": {
+        "ZOTERO_LOCAL": "true"
+      },
+      "offlineCapable": true,
+      "requiresApiKey": false
+    },
+    {
+      "id": "crossref",
+      "name": "Crossref",
+      "category": "research",
+      "description": {
+        "zh": "联网按标题、作者或 DOI 检索文献，核对参考文献的作者、期刊和年份。",
+        "en": "Look up works online by title, author or DOI to verify authors, journals and dates."
+      },
+      "sourceUrl": "https://github.com/SMABoundless/crossref-mcp-server",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "crossref-mcp-server",
+        "version": "1.0.1"
+      },
+      "offlineCapable": false,
+      "requiresApiKey": false
+    },
+    {
+      "id": "arxiv",
+      "name": "arXiv",
+      "category": "research",
+      "description": {
+        "zh": "联网检索预印本，下载到本机后按章节阅读并提取 BibTeX 引用。",
+        "en": "Find preprints online, read downloaded papers by section and retrieve BibTeX citations."
+      },
+      "sourceUrl": "https://github.com/blazickjp/arxiv-mcp-server",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "arxiv-mcp-server",
+        "version": "0.8.2"
+      },
+      "offlineCapable": false,
+      "requiresApiKey": false
+    },
+    {
+      "id": "open-websearch",
+      "name": "Open WebSearch",
+      "description": {
+        "zh": "聚合搜索网页并提取内容，支持 Bing、百度等。",
+        "en": "Search multiple engines including Bing and Baidu and extract pages."
+      },
+      "sourceUrl": "https://github.com/Aas-ee/open-webSearch",
+      "package": {
+        "registryType": "npm",
+        "identifier": "open-websearch",
+        "version": "2.2.0"
+      },
+      "env": {
+        "MODE": "stdio"
+      },
+      "category": "web",
+      "offlineCapable": false,
+      "requiresApiKey": false
+    },
+    {
+      "id": "duckduckgo",
+      "name": "DuckDuckGo",
+      "description": {
+        "zh": "通过 DuckDuckGo 搜索和读取网页。",
+        "en": "Search and read pages with DuckDuckGo."
+      },
+      "sourceUrl": "https://github.com/nickclyde/duckduckgo-mcp-server",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "duckduckgo-mcp-server",
+        "version": "0.7.0"
+      },
+      "category": "web",
+      "offlineCapable": false,
+      "requiresApiKey": false
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "description": {
+        "zh": "获取指定网页并转换为 Markdown。",
+        "en": "Fetch a page and convert it to Markdown."
+      },
+      "sourceUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "package": {
+        "registryType": "pypi",
+        "identifier": "mcp-server-fetch",
+        "version": "2026.12.11"
+      },
+      "category": "web",
+      "offlineCapable": false,
+      "requiresApiKey": false
+    }
+  ]
+}

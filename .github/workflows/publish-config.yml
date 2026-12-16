@@ -22,6 +22,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
 
       - name: Validate config JSON and credentials
         run: |
@@ -76,6 +79,12 @@ jobs:
             skillIds.add(skill.id)
           }
           NODE
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          import { normalizeMcpRecommendations } from './src/lib/mcp/recommendation-schema.ts'
+          const payload = JSON.parse(readFileSync('config/recommended-mcp-servers.json', 'utf8'))
+          if (!normalizeMcpRecommendations(payload)) throw new Error('Invalid recommended MCP server config')
+          NODE
 
       - name: Install ossutil
         run: |
@@ -104,7 +113,7 @@ jobs:
           ossutil cp "oss://${ALIYUN_OSS_BUCKET}/config/v1/config-manifest.json" "$RUNNER_TEMP/remote-config-manifest.json" \
             -c "$OSSUTIL_CONFIG" --no-progress
           changed=false
-          for file in provider-templates.json provider-templates-cn.json notegen-model-policy.json recommended-skills.json; do
+          for file in provider-templates.json provider-templates-cn.json notegen-model-policy.json recommended-skills.json recommended-mcp-servers.json; do
             remote="$RUNNER_TEMP/$file"
             if ossutil cp "oss://${ALIYUN_OSS_BUCKET}/config/v1/$file" "$remote" -c "$OSSUTIL_CONFIG" --no-progress; then
               if cmp -s "config/$file" "$remote"; then
@@ -141,20 +150,16 @@ jobs:
           }
           if (process.env.PUBLISH_provider_templates_json === 'true') update('providerTemplates')
           if (process.env.PUBLISH_provider_templates_cn_json === 'true') update('providerTemplatesChina')
-          if (process.env.PUBLISH_notegen_model_policy_json === 'true') {
-            update('noteGenModelPolicy')
-            const entry = manifest.configs.noteGenModelPolicy
+          const updateVersioned = (key) => {
+            update(key)
+            const entry = manifest.configs[key]
             const url = new URL(entry.url)
             url.searchParams.set('v', String(entry.versionCode))
             entry.url = url.toString()
           }
-          if (process.env.PUBLISH_recommended_skills_json === 'true') {
-            update('recommendedSkills')
-            const entry = manifest.configs.recommendedSkills
-            const url = new URL(entry.url)
-            url.searchParams.set('v', String(entry.versionCode))
-            entry.url = url.toString()
-          }
+          if (process.env.PUBLISH_notegen_model_policy_json === 'true') updateVersioned('noteGenModelPolicy')
+          if (process.env.PUBLISH_recommended_skills_json === 'true') updateVersioned('recommendedSkills')
+          if (process.env.PUBLISH_recommended_mcp_servers_json === 'true') updateVersioned('recommendedMcpServers')
           manifest.updatedAt = new Date().toISOString()
           fs.writeFileSync(`${process.env.RUNNER_TEMP}/config-manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`)
           NODE
@@ -172,6 +177,7 @@ jobs:
           [[ "${PUBLISH_provider_templates_cn_json:-false}" == true ]] && upload config/provider-templates-cn.json
           [[ "${PUBLISH_notegen_model_policy_json:-false}" == true ]] && upload config/notegen-model-policy.json
           [[ "${PUBLISH_recommended_skills_json:-false}" == true ]] && upload config/recommended-skills.json
+          [[ "${PUBLISH_recommended_mcp_servers_json:-false}" == true ]] && upload config/recommended-mcp-servers.json
           upload "$RUNNER_TEMP/config-manifest.json"
 
       - name: Install Alibaba Cloud CLI

@@ -22,6 +22,11 @@
       "versionName": "1.0.3",
       "url": "https://download.notegen.top/config/v1/notegen-default-models.json"
     },
+    "recommendedMcpServers": {
+      "versionCode": 100,
+      "versionName": "1.0.0",
+      "url": "https://download.notegen.top/config/v1/recommended-mcp-servers.json?v=100"
+    },
     "recommendedSkills": {
       "versionCode": 100,
       "versionName": "1.0.0",

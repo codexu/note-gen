@@ -142,6 +142,8 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'noteGenDefaultModelsCache',
   'noteGenModelPolicyCache',
   'providerTemplatesCache',
+  'recommendedMcpServersCache',
+  'recommendedSkillsCache',
   'remoteSkills.searchCache',
   'lastDownloadedRagSnapshot',
   'recordFilterTags',

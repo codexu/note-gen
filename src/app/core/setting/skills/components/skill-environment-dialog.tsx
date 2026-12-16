@@ -93,7 +93,9 @@ export function SkillEnvironmentDialog({ skillId, scope, onChanged }: { skillId:
   return (
     <Dialog open={open} onOpenChange={value => { if (!installing) setOpen(value) }}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={t('title')} title={t('title')}><Settings2 /></Button>
+        <Button variant="outline" size="sm">
+          <Settings2 data-icon="inline-start" />{t('title')}
+        </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85dvh] overflow-y-auto" showCloseButton={!installing}>
         <DialogHeader>

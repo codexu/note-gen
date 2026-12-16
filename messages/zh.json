@@ -834,13 +834,24 @@
       "runtimeNoGuidedSupport": "当前命令暂不支持引导式运行时辅助。"
     },
     "skills": {
+      "search": "搜索技能名称、描述或作者",
+      "details": "技能详情",
       "title": "技能",
       "tabs": {
         "global": "全局",
         "workspace": "本地",
-        "discover": "发现"
+        "discover": "技能市场"
       },
       "recommended": {
+        "featured": "精选",
+        "uninstalledOnly": "仅看未安装",
+        "categories": {
+          "writing": "写作润色",
+          "documents": "文档处理",
+          "communication": "沟通协作",
+          "other": "其他"
+        },
+        "search": "搜索精选技能或作者",
         "title": "NoteGen 精选",
         "description": "发现适合笔记与写作的技能，选择后即可安装。",
         "empty": "暂无推荐技能",
@@ -864,7 +875,7 @@
         "warningsTitle": "安装提示",
         "refreshSkillsError": "技能已安装，但列表刷新失败，请重新打开设置。"
       },
-      "desc": "技能是可重用的 AI 能力包，让 AI 助手能够根据任务自动应用特定的行为模式。",
+      "desc": "为所有工作区或当前工作区安装技能，让 AI 在对话中使用。",
       "enable": "启用技能功能",
       "enableDesc": "启用后，AI 可以使用已配置的技能",
       "autoMatch": "自动匹配技能",

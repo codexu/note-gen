@@ -834,13 +834,24 @@
       "runtimeNoGuidedSupport": "No guided runtime assistance is available for this command yet."
     },
     "skills": {
+      "search": "Search skills by name, description or author",
+      "details": "Skill details",
       "title": "Skills",
       "tabs": {
         "global": "Global",
         "workspace": "Local",
-        "discover": "Discover"
+        "discover": "Skill Marketplace"
       },
       "recommended": {
+        "featured": "Featured",
+        "uninstalledOnly": "Hide installed",
+        "categories": {
+          "writing": "Writing & editing",
+          "documents": "Documents",
+          "communication": "Communication",
+          "other": "Other"
+        },
+        "search": "Search featured skills or authors",
         "title": "NoteGen picks",
         "description": "Discover skills for notes and writing, then choose one to install.",
         "empty": "No recommended skills yet",
@@ -864,7 +875,7 @@
         "warningsTitle": "Installation notes",
         "refreshSkillsError": "The skill was installed, but the list could not be refreshed. Reopen settings."
       },
-      "desc": "Skills are reusable AI capability packages that allow AI assistants to automatically apply specific behavioral patterns based on tasks.",
+      "desc": "Install skills for all workspaces or just the current one to use in chat.",
       "enable": "Enable Skills",
       "enableDesc": "When enabled, AI can use configured Skills",
       "autoMatch": "Auto-match Skills",

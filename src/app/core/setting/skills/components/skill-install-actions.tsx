@@ -101,17 +101,16 @@ export function SkillInstallActions({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
       {showFileActions ? (
-        <Button variant="outline" size="sm" onClick={handleOpenDirectory}>
-          <FolderOpen data-icon="inline-start" />
-          {t('openSkillsFolder')}
+        <Button variant="outline" size="icon" onClick={handleOpenDirectory} title={t('openSkillsFolder')} aria-label={t('openSkillsFolder')}>
+          <FolderOpen />
         </Button>
       ) : null}
       <ResponsiveActionMenu
         title={t('installSkill')}
         trigger={
-          <Button variant="outline" size="sm" disabled={isImporting}>
+          <Button disabled={isImporting}>
             {isImporting ? (
               <Spinner data-icon="inline-start" />
             ) : (

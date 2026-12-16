@@ -3,6 +3,7 @@
   "skills": [
     {
       "id": "humanizer-zh",
+      "category": "writing",
       "name": {
         "zh": "中文自然润色",
         "en": "Natural Chinese Editing"
@@ -16,6 +17,7 @@
     },
     {
       "id": "doc-coauthoring",
+      "category": "documents",
       "name": {
         "zh": "文档共创",
         "en": "Document Coauthoring"
@@ -29,6 +31,7 @@
     },
     {
       "id": "pdf",
+      "category": "documents",
       "name": {
         "zh": "PDF 文档处理",
         "en": "PDF Documents"
@@ -42,6 +45,7 @@
     },
     {
       "id": "docx",
+      "category": "documents",
       "name": {
         "zh": "Word 文档处理",
         "en": "Word Documents"
@@ -55,6 +59,7 @@
     },
     {
       "id": "article-writing",
+      "category": "writing",
       "name": {
         "zh": "中文长文写作",
         "en": "Long-form Article Writing"
@@ -68,6 +73,7 @@
     },
     {
       "id": "professional-communication",
+      "category": "communication",
       "name": {
         "zh": "职场沟通写作",
         "en": "Professional Communication"
@@ -81,6 +87,7 @@
     },
     {
       "id": "meeting-insights-analyzer",
+      "category": "communication",
       "name": {
         "zh": "会议沟通复盘",
         "en": "Meeting Communication Review"
@@ -94,6 +101,7 @@
     },
     {
       "id": "copywriting",
+      "category": "writing",
       "name": {
         "zh": "营销文案创作",
         "en": "Marketing Copywriting"

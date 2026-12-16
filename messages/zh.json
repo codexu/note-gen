@@ -629,6 +629,14 @@
       "disabledDescription": "关闭时无需配置向量模型，LLM Wiki 的整理和阅读仍可使用。",
       "ragAdvanced": "RAG 高级设置、检索测试与维护"
     },
+    "collection": {
+      "clear": "清空搜索",
+      "noMatches": "没有符合条件的内容",
+      "reset": "清除筛选",
+      "more": "{name} 的更多操作",
+      "deleteTitle": "删除「{name}」？",
+      "deleteHint": "删除后无法恢复。"
+    },
     "mcp": {
       "revise": "返回编辑",
       "configHelp": "只连接可信服务。测试或启用本地服务会执行命令。",
@@ -1627,18 +1635,23 @@
       "download": "下载配置"
     },
     "prompt": {
+      "mine": "我的提示词",
+      "current": "当前使用",
+      "editPrompt": "编辑提示词",
+      "search": "搜索提示词名称或内容",
+      "empty": "还没有提示词",
       "title": "提示词",
       "promptTitle": "提示词名称",
-      "desc": "在这里，你可以添加和管理提示词，帮助 AI 更好地理解你的需求。",
+      "desc": "管理对话中可选的提示词，并为 Agent 设置通用写作偏好。",
       "addPrompt": "新增提示词",
       "promptLibrary": "提示词资源库",
       "selectPrompt": "选择 Prompt",
       "configPrompt": "配置 Prompt",
       "noContent": "暂无内容",
-      "addPromptDesc": "请输入 Prompt 名称和内容，帮助AI更好地理解你的需求。",
-      "promptTitlePlaceholder": "请输入 Prompt 名称",
-      "promptContentPlaceholder": "请输入 Prompt 内容",
-      "promptContent": "Prompt 内容",
+      "addPromptDesc": "写下希望 AI 完成的任务、语气和输出格式。",
+      "promptTitlePlaceholder": "例如，文章校对",
+      "promptContentPlaceholder": "例如，检查错别字和语病，保留原文风格。",
+      "promptContent": "提示词内容",
       "optimizePrompt": "优化提示词",
       "optimizing": "优化中...",
       "optimizeSuccess": "提示词优化成功",
@@ -1656,8 +1669,14 @@
       }
     },
     "memories": {
+      "summary": "共 {count} 条记忆，不含已删除的记忆",
+      "approveMatches": "确认筛选出的 {count} 条",
+      "emptyStatus": {
+        "pending": "没有待确认的记忆",
+        "archived": "没有已删除的记忆"
+      },
       "title": "记忆管理",
-      "desc": "AI 长期记忆功能，让 AI 记住你的写作偏好、经验知识和笔记习惯。",
+      "desc": "查看和管理 AI 记住的写作偏好、事实、经验和决定。",
       "stats": {
         "total": "总记忆数",
         "preferences": "偏好",
@@ -1689,7 +1708,7 @@
       },
       "listTitle": "我的记忆",
       "addMemory": "添加记忆",
-      "empty": "暂无记忆，添加第一条记忆吧！",
+      "empty": "暂无记忆",
       "emptyHint": "你可以手动添加记忆，也可以说「请记住……」「以后都……」「默认……」让 AI 立即记住。",
       "noMatches": "没有找到匹配的记忆",
       "noMatchesHint": "试试更换关键词或清除筛选条件。",
@@ -3314,8 +3333,13 @@
       }
     },
     "template": {
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "useTemplate": "启用模板",
+      "search": "搜索模板名称、内容或范围",
+      "toggle": "启用模板「{name}」",
       "title": "整理模板",
-      "desc": "在这里，你可以创建和管理自定义整理模板，帮助 AI 按照你的需求整理记录内容。",
+      "desc": "选择要整理的记录范围，定义 AI 生成笔记、周报等内容时使用的格式。",
       "customTemplate": "自定义模板",
       "addTemplate": "新增模板",
       "emptyTitle": "还没有整理模板",
@@ -3324,10 +3348,10 @@
       "status": "状态",
       "name": "名称",
       "content": "内容",
-      "scope": "范围",
+      "scope": "记录范围",
       "selectScope": "选择范围",
-      "addTemplateDesc": "请输入自定义模板名称和内容，帮助 AI 更好地理解你的需求。",
-      "editTemplate": "编辑自定义模板",
+      "addTemplateDesc": "设置记录的时间范围和整理要求。",
+      "editTemplate": "编辑模板",
       "noContent": "暂无内容",
       "range": {
         "all": "全部",

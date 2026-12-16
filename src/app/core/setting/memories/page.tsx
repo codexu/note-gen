@@ -13,7 +13,7 @@ export default function MemoriesSettingsPage() {
       id="memories"
       title={t('title')}
       desc={t('desc')}
-      icon={<Brain className="size-4 lg:size-6" />}
+      icon={<Brain />}
     >
       <MemoryList />
     </SettingType>

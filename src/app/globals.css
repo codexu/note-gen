@@ -485,27 +485,6 @@ html, body {
   .mobile-setting-screen [data-slot="field"][data-orientation="horizontal"].mobile-setting-inline-switch-field > [role="switch"] {
     align-self: center;
   }
-
-  .mobile-prompt-dialog-footer {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .mobile-prompt-dialog-footer > button {
-    width: 100%;
-    min-width: 0;
-    padding-inline: 0.5rem;
-  }
-
-  .mobile-setting-screen [data-slot="item-actions"].mobile-prompt-card-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .mobile-setting-screen [data-slot="item-actions"].mobile-prompt-card-actions > button {
-    width: 100%;
-    min-width: 0;
-  }
 }
 
 /* The text settings use md for their 16px option. */

@@ -28,7 +28,7 @@ import type { Memory, MemoryKind, MemoryScopeType } from '@/db/memories'
 
 interface MemoryFormProps {
   memory?: Memory
-  onSuccess?: () => void
+  onSuccess?: (status: Memory['status']) => void
 }
 
 export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
@@ -84,7 +84,7 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
               : t('saved')
         )
       }
-      onSuccess?.()
+      onSuccess?.(sensitive ? 'pending' : memory?.status ?? 'active')
     } catch (error) {
       toast.error(t('errorSave'), {
         description: error instanceof Error ? error.message : String(error),
@@ -103,7 +103,7 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
         </Alert>
       )}
 
-      <Field data-invalid={!content.trim()}>
+      <Field>
         <FieldLabel htmlFor="memory-content">{t('form.contentLabel')}</FieldLabel>
         <Textarea
           id="memory-content"
@@ -112,7 +112,6 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
           placeholder={t('form.contentPlaceholder')}
           rows={4}
           maxRows={10}
-          aria-invalid={!content.trim()}
         />
       </Field>
 
@@ -121,7 +120,6 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
         <ResponsiveSelect
           id="memory-kind"
           title={t('form.kindLabel')}
-          className="h-11 md:h-10"
           value={kind}
           onValueChange={value => setKind(value as MemoryKind)}
           options={[
@@ -138,7 +136,6 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
         <ResponsiveSelect
           id="memory-scope"
           title={t('form.scopeLabel')}
-          className="h-11 md:h-10"
           value={scopeType}
           onValueChange={value => setScopeType(value as MemoryScopeType)}
           options={[
@@ -163,7 +160,7 @@ export function MemoryForm({ memory, onSuccess }: MemoryFormProps) {
         </ItemActions>
       </Item>
 
-      <Button className="h-11 md:h-auto" onClick={handleSubmit} disabled={submitting || !content.trim()}>
+      <Button className="self-end" onClick={handleSubmit} disabled={submitting || !content.trim()}>
         {submitting && <Spinner data-icon="inline-start" />}
         {memory ? t('form.update') : t('form.save')}
       </Button>

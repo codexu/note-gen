@@ -1,4 +1,5 @@
 import { Store } from '@tauri-apps/plugin-store'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { emit } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 import { getVersion } from '@tauri-apps/api/app'
@@ -8,7 +9,7 @@ import { GiteaInstanceType } from '@/lib/sync/gitea.types'
 import { getGiteaConnection, giteaLegacyConnectionKeys, setGiteaEndpoint, setGiteaToken, type GiteaConnection } from '@/lib/sync/gitea-connection'
 import { SyncStateEnum } from '@/lib/sync/github.types'
 import useSyncStore from './sync'
-import { noteGenDefaultModels, noteGenModelKeys } from '@/app/model-config'
+import { availableAiProviders, isNoteGenModelSelection, noteGenDefaultModels, noteGenModelKeys, supportsNoteGenModels } from '@/app/model-config'
 import { CustomThemeColors } from '@/types/theme'
 import { applyThemeColors, removeThemeColors } from '@/lib/theme-utils'
 import { getNormalizedImageHosting } from '@/lib/image-hosting-config'
@@ -609,6 +610,16 @@ async function persistChangedSettings(
   }
 }
 
+// Apply device restrictions in memory so restoring synced preferences on iOS
+// does not clear the model choices on the user's other devices.
+function applyDeviceModelPolicy(settings: Record<string, unknown>) {
+  if (supportsNoteGenModels()) return
+  if (Array.isArray(settings.aiModelList)) settings.aiModelList = availableAiProviders(settings.aiModelList)
+  for (const field of ['currentAi', 'primaryModel', 'editorModel', 'placeholderModel', 'completionModel', 'markDescModel',
+    'commitModel', 'embeddingModel', 'rerankingModel', 'imageMethodModel', 'audioModel', 'sttModel', 'wikiModel']) {
+    if (isNoteGenModelSelection(settings[field])) settings[field] = ''
+  }
+}
 
 const useSettingStore = create<SettingState>((set, get) => ({
   initSettingData: (options) => withSettingsHydration(async () => {
@@ -638,6 +649,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
         const wasReady = settingAutoSyncReady
         settingAutoSyncReady = false
         try {
+          applyDeviceModelPolicy(hydrated)
           set(hydrated as Partial<SettingState>)
           await get().refreshGiteaConnection()
         }
@@ -822,15 +834,18 @@ const useSettingStore = create<SettingState>((set, get) => ({
     const existingAiModelList = await isMainlandChinaAppStore()
       ? excludeBuiltInOpenAIProviders(storedAiModelList)
       : storedAiModelList
+    const allowBuiltins = supportsNoteGenModels()
     const hasNoteGenModels = existingAiModelList.some(config => 
       config.key === 'note-gen-free' || 
       noteGenModelKeys.includes(config.key) ||
       config.models?.some(model => noteGenModelKeys.includes(model.id))
     )
     
-    const noteGenDefaultConfig = await loadNoteGenDefaultConfig(noteGenDefaultModels[0])
-    const finalAiModelList = applyNoteGenDefaultConfig(existingAiModelList, noteGenDefaultConfig)
-    if (JSON.stringify(finalAiModelList) !== JSON.stringify(existingAiModelList)) {
+    // iOS keeps manual selections but never assigns a model automatically.
+    const finalAiModelList = allowBuiltins
+      ? applyNoteGenDefaultConfig(existingAiModelList, await loadNoteGenDefaultConfig(noteGenDefaultModels[0]))
+      : []
+    if (allowBuiltins && JSON.stringify(finalAiModelList) !== JSON.stringify(existingAiModelList)) {
       await store.set('aiModelList', finalAiModelList)
       set({ aiModelList: finalAiModelList })
     }
@@ -883,7 +898,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
       { storeKey: 'commitModel', modelType: 'chat' }
     ]
 
-    for (const { storeKey, modelType } of modelTypes) {
+    for (const { storeKey, modelType } of allowBuiltins ? modelTypes : []) {
       const currentModel = await store.get(storeKey) as string
       if (!currentModel) {
         // 查找第一个可用的聊天模型作为默认值
@@ -914,7 +929,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
     // Migrate previous built-in chat choices to the single NoteGen chat entry.
     for (const field of ['primaryModel', 'editorModel', 'placeholderModel', 'imageMethodModel', 'completionModel', 'markDescModel', 'commitModel']) {
       const selected = await store.get<string>(field)
-      if (selected && (selected.startsWith('note-gen-limited') || selected.startsWith('note-gen-free-note-gen-limited') || selected === 'note-gen-free-chat' || selected === 'note-gen-free-note-gen-free-chat' || selected === 'note-gen-vlm' || selected === 'note-gen-free-note-gen-vlm')) {
+      if (allowBuiltins && selected && (selected.startsWith('note-gen-limited') || selected.startsWith('note-gen-free-note-gen-limited') || selected === 'note-gen-free-chat' || selected === 'note-gen-free-note-gen-free-chat' || selected === 'note-gen-vlm' || selected === 'note-gen-free-note-gen-vlm')) {
         await store.set(field, 'note-gen-chat')
         set({ [field]: 'note-gen-chat' })
       }
@@ -939,9 +954,8 @@ const useSettingStore = create<SettingState>((set, get) => ({
 
       if (typeof value === 'function') return
       if (res !== undefined && key !== 'version') {
-        if (key === 'aiModelList' && hasNoteGenModels) {
-          // 如果已经有NoteGen模型，使用存储的配置
-          hydratedSettings[key] = res as AiConfig[]
+        if (key === 'aiModelList' && (!allowBuiltins || hasNoteGenModels)) {
+          hydratedSettings[key] = allowBuiltins ? res : existingAiModelList
         } else if (key === 'recordToolbarConfig') {
           // 确保包含所有工具，如果缺少新工具则自动添加
           const storedConfig = res as RecordToolbarItem[]
@@ -977,6 +991,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
     }))
     await store.save()
 
+    applyDeviceModelPolicy(hydratedSettings)
     const workspacePath = typeof hydratedSettings.workspacePath === 'string'
       ? hydratedSettings.workspacePath
       : get().workspacePath
@@ -1051,7 +1066,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
   setCurrentAi: (currentAi) => set({ currentAi }),
 
   aiModelList: [],
-  setAiModelList: (aiModelList) => set({ aiModelList }),
+  setAiModelList: (aiModelList) => set({ aiModelList: availableAiProviders(aiModelList) }),
 
   primaryModel: '',
   setPrimaryModel: (primaryModel) => set({ primaryModel }),
@@ -1560,6 +1575,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
   },
   commitVerifiedPrimaryBackupMethod: async (method: 'local' | 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted', onProgress?: (step: 'preparing' | 'saving' | 'starting' | 'reconciling') => void, strategy: InitialDataSyncStrategy = 'auto', reconcile?: () => Promise<void | { selfHostedRuntimeReady: true }>, assertActive?: () => void) => {
     assertActive?.()
+    if (method === 'selfHosted' && !supportsSelfHostedSync()) throw new Error('SELF_HOSTED_SYNC_UNAVAILABLE')
     const pendingRecovery = await (await Store.load('store.json')).get<PlatformSwitchRecovery>('platformSwitchRecovery')
     if (pendingRecovery && (pendingRecovery.commitPlatform ?? pendingRecovery.platform) !== method) throw syncStaleError({ stage: 'verify', path: 'platformSwitchRecovery / commitPlatform', check: 'configuration' })
     if (method === get().primaryBackupMethod && !reconcile && (pendingRecovery?.commitPlatform ?? pendingRecovery?.platform) !== method) return

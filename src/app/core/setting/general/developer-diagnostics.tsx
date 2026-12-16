@@ -24,6 +24,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { useToast } from '@/hooks/use-toast'
 import { supportsNativeDeveloperTools } from '@/lib/developer-tools'
 import { getSelfHostedDiagnosticSummary } from '@/lib/diagnostics/self-hosted'
+import { supportsSelfHostedSync } from '@/lib/check'
 import {
   clearRuntimeLogs,
   getRuntimeLogs,
@@ -54,7 +55,7 @@ export function DeveloperDiagnostics() {
       const [appVersion, systemLocale, selfHosted] = await Promise.all([
         getVersion().catch(() => null),
         locale().catch(() => null),
-        getSelfHostedDiagnosticSummary(),
+        supportsSelfHostedSync() ? getSelfHostedDiagnosticSummary() : undefined,
       ])
       const logs = getRuntimeLogs()
       const system = readSystemInformation()
@@ -71,9 +72,11 @@ export function DeveloperDiagnostics() {
         },
         sync: {
           primaryPlatform: settings.primaryBackupMethod,
-          selfHostedConnected: sync.selfHostedConnected,
-          selfHostedRuntimeReady: sync.selfHostedRuntimeReady,
-          selfHosted,
+          ...(selfHosted === undefined ? {} : {
+            selfHostedConnected: sync.selfHostedConnected,
+            selfHostedRuntimeReady: sync.selfHostedRuntimeReady,
+            selfHosted,
+          }),
         },
         runtimeLogs: logs,
       })

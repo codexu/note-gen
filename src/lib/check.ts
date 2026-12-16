@@ -45,3 +45,9 @@ export function checkIsTauri(): boolean {
     return false;
   }
 }
+
+// Official and custom servers share the same native sync protocol.
+export function supportsSelfHostedSync() {
+  if (process.env.NEXT_PUBLIC_NOTEGEN_IOS_BUILD === '1') return false
+  return !checkIsTauri() || platform() !== 'ios'
+}

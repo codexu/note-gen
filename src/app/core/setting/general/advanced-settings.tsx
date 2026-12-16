@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { message } from '@tauri-apps/plugin-dialog'
 import { BaseDirectory, exists, remove } from '@tauri-apps/plugin-fs'
@@ -194,7 +195,7 @@ export function AdvancedSettings({ showConfigFileActions = true }: { showConfigF
             <ItemMedia variant="icon"><Code2 /></ItemMedia>
             <ItemContent>
               <ItemTitle>{t('developerModeTitle')}</ItemTitle>
-              <ItemDescription>{t('developerModeDesc')}</ItemDescription>
+              <ItemDescription>{t(supportsSelfHostedSync() ? 'developerModeDesc' : 'developerModeDiagnosticsDesc')}</ItemDescription>
             </ItemContent>
             <ItemActions className="ml-auto">
               <Switch

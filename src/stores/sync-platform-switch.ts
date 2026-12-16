@@ -1,6 +1,7 @@
 'use client'
 
 import { create } from 'zustand'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { Store } from '@tauri-apps/plugin-store'
 import useSettingStore from './setting'
 import useSyncStore from './sync'
@@ -459,6 +460,7 @@ export interface PlatformSwitchStartOptions {
 }
 
 export async function reviewSelfHostedConnection(options: PlatformSwitchStartOptions = {}): Promise<boolean> {
+  if (!supportsSelfHostedSync()) return false
   if (options.isActive?.() === false) return false
   await restorePlatformSwitchRecovery()
   if (options.isActive?.() === false) return false
@@ -480,6 +482,7 @@ export async function reviewSelfHostedConnection(options: PlatformSwitchStartOpt
 }
 
 export async function switchSyncPlatform(platform: SyncPlatform, retry = false, workspaceSetup?: PlatformSwitchRecovery['workspaceSetup'], reviewConnection = false, options: PlatformSwitchStartOptions = {}): Promise<boolean> {
+  if (platform === 'selfHosted' && !supportsSelfHostedSync()) return false
   if (options.isActive?.() === false) return false
   await restorePlatformSwitchRecovery()
   // A caller may have left setup while durable recovery was being restored.

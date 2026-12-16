@@ -1834,9 +1834,7 @@
       "mobileUpdateTitle": "发现新版本",
       "mobileUpdateDescription": "当前版本 v{currentVersion}，可升级至 v{latestVersion}。",
       "androidUpdateHint": "Android 暂不支持应用内安装，请前往官网下载新版安装包。",
-      "iosUpdateHint": "iOS 暂通过 TestFlight 提供更新。",
       "openDownloadPage": "前往官网升级",
-      "openTestFlight": "前往 TestFlight",
       "viewUpdateDetails": "更新内容",
       "updateDetailsTitle": "v{version} 更新内容",
       "later": "稍后",
@@ -3274,6 +3272,7 @@
       "developerDesc": "开放实验性功能、开发者工具和本机诊断能力。",
       "developerModeTitle": "开发者模式",
       "developerModeDesc": "开启后显示自托管同步和开发者诊断。此设置仅在当前设备生效。",
+      "developerModeDiagnosticsDesc": "开启后显示性能信息和开发者诊断选项。此设置仅在当前设备生效。",
       "developerToolsTitle": "开发者工具",
       "developerToolsDesc": "可通过此按钮、F12、Cmd/Ctrl+Shift+I 或右键检查元素打开。",
       "openDeveloperTools": "打开开发者工具",
@@ -6579,6 +6578,7 @@
   },
   "mobile": {
     "me": {
+      "privacyPolicy": "隐私政策",
       "profile": {
         "deviceName": "同步平台",
         "deviceSubtitle": "同步你的记录与设置",
@@ -7573,6 +7573,7 @@
       "save": "使用此模型",
       "choose": "选择模型配置方式",
       "free": "NoteGen 内置模型",
+      "later": "稍后配置",
       "freeDescription": "无需填写 API Key。每日额度用完后会自动切换至备用模型。",
       "custom": "连接自己的模型",
       "customDescription": "选择模型服务商，或连接本地模型。",

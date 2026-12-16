@@ -6,6 +6,7 @@ import { motion, useReducedMotion, type Variants } from 'framer-motion'
 import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
 import { Store } from '@tauri-apps/plugin-store'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { platform } from '@tauri-apps/plugin-os'
 
 import { ActivityHeatmap } from '@/components/activity/activity-heatmap'
@@ -582,6 +583,11 @@ export function MobileMePage({
               {tMe('settings.description')}
             </p>
           </div>
+          {typeof window !== 'undefined' && platform() === 'ios' && (
+            <Button variant="link" className="h-11 px-0" onClick={() => void openUrl('https://notegen.top/cn/docs/privacy')}>
+              {tMe('privacyPolicy')}
+            </Button>
+          )}
           <SettingTab
             restoreSheetOnNavigate={embedded}
             onNavigate={onNavigate}

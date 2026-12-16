@@ -1,4 +1,5 @@
 import { executeRecordTransaction, getDb, type RecordStatement } from './index'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { invoke } from '@tauri-apps/api/core'
 import { copyFile, exists, lstat, mkdir } from '@tauri-apps/plugin-fs'
@@ -440,7 +441,8 @@ export async function initSelfHostedSyncDb() {
   }
 
   await restoreSelfHostedWorkspaceRoots()
-  await migrateUnsyncedMarkIdentities(database)
+  const enabled = supportsSelfHostedSync()
+  if (enabled) await migrateUnsyncedMarkIdentities(database)
 
   const triggerStatements: RecordStatement[] = []
   for (const trigger of TRIGGER_DOMAINS) {
@@ -451,7 +453,9 @@ export async function initSelfHostedSyncDb() {
       ['delete', trigger.oldKey, "'delete'"],
     ] as const) {
       const name = `self_hosted_${trigger.table}_${event}`
-      triggerStatements.push({ sql: `drop trigger if exists ${name}`, values: [] }, {
+      triggerStatements.push({ sql: `drop trigger if exists ${name}`, values: [] })
+      if (!enabled) continue
+      triggerStatements.push({
         sql: `create trigger ${name}
           after ${event} on ${trigger.table}
           when (select suppress_triggers from self_hosted_sync_context where id = 1) = 0
@@ -501,6 +505,7 @@ async function migrateUnsyncedMarkIdentities(database: Awaited<ReturnType<typeof
 }
 
 export async function enqueueSelfHostedSettingChange(settingKey: string) {
+  if (!supportsSelfHostedSync()) return
   const database = await getDb()
   const now = Date.now()
   await database.execute(

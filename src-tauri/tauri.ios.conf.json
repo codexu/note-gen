@@ -1,4 +1,7 @@
 {
+  "build": {
+    "beforeBuildCommand": "NEXT_PUBLIC_NOTEGEN_IOS_BUILD=1 pnpm build"
+  },
   "bundle": {
     "resources": [
       "icons"

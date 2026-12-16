@@ -1,7 +1,15 @@
-import { AiConfig } from '@/app/core/setting/config'
+import { platform } from '@tauri-apps/plugin-os'
+import { checkIsTauri } from '@/lib/check'
+import type { AiConfig } from '@/app/core/setting/config'
 import bundledPolicy from '../../config/notegen-model-policy.json'
 
-export const noteGenDefaultModels: AiConfig[] = [
+// iOS release builds omit the bundled provider. Shared dev servers also need a runtime check.
+export function supportsNoteGenModels() {
+  if (process.env.NEXT_PUBLIC_NOTEGEN_IOS_BUILD === '1') return false
+  return !checkIsTauri() || platform() !== 'ios'
+}
+
+export const noteGenDefaultModels: AiConfig[] = process.env.NEXT_PUBLIC_NOTEGEN_IOS_BUILD === '1' ? [] : [
   {
     "apiKey": "sk-1eaNsBvrfrF4hpwdo6AiQlFzcEtZK7GUpBlOcg03Dm3xunbQ",
     "baseURL": "https://api.notegen.top/v1",
@@ -42,4 +50,12 @@ export const noteGenModelKeys = ['note-gen-free', 'note-gen-limited', 'note-gen-
 
 export function isNoteGenProvider(key: string, title: string) {
   return noteGenModelKeys.includes(key) || title === 'NoteGen Limited'
+}
+
+export function availableAiProviders(configs: AiConfig[]) {
+  return supportsNoteGenModels() ? configs : configs.filter(config => !isNoteGenProvider(config.key, config.title))
+}
+
+export function isNoteGenModelSelection(value: unknown) {
+  return typeof value === 'string' && noteGenModelKeys.some(key => value === key || value.startsWith(`${key}-`))
 }

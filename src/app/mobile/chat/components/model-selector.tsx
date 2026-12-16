@@ -3,6 +3,8 @@
 import * as React from "react"
 import { useEffect, useState } from "react"
 import useSettingStore from "@/stores/setting"
+import { supportsNoteGenModels } from '@/app/model-config'
+import { useInitialSetupStore } from '@/stores/initial-setup'
 import useChatStore from "@/stores/chat"
 import { BotMessageSquare, BotOff, Check } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -137,7 +139,13 @@ export function ModelSelector() {
         icon={selectedModel ? BotMessageSquare : BotOff}
         title={tTools('model.title')}
         description={appliesNextTurn ? t('nextTurn', { model: selectedDisplayName }) : tTools('model.description')}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (!supportsNoteGenModels() && !groupedModels.length) {
+            void useInitialSetupStore.getState().openStep('model')
+            return
+          }
+          setOpen(true)
+        }}
         value={
           <span title={displayedModelLabel}>
             {appliesNextTurn && `${agentState.activeModelName || agentState.activeModelId} → `}

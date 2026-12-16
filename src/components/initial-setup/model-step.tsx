@@ -8,7 +8,7 @@ import { Bot, KeyRound } from 'lucide-react'
 import { collectGroupedChatModels, findGroupedChatModel } from '@/app/core/main/chat/model-selection'
 import { AiSettings } from '@/app/core/setting/ai/ai-settings'
 import { ModelSelect } from '@/app/core/setting/components/model-select'
-import { isNoteGenProvider, noteGenDefaultModels } from '@/app/model-config'
+import { isNoteGenProvider, noteGenDefaultModels, supportsNoteGenModels } from '@/app/model-config'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldGroup, FieldTitle } from '@/components/ui/field'
 import { ToggleGroup } from '@/components/ui/toggle-group'
@@ -26,7 +26,8 @@ export function SetupModelStep({ onNext, onBack, mobile }: SetupStepProps) {
   const models = collectGroupedChatModels(configs)
   const activeModel = findGroupedChatModel(models, primaryModel)
   const builtInModel = activeModel && isNoteGenProvider(activeModel.configKey, activeModel.configTitle)
-  const [choice, setChoice] = useState<ModelChoice>(primaryModel && !builtInModel ? 'custom' : 'free')
+  const allowBuiltins = supportsNoteGenModels()
+  const [choice, setChoice] = useState<ModelChoice>(allowBuiltins && (!primaryModel || builtInModel) ? 'free' : 'custom')
   const [chosenModel, setChosenModel] = useState<string>()
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -50,7 +51,9 @@ export function SetupModelStep({ onNext, onBack, mobile }: SetupStepProps) {
   const customKey = selectedConfig?.models?.length ? selectedKey : selectedConfig?.key
 
   async function continueSetup() {
-    if (savingRef.current || (choice === 'custom' && !selectedModel)) return
+    if (savingRef.current) return
+    if (!allowBuiltins && !selectedModel) return onNext()
+    if (choice === 'custom' && !selectedModel) return
     savingRef.current = true
     setSaving(true)
     setError('')
@@ -84,7 +87,7 @@ export function SetupModelStep({ onNext, onBack, mobile }: SetupStepProps) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="app-panel-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 pt-2 pb-6">
-        <ToggleGroup type="single" value={choice} disabled={saving}
+        {allowBuiltins && <ToggleGroup type="single" value={choice} disabled={saving}
           onValueChange={value => {
             if (value === 'free' || value === 'custom') {
               setError('')
@@ -94,7 +97,7 @@ export function SetupModelStep({ onNext, onBack, mobile }: SetupStepProps) {
           aria-label={t('model.choose')} className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-2">
           <SetupOption value="free" icon={Bot} label={t('model.free')} hint={t('model.freeDescription')} selected={choice === 'free'} />
           <SetupOption value="custom" icon={KeyRound} label={t('model.custom')} hint={t('model.customDescription')} selected={choice === 'custom'} />
-        </ToggleGroup>
+        </ToggleGroup>}
 
         {choice === 'custom' && <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
           <p className="px-1 text-sm text-muted-foreground">{t('model.settingsSavedFocusedHint')}</p>
@@ -109,8 +112,8 @@ export function SetupModelStep({ onNext, onBack, mobile }: SetupStepProps) {
         </fieldset>}
         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       </div>
-      <SetupStepActions onBack={onBack} nextLabel={t('model.save')}
-        onNext={() => void continueSetup()} busy={saving} disableNext={choice === 'custom' && !selectedModel} />
+      <SetupStepActions onBack={onBack} nextLabel={!allowBuiltins && !selectedModel ? t('model.later') : t('model.save')}
+        onNext={() => void continueSetup()} busy={saving} disableNext={allowBuiltins && choice === 'custom' && !selectedModel} />
     </div>
   )
 }

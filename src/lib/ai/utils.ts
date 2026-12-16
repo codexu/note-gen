@@ -1,6 +1,7 @@
 import { toast } from "@/hooks/use-toast";
 import { Store } from "@tauri-apps/plugin-store";
 import type OpenAI from 'openai';
+import { availableAiProviders } from '@/app/model-config'
 import { AiConfig } from "@/app/core/setting/config";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { platform } from "@tauri-apps/plugin-os";
@@ -79,9 +80,9 @@ export async function getAISettingsByModelId(
   loadedStore?: Store
 ): Promise<AiConfig | undefined> {
   const store = loadedStore ?? await Store.load('store.json')
-  const aiConfigs = await store.get<AiConfig[]>('aiModelList')
+  const aiConfigs = availableAiProviders(await store.get<AiConfig[]>('aiModelList') ?? [])
 
-  if (!modelId || !aiConfigs) {
+  if (!modelId || !aiConfigs.length) {
     return undefined
   }
   const webSearchSettings = await loadWebSearchSettings(store, { aiConfigs, modelId })

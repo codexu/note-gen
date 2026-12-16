@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useEffect, useState } from "react"
 import { AiConfig, ModelConfig } from "../../setting/config"
+import { availableAiProviders, isNoteGenModelSelection, supportsNoteGenModels } from '@/app/model-config'
 import { Store } from "@tauri-apps/plugin-store"
 import useSettingStore from "@/stores/setting"
 import { ChevronsUpDown, X } from "lucide-react"
@@ -134,7 +135,7 @@ export function ModelSelect({
     const models: GroupedModel[] = []
     const targetModelType = getTargetModelType(modelKey)
     
-    aiConfigs.forEach(config => {
+    availableAiProviders(aiConfigs).forEach(config => {
       // 检查配置是否有效
       if (!config.baseURL) return
       
@@ -186,7 +187,7 @@ export function ModelSelect({
     
     const storeKey = getStoreKey(modelKey)
     const primaryModel = await store.get<string>(storeKey)
-    if (!primaryModel) return
+    if (!primaryModel || (!supportsNoteGenModels() && isNoteGenModelSelection(primaryModel))) return
     setPrimaryModelHandler(primaryModel)
   }
 

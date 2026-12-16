@@ -1,4 +1,5 @@
 import { Store } from "@tauri-apps/plugin-store";
+import { availableAiProviders } from '@/app/model-config'
 import { AiConfig } from "@/app/core/setting/config";
 import { handleAIError } from "./utils";
 import { invokeAiJson, resolveAiRequestConfig } from "./tauri-client";
@@ -39,7 +40,7 @@ export async function getEmbeddingModelInfo() {
   if (!aiModelList) return null;
   
   // 在新的数据结构中，需要找到包含指定模型ID的配置
-  for (const config of aiModelList) {
+  for (const config of availableAiProviders(aiModelList)) {
     // 检查新的 models 数组结构
     if (config.models && config.models.length > 0) {
       const targetModel = config.models.find(model => 
@@ -92,7 +93,7 @@ export async function getRerankModelInfo() {
   if (!aiModelList) return null;
   
   // 在新的数据结构中，需要找到包含指定模型ID的配置
-  for (const config of aiModelList) {
+  for (const config of availableAiProviders(aiModelList)) {
     // 检查新的 models 数组结构
     if (config.models && config.models.length > 0) {
       const targetModel = config.models.find(model => 

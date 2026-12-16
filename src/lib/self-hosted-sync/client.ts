@@ -1,3 +1,4 @@
+import { supportsSelfHostedSync } from '@/lib/check'
 import { fetch } from '@tauri-apps/plugin-http'
 import type {
   ApiErrorBody, ClientSession, ServerCapabilities, SyncCommandResult,
@@ -141,6 +142,7 @@ export class SelfHostedClient {
     private readonly accessToken?: string,
     private readonly onAuthenticationRejected?: (code: string) => Promise<void>,
   ) {
+    if (!supportsSelfHostedSync()) throw new Error('SELF_HOSTED_SYNC_UNAVAILABLE')
     this.baseUrl = normalizeServerUrl(serverUrl).url
   }
 

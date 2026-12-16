@@ -190,8 +190,10 @@ export default function RootLayout({
         const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
         resumeWorkspacePathMoves()
         setPluginsReady(true)
-        const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
-        await refreshSelfHostedSyncRuntime()
+        if (platform() !== 'ios') {
+          const { refreshSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/lifecycle')
+          await refreshSelfHostedSyncRuntime()
+        }
         const { runMemoryMaintenance } = await import('@/lib/memory/auto-memory')
         void runMemoryMaintenance()
         const {

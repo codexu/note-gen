@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { MobileMePage } from "@/app/mobile/setting/components/mobile-me-page"
 import { UnifiedSyncStatus } from "@/app/core/main/unified-sync-status"
 import { useSelfHostedSyncStatus } from "@/hooks/use-self-hosted-sync-status"
-import { getMobilePlatform } from "@/app/mobile/components/mobile-update-prompt"
+import { supportsMobileUpdatePrompt } from "@/app/mobile/components/mobile-update-prompt"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { ShineBorder } from "@/components/ui/shine-border"
@@ -52,8 +52,8 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
   const autoRecordSyncEnabled = useSettingStore(state => state.autoRecordSyncEnabled)
   const autoConversationSyncEnabled = useSettingStore(state => state.autoConversationSyncEnabled)
   const mobileUpdate = useUpdateStore(state => state.mobileUpdate)
-  const [currentPlatform] = useState(() => getMobilePlatform())
-  const hasMobileUpdate = Boolean(mobileUpdate && currentPlatform)
+  const [updatesEnabled] = useState(supportsMobileUpdatePrompt)
+  const hasMobileUpdate = Boolean(mobileUpdate && updatesEnabled)
   const swipeSurfaceRef = useRef<HTMLDivElement>(null)
   const surfaceX = useMotionValue(0)
   const avatarUrl = useSyncStore(state =>

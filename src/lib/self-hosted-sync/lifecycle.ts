@@ -2,7 +2,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getDb, initAllDatabases } from '@/db'
-import { isMobileDevice } from '@/lib/check'
+import { isMobileDevice, supportsSelfHostedSync } from '@/lib/check'
 import useSyncStore from '@/stores/sync'
 import { getSelfHostedSyncRuntime } from './runtime'
 import { isSelfHostedSecureStorageError, selfHostedSessionNeedsLogin } from './profile'
@@ -51,6 +51,7 @@ export async function refreshSelfHostedSyncRuntime(
   onProgress?: (progress: SwitchOperationProgress) => void,
   reason: 'startup' | 'manual-retry' = 'startup',
 ) {
+  if (!supportsSelfHostedSync()) return
   // Complete path recovery before exact local-root lookups can create or bind
   // another cloud workspace for a stale iOS container path.
   await initAllDatabases()

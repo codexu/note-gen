@@ -4,22 +4,15 @@ import { useEffect, useRef } from 'react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { platform } from '@tauri-apps/plugin-os'
 import useSettingStore from '@/stores/setting'
-import useUpdateStore, {
-  ANDROID_DOWNLOAD_URL,
-  IOS_TESTFLIGHT_URL,
-} from '@/stores/update'
+import useUpdateStore, { ANDROID_DOWNLOAD_URL } from '@/stores/update'
 
-export type MobilePlatform = 'android' | 'ios'
-
-export function getMobilePlatform(): MobilePlatform | null {
-  const currentPlatform = platform()
-  return currentPlatform === 'android' || currentPlatform === 'ios'
-    ? currentPlatform
-    : null
+// App Store and TestFlight manage iOS updates independently.
+export function supportsMobileUpdatePrompt() {
+  return platform() === 'android'
 }
 
-export async function openMobileUpdatePage(currentPlatform: MobilePlatform) {
-  await openUrl(currentPlatform === 'android' ? ANDROID_DOWNLOAD_URL : IOS_TESTFLIGHT_URL)
+export async function openMobileUpdatePage() {
+  if (supportsMobileUpdatePrompt()) await openUrl(ANDROID_DOWNLOAD_URL)
 }
 
 export function MobileUpdateChecker() {
@@ -30,8 +23,7 @@ export function MobileUpdateChecker() {
   useEffect(() => {
     if (!version || checkedVersionRef.current === version) return
 
-    const detectedPlatform = getMobilePlatform()
-    if (!detectedPlatform) return
+    if (!supportsMobileUpdatePrompt()) return
 
     checkedVersionRef.current = version
 

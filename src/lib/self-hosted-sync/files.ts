@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { Store } from '@tauri-apps/plugin-store'
 import { getDb } from '@/db'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { getDefaultArticleAbsolutePath, getWorkspacePath } from '@/lib/workspace'
 import { enqueueAssetSnapshot, enqueueFileSnapshot, enqueueFolderSnapshot } from './outbox'
 import { getSelfHostedSyncRuntime } from './runtime'
@@ -154,6 +155,7 @@ function escapeLike(value: string) {
 }
 
 async function activeBinding() {
+  if (!supportsSelfHostedSync()) return null
   const store = await Store.load('store.json')
   if (await store.get<string>('primaryBackupMethod') !== 'selfHosted') return null
   const workspace = await getWorkspacePath()

@@ -3,6 +3,7 @@ import { BaseDirectory, exists, lstat, mkdir, readFile, readTextFile, writeFile 
 import { join } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb } from '@/db'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { isBM25CacheFile } from '@/config/sync-exclusions'
 import { SelfHostedApiError } from './client'
 import {
@@ -150,7 +151,7 @@ export class SelfHostedSyncRuntime {
   }
 
   start(reason: 'startup' | 'manual-retry' = 'startup') {
-    if (this.#secureStoragePaused) return
+    if (!supportsSelfHostedSync() || this.#secureStoragePaused) return
     this.#stopped = false
     void this.wake(reason)
   }
@@ -279,7 +280,7 @@ export class SelfHostedSyncRuntime {
   }
 
   wake(reason: string): Promise<void> {
-    if (this.#secureStoragePaused) return Promise.resolve()
+    if (!supportsSelfHostedSync() || this.#secureStoragePaused) return Promise.resolve()
     if (reason === 'manual-retry') this.#manualRetryRequested = true
     // A collaborative drain can request a wake while the editor resolver is
     // waiting for that drain. Defer sending without making it await itself.

@@ -17,7 +17,7 @@ interface TokenUsage {
 function isSponsoredConfig(config: AiRequestConfig): boolean {
   try {
     return new URL(config.baseUrl).hostname === 'api.notegen.top'
-      && !!config.apiKey && config.apiKey === noteGenDefaultModels[0].apiKey
+      && !!config.apiKey && config.apiKey === noteGenDefaultModels[0]?.apiKey
   } catch {
     return false
   }

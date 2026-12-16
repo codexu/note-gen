@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { supportsSelfHostedSync } from '@/lib/check'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { Store } from '@tauri-apps/plugin-store'
 import {
@@ -142,7 +143,8 @@ export function SyncSettings({ selectedPlatform, onActivate, onSetupLater }: {
   } = useSyncStore()
 
   const [settingsPlatform, setPlatform] = useState<SyncPlatform>(primaryBackupMethod)
-  const platform = selectedPlatform ?? settingsPlatform
+  const requestedPlatform = selectedPlatform ?? settingsPlatform
+  const platform = requestedPlatform === 'selfHosted' && !supportsSelfHostedSync() ? 'local' : requestedPlatform
   const [activeTab, setActiveTab] = useState('connection')
   const [isLoading, setIsLoading] = useState(!embedded)
   const [checkingPlatforms, setCheckingPlatforms] = useState<Set<SyncPlatform>>(new Set())
@@ -394,6 +396,7 @@ export function SyncSettings({ selectedPlatform, onActivate, onSetupLater }: {
           <CardContent>
             <ItemGroup className="gap-1">
               {SYNC_PLATFORMS.map((itemPlatform) => {
+                if (itemPlatform === 'selfHosted' && !supportsSelfHostedSync()) return null
                 const isCurrentPlatform = primaryBackupMethod === itemPlatform
                 const isSelectedPlatform = platform === itemPlatform
                 return (

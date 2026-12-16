@@ -1575,9 +1575,7 @@
       "mobileUpdateTitle": "New version available",
       "mobileUpdateDescription": "Version v{currentVersion} can be updated to v{latestVersion}.",
       "androidUpdateHint": "In-app installation is not available on Android yet. Download the latest installer from the official website.",
-      "iosUpdateHint": "iOS updates are currently distributed through TestFlight.",
       "openDownloadPage": "Open download page",
-      "openTestFlight": "Open TestFlight",
       "viewUpdateDetails": "What's new",
       "updateDetailsTitle": "What's new in v{version}",
       "later": "Later",
@@ -3297,6 +3295,7 @@
       "developerDesc": "Access experimental features, developer tools, and local diagnostics.",
       "developerModeTitle": "Developer mode",
       "developerModeDesc": "Shows self-hosted sync and developer diagnostics. This setting only affects this device.",
+      "developerModeDiagnosticsDesc": "Shows performance and developer diagnostics options on this device only.",
       "developerToolsTitle": "Developer tools",
       "developerToolsDesc": "Open with this button, F12, Cmd/Ctrl+Shift+I, or Inspect Element from the context menu.",
       "openDeveloperTools": "Open developer tools",
@@ -6579,6 +6578,7 @@
   },
   "mobile": {
     "me": {
+      "privacyPolicy": "Privacy Policy",
       "profile": {
         "deviceName": "Sync Platform",
         "deviceSubtitle": "Sync your records and settings",
@@ -7573,6 +7573,7 @@
       "save": "Use this model",
       "choose": "Choose how to configure a model",
       "free": "Built-in NoteGen model",
+      "later": "Set up later",
       "freeDescription": "No API key needed. When the daily allowance runs out, NoteGen switches to a fallback model.",
       "custom": "Connect your own model",
       "customDescription": "Choose a provider or connect a local model.",

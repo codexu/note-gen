@@ -36,8 +36,10 @@ mod plugin_terminal;
 mod remote_skills;
 mod screenshot;
 mod screenshot_cleanup;
+#[cfg(not(target_os = "ios"))]
 mod self_hosted_crypto;
 mod self_hosted_files;
+#[cfg(not(target_os = "ios"))]
 mod self_hosted_security;
 mod skill_runtime;
 mod skills;
@@ -344,24 +346,39 @@ fn main() {
             set_local_mcp_host,
             set_local_mcp_port,
             set_local_mcp_ready,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_generate_workspace_key,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_generate_device_key_pair,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_encrypt,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_encrypt_bytes,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_decrypt,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_decrypt_packed,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_decrypt_packed_bytes,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_sha256,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_derive_argon2id_key,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_wrap_workspace_key,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_crypto::self_hosted_unwrap_workspace_key,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_security::self_hosted_secure_set,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_security::self_hosted_secure_get,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_security::self_hosted_secure_delete,
             #[cfg(target_os = "macos")]
             self_hosted_security::self_hosted_secure_store_session,
             #[cfg(target_os = "macos")]
             self_hosted_security::self_hosted_secure_clear_session,
+            #[cfg(not(target_os = "ios"))]
             self_hosted_security::self_hosted_secure_retry_access,
             self_hosted_files::self_hosted_portable_path,
             self_hosted_files::self_hosted_move_source_path,

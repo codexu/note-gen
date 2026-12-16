@@ -1,3 +1,4 @@
+import { supportsSelfHostedSync } from '@/lib/check'
 import { Store } from '@tauri-apps/plugin-store'
 import { getGiteaConnection } from './gitea-connection'
 
@@ -379,7 +380,7 @@ function joinProviderStatusCheck(
 
 export async function checkSyncProviderStatus(platform: SyncPlatform, options: SyncProviderCheckOptions = {}): Promise<void> {
   const isActive = options.isActive ?? (() => true)
-  if (platform === 'local' || !isActive()) return
+  if (platform === 'local' || !isActive() || (platform === 'selfHosted' && !supportsSelfHostedSync())) return
   let requestId: number | undefined
   let store: Store | undefined
   let targetKey: string | undefined

@@ -1,5 +1,6 @@
 'use client'
 
+import { supportsSelfHostedSync } from '@/lib/check'
 import { FileDown, Loader2, RefreshCcw } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -92,7 +93,8 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
   } = useSyncStore()
 
   const [settingsTab, setTab] = useState<SyncProvider>(primaryBackupMethod)
-  const tab = selectedPlatform ?? settingsTab
+  const requestedTab = selectedPlatform ?? settingsTab
+  const tab = requestedTab === 'selfHosted' && !supportsSelfHostedSync() ? 'local' : requestedTab
   const [isLoading, setIsLoading] = useState(!embedded)
   const [activeCloudFolderProvider, setActiveCloudFolderProvider] = useState<'folder' | 'oneDrive' | null>(null)
   const [workspaceRepos, setWorkspaceRepos] = useState<Record<string, WorkspaceSyncRepos>>({})
@@ -100,7 +102,7 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
   selectedTabRef.current = tab
 
   useEffect(() => {
-    if (!embedded && !isLoading && setupReturnRequest) setTab('selfHosted')
+    if (supportsSelfHostedSync() && !embedded && !isLoading && setupReturnRequest) setTab('selfHosted')
   }, [embedded, isLoading, setupReturnRequest])
 
   const providerOptions = useSyncProviderOptions(currentPlatform)

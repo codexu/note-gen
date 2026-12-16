@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ResponsiveSelect } from "@/components/responsive-select"
 import { AiConfig, ModelConfig, ProxyMode, builtinProviderTemplates } from "../config";
 import useSettingStore from "@/stores/setting";
-import { noteGenModelKeys } from "@/app/model-config";
+import { noteGenModelKeys, supportsNoteGenModels } from "@/app/model-config";
 import { BotMessageSquare, Copy, Eye, EyeOff, KeyRound, LoaderCircle, Network, Plus, Server, Settings2, Trash2, X } from "lucide-react";
 import { OpenBroswer } from "@/components/open-broswer";
 import DefaultModelsSection from "./default-models";
@@ -504,7 +504,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
 
   return (
     <>
-      {!embedded && userCustomModels.length === 0 && <DefaultModelsSection />}
+      {!embedded && supportsNoteGenModels() && userCustomModels.length === 0 && <DefaultModelsSection />}
       <div className={embedded ? "grid min-w-0 items-start gap-4" : "grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]"}>
             <Card size="sm" className={embedded ? undefined : "lg:sticky lg:top-2"}>
               <CardHeader>

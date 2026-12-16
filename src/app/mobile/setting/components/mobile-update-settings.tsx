@@ -6,9 +6,8 @@ import Image from 'next/image'
 import { useTranslations } from 'next-intl'
 
 import {
-  getMobilePlatform,
+  supportsMobileUpdatePrompt,
   openMobileUpdatePage,
-  type MobilePlatform,
 } from '@/app/mobile/components/mobile-update-prompt'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,16 +18,9 @@ export function MobileUpdateSettings() {
   const t = useTranslations('settings.about')
   const version = useSettingStore((state) => state.version)
   const { ignoreCurrentVersion, mobileUpdate } = useUpdateStore()
-  const [currentPlatform] = useState<MobilePlatform | null>(() => getMobilePlatform())
+  const [updatesEnabled] = useState(supportsMobileUpdatePrompt)
 
-  async function handleUpdate() {
-    if (!currentPlatform) return
-    await openMobileUpdatePage(currentPlatform)
-  }
-
-  if (!mobileUpdate || !currentPlatform) return null
-
-  const actionText = currentPlatform === 'ios' ? t('openTestFlight') : t('openDownloadPage')
+  if (!mobileUpdate || !updatesEnabled) return null
 
   return (
     <>
@@ -57,9 +49,9 @@ export function MobileUpdateSettings() {
           <Button size="sm" variant="ghost" onClick={() => void ignoreCurrentVersion()}>
             {t('ignoreVersion')}
           </Button>
-          <Button size="sm" onClick={() => void handleUpdate()}>
+          <Button size="sm" onClick={() => void openMobileUpdatePage()}>
             <ExternalLink data-icon="inline-start" />
-            {actionText}
+            {t('openDownloadPage')}
           </Button>
         </div>
       </section>

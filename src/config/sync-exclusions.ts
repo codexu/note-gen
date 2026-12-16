@@ -190,6 +190,7 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'autoDataSyncLastAppliedRemoteMeta',
   'autoDataSyncRecordSnapshots',
   'platformSwitchRecovery',
+  'disabledSelfHostedRecovery',
   // The primary provider belongs to this device and its verified switch transaction.
   'primaryBackupMethod',
   'autoDataSyncBaselineFingerprints',

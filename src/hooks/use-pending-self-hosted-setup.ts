@@ -1,11 +1,13 @@
 'use client'
 
+import { supportsSelfHostedSync } from '@/lib/check'
 import { useEffect, useState } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
 
 const pendingSetupKey = 'selfHostedConnectionReviewProfileId'
 
-export function usePendingSelfHostedSetup(enabled = true) {
+export function usePendingSelfHostedSetup(active = true) {
+  const enabled = active && supportsSelfHostedSync()
   const [profileId, setProfileId] = useState<string | null>(null)
 
   useEffect(() => {

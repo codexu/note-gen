@@ -54,6 +54,7 @@ pub struct RuntimeInspection {
     pub launcher: String,
     pub kind: RuntimeKind,
     pub checks: Vec<RuntimeCheckResult>,
+    pub candidates: Vec<String>,
     pub install_recipe: Option<InstallRecipe>,
 }
 
@@ -110,6 +111,8 @@ fn normalize_launcher(command: &str, args: &[String]) -> String {
     let trimmed = command.trim();
     let candidate = if trimmed.is_empty() {
         args.first().map(String::as_str).unwrap_or("")
+    } else if Path::new(trimmed).is_absolute() {
+        trimmed
     } else {
         trimmed.split_whitespace().next().unwrap_or("")
     };
@@ -234,86 +237,197 @@ fn current_platform() -> &'static str {
     }
 }
 
-fn find_command_path(command: &str) -> Option<PathBuf> {
-    let path_var = env::var("PATH").ok()?;
-    let separator = if cfg!(target_os = "windows") {
-        ';'
-    } else {
-        ':'
-    };
-    let candidates: &[&str] = if cfg!(target_os = "windows") {
-        &[
-            command,
-            &format!("{command}.cmd"),
-            &format!("{command}.exe"),
-            &format!("{command}.bat"),
-        ]
-    } else {
-        &[command]
-    };
-
-    for dir in path_var.split(separator) {
-        for candidate in candidates {
-            let path = PathBuf::from(dir).join(candidate);
-            if path.exists() {
-                return Some(path);
+#[cfg(unix)]
+fn nvm_bins(root: &Path) -> Vec<PathBuf> {
+    let default = std::fs::read_to_string(root.join("alias/default")).unwrap_or_default();
+    let preferred = default.trim().trim_start_matches('v');
+    let mut versions = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root.join("versions/node")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(number) = name.to_str().and_then(|name| name.strip_prefix('v')) else {
+                continue;
+            };
+            if let Ok(version) = semver::Version::parse(number) {
+                // NVM defaults can specify a major, minor or full version.
+                let matches = number == preferred
+                    || number
+                        .strip_prefix(preferred)
+                        .is_some_and(|rest| rest.starts_with('.'));
+                versions.push((matches, version, entry.path().join("bin")));
             }
         }
     }
-
-    None
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    versions.into_iter().map(|(_, _, bin)| bin).collect()
 }
 
-fn version_args_for(command: &str) -> &'static [&'static str] {
-    match command {
-        "python" | "python3" => &["--version"],
-        _ => &["--version"],
+fn runtime_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            let nvm = env::var_os("NVM_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".nvm"));
+            dirs.extend(nvm_bins(&nvm));
+            dirs.extend([
+                home.join(".volta/bin"),
+                home.join(".bun/bin"),
+                home.join(".local/bin"),
+                home.join("bin"),
+                home.join(".local/share/fnm/aliases/default/bin"),
+                home.join("Library/Application Support/fnm/aliases/default/bin"),
+            ]);
+        }
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     }
+    #[cfg(windows)]
+    for (key, suffix) in [
+        ("LOCALAPPDATA", "Volta/bin"),
+        ("ProgramFiles", "nodejs"),
+        ("APPDATA", "npm"),
+        ("USERPROFILE", ".bun/bin"),
+        ("USERPROFILE", ".local/bin"),
+    ] {
+        if let Some(root) = env::var_os(key) {
+            dirs.push(PathBuf::from(root).join(suffix));
+        }
+    }
+    dirs
 }
 
-fn read_command_version(command: &str, path: &Path) -> Result<Option<String>, String> {
-    let output = Command::new(path)
-        .args(version_args_for(command))
-        .output()
-        .map_err(|error| format!("Failed to read version: {error}"))?;
-
-    if !output.status.success() {
-        return Ok(None);
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stdout.is_empty() {
-        return Ok(Some(stdout));
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !stderr.is_empty() {
-        return Ok(Some(stderr));
-    }
-
-    Ok(None)
+    metadata.is_file()
 }
 
-fn inspect_requirement(requirement: &RuntimeRequirement) -> RuntimeInspection {
-    let resolved_path = find_command_path(&requirement.launcher);
-    let version = resolved_path.as_ref().and_then(|path| {
-        read_command_version(&requirement.launcher, path)
-            .ok()
-            .flatten()
-    });
+// Use the same executable and PATH for --version and the actual stdio process.
+pub(crate) fn runtime_command(command: &str, custom_path: Option<&str>) -> Option<Command> {
+    let dirs = match custom_path {
+        Some(path) => env::split_paths(path).collect(),
+        None => runtime_dirs(&env::var_os("PATH").unwrap_or_default()),
+    };
+    let program = if Path::new(command).components().count() > 1 {
+        let file = PathBuf::from(command);
+        if !is_executable(&file) {
+            return None;
+        }
+        file
+    } else {
+        let suffixes: &[&str] = if cfg!(windows) {
+            &["", ".cmd", ".exe", ".bat"]
+        } else {
+            &[""]
+        };
+        dirs.iter()
+            .flat_map(|dir| {
+                suffixes
+                    .iter()
+                    .map(move |suffix| dir.join(format!("{command}{suffix}")))
+            })
+            .find(|file| is_executable(file))?
+    };
+    let mut cmd = Command::new(&program);
+    if custom_path.is_none() {
+        // npx uses /usr/bin/env node. Prefer the Node.js installed alongside it.
+        let mut paths = dirs;
+        if program.file_stem().is_some_and(|name| name == "npx") {
+            if let Some(parent) = program.parent().filter(|dir| dir.is_absolute()) {
+                paths.insert(0, parent.to_path_buf());
+            }
+        }
+        let mut seen = HashSet::new();
+        paths.retain(|dir| seen.insert(dir.clone()));
+        if let Ok(value) = env::join_paths(paths) {
+            cmd.env("PATH", value);
+        }
+    }
+    Some(cmd)
+}
 
-    let check = RuntimeCheckResult {
-        command: requirement.launcher.clone(),
-        installed: resolved_path.is_some(),
-        resolved_path: resolved_path.map(|path| path.to_string_lossy().to_string()),
-        version,
+async fn check_runtime(name: &str, command: Option<Command>) -> RuntimeCheckResult {
+    let mut check = RuntimeCheckResult {
+        command: name.to_owned(),
+        installed: false,
+        resolved_path: None,
+        version: None,
         error: None,
     };
+    let Some(command) = command else { return check };
+    check.resolved_path = Some(command.get_program().to_string_lossy().to_string());
+    let mut child = TokioCommand::from(command);
+    child
+        .arg("--version")
+        .kill_on_drop(true)
+        .stdin(Stdio::null());
+    configure_install_command(&mut child);
+    match tokio::time::timeout(std::time::Duration::from_secs(6), child.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            let bytes = if output.stdout.is_empty() {
+                &output.stderr
+            } else {
+                &output.stdout
+            };
+            let version = String::from_utf8_lossy(bytes)
+                .trim()
+                .chars()
+                .take(128)
+                .collect::<String>();
+            if name == "python3" && !version.starts_with("Python 3.") {
+                check.error = Some("Expected Python 3".into());
+                check.version = Some(version);
+            } else if !version.is_empty() {
+                check.version = Some(version);
+                check.installed = true;
+            } else {
+                check.error = Some("Empty version response".into());
+            }
+        }
+        Ok(Ok(output)) => check.error = Some(output.status.to_string()),
+        Ok(Err(error)) => check.error = Some(error.to_string()),
+        Err(_) => check.error = Some("Version check timed out".into()),
+    }
+    check
+}
 
+async fn inspect_requirement(requirement: &RuntimeRequirement, command: &str) -> RuntimeInspection {
+    let mut seen = HashSet::new();
+    let mut candidates = vec![];
+    for dir in runtime_dirs(&env::var_os("PATH").unwrap_or_default()) {
+        let Some(path) = dir.to_str() else { continue };
+        if let Some(candidate) = runtime_command(&requirement.launcher, Some(path)) {
+            let value = candidate.get_program().to_string_lossy().to_string();
+            if seen.insert(value.clone()) {
+                candidates.push(value);
+            }
+        }
+    }
+    let resolved = runtime_command(command, None);
+    let node = resolved.as_ref().and_then(|cmd| {
+        let path = cmd.get_envs().find(|(k, _)| *k == "PATH")?.1?.to_str()?;
+        runtime_command("node", Some(path))
+    });
+    let mut checks = vec![check_runtime(&requirement.launcher, resolved).await];
+    if requirement.kind == RuntimeKind::Npx {
+        checks.push(check_runtime("node", node).await);
+    }
     RuntimeInspection {
         launcher: requirement.launcher.clone(),
         kind: requirement.kind.clone(),
-        checks: vec![check],
+        checks,
+        candidates,
         install_recipe: install_recipe_for(&requirement.kind, current_platform()),
     }
 }
@@ -457,7 +571,12 @@ pub async fn inspect_mcp_runtime(
     args: Vec<String>,
 ) -> Result<RuntimeInspection, String> {
     let requirement = classify_runtime_requirement(&command, &args);
-    Ok(inspect_requirement(&requirement))
+    let launcher = if Path::new(command.trim()).is_absolute() {
+        command.trim()
+    } else {
+        &requirement.launcher
+    };
+    Ok(inspect_requirement(&requirement, launcher).await)
 }
 
 #[tauri::command]

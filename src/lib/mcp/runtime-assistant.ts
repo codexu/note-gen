@@ -29,6 +29,7 @@ export interface MCPRuntimeInspection {
   launcher: string
   kind: MCPRuntimeKind
   checks: MCPRuntimeCheckResult[]
+  candidates: string[]
   installRecipe?: MCPInstallRecipe | null
 }
 

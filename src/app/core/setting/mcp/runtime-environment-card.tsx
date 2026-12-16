@@ -1,15 +1,26 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { AlertTriangle, CheckCircle2, ChevronDown, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, RefreshCw, TerminalSquare } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
+import { useMcpStore } from '@/stores/mcp'
+import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
+import { ItemGroup, Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item'
+import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
+import {
+  Sheet,
+  SheetTrigger,
+  SheetHeader,
+  SheetTitle,
+  SheetContent,
+  SheetDescription,
+} from '@/components/ui/sheet'
 import { Spinner } from '@/components/ui/spinner'
 import { useToast } from '@/hooks/use-toast'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -42,15 +53,51 @@ const RUNTIMES: RuntimeDefinition[] = [
   { key: 'python3', label: 'Python 3', command: 'python3' },
 ]
 
-export function RuntimeEnvironmentCard() {
+export function RuntimeSheet({ focus }: { focus?: string }) {
+  const t = useTranslations('settings.mcp')
+  return (
+    <Sheet>
+      <SheetTrigger asChild>
+        <Button
+          variant={focus ? 'outline' : 'ghost'}
+          size="sm"
+          title={t('runtimeEnvironment')}
+          aria-label={t('runtimeEnvironment')}
+        >
+          <TerminalSquare data-icon="inline-start" />
+          <span className={focus ? undefined : 'hidden @2xl:inline'}>{t('runtimeEnvironment')}</span>
+        </Button>
+      </SheetTrigger>
+      <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-lg">
+        <SheetHeader className="gap-1 border-b px-5 py-5 pr-12">
+          <SheetTitle>{t('runtimeEnvironment')}</SheetTitle>
+          <SheetDescription>{t('runtimeEnvironmentDesc')}</SheetDescription>
+        </SheetHeader>
+        <RuntimeEnvironmentCard focus={focus} />
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+function RuntimeEnvironmentCard({ focus }: { focus?: string }) {
   const t = useTranslations('settings.mcp')
   const { toast } = useToast()
+  const paths = useMcpStore((state) => state.runtimePaths)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const source = (path: string) => {
+    const normalized = path.toLowerCase().replaceAll('\\', '/')
+    if (normalized.includes('/.nvm/')) return 'NVM'
+    if (normalized.includes('/fnm/')) return 'fnm'
+    if (normalized.includes('/homebrew/')) return 'Homebrew'
+    if (normalized.includes('volta/')) return 'Volta'
+    if (normalized.includes('/.bun/')) return 'Bun'
+    return ''
+  }
   const [inspections, setInspections] = useState<Record<string, MCPRuntimeInspection>>({})
-  const [checkingAll, setCheckingAll] = useState(false)
+  const [checkingAll, setCheckingAll] = useState(true)
   const [installingRecipeId, setInstallingRecipeId] = useState<string | null>(null)
   const [installRecipe, setInstallRecipe] = useState<MCPInstallRecipe | null>(null)
   const [installDialogOpen, setInstallDialogOpen] = useState(false)
-  const [isOpen, setIsOpen] = useState(false)
   const [installStage, setInstallStage] = useState<MCPInstallProgressStage>('preparing')
   const [installLogs, setInstallLogs] = useState<string[]>([])
   const activeRecipeIdRef = useRef<string | null>(null)
@@ -60,13 +107,17 @@ export function RuntimeEnvironmentCard() {
     [inspections],
   )
 
-  const hasAnyInspection = useMemo(() => inspectionEntries.some((entry) => Boolean(entry.inspection)), [inspectionEntries])
+  const hasAnyInspection = useMemo(
+    () => inspectionEntries.some((entry) => Boolean(entry.inspection)),
+    [inspectionEntries],
+  )
   const installedCount = useMemo(
-    () => inspectionEntries.filter((entry) => entry.inspection?.checks.some((check) => check.installed)).length,
+    () => inspectionEntries.filter((entry) => entry.inspection?.checks.every((check) => check.installed)).length,
     [inspectionEntries],
   )
 
   useEffect(() => {
+    let disposed = false
     let unlisten: (() => void) | undefined
 
     async function bindListener() {
@@ -84,9 +135,12 @@ export function RuntimeEnvironmentCard() {
       })
     }
 
-    bindListener()
+    void bindListener().then(() => {
+      if (disposed) unlisten?.()
+    })
 
     return () => {
+      disposed = true
       if (unlisten) {
         unlisten()
       }
@@ -110,16 +164,21 @@ export function RuntimeEnvironmentCard() {
     }
   }, [installStage, t])
 
-  const runInspection = async (runtime: RuntimeDefinition) => {
-    const inspection = await inspectMcpRuntime(runtime.command)
+  const runInspection = useCallback(async (runtime: RuntimeDefinition) => {
+    const inspection = await inspectMcpRuntime(
+      useMcpStore.getState().runtimePaths[runtime.command] || runtime.command,
+    )
     setInspections((prev) => ({ ...prev, [runtime.key]: inspection }))
     return inspection
-  }
+  }, [])
 
-  const handleCheckAll = async () => {
+  const handleCheckAll = useCallback(async () => {
     setCheckingAll(true)
     try {
-      await Promise.all(RUNTIMES.map((runtime) => runInspection(runtime)))
+      await useMcpStore.getState().initMcpData()
+      const results = await Promise.allSettled(RUNTIMES.map(runInspection))
+      const failed = results.find((result) => result.status === 'rejected')
+      if (failed) throw failed.reason
     } catch (error) {
       toast({
         description: `${t('runtimeCheckFailed')}: ${error}`,
@@ -128,7 +187,11 @@ export function RuntimeEnvironmentCard() {
     } finally {
       setCheckingAll(false)
     }
-  }
+  }, [runInspection, toast, t])
+
+  useEffect(() => {
+    void handleCheckAll()
+  }, [handleCheckAll])
 
   const handleInstallClick = (recipe: MCPInstallRecipe) => {
     setInstallRecipe(recipe)
@@ -208,139 +271,156 @@ export function RuntimeEnvironmentCard() {
 
   return (
     <>
-      <Collapsible open={isOpen} onOpenChange={setIsOpen} className="group/runtime flex flex-col gap-2">
-        <ItemGroup>
-          <Item variant="outline" size="sm">
-            <ItemMedia variant="icon"><TerminalSquare /></ItemMedia>
-            <ItemContent>
-              <ItemTitle>
-                {t('runtimeEnvironment')}
-                {hasAnyInspection ? (
-                  <Badge variant="secondary">
-                    {t('runtimeInstalledSummary', { installed: installedCount, total: RUNTIMES.length })}
-                  </Badge>
-                ) : null}
-              </ItemTitle>
-              {!hasAnyInspection ? <ItemDescription>{t('runtimeEnvironmentDesc')}</ItemDescription> : null}
-            </ItemContent>
-            <ItemActions>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={handleCheckAll}
-                disabled={checkingAll}
-              >
-                {checkingAll ? <Spinner data-icon="inline-start" /> : null}
-                {hasAnyInspection ? t('recheckEnvironment') : t('checkEnvironment')}
-              </Button>
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={isOpen ? t('hideRuntimeDetails') : t('showRuntimeDetails')}
-                >
-                  <ChevronDown className="transition-transform group-data-[state=open]/runtime:rotate-180" />
-                </Button>
-              </CollapsibleTrigger>
-            </ItemActions>
-          </Item>
-        </ItemGroup>
-
-        <CollapsibleContent>
-          <div className="grid gap-2">
-            {inspectionEntries.map(({ runtime, inspection }) => {
-              const isInstalled = inspection?.checks.some((check) => check.installed) ?? false
-
-              return (
-                <div key={runtime.key} className="flex flex-col gap-2 rounded-lg border p-3">
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-medium">{runtime.label}</p>
-                      <Badge variant="outline">{runtime.command}</Badge>
-                      {inspection ? (
-                        <Badge variant={isInstalled ? 'secondary' : 'destructive'}>
-                          {isInstalled ? t('runtimeInstalled') : t('runtimeMissing')}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    {inspection ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('detectedLauncher')}: {inspection.launcher}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">{t('runtimeNotChecked')}</p>
+      <div className="flex items-center justify-between gap-3 px-5 py-3">
+        <span className="text-sm text-muted-foreground" aria-live="polite">
+          {hasAnyInspection && t('runtimeInstalledSummary', { installed: installedCount, total: RUNTIMES.length })}
+        </span>
+        <Button size="sm" variant="outline" onClick={handleCheckAll} disabled={checkingAll}>
+          {checkingAll ? <Spinner /> : <RefreshCw />}
+          {t('recheckEnvironment')}
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
+        <Accordion type="multiple" defaultValue={focus ? [focus] : []}>
+          {inspectionEntries.map(({ runtime, inspection }) => {
+            const isInstalled = inspection?.checks.every((check) => check.installed)
+            const primary = inspection?.checks.find((c) => c.command === runtime.command) ?? inspection?.checks[0]
+            return (
+              <AccordionItem key={runtime.key} value={runtime.key}>
+                <AccordionTrigger className="items-center gap-3 py-4">
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span>{runtime.label}</span>
+                    {primary?.resolvedPath && (
+                      <span className="truncate text-xs font-normal text-muted-foreground">
+                        {[primary.version, source(primary.resolvedPath), primary.resolvedPath]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
                     )}
+                  </span>
+                  {inspection ? (
+                    <Badge variant={isInstalled ? 'secondary' : 'outline'}>
+                      {isInstalled
+                        ? t('runtimeInstalled')
+                        : inspection.checks.some((c) => c.error)
+                          ? t('broken')
+                          : t('runtimeMissing')}
+                    </Badge>
+                  ) : checkingAll ? (
+                    <Spinner />
+                  ) : (
+                    t('runtimeNotChecked')
+                  )}
+                </AccordionTrigger>
+                <AccordionContent className="flex flex-col gap-3 pb-5">
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label={runtime.label + ' · ' + t('runtimePath')}
+                      list={'paths-' + runtime.key}
+                      placeholder={t('runtimePath')}
+                      value={drafts[runtime.key] ?? paths[runtime.command] ?? ''}
+                      onChange={(e) => setDrafts({ ...drafts, [runtime.key]: e.target.value })}
+                    />
+                    <datalist id={'paths-' + runtime.key}>
+                      {inspection?.candidates.map((path) => (
+                        <option key={path} value={path} />
+                      ))}
+                    </datalist>
+                    <Button
+                      variant="outline"
+                      disabled={checkingAll}
+                      onClick={async () => {
+                        const path = (drafts[runtime.key] ?? paths[runtime.command] ?? '').trim()
+                        try {
+                          if (path && !/^(?:\/|[A-Za-z]:[\\/])/.test(path)) throw new Error(t('runtimePath'))
+                          await useMcpStore.getState().setRuntimePath(runtime.command, path)
+                          await runInspection(runtime)
+                        } catch (error) {
+                          toast({ description: String(error), variant: 'destructive' })
+                        }
+                      }}
+                    >
+                      {t('save')}
+                    </Button>
                   </div>
-
                   {inspection ? (
                     <div className="flex flex-col gap-2">
-                      {inspection.checks.map((check) => (
-                        <div key={check.command} className="flex flex-col gap-1.5 rounded-md border bg-muted/30 p-2">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex flex-col gap-1">
-                              <p className="text-sm font-medium">{check.command}</p>
-                              {check.resolvedPath ? (
-                                <p className="break-all text-xs text-muted-foreground">{check.resolvedPath}</p>
-                              ) : null}
-                            </div>
-                            <Badge variant={check.installed ? 'secondary' : 'destructive'}>
-                              {check.installed ? t('runtimeInstalled') : t('runtimeMissing')}
-                            </Badge>
-                          </div>
-                          {check.version ? (
-                            <p className="text-xs text-muted-foreground">
-                              {t('runtimeVersion')}: {check.version}
-                            </p>
-                          ) : null}
-                        </div>
-                      ))}
-
+                      <ItemGroup>
+                        {inspection.checks.map((check) => (
+                          <Item variant="muted" size="xs" key={check.command}>
+                            <ItemContent className="min-w-0">
+                              <ItemTitle className="max-w-full flex-wrap">
+                                <span className="truncate">
+                                  {check.command} {check.version}
+                                </span>
+                                <Badge variant={check.installed ? 'success' : 'destructive'}>
+                                  {check.installed
+                                    ? t('runtimeInstalled')
+                                    : check.version
+                                      ? t('incompatible')
+                                      : check.error
+                                        ? t('broken')
+                                        : t('runtimeMissing')}
+                                </Badge>
+                              </ItemTitle>
+                              {check.resolvedPath && (
+                                <ItemDescription className="line-clamp-none break-all">
+                                  {check.resolvedPath} {source(check.resolvedPath)}
+                                </ItemDescription>
+                              )}
+                              {check.error && (
+                                <ItemDescription className="line-clamp-none break-all">
+                                  {check.error}
+                                </ItemDescription>
+                              )}
+                            </ItemContent>
+                          </Item>
+                        ))}
+                      </ItemGroup>
                       {!isInstalled && inspection.installRecipe ? (
-                        <div className="flex flex-col gap-2 rounded-md border border-dashed p-2">
-                          <div className="flex items-start gap-2">
-                            {inspection.installRecipe.manualOnly ? <AlertTriangle /> : <CheckCircle2 />}
-                            <div className="flex flex-col gap-1">
-                              <p className="text-sm font-medium">{inspection.installRecipe.title}</p>
-                              <p className="text-xs text-muted-foreground">{t('runtimeCurrentUserScope')}</p>
-                            </div>
-                          </div>
-                          <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs">
-                            {inspection.installRecipe.commandPreview}
-                          </pre>
-                          {inspection.installRecipe.postInstallHint ? (
-                            <p className="text-xs text-muted-foreground">
-                              {inspection.installRecipe.postInstallHint}
-                            </p>
-                          ) : null}
-                          {inspection.installRecipe.manualOnly ? (
-                            <p className="text-xs text-muted-foreground">{t('runtimeManualOnly')}</p>
-                          ) : (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleInstallClick(inspection.installRecipe!)}
-                              disabled={installingRecipeId === inspection.installRecipe.id}
-                            >
-                              {installingRecipeId === inspection.installRecipe.id ? <Spinner data-icon="inline-start" /> : null}
-                              {t('installRuntime')}
-                            </Button>
-                          )}
-                        </div>
+                        <Alert variant={inspection.installRecipe.manualOnly ? 'warning' : 'default'}>
+                          {inspection.installRecipe.manualOnly ? <AlertTriangle /> : <CheckCircle2 />}
+                          <AlertTitle>{inspection.installRecipe.title}</AlertTitle>
+                          <AlertDescription className="min-w-0 gap-2">
+                            <p>{t('runtimeCurrentUserScope')}</p>
+                            <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs">
+                              {inspection.installRecipe.commandPreview}
+                            </pre>
+                            {inspection.installRecipe.postInstallHint ? (
+                              <p className="text-xs text-muted-foreground">
+                                {inspection.installRecipe.postInstallHint}
+                              </p>
+                            ) : null}
+                            {inspection.installRecipe.manualOnly ? (
+                              <p className="text-xs text-muted-foreground">{t('runtimeManualOnly')}</p>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleInstallClick(inspection.installRecipe!)}
+                                disabled={installingRecipeId === inspection.installRecipe.id}
+                              >
+                                {installingRecipeId === inspection.installRecipe.id ? (
+                                  <Spinner data-icon="inline-start" />
+                                ) : null}
+                                {t('installRuntime')}
+                              </Button>
+                            )}
+                          </AlertDescription>
+                        </Alert>
                       ) : null}
                     </div>
                   ) : null}
-                </div>
-              )
-            })}
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
+                </AccordionContent>
+              </AccordionItem>
+            )
+          })}
+        </Accordion>
+      </div>
 
       <AlertDialog open={installDialogOpen} onOpenChange={handleInstallDialogOpenChange}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[88dvh] overflow-y-auto">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('runtimeInstallTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('runtimeInstallDesc')}</AlertDialogDescription>
@@ -349,7 +429,13 @@ export function RuntimeEnvironmentCard() {
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2">
                 <Badge
-                  variant={installStage === 'failed' ? 'destructive' : installStage === 'completed' ? 'secondary' : 'outline'}
+                  variant={
+                    installStage === 'failed'
+                      ? 'destructive'
+                      : installStage === 'completed'
+                        ? 'secondary'
+                        : 'outline'
+                  }
                 >
                   {installStageLabel}
                 </Badge>
@@ -359,9 +445,7 @@ export function RuntimeEnvironmentCard() {
                 {installRecipe.commandPreview}
               </pre>
               {installRecipe.postInstallHint ? (
-                <p className="text-xs text-muted-foreground">
-                  {installRecipe.postInstallHint}
-                </p>
+                <p className="text-xs text-muted-foreground">{installRecipe.postInstallHint}</p>
               ) : null}
               <div className="rounded-md border bg-muted/30 p-3">
                 <p className="mb-2 text-xs font-medium text-muted-foreground">{t('runtimeInstallLogs')}</p>
@@ -389,13 +473,9 @@ export function RuntimeEnvironmentCard() {
                 {installStageLabel}
               </Button>
             ) : installStage === 'completed' || installStage === 'failed' ? (
-              <Button onClick={() => handleInstallDialogOpenChange(false)}>
-                {t('runtimeInstallClose')}
-              </Button>
+              <Button onClick={() => handleInstallDialogOpenChange(false)}>{t('runtimeInstallClose')}</Button>
             ) : (
-              <Button onClick={handleConfirmInstall}>
-                {t('installRuntime')}
-              </Button>
+              <Button onClick={handleConfirmInstall}>{t('installRuntime')}</Button>
             )}
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ChevronDown, ChevronRight, CirclePause, Clock3, History, Loader2, Pin, Search, SearchX, X } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
@@ -24,6 +25,7 @@ import { useVisibleConversation } from './conversation-schedule'
 import { useConversationPreviews } from './use-conversation-previews'
 import { useConversationTasks } from './use-conversation-tasks'
 
+const ScheduleDefaults = dynamic(() => import('./schedule-defaults'))
 const PAGE_SIZE = 40
 const scopes = ['history', 'scheduled', 'archive'] as const
 type Scope = (typeof scopes)[number]
@@ -277,23 +279,26 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
             </InputGroupAddon>
           )}
         </InputGroup>
-        <TabsList variant="line" className="max-w-full gap-1 sm:gap-3 pointer-coarse:h-11" aria-label={t('record.chat.empty.conversationHistory')}>
-          {scopes.map(key => {
-            const Icon = scopeInfo[key].icon
-            const hasUpdates = matches[key].some(item => {
-              const task = tasks.get(item.id)
-              return isActiveTask(task) || task?.unread
-            })
-            return (
-              <TabsTrigger key={key} value={key} className="gap-1 px-1 text-xs sm:gap-1.5 sm:px-1.5 sm:text-sm">
-                {key !== 'history' && <Icon className="hidden size-3.5 sm:block" />}
-                {t(scopeInfo[key].tab)}
-                <span className="text-xs tabular-nums text-muted-foreground">{matches[key].length}</span>
-                {hasUpdates && <span className="size-1.5 rounded-full bg-info" />}
-              </TabsTrigger>
-            )
-          })}
-        </TabsList>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <TabsList variant="line" className="max-w-full gap-1 sm:gap-3 pointer-coarse:h-11" aria-label={t('record.chat.empty.conversationHistory')}>
+            {scopes.map(key => {
+              const Icon = scopeInfo[key].icon
+              const hasUpdates = matches[key].some(item => {
+                const task = tasks.get(item.id)
+                return isActiveTask(task) || task?.unread
+              })
+              return (
+                <TabsTrigger key={key} value={key} className="gap-1 px-1 text-xs sm:gap-1.5 sm:px-1.5 sm:text-sm">
+                  {key !== 'history' && <Icon className="hidden size-3.5 sm:block" />}
+                  {t(scopeInfo[key].tab)}
+                  <span className="text-xs tabular-nums text-muted-foreground">{matches[key].length}</span>
+                  {hasUpdates && <span className="size-1.5 rounded-full bg-info" />}
+                </TabsTrigger>
+              )
+            })}
+          </TabsList>
+          {scope === 'scheduled' && <ScheduleDefaults />}
+        </div>
       </ResponsiveDialogHeader>
       <TabsContent
         key={scope}

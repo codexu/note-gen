@@ -4,7 +4,7 @@ import React from 'react'
 import useChatStore, { currentArchivedConversation } from '@/stores/chat'
 import useTagStore from '@/stores/tag'
 import { BotMessageSquare, ChevronDown, X, Loader2, QuoteIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Chat } from '@/db/chats'
 import type { RagSourceDetail } from '@/types/knowledge'
 import ChatPreview from './chat-preview'
@@ -47,6 +47,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
   useMessageScroller,
+  useMessageScrollerScrollable,
 } from '@/components/ui/message-scroller'
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Badge } from '@/components/ui/badge'
@@ -74,6 +75,54 @@ interface DisplayedConversationCompaction {
 }
 
 type HistoryTarget = Events['chat-history-focus']
+
+function ChatViewport({ chats, children }: { chats: Chat[]; children: React.ReactNode }) {
+  const { scrollToEnd } = useMessageScroller()
+  const { end: canScrollDown } = useMessageScrollerScrollable()
+  const previousCount = useRef(chats.length)
+  const followFrame = useRef<number | null>(null)
+
+  // 只在追加用户消息时主动恢复跟随。流式更新和后台任务沿用当前阅读位置。
+  useLayoutEffect(() => {
+    const from = previousCount.current
+    previousCount.current = chats.length
+    if (chats.length > from && chats.slice(from).some(chat => chat.role === 'user' && chat.type === 'chat')) {
+      scrollToEnd()
+    }
+  }, [chats, scrollToEnd])
+
+  const cancelFollow = useCallback(() => {
+    if (followFrame.current === null) return
+    cancelAnimationFrame(followFrame.current)
+    followFrame.current = null
+  }, [])
+  useEffect(() => cancelFollow, [cancelFollow])
+
+  // MessageScroller 收到滚动手势就会暂停跟随。在底部继续下滑或仅滚动
+  // 内层代码块时，外层没有 scroll 事件来恢复跟随。
+  function followIfStationary() {
+    if (canScrollDown || followFrame.current !== null) return
+    followFrame.current = requestAnimationFrame(() => {
+      followFrame.current = null
+      scrollToEnd()
+    })
+  }
+
+  return (
+    <MessageScrollerViewport
+      id="chats-wrapper"
+      className="overflow-x-hidden p-4"
+      onScroll={cancelFollow}
+      onWheel={followIfStationary}
+      onTouchMove={followIfStationary}
+      onKeyDown={event => {
+        if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) && !event.shiftKey) followIfStationary()
+      }}
+    >
+      {children}
+    </MessageScrollerViewport>
+  )
+}
 
 function ChatHistoryFocus({ target, onHighlight }: {
   target: HistoryTarget | null
@@ -113,7 +162,7 @@ function ChatHistoryFocus({ target, onHighlight }: {
 }
 
 const ChatContent = React.memo(function ChatContent() {
-  const { chats, init, agentState, loading, currentConversationId } = useChatStore()
+  const { chats, init, agentState, loading, currentConversationId, placeholderSequence } = useChatStore()
   const archived = !!useChatStore(currentArchivedConversation)
   const { currentTagId } = useTagStore()
   const t = useTranslations()
@@ -278,19 +327,22 @@ const ChatContent = React.memo(function ChatContent() {
   const notes = workspaceNotes?.workspaceKey === workspaceKey ? workspaceNotes : undefined
 
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="last-anchor" scrollPreviousItemPeek={80} scrollMargin={16}>
+    <MessageScrollerProvider
+      key={currentConversationId ?? `draft-${placeholderSequence}`}
+      autoScroll
+      defaultScrollPosition="end"
+      scrollMargin={16}
+    >
       <MessageScroller className="flex-1">
-        <MessageScrollerViewport id="chats-wrapper" className="overflow-x-hidden p-4">
+        <ChatViewport chats={chats}>
           <MessageScrollerContent
-            className={cn("items-end gap-3", chats.length === 0 && "h-full",
-              chats.length > 0 && !loading && !agentState.isRunning && !compactionRunning && "pb-[clamp(8rem,30dvh,20rem)]")}
+            className={cn("items-end gap-3", chats.length === 0 && "h-full")}
             spacerClassName="shrink-0"
           >
             {chats.length ? rows.map(({ chat, record, emptyRuns, latest }) => (
               <React.Fragment key={chat.id}>
                 <MessageScrollerItem
                   messageId={String(chat.id)}
-                  scrollAnchor={chat.role === 'user' || Boolean(record && latest)}
                   className={cn(
                     'w-full transition-[background-color,box-shadow] duration-300 motion-reduce:transition-none',
                     highlightedChatId === chat.id && 'rounded-lg bg-primary/5 ring-4 ring-primary/10'
@@ -379,8 +431,8 @@ const ChatContent = React.memo(function ChatContent() {
               </MessageScrollerItem>
             )}
           </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <MessageScrollerButton />
+        </ChatViewport>
+        <MessageScrollerButton behavior={loading || agentState.isRunning ? 'auto' : 'smooth'} />
         <ChatHistoryFocus target={target} onHighlight={setHighlightedChatId} />
       </MessageScroller>
     </MessageScrollerProvider>

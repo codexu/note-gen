@@ -497,10 +497,6 @@ select,
   scroll-padding-bottom: 1rem;
 }
 
-.mobile-keyboard-open #mobile-chat [data-slot="message-scroller-content"] {
-  padding-bottom: 0;
-}
-
 .mobile-chat-input-wrapper .chat-composer-context {
   max-height: min(10rem, calc(var(--mobile-viewport-height) * 0.22));
   overflow-y: auto;

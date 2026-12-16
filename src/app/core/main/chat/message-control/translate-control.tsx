@@ -4,7 +4,6 @@ import { useTranslations } from "next-intl"
 import { useState } from "react"
 import { fetchAiTranslate } from "@/lib/ai/translate"
 import { ResponsiveActionMenu } from "@/components/responsive-action-menu"
-import { scrollToBottom } from '@/lib/utils'
 import { TooltipButton } from "@/components/tooltip-button"
 
 interface TranslateControlProps {
@@ -43,9 +42,6 @@ export function TranslateControl({ chat, onTranslatedContent }: TranslateControl
       console.error('Translation error:', error)
     } finally {
       setIsTranslating(false)
-      setTimeout(() => {
-        scrollToBottom()
-      }, 100);
     }
   }
   

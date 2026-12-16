@@ -183,6 +183,8 @@ export default function RootLayout({
           }
         }
         await initSettingData()
+        if (cancelled) return
+        void initMcp()
         getSyncPushQueue()
         initMainHosting()
         await initAllDatabases()
@@ -214,7 +216,6 @@ export default function RootLayout({
         if (cancelled) return
         await useArticleStore.getState().initVectorIndexedFiles()
         if (cancelled) return
-        initMcp()
       } catch (error) {
         console.error('Failed to initialize mobile app:', error)
       }

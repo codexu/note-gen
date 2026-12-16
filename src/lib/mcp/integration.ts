@@ -19,15 +19,15 @@ export class MCPIntegration {
     return MCPIntegration.instance
   }
   
-  /**
-   * 初始化 MCP
-   * 连接所有启用的服务器
-   */
-  async initialize(): Promise<void> {
-    const store = useMcpStore.getState()
-    await mcpServerManager.connectEnabledServers(store.servers)
+  async connectEnabledServers(): Promise<void> {
+    const { servers, serverStates } = useMcpStore.getState()
+    const disconnected = servers.filter(server => {
+      const status = serverStates.get(server.id)?.status
+      return server.enabled && (!status || status === 'disconnected')
+    })
+    await mcpServerManager.connectEnabledServers(disconnected)
   }
-  
+
   /**
    * 处理 AI 工具调用
    * 当 AI 决定调用工具时调用此方法

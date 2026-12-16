@@ -5012,7 +5012,7 @@
           },
           "mcp": {
             "title": "MCP servers",
-            "description": "Connect external services and tools"
+            "description": "Choose which servers this chat can use"
           },
           "autoTitle": {
             "title": "Generate chat titles with AI",

@@ -19,6 +19,7 @@ export interface AgentHandlerConfig {
   requestUserInteraction?: import('./types').AgentToolExecutionContext['requestUserInteraction']
   stateAdapter: AgentStateAdapter
   resourceAdapter: AgentResourceAdapter
+  selectedMcpServerIds: string[]
   activeChatId?: number
   modelId?: string
   modelName?: string
@@ -87,8 +88,7 @@ export class AgentHandler {
       this.runtime.steer(payload)
     }
 
-    await this.config.resourceAdapter.initializeMcp()
-    const selectedMcpServerIds = this.config.resourceAdapter.getSelectedMcpServerIds()
+    const selectedMcpServerIds = await this.config.resourceAdapter.initializeMcp(this.config.selectedMcpServerIds)
     const skillsInfo = await this.config.resourceAdapter.getSkillsInfo(this.config.selectedSkills || [])
     const currentEditorState = await this.config.resourceAdapter.getCurrentEditorState(
       this.config.activeFilePath
@@ -135,6 +135,7 @@ export class AgentHandler {
         workspaceId: this.config.workspaceId,
         useMemories: this.config.useMemories,
       }, {
+        initializeMcp: this.config.resourceAdapter.initializeMcp,
         onUsage: this.config.onUsage,
         onStatus: (status) => {
           stateAdapter.setState({

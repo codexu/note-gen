@@ -1,6 +1,7 @@
 "use client"
 import { Send, Square } from "lucide-react"
 import useSettingStore from "@/stores/setting"
+import { useMcpStore } from "@/stores/mcp"
 import useChatStore from "@/stores/chat"
 import { getDesktopOnboardingWorkspaceIdentity, useDesktopOnboardingStore, type AgentOnboardingAttempt } from '@/stores/desktop-onboarding'
 import useTagStore from "@/stores/tag"
@@ -227,7 +228,11 @@ interface ChatSessionOptions {
   agentPermissionMode: AgentPermissionMode
 }
 
-function textRequest(text: string): AgentRequestSnapshot {
+function snapshotMcpSelection(conversationId?: number) {
+  return useMcpStore.getState().snapshotSelection(useSettingStore.getState().workspacePath, conversationId ?? null)
+}
+
+function textRequest(text: string, conversationId?: number): AgentRequestSnapshot {
   return {
     inputValue: text,
     requestText: text,
@@ -236,6 +241,7 @@ function textRequest(text: string): AgentRequestSnapshot {
     quoteData: null,
     canvasSelectionContext: null,
     selectedSkillIds: [],
+    selectedMcpServerIds: conversationId ? snapshotMcpSelection(conversationId) : undefined,
     mentionedFiles: [],
     mentionedRecords: [],
     mentionedCanvases: [],
@@ -253,7 +259,7 @@ function startConversationTask(message: Chat, model: ChatModelSnapshot, options:
   configureChatSession(session, { ...options, currentTagId: message.tagId ?? options.currentTagId }, model)
   // prompt claims this session synchronously. The parent must not block on a
   // background task that may itself need the user's approval.
-  void session.prompt({ ...textRequest(message.content), savedTask: message }).catch(error => {
+  void session.prompt({ ...textRequest(message.content, message.conversationId), savedTask: message }).catch(error => {
     console.error('Failed to run conversation task:', error)
   })
   if (!session.isStreaming) throw new Error('CONVERSATION_TASK_NOT_STARTED')
@@ -666,16 +672,15 @@ function configureChatSession(
     if (useSettingStore.getState().workspacePath !== agentWorkspacePath) throw new Error('WORKSPACE_CHANGED')
     const agentHandler = new AgentHandler({
       stateAdapter,
+      selectedMcpServerIds: await request.selectedMcpServerIds ?? [],
       resourceAdapter: scheduled ? {
         ...chatAgentResourceAdapter,
-        initializeMcp: async () => {},
-        getSelectedMcpServerIds: () => [],
+        initializeMcp: async () => [],
         getSkillsInfo: async () => [],
         getCurrentEditorState: async () => undefined,
       } : onboardingAttempt ? {
         ...chatAgentResourceAdapter,
-        initializeMcp: async () => {},
-        getSelectedMcpServerIds: () => [],
+        initializeMcp: async () => [],
         getSkillsInfo: async () => [],
         getCurrentEditorState: async () => {
           try {
@@ -1371,6 +1376,7 @@ ${hasValidRange ? `**仅在用户明确要求修改/改写/补充/插入时才�
       sequence,
       text: request.requestText,
       selectedSkills: request.selectedSkillIds,
+      selectedMcpServerIds: await request.selectedMcpServerIds ?? [],
       additionalContext,
       currentQuote: request.quoteData ? {
         fileName: request.quoteData.fileName,
@@ -1509,6 +1515,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
     quoteData,
     canvasSelectionContext,
     selectedSkillIds: [...selectedSkillIds],
+    selectedMcpServerIds: snapshotMcpSelection(agentSession.conversationId),
     mentionedFiles: [...mentionedFiles],
     mentionedRecords: [...mentionedRecords],
     mentionedCanvases: [...mentionedCanvases],
@@ -1528,7 +1535,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
       // Older versions saved the task as an assistant handoff. Record the user's
       // explicit action, without duplicating the text or sending a composer draft.
       void agentSession.prompt({
-        ...textRequest(message.content),
+        ...textRequest(message.content, agentSession.conversationId),
         inputValue: t('record.chat.history.runSavedTask'),
         savedTask: message,
       }).catch(error => console.error('Failed to run saved task:', error))

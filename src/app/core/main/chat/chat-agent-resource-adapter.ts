@@ -1,25 +1,23 @@
 import { BUILTIN_SKILL_CREATOR } from '@/lib/skills/creator'
 import { skillManager } from '@/lib/skills'
-import { reloadMcpTools } from '@/lib/agent/tools'
 import type { AgentResourceAdapter } from '@/lib/agent/agent-resource-adapter'
 import { useSkillsStore } from '@/stores/skills'
+import { mcpServerManager } from '@/lib/mcp/server-manager'
 import { useMcpStore } from '@/stores/mcp'
 import { readCurrentEditorState } from '@/lib/agent/tools/editor-tools'
 
 export const chatAgentResourceAdapter: AgentResourceAdapter = {
-  initializeMcp: async () => {
+  initializeMcp: async (selectedServerIds) => {
     try {
-      const mcpStore = useMcpStore.getState()
-      if (!mcpStore.initialized) {
-        await mcpStore.initMcpData()
-      }
-      await reloadMcpTools()
+      const selected = new Set(selectedServerIds)
+      const servers = useMcpStore.getState().servers.filter(server => server.enabled && selected.has(server.id))
+      await mcpServerManager.connectEnabledServers(servers)
+      return servers.map(server => server.id)
     } catch (error) {
       console.error('[Agent Handler] Failed to initialize MCP:', error)
+      return []
     }
   },
-
-  getSelectedMcpServerIds: () => [...useMcpStore.getState().selectedServerIds],
 
   getSkillsInfo: async (selectedSkillIds) => {
     const skillsStore = useSkillsStore.getState()

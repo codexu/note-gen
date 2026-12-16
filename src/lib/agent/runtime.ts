@@ -847,23 +847,28 @@ export class AgentRuntime {
     })
 
     const ragAgentPolicy = await getRagAgentPolicy()
-    const allTools = [...agentToolRegistry.listTools(), ...mcpToolCatalog.directTools]
-      .filter(tool =>
-        // Also restrict the dispatch map. A scheduled model cannot invoke
-        // unadvertised tools, create additional plans or write arbitrary paths.
-        (!input.scheduled || (!tool.mcp && tool.risk === 'read' && (
-          (input.scheduled.requireWeb && tool.category === 'web')
-          || (input.scheduled.readWorkspace && scheduleReadTools.has(tool.name))
-        )))
-        && (!tool.name.startsWith('conversation_schedule') && tool.name !== 'conversation_run'
-          || (!!input.conversationId && input.supportsConversationScheduling))
-        && (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
-        && (aiConfig.enableWebSearch === true || tool.category !== 'web')
-        && (tool.name !== 'conversation_create' || !!callbacks.startConversationTask)
-        && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
-      )
-    const toolMap = new Map(allTools.map((tool) => [tool.name, tool]))
-    let tools = selectToolsForContext(context, allTools, input.permissionMode)
+    const resolveTools = (directTools: AgentTool[]) => {
+      const allTools = [...agentToolRegistry.listTools(), ...directTools]
+        .filter(tool =>
+          // Also restrict the dispatch map. A scheduled model cannot invoke
+          // unadvertised tools, create additional plans or write arbitrary paths.
+          (!input.scheduled || (!tool.mcp && tool.risk === 'read' && (
+            (input.scheduled.requireWeb && tool.category === 'web')
+            || (input.scheduled.readWorkspace && scheduleReadTools.has(tool.name))
+          )))
+          && (!tool.name.startsWith('conversation_schedule') && tool.name !== 'conversation_run'
+            || (!!input.conversationId && input.supportsConversationScheduling))
+          && (ragAgentPolicy.automaticSearchEnabled || tool.name !== 'knowledge_search')
+          && (aiConfig.enableWebSearch === true || tool.category !== 'web')
+          && (tool.name !== 'conversation_create' || !!callbacks.startConversationTask)
+          && (!input.activeEditorOnly || tool.category === 'editor' || tool.name === 'render_response')
+        )
+      return {
+        tools: selectToolsForContext(context, allTools, input.permissionMode),
+        toolMap: new Map(allTools.map(tool => [tool.name, tool])),
+      }
+    }
+    let { tools, toolMap } = resolveTools(mcpToolCatalog.directTools)
     const customSystemPrompt = await getSystemPromptContent()
     let memoryContext = input.useMemories === false
       ? {
@@ -1368,7 +1373,15 @@ export class AgentRuntime {
         ].slice(-6)
       }
       context.currentEditorState = undefined
-      tools = selectToolsForContext(context, allTools, input.permissionMode)
+      // Steering reuses this runtime. Replace the selection, including an explicit opt-out.
+      if (!input.scheduled && !input.activeEditorOnly) {
+        context.selectedMcpServerIds = callbacks.initializeMcp
+          ? await callbacks.initializeMcp(latest.selectedMcpServerIds)
+          : latest.selectedMcpServerIds
+        if (this.stopped) throw new Error('USER_STOPPED')
+      }
+      const catalog = buildMcpAgentToolCatalog(context.selectedMcpServerIds)
+      ;({ tools, toolMap } = resolveTools(catalog.directTools))
       editorStateReadLocked = false
       editorSelectionReadLocked = hasInlineCurrentEditorSelection(context)
       consecutiveNoProgressRounds = 0

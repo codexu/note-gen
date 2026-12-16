@@ -356,6 +356,8 @@ export default function RootLayout({
     const initializeApp = async () => {
       try {
         await initSettingData()
+        if (cancelled) return
+        void initMcp()
         initMainHosting()
 
         // 先完成数据库和默认工作区初始化，避免首次启动时其他逻辑抢先读取空目录或未建表数据库。
@@ -396,7 +398,6 @@ export default function RootLayout({
         }
         stopQuickRecord = cleanupQuickRecord
         initShowWindow()
-        initMcp()
 
         await initUpdateStore()
         if (cancelled) return

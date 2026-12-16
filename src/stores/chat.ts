@@ -1,3 +1,4 @@
+import { useMcpStore } from '@/stores/mcp'
 import { create } from 'zustand'
 import { Chat, clearChatsByConversationId, clearChatsByTagId, deleteChat, insertChat, updateChat, updateChatsInsertedById, getChatsByConversation } from '@/db/chats'
 import { initAllDatabases } from '@/db'
@@ -361,6 +362,7 @@ const useChatStore = create<ChatState>((set, get) => ({
       if (chat.tagId !== undefined) {
         agentSessionManager.rekey(`draft:${chat.tagId}`, `conversation:${conversationId}`)
       }
+      useMcpStore.getState().promoteDraft(conversationId)
       set({ currentConversationId: conversationId })
       await get().initConversations()
     }

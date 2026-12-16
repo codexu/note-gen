@@ -282,6 +282,7 @@ export interface AgentRuntimeInput {
 }
 
 export interface AgentSteeringPayload {
+  selectedMcpServerIds: string[]
   sequence: number
   text: string
   selectedSkills?: string[]
@@ -306,6 +307,7 @@ export interface AgentUserAnswer {
 }
 
 export interface AgentRuntimeCallbacks {
+  initializeMcp?: (selectedServerIds: string[]) => Promise<string[]>
   onUsage?: (tokens: number) => void
   startConversationTask?: AgentToolExecutionContext['startConversationTask']
   requestUserQuestion?: AgentToolExecutionContext['requestUserQuestion']

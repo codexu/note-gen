@@ -68,6 +68,7 @@ export interface AgentRequestSnapshot {
   quoteData: AgentQuoteData | null
   canvasSelectionContext: CanvasSelectionContext | null
   selectedSkillIds: string[]
+  selectedMcpServerIds?: Promise<string[]>
   mentionedFiles: MarkdownFile[]
   mentionedRecords: AgentQuoteData[]
   mentionedCanvases: CanvasSelectionContext[]

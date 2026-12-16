@@ -4925,7 +4925,7 @@
           },
           "mcp": {
             "title": "MCP 服务",
-            "description": "连接外部服务与工具"
+            "description": "调整当前对话可用的服务"
           },
           "autoTitle": {
             "title": "AI 自动生成对话标题",

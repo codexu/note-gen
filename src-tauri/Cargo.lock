@@ -4172,6 +4172,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tauri-utils",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "trash",
  "unicode-normalization",

@@ -41,8 +41,16 @@ pub struct LocalMcpConnection {
     pub id: String,
     pub name: String,
     pub token_hash: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
+    #[serde(default = "legacy_permission")]
+    pub permission: String,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub activity: VecDeque<(u64, String)>,
     pub created_at: u64,
     pub last_used_at: u64,
 }
@@ -50,6 +58,11 @@ pub struct LocalMcpConnection {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalMcpConnectionView {
+    pub permission: String,
+    pub folder: Option<String>,
+    pub expires_at: Option<u64>,
+    pub workspace: Option<String>,
+    pub activity: VecDeque<(u64, String)>,
     pub id: String,
     pub name: String,
     pub created_at: u64,
@@ -59,6 +72,11 @@ pub struct LocalMcpConnectionView {
 impl From<&LocalMcpConnection> for LocalMcpConnectionView {
     fn from(value: &LocalMcpConnection) -> Self {
         Self {
+            permission: value.permission.clone(),
+            folder: value.folder.clone(),
+            expires_at: value.expires_at,
+            workspace: value.workspace.clone(),
+            activity: value.activity.clone(),
             id: value.id.clone(),
             name: value.name.clone(),
             created_at: value.created_at,
@@ -317,9 +335,62 @@ fn bearer_token(headers: &HeaderMap) -> Result<&str, ApiError> {
         .ok_or_else(|| ApiError::unauthorized("Authorization bearer token is invalid"))
 }
 
+fn legacy_permission() -> String {
+    "full".into()
+}
+
+fn permitted(connection: &LocalMcpConnection, name: &str) -> bool {
+    if connection.folder.is_some() && !name.starts_with("note_") {
+        return false;
+    }
+    match connection.permission.as_str() {
+        "full" => true,
+        "write" => {
+            matches!(
+                name,
+                "note_create"
+                    | "note_update"
+                    | "note_append"
+                    | "note_patch"
+                    | "note_copy"
+                    | "record_create"
+                    | "record_update"
+                    | "conversation_create"
+                    | "conversation_append"
+                    | "canvas_create"
+                    | "canvas_create_diagram"
+            ) || read_only(name)
+        }
+        "read" => read_only(name),
+        _ => false,
+    }
+}
+
+fn read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "notegen_get_context"
+            | "notegen_search"
+            | "notegen_read_sources"
+            | "note_list"
+            | "note_read"
+            | "note_get_document_map"
+            | "tag_list"
+            | "record_list"
+            | "conversation_list"
+            | "conversation_read"
+            | "canvas_list"
+            | "canvas_read"
+    )
+}
+
 fn authorize(state: &LocalMcpState, headers: &HeaderMap) -> Result<LocalMcpConnection, ApiError> {
     if !state.enabled.load(Ordering::Relaxed) {
         return Err(ApiError::unavailable("Local MCP server is disabled"));
+    }
+    // Native clients omit Origin. Browser origins are not authorized for this endpoint.
+    if headers.contains_key(header::ORIGIN) {
+        return Err(ApiError::unauthorized("Browser origins are not allowed"));
     }
     let token_hash = hash_value(bearer_token(headers)?);
     let mut connections = state
@@ -330,11 +401,16 @@ fn authorize(state: &LocalMcpState, headers: &HeaderMap) -> Result<LocalMcpConne
         .iter_mut()
         .find(|connection| connection.token_hash == token_hash)
         .ok_or_else(|| ApiError::unauthorized("Local MCP token is invalid or revoked"))?;
+    if connection
+        .expires_at
+        .is_some_and(|expires| expires <= now_ms())
+    {
+        return Err(ApiError::unauthorized("Local MCP token expired"));
+    }
+    check_rate_limit(state, &connection.id)?;
     connection.last_used_at = now_ms();
     let connection = connection.clone();
     drop(connections);
-    state.persist_connections().map_err(ApiError::internal)?;
-    check_rate_limit(state, &connection.id)?;
     Ok(connection)
 }
 
@@ -765,10 +841,18 @@ async fn handle_mcp(
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(Value::as_str).unwrap_or("");
 
-    if method == "notifications/initialized" {
+    if body["jsonrpc"] != "2.0" || method.is_empty() {
+        return Ok(Json(jsonrpc_error(id, -32600, "Invalid request", None)).into_response());
+    }
+    if id.is_null() || method.starts_with("notifications/") {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
 
+    let instructions = if let Some(folder) = &connection.folder {
+        format!("Only note tools under {folder} are available. Start with note_list. Use note_read and pass expectedRevision when editing.")
+    } else {
+        "Only use the tools returned by tools/list. For knowledge retrieval, call notegen_search and then notegen_read_sources. Before editing, use note_read and pass its revision as expectedRevision. Prefer note_patch for localized edits. Resolve paths and IDs before use. Require explicit user intent before moving, deleting or replacing content.".to_string()
+    };
     let response = match method {
         "initialize" => jsonrpc_result(
             id,
@@ -780,11 +864,14 @@ async fn handle_mcp(
                     "title": "NoteGen Local MCP",
                     "version": http.app.package_info().version.to_string(),
                 },
-                "instructions": "This connection follows the workspace currently open in NoteGen. Use notegen_get_context when the task depends on the active workspace or editor. For knowledge retrieval, call notegen_search first, then use notegen_read_sources to read the relevant candidates. Before changing a note, call note_read and pass its revision as expectedRevision to note_update, note_append, or note_patch. Prefer note_patch for localized edits and note_update only when replacing the complete document. Resolve paths, IDs, and revisions with list, search, or read tools instead of guessing them. Only delete, move, rename, clear, or replace content when the user's intent is explicit."
+                "instructions": instructions
             }),
         ),
         "ping" => jsonrpc_result(id, json!({})),
-        "tools/list" => jsonrpc_result(id, json!({ "tools": tool_definitions() })),
+        "tools/list" => jsonrpc_result(
+            id,
+            json!({ "tools": tool_definitions().into_iter().filter(|tool| permitted(&connection, tool["name"].as_str().unwrap_or(""))).collect::<Vec<_>>() }),
+        ),
         "tools/call" => {
             let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -802,7 +889,22 @@ async fn handle_mcp(
                     format!("Unknown NoteGen tool: {name}"),
                     Some(json!({ "code": "unknown_tool" })),
                 )
+            } else if !permitted(&connection, name) {
+                jsonrpc_error(id, -32003, "Access denied for this client", None)
             } else {
+                {
+                    let mut connections = state
+                        .connections
+                        .lock()
+                        .map_err(|_| ApiError::internal("Connection state unavailable"))?;
+                    let client = connections
+                        .iter_mut()
+                        .find(|c| c.token_hash == connection.token_hash)
+                        .ok_or_else(|| ApiError::unauthorized("Connection revoked"))?;
+                    client.activity.push_front((now_ms(), name.to_string()));
+                    client.activity.truncate(20);
+                }
+                state.persist_connections().map_err(ApiError::internal)?;
                 let arguments = params
                     .get("arguments")
                     .cloned()
@@ -830,17 +932,81 @@ struct ServerShutdown {
 }
 
 // Axum 释放监听端口后仍会等待在途请求。按字段顺序析构，确保先关闭 socket 再通知。
+trait Socket: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Socket for T {}
+
+fn tls_acceptor(paths: &Value) -> Result<Option<tokio_rustls::TlsAcceptor>, String> {
+    use tokio_rustls::rustls::{
+        self,
+        pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    };
+    if paths.is_null() {
+        return Ok(None);
+    }
+    let cert = paths["cert"].as_str().ok_or("Missing certificate")?;
+    let key = paths["key"].as_str().ok_or("Missing key")?;
+    let chain = CertificateDer::pem_file_iter(cert)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let key = PrivateKeyDer::from_pem_file(key).map_err(|e| e.to_string())?;
+    let config = rustls::ServerConfig::builder_with_provider(
+        rustls::crypto::ring::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .map_err(|e| e.to_string())?;
+    Ok(Some(tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(
+        config,
+    ))))
+}
+
+#[tauri::command]
+pub async fn set_local_mcp_tls(
+    app: AppHandle,
+    cert: String,
+    key: String,
+    state: TauriState<'_, LocalMcpState>,
+) -> Result<(), String> {
+    let _guard = state.lifecycle.lock().await;
+    if state.enabled.load(Ordering::Relaxed) {
+        return Err("Stop MCP before changing TLS".into());
+    }
+    let paths = if cert.is_empty() && key.is_empty() {
+        Value::Null
+    } else {
+        json!({ "cert": cert, "key": key })
+    };
+    tls_acceptor(&paths)?;
+    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
+    store.set("tls", paths);
+    store.save().map_err(|e| e.to_string())
+}
+
 struct McpListener {
+    tls: Option<tokio_rustls::TlsAcceptor>,
     socket: tokio::net::TcpListener,
     _released: oneshot::Sender<()>,
 }
 
 impl axum::serve::Listener for McpListener {
-    type Io = tokio::net::TcpStream;
+    type Io = Box<dyn Socket>;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        axum::serve::Listener::accept(&mut self.socket).await
+        loop {
+            let (stream, address) = axum::serve::Listener::accept(&mut self.socket).await;
+            let Some(tls) = &self.tls else {
+                return (Box::new(stream), address);
+            };
+            if let Ok(Ok(secured)) =
+                tokio::time::timeout(Duration::from_secs(5), tls.accept(stream)).await
+            {
+                return (Box::new(secured), address);
+            }
+        }
     }
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
@@ -857,6 +1023,12 @@ fn install_server(
     let (stop, shutdown_receiver) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let listener = McpListener {
+        tls: tls_acceptor(
+            &app.store(STORE_PATH)
+                .map_err(|e| e.to_string())?
+                .get("tls")
+                .unwrap_or(Value::Null),
+        )?,
         socket: listener,
         _released: release,
     };
@@ -949,6 +1121,8 @@ pub fn start_server(app: &AppHandle) {
                     .connections
                     .lock()
                     .expect("local MCP connections poisoned") = connections;
+                // Re-serialize legacy records without their previously stored raw tokens.
+                let _ = state.persist_connections();
             }
         }
         let port = store
@@ -958,14 +1132,11 @@ pub fn start_server(app: &AppHandle) {
             .filter(|value| *value >= 1024)
             .unwrap_or(LOCAL_MCP_PORT);
         state.port.store(port, Ordering::Relaxed);
-        if let Some(host) = store
-            .get(STORE_HOST_KEY)
-            .and_then(|value| {
-                value
-                    .as_str()
-                    .and_then(|host| host.trim().parse::<IpAddr>().ok())
-            })
-        {
+        if let Some(host) = store.get(STORE_HOST_KEY).and_then(|value| {
+            value
+                .as_str()
+                .and_then(|host| host.trim().parse::<IpAddr>().ok())
+        }) {
             if let Ok(mut current) = state.host.lock() {
                 *current = host;
             }
@@ -981,7 +1152,10 @@ pub fn start_server(app: &AppHandle) {
         let state = app_handle.state::<LocalMcpState>();
         let _guard = state.lifecycle.lock().await;
         if !state.enabled.load(Ordering::Relaxed)
-            || state.server_shutdown.lock().map_or(true, |server| server.is_some())
+            || state
+                .server_shutdown
+                .lock()
+                .map_or(true, |server| server.is_some())
         {
             return;
         }
@@ -1044,6 +1218,7 @@ pub async fn set_local_mcp_enabled(
 pub fn get_local_mcp_status(state: TauriState<'_, LocalMcpState>) -> Value {
     json!({
         "enabled": state.enabled.load(Ordering::Relaxed),
+        "tls": state.app().ok().and_then(|app| app.store(STORE_PATH).ok()).and_then(|store| store.get("tls")),
         "ready": state.ready.load(Ordering::Relaxed),
         "port": state.port.load(Ordering::Relaxed),
         "host": state.host().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)).to_string(),
@@ -1147,9 +1322,12 @@ pub async fn set_local_mcp_host(
     if let Err(error) = result {
         if stopped {
             if let Err(restore_error) = bind_server(app, port, current_host).await {
-                let message = format!("{error}. Failed to restore {current_host}:{port}: {restore_error}");
-                *state.server_error.lock().expect("local MCP server error poisoned") =
-                    Some(message.clone());
+                let message =
+                    format!("{error}. Failed to restore {current_host}:{port}: {restore_error}");
+                *state
+                    .server_error
+                    .lock()
+                    .expect("local MCP server error poisoned") = Some(message.clone());
                 return Err(message);
             }
         }
@@ -1174,16 +1352,35 @@ pub fn list_local_mcp_connections(
 #[tauri::command]
 pub fn create_local_mcp_connection(
     name: String,
+    permission: String,
+    folder: Option<String>,
+    workspace: String,
+    expires_at: Option<u64>,
     state: TauriState<'_, LocalMcpState>,
 ) -> Result<Value, String> {
     let name = normalize_connection_name(&name)?;
+    if let Some(path) = &folder {
+        if path.contains('\\')
+            || path.contains(':')
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err("Invalid relative folder".into());
+        }
+    }
     let token = create_token();
     let now = now_ms();
     let connection = LocalMcpConnection {
         id: Uuid::new_v4().to_string(),
         name,
         token_hash: hash_value(&token),
-        token: Some(token.clone()),
+        permission: match permission.as_str() {
+            "read" | "write" | "full" => permission,
+            _ => return Err("Invalid permission".into()),
+        },
+        folder: folder.filter(|path| !path.is_empty()),
+        expires_at,
+        workspace: Some(workspace),
+        activity: VecDeque::new(),
         created_at: now,
         last_used_at: 0,
     };
@@ -1202,36 +1399,6 @@ pub fn create_local_mcp_connection(
         "connection": LocalMcpConnectionView::from(&connection),
         "token": token,
     }))
-}
-
-#[tauri::command]
-pub fn get_or_create_local_mcp_connection(
-    name: String,
-    state: TauriState<'_, LocalMcpState>,
-) -> Result<Value, String> {
-    let existing_connection = {
-        let connections = state
-            .connections
-            .lock()
-            .map_err(|_| "Local MCP connections are unavailable".to_string())?;
-        connections
-            .iter()
-            .rev()
-            .find(|connection| connection.token.is_some())
-            .cloned()
-    };
-    if let Some(connection) = existing_connection {
-        let token = connection
-            .token
-            .clone()
-            .ok_or_else(|| "Local MCP access token is unavailable".to_string())?;
-        return Ok(json!({
-            "connection": LocalMcpConnectionView::from(&connection),
-            "token": token,
-        }));
-    }
-
-    create_local_mcp_connection(name, state)
 }
 
 #[tauri::command]
@@ -1281,60 +1448,16 @@ pub fn reset_local_mcp_connection_token(
         .find(|connection| connection.id == id)
         .ok_or_else(|| "Local MCP connection was not found".to_string())?;
     let previous_hash = connection.token_hash.clone();
-    let previous_token = connection.token.clone();
     connection.token_hash = hash_value(&token);
-    connection.token = Some(token.clone());
     let connection = connection.clone();
     drop(connections);
     if let Err(error) = state.persist_connections() {
         if let Ok(mut connections) = state.connections.lock() {
             if let Some(item) = connections.iter_mut().find(|item| item.id == id) {
                 item.token_hash = previous_hash;
-                item.token = previous_token;
             }
         }
         return Err(error);
-    }
-    Ok(json!({
-        "connection": LocalMcpConnectionView::from(&connection),
-        "token": token,
-    }))
-}
-
-#[tauri::command]
-pub fn reset_local_mcp_access_token(
-    name: String,
-    state: TauriState<'_, LocalMcpState>,
-) -> Result<Value, String> {
-    let name = normalize_connection_name(&name)?;
-    let token = create_token();
-    let now = now_ms();
-    let connection = LocalMcpConnection {
-        id: Uuid::new_v4().to_string(),
-        name,
-        token_hash: hash_value(&token),
-        token: Some(token.clone()),
-        created_at: now,
-        last_used_at: 0,
-    };
-    let previous_connections = {
-        let mut connections = state
-            .connections
-            .lock()
-            .map_err(|_| "Local MCP connections are unavailable".to_string())?;
-        let previous = connections.clone();
-        connections.clear();
-        connections.push(connection.clone());
-        previous
-    };
-    if let Err(error) = state.persist_connections() {
-        if let Ok(mut connections) = state.connections.lock() {
-            *connections = previous_connections;
-        }
-        return Err(error);
-    }
-    if let Ok(mut limits) = state.rate_limits.lock() {
-        limits.clear();
     }
     Ok(json!({
         "connection": LocalMcpConnectionView::from(&connection),

@@ -17,7 +17,7 @@ export function LocalMcpBridge() {
         const request = event.payload
         void (async () => {
           try {
-            const result = await executeLocalMcpTool(request.toolName, request.arguments)
+            const result = await executeLocalMcpTool(request.toolName, request.arguments, request.connection)
             await invoke('resolve_local_mcp_request', {
               body: { requestId: request.requestId, result },
             })

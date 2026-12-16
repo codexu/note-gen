@@ -67,8 +67,8 @@ use device::get_device_id;
 use fonts::list_system_fonts;
 use fuzzy_search::{fuzzy_search, fuzzy_search_parallel};
 use local_mcp::{
-    create_local_mcp_connection, get_local_mcp_status, get_or_create_local_mcp_connection,
-    list_local_mcp_connections, rename_local_mcp_connection, reset_local_mcp_access_token,
+    create_local_mcp_connection, get_local_mcp_status,
+    list_local_mcp_connections, rename_local_mcp_connection,
     reset_local_mcp_connection_token, resolve_local_mcp_request, revoke_local_mcp_connection,
     set_local_mcp_enabled, set_local_mcp_host, set_local_mcp_port, set_local_mcp_ready,
     LocalMcpState,
@@ -335,15 +335,14 @@ fn main() {
             resolve_web_clipper_request,
             create_local_mcp_connection,
             get_local_mcp_status,
-            get_or_create_local_mcp_connection,
             list_local_mcp_connections,
             rename_local_mcp_connection,
-            reset_local_mcp_access_token,
             reset_local_mcp_connection_token,
             resolve_local_mcp_request,
             revoke_local_mcp_connection,
             set_local_mcp_enabled,
             set_local_mcp_host,
+            local_mcp::set_local_mcp_tls,
             set_local_mcp_port,
             set_local_mcp_ready,
             #[cfg(not(target_os = "ios"))]

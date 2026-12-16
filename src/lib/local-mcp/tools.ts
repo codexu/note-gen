@@ -79,7 +79,7 @@ function requiredInteger(input: Input, key: string): number {
   return value
 }
 
-async function workspaceKey(): Promise<string> {
+export async function workspaceKey(): Promise<string> {
   const workspace = await getWorkspacePath()
   return workspace.isCustom
     ? `custom:${workspace.path.replace(/\\/g, '/').replace(/\/+$/, '')}`
@@ -220,8 +220,7 @@ function serializeNote(snapshot: NoteSnapshot): Record<string, unknown> {
   return { ...snapshot }
 }
 
-async function updateWithRevision(input: Input, contentBuilder: (current: string) => string) {
-  const workspace = await workspaceKey()
+async function updateWithRevision(workspace: string, input: Input, contentBuilder: (current: string) => string) {
   const filePath = await safeMarkdownPath(requiredString(input, 'filePath'))
   const expectedRevision = requiredString(input, 'expectedRevision')
   return withFileWrite(filePath, async () => {
@@ -265,10 +264,30 @@ function buildDocumentMap(content: string) {
   return { frontmatter, headings, totalLines: lines.length }
 }
 
-export async function executeLocalMcpTool(toolName: string, rawArguments: unknown): Promise<LocalMcpToolResult> {
+export async function executeLocalMcpTool(toolName: string, rawArguments: unknown, client?: import('./types').LocalMcpConnection): Promise<LocalMcpToolResult> {
   const input = inputRecord(rawArguments)
   try {
     const workspace = await workspaceKey()
+    if (client?.workspace && client.workspace !== workspace) return errorResult('workspace_changed', 'Client belongs to another workspace')
+    if (client?.folder) {
+      const root = await safeFolderPath(client.folder)
+      const inScope = (path: string) => path === root || path.startsWith(root + '/')
+      if (!toolName.startsWith('note_') || !root) return errorResult('forbidden', 'Outside authorized folder')
+      if (toolName === 'note_list') {
+        const folder = await safeFolderPath(optionalString(input, 'folderPath') || root)
+        if (!inScope(folder)) return errorResult('forbidden', 'Outside authorized folder')
+        input.folderPath = folder
+      } else {
+        const file = await safeMarkdownPath(requiredString(input, 'filePath'), toolName === 'note_create')
+        if (!file.startsWith(root + '/')) return errorResult('forbidden', 'Outside authorized folder')
+        input.filePath = file
+        if (toolName === 'note_move' || toolName === 'note_copy') {
+          const target = await safeFolderPath(optionalString(input, 'targetFolderPath') || root)
+          if (!inScope(target)) return errorResult('forbidden', 'Outside authorized folder')
+          input.targetFolderPath = target
+        }
+      }
+    }
     switch (toolName) {
       case 'notegen_get_context': {
         const article = useArticleStore.getState()
@@ -285,7 +304,7 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
             selection: editor.selection,
           } : null,
           contentTypes: ['article', 'record', 'conversation', 'canvas'],
-          writableContentTypes: ['article', 'record', 'conversation', 'canvas'],
+          writableContentTypes: client?.permission === 'read' ? [] : ['article', 'record', 'conversation', 'canvas'],
         })
       }
       case 'notegen_search': {
@@ -360,11 +379,11 @@ export async function executeLocalMcpTool(toolName: string, rawArguments: unknow
         })
       }
       case 'note_update':
-        return updateWithRevision(input, () => requiredContent(input))
+        return updateWithRevision(workspace, input, () => requiredContent(input))
       case 'note_append':
-        return updateWithRevision(input, current => current + requiredContent(input))
+        return updateWithRevision(workspace, input, current => current + requiredContent(input))
       case 'note_patch':
-        return updateWithRevision(input, current => {
+        return updateWithRevision(workspace, input, current => {
           if (!Array.isArray(input.operations)) throw new Error('operations 必须是数组')
           const prepared = prepareEditorLineTransaction(current, input.operations)
           if (!prepared.ok) throw new Error(prepared.error)

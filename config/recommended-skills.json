@@ -112,6 +112,146 @@
       },
       "author": "Corey Haines",
       "sourceUrl": "https://github.com/coreyhaines31/marketingskills/tree/e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b/skills/copywriting"
+    },
+    {
+      "id": "content-strategy",
+      "category": "writing",
+      "name": {
+        "zh": "选题与系列策划",
+        "en": "Content Planning"
+      },
+      "description": {
+        "zh": "从读者常问的问题中提炼选题，按主题规划系列文章，排出优先写作的篇目。",
+        "en": "Turn reader questions into article ideas, group related topics into a series, and decide what to write first."
+      },
+      "author": "Corey Haines",
+      "sourceUrl": "https://github.com/coreyhaines31/marketingskills/tree/e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b/skills/content-strategy"
+    },
+    {
+      "id": "translate",
+      "category": "writing",
+      "name": {
+        "zh": "技术文章中译",
+        "en": "Tech Translation into Chinese"
+      },
+      "description": {
+        "zh": "将英文或日文技术文章译成自然的中文，保留 Markdown 格式、产品名和常用技术术语。",
+        "en": "Translate English or Japanese technical articles into Chinese while preserving Markdown formatting, product names, and common technical terms."
+      },
+      "author": "Pengfei Ni",
+      "sourceUrl": "https://github.com/feiskyer/claude-code-settings/tree/ca920a07d9f39415894d1744a7be6be9dde314d2/skills/translate"
+    },
+    {
+      "id": "writing-clearly-and-concisely",
+      "category": "writing",
+      "name": {
+        "zh": "英文精简润色",
+        "en": "Clear and Concise English"
+      },
+      "description": {
+        "zh": "精简英文文章、报告和说明中的冗词，调整句式与段落结构，让重点更突出。",
+        "en": "Cut unnecessary words and refine sentence and paragraph structure in English articles, reports, and guides."
+      },
+      "author": "Softaworks",
+      "sourceUrl": "https://github.com/softaworks/agent-toolkit/tree/3027f20f3181758385a1bb8c022d4041dfb4de84/skills/writing-clearly-and-concisely"
+    },
+    {
+      "id": "web-novel-writing-guidance-skill",
+      "category": "writing",
+      "name": {
+        "zh": "中文长篇小说创作",
+        "en": "Chinese Web Novel Writing"
+      },
+      "description": {
+        "zh": "把故事灵感展开成分卷大纲和章节计划，梳理人物动机与伏笔，分轮起草和修订正文。",
+        "en": "Develop a story idea into a Chinese serial with volume outlines, chapter plans, character motivations, and multiple rounds of revision."
+      },
+      "author": "HZ-KMNO",
+      "sourceUrl": "https://github.com/HZ-KMNO/web-novel-writing-guidance-skill/tree/24dd6d40099c97c3120dc37942e8dc99263c0259"
+    },
+    {
+      "id": "renwei-review",
+      "category": "writing",
+      "name": {
+        "zh": "小说章节审稿",
+        "en": "Chinese Fiction Review"
+      },
+      "description": {
+        "zh": "对照原文检查人物言行、时间线和伏笔，指出读者容易困惑或出戏的段落，按优先级列出修改建议。",
+        "en": "Review Chinese fiction for inconsistent characterization, timeline errors, and unresolved plot threads. Flag confusing passages and prioritize revisions."
+      },
+      "author": "MAXCUK / mol",
+      "sourceUrl": "https://github.com/MAXCUK/renwei/tree/476dc23138bee549df2fac3f76484552b59a8e57/skills/renwei-review"
+    },
+    {
+      "id": "copy-editing",
+      "category": "writing",
+      "name": {
+        "zh": "营销文案审校",
+        "en": "Marketing Copy Editing"
+      },
+      "description": {
+        "zh": "检查已有文案中含糊的卖点、缺少依据的承诺和语气不一致的地方，给出具体改写建议。",
+        "en": "Spot vague benefits, unsupported claims, and shifts in tone in existing marketing copy, with suggested rewrites."
+      },
+      "author": "Corey Haines",
+      "sourceUrl": "https://github.com/coreyhaines31/marketingskills/tree/e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b/skills/copy-editing"
+    },
+    {
+      "id": "social",
+      "category": "writing",
+      "name": {
+        "zh": "社交媒体改写",
+        "en": "Social Media Writing"
+      },
+      "description": {
+        "zh": "将一篇长文改写成短帖、系列帖或短视频脚本，按平台调整开场和篇幅。",
+        "en": "Adapt a long article into short posts, threads, or video scripts with openings and lengths suited to each platform."
+      },
+      "author": "Corey Haines",
+      "sourceUrl": "https://github.com/coreyhaines31/marketingskills/tree/e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b/skills/social"
+    },
+    {
+      "id": "crafting-effective-readmes",
+      "category": "documents",
+      "name": {
+        "zh": "README 写作",
+        "en": "README Writing"
+      },
+      "description": {
+        "zh": "根据项目类型和目标读者起草或完善 README，补齐安装步骤、使用示例和贡献指南。",
+        "en": "Draft or improve a README for your project and audience, covering setup, usage examples, and contribution guidelines."
+      },
+      "author": "Softaworks",
+      "sourceUrl": "https://github.com/softaworks/agent-toolkit/tree/3027f20f3181758385a1bb8c022d4041dfb4de84/skills/crafting-effective-readmes"
+    },
+    {
+      "id": "feedback-mastery",
+      "category": "communication",
+      "name": {
+        "zh": "建设性反馈",
+        "en": "Constructive Feedback"
+      },
+      "description": {
+        "zh": "把零散的沟通笔记整理成反馈提纲，描述具体情境、行为和影响，准备后续跟进问题。",
+        "en": "Turn notes into a feedback outline describing the situation, behavior, and impact, with questions for a follow-up conversation."
+      },
+      "author": "Softaworks",
+      "sourceUrl": "https://github.com/softaworks/agent-toolkit/tree/3027f20f3181758385a1bb8c022d4041dfb4de84/skills/feedback-mastery"
+    },
+    {
+      "id": "emails",
+      "category": "communication",
+      "name": {
+        "zh": "系列邮件写作",
+        "en": "Email Sequences"
+      },
+      "description": {
+        "zh": "为欢迎新用户、引导使用或邀请回访规划系列邮件，逐封拟定主题、正文和发送时机。",
+        "en": "Plan welcome, onboarding, or re-engagement sequences with subject lines, body copy, and timing for each email."
+      },
+      "author": "Corey Haines",
+      "sourceUrl": "https://github.com/coreyhaines31/marketingskills/tree/e85f3cbc2e4a79bf33b2a12e9bdd9087d414735b/skills/emails"
     }
   ]
 }

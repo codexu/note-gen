@@ -24,6 +24,8 @@ mod fuzzy_search;
 mod initial_setup;
 mod local_mcp;
 mod mcp;
+mod mcp_http;
+mod mcp_oauth;
 mod mcp_runtime;
 mod notion_import;
 mod ocr_packages;
@@ -160,6 +162,7 @@ fn main() {
         // MCP 服务器管理器
         .manage(file_open::PendingOpenFiles::default())
         .manage(McpServerManager::new())
+        .manage(mcp_http::Requests::default())
         .manage(RuntimeInstallManager::new())
         .manage(AiRequestManager::new())
         .manage(SkillProcessManager::default())
@@ -298,6 +301,10 @@ fn main() {
             inspect_skill_environment,
             install_skill_python_dependencies,
             install_skill_node_dependencies,
+            mcp_http::mcp_http,
+            mcp_oauth::mcp_authorize,
+            mcp_http::cancel_mcp_http,
+            mcp::cancel_mcp_message,
             start_mcp_stdio_server,
             stop_mcp_server,
             send_mcp_message,
@@ -417,6 +424,7 @@ fn main() {
                 file_open::handle_opened_urls(&app_handle, urls);
             }
             tauri::RunEvent::Exit => {
+                mcp::shutdown(app_handle);
                 cleanup_temp_screenshot_dir(&app_handle);
                 screenshot::cleanup_desktop_screenshot_captures(&app_handle);
                 screenshot::cleanup_pinned_screenshot_cache(&app_handle);

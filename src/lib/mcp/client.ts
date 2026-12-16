@@ -1,5 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
+import { getVersion } from '@tauri-apps/api/app'
+import { readReply, streamHttp, type Incoming } from './transport'
+import { recordEvent } from './diagnostics'
+import { useMcpStore } from '@/stores/mcp'
+import { refreshAuthorization } from './oauth'
 import type {
   MCPServerConfig,
   JSONRPCRequest,
@@ -16,17 +20,25 @@ import type {
  * MCP 客户端
  * 支持 stdio 和 HTTP 两种传输协议
  */
+const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+
 export class MCPClient {
+  readonly transportId = crypto.randomUUID()
+  private lifetime = new AbortController()
+  private initializing?: Promise<InitializeResult>
+  private refreshing?: Promise<void>
+  onMessage?: (message: Incoming) => void
   private config: MCPServerConfig
   private requestId = 0
   private isInitialized = false
   private initializeResult?: InitializeResult
   private readonly defaultTimeout: number
   private sessionId?: string
+  private readonly running = new Set<number | string>()
   
   constructor(config: MCPServerConfig) {
     this.config = config
-    this.defaultTimeout = config.timeout ?? 30_000
+    this.defaultTimeout = Math.min(600000, Math.max(1000, config.timeout ?? 30_000))
   }
   
   /**
@@ -46,8 +58,8 @@ export class MCPClient {
   private async connectStdio(): Promise<void> {
     try {
       await invoke('start_mcp_stdio_server', {
-        serverId: this.config.id,
-        command: this.config.command,
+        serverId: this.transportId,
+        command: useMcpStore.getState().runtimePaths[this.config.command ?? ''] || this.config.command,
         args: this.config.args || [],
         env: this.config.env || {},
       })
@@ -71,18 +83,22 @@ export class MCPClient {
    * 初始化协议
    */
   async initialize(): Promise<InitializeResult> {
-    if (this.initializeResult) return this.initializeResult
+    if (this.isInitialized && this.initializeResult) return this.initializeResult
 
+    return this.initializing ??= this.handshake().finally(() => { this.initializing = undefined })
+  }
+
+  private async handshake() {
     const response = await this.sendRequest<InitializeResult>('initialize', {
-      protocolVersion: '2024-11-05',
+      protocolVersion: versions[0],
       capabilities: {},
       clientInfo: {
         name: 'note-gen',
-        version: '1.0.0',
+        version: await getVersion(),
       },
     })
     
-    if (!response.protocolVersion) throw new Error('MCP server did not return a protocol version')
+    if (!versions.includes(response.protocolVersion)) throw new Error('Unsupported MCP protocol version: ' + response.protocolVersion)
     this.initializeResult = response
     await this.sendNotification('notifications/initialized')
     this.isInitialized = true
@@ -112,7 +128,9 @@ export class MCPClient {
       arguments: args,
     }, signal)
     
-    return response as CallToolResult
+    const result = response as CallToolResult
+    if (!Array.isArray(result?.content) && !result?.structuredContent) throw new Error('Invalid MCP tool result')
+    return result
   }
   
   /**
@@ -133,21 +151,26 @@ export class MCPClient {
     return this.collectPages<MCPResourceTemplate>('resources/templates/list', 'resourceTemplates')
   }
 
-  async readResource(uri: string): Promise<MCPReadResourceResult> {
+  async readResource(uri: string, signal?: AbortSignal): Promise<MCPReadResourceResult> {
     if (!this.isInitialized) {
       await this.initialize()
     }
     
-    return await this.sendRequest<MCPReadResourceResult>('resources/read', { uri })
+    return await this.sendRequest<MCPReadResourceResult>('resources/read', { uri }, signal)
   }
   
   /**
    * 断开连接
    */
   async disconnect(): Promise<void> {
+    this.lifetime.abort()
+    if (this.config.url && this.sessionId) {
+      const response = await streamHttp(this.config.url, this.getHttpHeaders(), null, AbortSignal.timeout(2500)).catch(() => undefined)
+      await response?.body?.cancel().catch(() => undefined)
+    }
     if (this.config.type === 'stdio') {
       try {
-        await invoke('stop_mcp_server', { serverId: this.config.id })
+        await invoke('stop_mcp_server', { serverId: this.transportId })
       } catch {
         // 静默处理错误
       }
@@ -168,18 +191,66 @@ export class MCPClient {
       params,
     }
     
-    return this.withTimeout(() => this.config.type === 'stdio'
-      ? this.sendStdioRequest<T>(request)
-      : this.sendHttpRequest<T>(request, signal), signal)
+    const start = Date.now()
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    const timer = window.setTimeout(() => controller.abort(new Error('MCP timeout: ' + this.defaultTimeout + 'ms')), this.defaultTimeout)
+    const active = controller.signal
+    this.running.add(request.id)
+    const cancel = () => {
+      if (this.config.type === 'stdio') {
+        void invoke('cancel_mcp_message', { serverId: this.transportId, requestId: String(request.id) }).catch(() => undefined)
+      }
+      if (method !== 'initialize' && !this.lifetime.signal.aborted) {
+        void this.sendNotification('notifications/cancelled', { requestId: request.id }).catch(() => undefined)
+      }
+    }
+    try {
+      signal?.throwIfAborted()
+      this.lifetime.signal.throwIfAborted()
+      signal?.addEventListener('abort', abort, { once: true })
+      this.lifetime.signal.addEventListener('abort', abort, { once: true })
+      active.addEventListener('abort', cancel, { once: true })
+      if (method === 'tools/call') request.params = { ...params as object, _meta: { progressToken: request.id } }
+      const result = await Promise.race([
+        this.config.type === 'stdio' ? this.sendStdioRequest<T>(request) : this.sendHttpRequest<T>(request, active),
+        new Promise<never>((_, reject) => active.addEventListener('abort', () => reject(active.reason), { once: true })),
+      ])
+      recordEvent(this.config.name, method, start)
+      return result
+    } catch (error) {
+      recordEvent(this.config.name, method, start, error)
+      throw error
+    } finally {
+      this.running.delete(request.id)
+      window.clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      this.lifetime.signal.removeEventListener('abort', abort)
+      active.removeEventListener('abort', cancel)
+    }
   }
 
-  private async collectPages<T>(method: string, field: 'tools' | 'resources' | 'resourceTemplates'): Promise<T[]> {
+  handleEvent(event: Incoming) {
+    if (event.method === 'notifications/progress' && !this.running.has(event.params?.progressToken as number | string)) return
+    this.onMessage?.(event)
+  }
+
+  async listPrompts() {
+    if (!(await this.initialize()).capabilities.prompts) return []
+    return this.collectPages<{ name: string; description?: string; arguments?: { name: string; required?: boolean }[] }>('prompts/list', 'prompts')
+  }
+
+  async getPrompt(name: string, args: Record<string, string>) {
+    return this.sendRequest<{ messages: unknown[] }>('prompts/get', { name, arguments: args })
+  }
+
+  private async collectPages<T>(method: string, field: 'tools' | 'resources' | 'resourceTemplates' | 'prompts'): Promise<T[]> {
     const items: T[] = []
     const cursors = new Set<string>()
     let cursor: string | undefined
 
     for (let page = 0; page < 1_000; page += 1) {
-      const response = await this.sendRequest<Partial<Record<'tools' | 'resources' | 'resourceTemplates', T[]>> & { nextCursor?: string }>(
+      const response = await this.sendRequest<Partial<Record<'tools' | 'resources' | 'resourceTemplates' | 'prompts', T[]>> & { nextCursor?: string }>(
         method,
         cursor ? { cursor } : {}
       )
@@ -195,51 +266,30 @@ export class MCPClient {
   private async sendNotification(method: string, params: Record<string, unknown> = {}): Promise<void> {
     const notification = { jsonrpc: '2.0' as const, method, params }
     if (this.config.type === 'stdio') {
-      await invoke('send_mcp_notification', {
-        serverId: this.config.id,
+      await Promise.race([invoke('send_mcp_notification', {
+        serverId: this.transportId,
         message: JSON.stringify(notification),
-      })
+      }), new Promise<never>((_, reject) => AbortSignal.timeout(this.defaultTimeout)
+        .addEventListener('abort', () => reject(new Error('MCP notification timeout')), { once: true }))])
       return
     }
     if (!this.config.url) throw new Error('HTTP server URL is required')
-    const response = await tauriFetch(this.config.url, {
-      method: 'POST',
-      headers: this.getHttpHeaders(),
-      body: JSON.stringify(notification),
-    })
-    if (!response.ok) throw new Error(`MCP notification failed with HTTP ${response.status}`)
+    const response = await streamHttp(this.config.url, this.getHttpHeaders(), JSON.stringify(notification), AbortSignal.timeout(this.defaultTimeout))
+    await response.body?.cancel()
+    if (!response.ok) throw new Error('MCP notification HTTP ' + response.status)
   }
 
-  private async withTimeout<T>(start: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError')
-    let timeout: number | undefined
-    let onAbort: (() => void) | undefined
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        timeout = window.setTimeout(() => reject(new Error(`MCP request timed out after ${this.defaultTimeout}ms`)), this.defaultTimeout)
-        onAbort = () => reject(new DOMException('Request aborted', 'AbortError'))
-        signal?.addEventListener('abort', onAbort, { once: true })
-        start().then(resolve, reject)
-      })
-    } finally {
-      window.clearTimeout(timeout)
-      if (onAbort) signal?.removeEventListener('abort', onAbort)
-    }
-  }
-  
-  /**
-   * 发送 stdio 请求
-   */
   private async sendStdioRequest<T>(request: JSONRPCRequest): Promise<T> {
     try {
       const responseStr = await invoke<string>('send_mcp_message', {
-        serverId: this.config.id,
+        serverId: this.transportId,
         message: JSON.stringify(request),
         timeoutMs: this.defaultTimeout,
       })
       
       const response: JSONRPCResponse = JSON.parse(responseStr)
       
+      if (response.id !== request.id || response.jsonrpc !== '2.0') throw new Error('Invalid MCP response')
       if (response.error) {
         throw new Error(response.error.message)
       }
@@ -254,8 +304,8 @@ export class MCPClient {
    * 发送 HTTP 请求
    */
   private getHttpHeaders() {
-    let customHeaders: Record<string, string> = {}
-    if (this.config.headers) customHeaders = this.config.headers
+    const customHeaders = Object.fromEntries(Object.entries(this.config.headers ?? {})
+      .filter(([key]) => !/^(mcp-session-id|mcp-protocol-version|accept|content-type)$/i.test(key)))
     return {
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/event-stream',
@@ -265,70 +315,47 @@ export class MCPClient {
     }
   }
 
-  private async sendHttpRequest<T>(request: JSONRPCRequest, signal?: AbortSignal): Promise<T> {
-    if (!this.config.url) {
-      throw new Error('HTTP server URL is required')
+  private async sendHttpRequest<T>(request: JSONRPCRequest, signal: AbortSignal, retry = true): Promise<T> {
+    const url = this.config.url
+    if (!url) throw new Error('HTTP server URL is required')
+    if (this.config.oauth?.refreshToken && (this.config.oauth.expiresAt ?? Infinity) <= Date.now() + 30000) {
+      await this.refresh()
     }
-    
-    try {
-      const response = await tauriFetch(this.config.url, {
-        method: 'POST',
-        headers: this.getHttpHeaders(),
-        body: JSON.stringify(request),
-        signal,
-      })
-      
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => response.statusText)
-        throw new Error(`HTTP ${response.status}: ${errorText}`)
-      }
-
-      const returnedSessionId = response.headers.get('mcp-session-id')
-      if (returnedSessionId) this.sessionId = returnedSessionId
-      
-      // 检查响应的 Content-Type
-      const contentType = response.headers.get('content-type')
-      
-      // 如果是 SSE 流式响应，需要特殊处理
-      if (contentType?.includes('text/event-stream')) {
-        // 对于流式响应，读取第一个事件
-        const text = await response.text()
-        
-        // 解析 SSE 格式，支持多种格式：
-        // 1. event: message\ndata: {...}\n\n
-        // 2. data: {...}\n\n
-        const lines = text.split('\n')
-        let matchedResponse: JSONRPCResponse | undefined
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const candidate = JSON.parse(line.substring(6)) as JSONRPCResponse
-            if (String(candidate.id) === String(request.id)) {
-              matchedResponse = candidate
-              break
-            }
-          }
-        }
-
-        if (matchedResponse) {
-          if (matchedResponse.error) {
-            throw new Error(matchedResponse.error.message)
-          }
-          return matchedResponse.result as T
-        }
-        throw new Error('Invalid SSE response format')
-      }
-      
-      // 标准 JSON 响应
-      const jsonResponse: JSONRPCResponse = await response.json()
-      
-      if (jsonResponse.error) {
-        throw new Error(jsonResponse.error.message)
-      }
-      
-      return jsonResponse.result as T
-    } catch (error) {
-      // 静默处理错误，不在控制台输出
-      throw error
+    signal.throwIfAborted()
+    const session = this.sessionId
+    const response = await streamHttp(url, this.getHttpHeaders(), JSON.stringify(request), signal)
+    if (response.status === 401 && retry && this.config.oauth?.refreshToken) {
+      await this.refresh()
+      return this.sendHttpRequest(request, signal, false)
     }
+    if (response.status === 404 && session && retry && request.method !== 'initialize') {
+      if (this.sessionId === session) {
+        this.sessionId = undefined
+        this.isInitialized = false
+        this.initializeResult = undefined
+      }
+      await this.initialize()
+      if (request.method === 'tools/call') throw new Error('MCP session restored. Check the previous operation before retrying.')
+      return this.sendHttpRequest(request, signal, false)
+    }
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const returnedSession = response.headers.get('mcp-session-id')
+    if (returnedSession && request.method === 'initialize') this.sessionId = returnedSession
+    const reply = await readReply(response, request.id, event => {
+      if (event.id === undefined) this.handleEvent(event)
+      else {
+        const payload = event.method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Unsupported method' } }
+        void streamHttp(url, this.getHttpHeaders(), JSON.stringify({ jsonrpc: '2.0', id: event.id, ...payload }), AbortSignal.timeout(5000))
+          .then(response => response.body?.cancel()).catch(() => undefined)
+      }
+    })
+    if (reply.error) throw new Error(reply.error.message)
+    return reply.result as T
+  }
+
+  private refresh() {
+    return this.refreshing ??= refreshAuthorization(this.config).then(updated => {
+      this.config = updated
+    }).finally(() => { this.refreshing = undefined })
   }
 }

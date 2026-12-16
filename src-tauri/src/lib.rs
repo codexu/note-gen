@@ -21,6 +21,7 @@ mod initial_setup;
 #[cfg(target_os = "ios")]
 mod ios_ocr;
 mod mcp;
+mod mcp_http;
 mod mcp_runtime;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod microsoft_oauth;
@@ -127,6 +128,7 @@ pub fn run() {
         .plugin(backup_manager::startup_plugin())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .manage(McpServerManager::new())
+        .manage(mcp_http::Requests::default())
         .manage(RuntimeInstallManager::new())
         .manage(AiRequestManager::new())
         .manage(RemoteSkillManager::default())
@@ -163,6 +165,9 @@ pub fn run() {
             record_file::pick_android_record_file,
             #[cfg(target_os = "android")]
             record_file::take_android_markdown_files,
+            mcp_http::mcp_http,
+            mcp_http::cancel_mcp_http,
+            mcp::cancel_mcp_message,
             start_mcp_stdio_server,
             stop_mcp_server,
             send_mcp_message,
@@ -372,6 +377,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event { mcp::shutdown(app_handle); }
             if let tauri::RunEvent::Resumed = event {
                 let _ = tauri::Emitter::emit(app_handle, "self-hosted-app-resumed", ());
             }

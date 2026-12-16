@@ -100,6 +100,9 @@ export const ALWAYS_SYNC_EXCLUDED_FIELDS: string[] = [
   'currentPromptId',
   'lastOrganizeTemplateId',
   'mcp.selectedServerIds',
+  'mcp.runtimePaths',
+  'mcp.selections',
+  'mcp.servers',
   'recordFilters',
   'globalSearchFilter',
   'collapsibleList',
@@ -263,7 +266,6 @@ export const SENSITIVE_SYNC_EXCLUDED_FIELDS: string[] = [
   'qiniuImageConfig',
   'upyunImageConfig',
   'mcpServers',
-  'mcp.servers',
 ]
 
 export const SYNC_EXCLUDED_FIELDS: string[] = [

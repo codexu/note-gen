@@ -22,6 +22,10 @@ export interface MCPServerConfig {
   headers?: Record<string, string>
   timeout?: number
   trustToolAnnotations?: boolean
+  marketId?: string
+  marketPackage?: { registryType: "npm" | "pypi"; identifier: string; version: string }
+  toolPolicy?: Record<string, 'disabled' | 'ask' | 'auto-read'>
+  oauth?: { clientId: string; authorizationUrl: string; tokenUrl: string; scope?: string; refreshToken?: string; expiresAt?: number }
   
   // 元数据
   createdAt: number
@@ -179,7 +183,9 @@ export interface MCPServerState {
   tools: MCPTool[]
   resources: MCPResource[]
   error?: string
+  retryAt?: number
   connectedAt?: number
+  progress?: { value: number; total?: number; message?: string }
   protocolVersion?: string
   capabilities?: InitializeResult['capabilities']
   instructions?: string

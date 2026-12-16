@@ -1,3 +1,7 @@
+import { recordEvent, sanitizeMcpError } from './diagnostics'
+import { isMobileDevice } from '@/lib/check'
+import type { Incoming } from './transport'
+
 import { MCPClient } from './client'
 import { listen } from '@tauri-apps/api/event'
 import { useMcpStore } from '@/stores/mcp'
@@ -25,14 +29,6 @@ export interface MCPConnectionTestResult {
   error?: string
 }
 
-function sanitizeMcpError(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error)
-
-  return message
-    .replace(/([?&][^=&\s]*(?:key|token|secret|password)=)[^&\s)]+/gi, '$1[REDACTED]')
-    .replace(/(bearer\s+)[\w.-]+/gi, '$1[REDACTED]')
-}
-
 /**
  * MCP 服务器管理器
  * 管理多个 MCP 服务器的连接和工具调用
@@ -51,155 +47,163 @@ export class MCPServerManager {
     return MCPServerManager.instance
   }
 
-  private ensureEventListeners(): Promise<void> {
-    if (this.eventSetup) return this.eventSetup
-    this.eventSetup = Promise.all([
-      listen<{ serverId: string; message?: { method?: string } }>('mcp://notification', event => {
-        if (event.payload.message?.method === 'notifications/tools/list_changed') {
-          void this.refreshServerTools(event.payload.serverId)
-        }
+  private paused = new Set<string>()
+  private pending = new Map<string, Promise<void>>()
+  private retries = new Map<string, { timer: number; count: number }>()
+
+  private find(transportId: string) {
+    return [...this.clients].find(([, client]) => client.transportId === transportId)
+  }
+
+  private ensureEventListeners() {
+    return this.eventSetup ??= Promise.all([
+      listen<{serverId: string; message: Incoming}>('mcp://notification', ({ payload }) => {
+        this.find(payload.serverId)?.[1].handleEvent(payload.message)
       }),
-      listen<{ serverId: string; error?: string }>('mcp://closed', event => {
-        if (!this.clients.has(event.payload.serverId)) return
-        this.clients.delete(event.payload.serverId)
-        useMcpStore.getState().setServerState(event.payload.serverId, {
-          id: event.payload.serverId,
-          status: 'error',
-          tools: [],
-          resources: [],
-          error: event.payload.error || 'MCP connection closed',
-        })
+      listen<{serverId: string; error?: string}>('mcp://closed', ({ payload }) => {
+        const found = this.find(payload.serverId)
+        if (!found) return
+        const [id, client] = found
+        this.clients.delete(id)
+        // A retry must not join the handshake of the transport that just closed.
+        this.pending.delete(id)
+        void client.disconnect()
+        this.failed(id, payload.error || 'Connection closed')
       }),
     ]).then(() => undefined)
-    return this.eventSetup
   }
 
-  private async refreshServerTools(serverId: string): Promise<void> {
-    const client = this.clients.get(serverId)
-    const state = useMcpStore.getState().getServerState(serverId)
-    if (!client || state?.status !== 'connected') return
-    try {
-      const tools = await client.listTools()
-      useMcpStore.getState().setServerState(serverId, { ...state, tools })
-    } catch (error) {
-      console.error(`Failed to refresh MCP tools for ${serverId}:`, sanitizeMcpError(error))
-    }
-  }
-  
-  /**
-   * 连接到服务器
-   */
-  async connectServer(config: MCPServerConfig): Promise<void> {
-    await this.ensureEventListeners()
+  private failed(id: string, cause: unknown) {
     const store = useMcpStore.getState()
-
-    if (this.clients.has(config.id)) {
-      await this.disconnectServer(config.id)
+    const server = store.servers.find(s => s.id === id)
+    if (!server?.enabled || this.paused.has(id)) return
+    const error = sanitizeMcpError(cause)
+    const auth = /HTTP (401|403)/.test(error)
+    const count = (this.retries.get(id)?.count ?? 0) + 1
+    const delay = Math.min(30000, 1000 * 2 ** (count - 1))
+    const retry = !auth && count <= 5 && !/not found|No such file|Unsupported MCP/i.test(error)
+    store.setServerState(id, { id, status: auth ? 'needs_auth' : 'error', tools: [], resources: [], error,
+      retryAt: retry ? Date.now() + delay : undefined })
+    recordEvent(server.name, 'connection', undefined, error)
+    if (retry) {
+      const timer = window.setTimeout(() => {
+        const latest = useMcpStore.getState().servers.find(s => s.id === id)
+        if (latest?.enabled) void this.connectServer(latest).catch(() => undefined)
+      }, delay)
+      this.retries.set(id, { timer, count })
+    } else {
+      // No timer is outstanding. Let the next request try again.
+      this.retries.delete(id)
     }
-    
-    // 设置连接中状态
-    store.setServerState(config.id, {
-      id: config.id,
-      status: 'connecting',
-      tools: [],
-      resources: [],
-    })
-    
+  }
+
+  private async message(id: string, client: MCPClient, event: Incoming) {
+    const store = useMcpStore.getState()
+    const state = store.getServerState(id)
+    if (!state || state.status !== 'connected') return
     try {
-      const client = new MCPClient(config)
+      const patch: Partial<typeof state> = {}
+      if (event.method === 'notifications/tools/list_changed') patch.tools = await client.listTools()
+      else if (event.method === 'notifications/resources/list_changed') patch.resources = await client.listResources()
+      else if (event.method === 'notifications/progress') {
+        const params = event.params ?? {}
+        patch.progress = { value: Number(params.progress), total: Number(params.total) || undefined,
+          message: typeof params.message === 'string' ? sanitizeMcpError(params.message) : undefined }
+      } else return
+      if (this.clients.get(id) === client) store.setServerState(id, { ...store.getServerState(id)!, ...patch })
+    } catch (error) { recordEvent(id, event.method, undefined, error) }
+  }
+
+  connectServer(config: MCPServerConfig): Promise<void> {
+    const { id } = config
+    if (!config.enabled || (config.type === 'stdio' && isMobileDevice())) return Promise.resolve()
+    this.paused.delete(id)
+    const existing = this.pending.get(id)
+    if (existing) return existing
+    if (this.clients.has(id)) return Promise.resolve()
+    window.clearTimeout(this.retries.get(id)?.timer)
+    const client = new MCPClient(config)
+    client.onMessage = event => { void this.message(id, client, event) }
+    this.clients.set(id, client)
+    const task = this.connect(config, client).finally(() => {
+      if (this.pending.get(id) === task) this.pending.delete(id)
+    })
+    this.pending.set(id, task)
+    return task
+  }
+
+  private async connect(config: MCPServerConfig, client: MCPClient) {
+    const { id } = config
+    const start = Date.now()
+    const store = useMcpStore.getState()
+    store.setServerState(id, { id, status: 'connecting', tools: [], resources: [] })
+    try {
+      await this.ensureEventListeners()
+      if (this.clients.get(id) !== client) return
       await client.connect()
-      
-      // 初始化并获取工具列表
+      if (this.clients.get(id) !== client) return await client.disconnect()
       const initialized = await client.initialize()
       const tools = await client.listTools()
-      
-      // 尝试获取资源列表（某些服务器可能不支持）
-      let resources: MCPResource[] = []
-      try {
-        resources = await client.listResources()
-      } catch {
-        // 静默处理，某些服务器不支持 resources
-      }
-      
-      this.clients.set(config.id, client)
-      
-      // 更新连接成功状态
-      store.setServerState(config.id, {
-        id: config.id,
-        status: 'connected',
-        tools,
-        resources,
-        connectedAt: Date.now(),
-        protocolVersion: initialized.protocolVersion,
-        capabilities: initialized.capabilities,
-        instructions: initialized.instructions,
+      const resources = await client.listResources().catch(error => {
+        recordEvent(config.name, 'resources/list', undefined, error)
+        return []
       })
-      
-      // 更新最后连接时间
-      store.updateServer(config.id, { lastConnected: Date.now() })
+      if (this.clients.get(id) !== client) return
+      this.retries.delete(id)
+      recordEvent(config.name, 'connected', start)
+      store.setServerState(id, { id, status: 'connected', tools, resources, connectedAt: Date.now(),
+        protocolVersion: initialized.protocolVersion, capabilities: initialized.capabilities, instructions: initialized.instructions })
     } catch (error) {
-      const sanitizedError = sanitizeMcpError(error)
-      // 静默处理错误，设置错误状态
-      store.setServerState(config.id, {
-        id: config.id,
-        status: 'error',
-        tools: [],
-        resources: [],
-        error: sanitizedError,
-      })
-      
-      throw new Error(sanitizedError)
+      if (this.clients.get(id) === client) {
+        this.clients.delete(id)
+        await client.disconnect()
+        if (this.pending.has(id) && !this.clients.has(id)) this.failed(id, error)
+      }
+      throw new Error(sanitizeMcpError(error))
     }
   }
-  
-  /**
-   * 断开服务器连接
-   */
-  async disconnectServer(serverId: string): Promise<void> {
-    const client = this.clients.get(serverId)
-    if (client) {
-      this.clients.delete(serverId)
-      await client.disconnect()
-    }
-    
-    const store = useMcpStore.getState()
-    store.setServerState(serverId, {
-      id: serverId,
-      status: 'disconnected',
-      tools: [],
-      resources: [],
-    })
+
+  async disconnectServer(id: string) {
+    this.paused.add(id)
+    window.clearTimeout(this.retries.get(id)?.timer)
+    this.retries.delete(id)
+    const client = this.clients.get(id)
+    this.clients.delete(id)
+    this.pending.delete(id)
+    useMcpStore.getState().setServerState(id, { id, status: 'disconnected', tools: [], resources: [] })
+    await client?.disconnect()
   }
-  
-  /**
-   * 重新连接服务器
-   */
-  async reconnectServer(config: MCPServerConfig): Promise<void> {
+
+  async reconnectServer(config: MCPServerConfig) {
     await this.disconnectServer(config.id)
     await this.connectServer(config)
   }
 
-  async connectEnabledServers(servers: MCPServerConfig[]): Promise<void> {
-    for (const server of servers) {
-      if (!server.enabled) {
-        continue
+  async connectEnabledServers(servers: MCPServerConfig[]) {
+    // Callers supply the startup list or the sending conversation's selection.
+    const queue = servers.filter(server => server.enabled)
+    await Promise.all(Array.from({ length: Math.min(queue.length, 4) }, async () => {
+      while (queue.length) {
+        const id = queue.shift()?.id
+        const latest = useMcpStore.getState().servers.find(s => s.id === id)
+        if (!latest?.enabled || this.paused.has(latest.id)) continue
+        if (this.retries.has(latest.id) && !this.pending.has(latest.id)) continue
+        await this.connectServer(latest).catch(() => undefined)
       }
-
-      try {
-        await this.connectServer(server)
-      } catch (error) {
-        console.error(`Failed to connect MCP server ${server.name}:`, sanitizeMcpError(error))
-      }
-    }
+    }))
   }
-  
+
+  getClient(id: string) { return this.clients.get(id) }
+
   /**
    * 获取服务器的所有工具
    */
   getServerTools(serverId: string): MCPTool[] {
     const store = useMcpStore.getState()
     const state = store.getServerState(serverId)
-    return state?.tools || []
+    const server = store.servers.find(s => s.id === serverId)
+    return server?.enabled && state?.status === 'connected'
+      ? state.tools.filter(tool => server.toolPolicy?.[tool.name] !== 'disabled') : []
   }
   
   /**
@@ -213,7 +217,7 @@ export class MCPServerManager {
       if (server.enabled) {
         const state = store.getServerState(server.id)
         if (state?.status === 'connected') {
-          toolsMap.set(server.id, state.tools)
+          toolsMap.set(server.id, this.getServerTools(server.id))
         }
       }
     }
@@ -235,7 +239,28 @@ export class MCPServerManager {
       throw new Error(`Server ${serverId} is not connected`)
     }
     
-    return await client.callTool(toolName, args, signal)
+    if (!this.getServerTools(serverId).some(tool => tool.name === toolName)) throw new Error('MCP tool unavailable')
+    const start = Date.now()
+    const serverName = useMcpStore.getState().servers.find(server => server.id === serverId)?.name ?? serverId
+    try {
+      const result = await client.callTool(toolName, args, signal)
+      recordEvent(serverName, toolName, start, result.isError ? 'Tool error' : undefined)
+      return result
+    } catch (error) {
+      if (this.clients.get(serverId) === client && /HTTP (401|403|5\d\d)|error sending request/i.test(String(error))) {
+        this.clients.delete(serverId)
+        this.failed(serverId, error)
+        void client.disconnect()
+      }
+      const uncertain = signal?.aborted || /abort|timed out|timeout|connection closed/i.test(String(error))
+      const detail = uncertain ? 'Request interrupted. Verify any changes before retrying.' : sanitizeMcpError(error)
+      recordEvent(serverName, toolName, start, detail)
+      throw new Error(detail)
+    } finally {
+      const store = useMcpStore.getState()
+      const state = store.getServerState(serverId)
+      if (state?.progress && this.clients.get(serverId) === client) store.setServerState(serverId, { ...state, progress: undefined })
+    }
   }
   
   /**
@@ -244,7 +269,7 @@ export class MCPServerManager {
   getServerResources(serverId: string): MCPResource[] {
     const store = useMcpStore.getState()
     const state = store.getServerState(serverId)
-    return state?.resources || []
+    return state?.status === 'connected' && store.servers.some(s => s.id === serverId && s.enabled) ? state.resources : []
   }
   
   /**
@@ -256,20 +281,20 @@ export class MCPServerManager {
     return await client.listResourceTemplates()
   }
 
-  async readResource(serverId: string, uri: string): Promise<MCPReadResourceResult> {
+  async readResource(serverId: string, uri: string, signal?: AbortSignal): Promise<MCPReadResourceResult> {
     const client = this.clients.get(serverId)
     if (!client) {
       throw new Error(`Server ${serverId} is not connected`)
     }
     
-    return await client.readResource(uri)
+    return await client.readResource(uri, signal)
   }
   
   /**
    * 断开所有服务器
    */
   async disconnectAll(): Promise<void> {
-    const promises = Array.from(this.clients.keys()).map(id =>
+    const promises = Array.from(new Set([...this.clients.keys(), ...this.retries.keys()])).map(id =>
       this.disconnectServer(id)
     )
     await Promise.all(promises)
@@ -280,6 +305,7 @@ export class MCPServerManager {
    * 注意：测试时不会更新 store 中的服务器状态
    */
   async testConnectionDetailed(config: MCPServerConfig): Promise<MCPConnectionTestResult> {
+    if (config.type === 'stdio' && isMobileDevice()) return { success: false, error: 'HTTP only' }
     const testConfig: MCPServerConfig = {
       ...config,
       id: `mcp-test-${config.id}-${Date.now()}`,
@@ -309,12 +335,14 @@ export class MCPServerManager {
   }
 
   async testConnections(configs: MCPServerConfig[]): Promise<MCPBatchTestResult> {
-    const results = await Promise.all(
-      configs.map(async (config) => ({
-        serverId: config.id,
-        success: await this.testConnection(config),
-      }))
-    )
+    const results: MCPBatchTestResult['results'] = []
+    const queue = [...configs]
+    await Promise.all(Array.from({ length: Math.min(queue.length, 4) }, async () => {
+      let config
+      while ((config = queue.shift())) {
+        results.push({ serverId: config.id, success: await this.testConnection(config) })
+      }
+    }))
 
     const success = results.filter(result => result.success).length
 

@@ -3,157 +3,165 @@ import { Store } from '@tauri-apps/plugin-store'
 import type { MCPServerConfig, MCPServerState } from '@/lib/mcp/types'
 
 interface MCPState {
-  // 服务器配置列表
   servers: MCPServerConfig[]
-
-  // 服务器运行时状态
   serverStates: Map<string, MCPServerState>
-
-  // 当前选中的服务器（用于对话）
   selectedServerIds: string[]
-
-  // 是否已初始化
+  runtimePaths: Record<string, string>
   initialized: boolean
-
-  // 服务器管理
-  addServer: (server: MCPServerConfig) => void
-  updateServer: (id: string, updates: Partial<MCPServerConfig>) => void
-  deleteServer: (id: string) => void
-  toggleServerEnabled: (id: string) => void
-
-  // 服务器状态管理
+  storageError?: string
+  addServer: (server: MCPServerConfig) => Promise<void>
+  addServers: (servers: MCPServerConfig[]) => Promise<void>
+  updateServer: (id: string, updates: Partial<MCPServerConfig>) => Promise<void>
+  deleteServer: (id: string) => Promise<void>
+  toggleServerEnabled: (id: string) => Promise<void>
   setServerState: (id: string, state: MCPServerState) => void
   getServerState: (id: string) => MCPServerState | undefined
-
-  // 选中服务器管理
-  setSelectedServers: (ids: string[]) => void
-  toggleServerSelection: (id: string) => void
-  clearSelectedServers: () => void
-
-  // 初始化
+  setSelectedServers: (ids: string[]) => Promise<void>
+  toggleServerSelection: (id: string) => Promise<void>
+  clearSelectedServers: () => Promise<void>
+  snapshotSelection: (workspace: string, conversation: number | null) => Promise<string[]>
+  setScope: (workspace: string, conversation: number | null) => void
+  saveDefault: () => Promise<void>
+  promoteDraft: (id: number) => void
+  setRuntimePath: (name: string, path: string) => Promise<void>
   initMcpData: () => Promise<void>
   loadMcpConfig: () => Promise<void>
 }
 
-export const useMcpStore = create<MCPState>((set, get) => ({
-  servers: [],
-  serverStates: new Map(),
-  selectedServerIds: [],
-  initialized: false,
+export const useMcpStore = create<MCPState>((set, get) => {
+  let queue = Promise.resolve()
+  let loading: Promise<void> | undefined
+  let workspaceKey = 'default'
+  let draftKey = 'default'
+  let scope = 'default'
+  let selections: Record<string, string[]> = {}
 
-  addServer: async (server: MCPServerConfig) => {
-    const store = await Store.load('store.json')
-    const servers = [...get().servers, server]
-    await store.set('mcp.servers', servers)
-    await store.save()
-    set({ servers })
-  },
-  
-  updateServer: async (id: string, updates: Partial<MCPServerConfig>) => {
-    const store = await Store.load('store.json')
-    const servers = get().servers.map(s =>
-      s.id === id ? { ...s, ...updates } : s
-    )
-    await store.set('mcp.servers', servers)
-    await store.save()
-    set({ servers })
-  },
-  
-  deleteServer: async (id: string) => {
-    const store = await Store.load('store.json')
-    const servers = get().servers.filter(s => s.id !== id)
-    const selectedServerIds = get().selectedServerIds.filter(sid => sid !== id)
-    await store.set('mcp.servers', servers)
-    await store.set('mcp.selectedServerIds', selectedServerIds)
-    await store.save()
-    
-    // 同时清理状态和选中
-    const serverStates = new Map(get().serverStates)
-    serverStates.delete(id)
-    
-    set({ servers, serverStates, selectedServerIds })
-  },
-  
-  toggleServerEnabled: async (id: string) => {
-    const store = await Store.load('store.json')
-    const servers = get().servers.map(s =>
-      s.id === id ? { ...s, enabled: !s.enabled } : s
-    )
-    await store.set('mcp.servers', servers)
-    await store.save()
-    set({ servers })
-  },
-  
-  setServerState: (id: string, state: MCPServerState) => {
-    const serverStates = new Map(get().serverStates)
-    serverStates.set(id, state)
-    set({ serverStates })
-  },
-  
-  getServerState: (id: string) => {
-    return get().serverStates.get(id)
-  },
-  
-  setSelectedServers: async (ids: string[]) => {
-    const store = await Store.load('store.json')
-    await store.set('mcp.selectedServerIds', ids)
-    await store.save()
-    set({ selectedServerIds: ids })
-  },
-  
-  toggleServerSelection: async (id: string) => {
-    const selectedServerIds = get().selectedServerIds
-    const newSelected = selectedServerIds.includes(id)
-      ? selectedServerIds.filter(sid => sid !== id)
-      : [...selectedServerIds, id]
-    
-    const store = await Store.load('store.json')
-    await store.set('mcp.selectedServerIds', newSelected)
-    await store.save()
-    set({ selectedServerIds: newSelected })
-  },
-  
-  clearSelectedServers: async () => {
-    const store = await Store.load('store.json')
-    await store.set('mcp.selectedServerIds', [])
-    await store.save()
-    set({ selectedServerIds: [] })
-  },
-  
-  loadMcpConfig: async () => {
+  function selected(servers: MCPServerConfig[], key = scope, fallbackKey = workspaceKey) {
+    const enabled = servers.filter(server => server.enabled).map(server => server.id)
+    const override = selections[key] ?? selections[fallbackKey]
+    // An explicit empty selection means this chat opted out of every service.
+    if (!override) return enabled
+    const available = new Set(enabled)
+    return override.filter(id => available.has(id))
+  }
+
+  function save(action: (store: Store) => Promise<void>) {
+    const run = queue.then(async () => {
+      await get().initMcpData()
+      if (!get().initialized) throw new Error(get().storageError || 'MCP settings unavailable')
+      await action(await Store.load('store.json'))
+      set({ storageError: undefined })
+    })
+    queue = run.catch(error => set({ storageError: String(error) }))
+    return run
+  }
+
+  function change(transform: (servers: MCPServerConfig[]) => MCPServerConfig[]) {
+    return save(async store => {
+      const previous = get().servers
+      const servers = transform(previous)
+      const before = new Set(previous.filter(s => s.enabled).map(s => s.id))
+      const enabled = new Set(servers.filter(s => s.enabled).map(s => s.id))
+      const added = [...enabled].filter(id => !before.has(id))
+      const changed = added.length > 0 || before.size !== enabled.size || servers.length < previous.length
+
+      // Explicit chat and workspace selections are snapshots. Apply only the
+      // settings delta so enabling one server never resets another server's switch.
+      function reconcile(current: Record<string, string[]>) {
+        return Object.fromEntries(Object.entries(current).map(([key, ids]) => {
+          const kept = ids.filter(id => enabled.has(id) && before.has(id))
+          return [key, [...kept, ...added]]
+        }))
+      }
+
+      const current = selections
+      const next = changed ? reconcile(current) : current
+      await store.set('mcp.servers', servers)
+      if (changed) await store.set('mcp.selections', next)
+      await store.save()
+      // Chat switches update optimistically while their own save waits in the queue.
+      if (changed) selections = selections === current ? next : reconcile(selections)
+      set({ servers, selectedServerIds: selected(servers) })
+    })
+  }
+
+  function select(key: string, ids: string[]) {
+    selections = { ...selections, [key]: ids }
+    set({ selectedServerIds: selected(get().servers) })
+    return save(async store => {
+      await store.set('mcp.selections', selections)
+      await store.save()
+    })
+  }
+
+  async function load() {
     try {
       const store = await Store.load('store.json')
-      const servers = await store.get<MCPServerConfig[]>('mcp.servers')
-      const selectedServerIds = await store.get<string[]>('mcp.selectedServerIds')
-
-      set({
-        servers: servers ?? [],
-        selectedServerIds: selectedServerIds ?? [],
-      })
+      const servers = await store.get<Array<MCPServerConfig & { onDemand?: boolean }>>('mcp.servers') ?? []
+      // Drop the legacy flag in memory. The next configuration save removes it from disk.
+      for (const server of servers) delete server.onDemand
+      selections = await store.get<Record<string, string[]>>('mcp.selections') ?? {}
+      const runtimePaths = await store.get<Record<string, string>>('mcp.runtimePaths') ?? {}
+      set({ servers, runtimePaths, selectedServerIds: selected(servers), initialized: true, storageError: undefined })
     } catch (error) {
-      console.error('Failed to load MCP config:', error)
+      set({ storageError: String(error), initialized: false })
     }
-  },
+  }
 
-  initMcpData: async () => {
-    // 如果已经初始化过，只加载配置不重新连接
-    if (get().initialized) {
-      await get().loadMcpConfig()
-      return
-    }
-
-    try {
-      const store = await Store.load('store.json')
-      const servers = await store.get<MCPServerConfig[]>('mcp.servers')
-      const selectedServerIds = await store.get<string[]>('mcp.selectedServerIds')
-
-      set({
-        servers: servers ?? [],
-        selectedServerIds: selectedServerIds ?? [],
-        initialized: true,
-      })
-    } catch (error) {
-      console.error('Failed to initialize MCP data:', error)
-    }
-  },
-}))
+  return {
+    servers: [], serverStates: new Map(), selectedServerIds: [], initialized: false, runtimePaths: {},
+    addServer: server => get().addServers([server]),
+    addServers: additions => change(servers => {
+      const names = new Set(servers.map(server => server.name))
+      for (const server of additions) {
+        if (names.has(server.name)) throw new Error(server.name)
+        names.add(server.name)
+      }
+      return [...servers, ...additions]
+    }),
+    updateServer: (id, updates) => change(servers => servers.map(s => s.id === id ? { ...s, ...updates } : s)),
+    deleteServer: async id => {
+      await change(servers => servers.filter(server => server.id !== id))
+      const serverStates = new Map(get().serverStates)
+      serverStates.delete(id)
+      set({ serverStates })
+    },
+    toggleServerEnabled: id => change(servers => servers.map(s => s.id === id ? { ...s, enabled: !s.enabled } : s)),
+    setServerState: (id, state) => set({ serverStates: new Map(get().serverStates).set(id, state) }),
+    getServerState: id => get().serverStates.get(id),
+    setSelectedServers: ids => select(scope, ids),
+    toggleServerSelection: id => {
+      const ids = get().selectedServerIds
+      return select(scope, ids.includes(id) ? ids.filter(other => other !== id) : [...ids, id])
+    },
+    clearSelectedServers: () => select(scope, []),
+    snapshotSelection: async (workspace, conversation) => {
+      if (!get().initialized) await get().initMcpData()
+      return selected(get().servers, JSON.stringify([workspace, conversation]), JSON.stringify([workspace]))
+    },
+    setScope: (workspace, conversation) => {
+      workspaceKey = JSON.stringify([workspace])
+      draftKey = JSON.stringify([workspace, null])
+      scope = JSON.stringify([workspace, conversation])
+      set({ selectedServerIds: selected(get().servers) })
+    },
+    promoteDraft: id => {
+      if (workspaceKey === 'default' || scope !== draftKey || !selections[draftKey]) return
+      const ids = selections[draftKey]
+      delete selections[draftKey]
+      const [workspace] = JSON.parse(workspaceKey) as [string]
+      // Keep the draft's opt-outs active while the chat gets its permanent ID.
+      scope = JSON.stringify([workspace, id])
+      void select(scope, ids).catch(() => undefined)
+    },
+    saveDefault: () => select(workspaceKey, get().selectedServerIds),
+    setRuntimePath: (name, path) => save(async store => {
+      const runtimePaths = { ...get().runtimePaths, [name]: path }
+      await store.set('mcp.runtimePaths', runtimePaths)
+      await store.save()
+      set({ runtimePaths })
+    }),
+    loadMcpConfig: () => loading ??= load().finally(() => { loading = undefined }),
+    initMcpData: async () => { if (!get().initialized) await get().loadMcpConfig() },
+  }
+})

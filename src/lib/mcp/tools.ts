@@ -86,9 +86,10 @@ export function searchTools(query: string): Array<{
 export async function callTool(
   serverId: string,
   toolName: string,
-  args: any = {}
+  args: Record<string, unknown> = {},
+  signal?: AbortSignal
 ): Promise<CallToolResult> {
-  return await mcpServerManager.callTool(serverId, toolName, args)
+  return await mcpServerManager.callTool(serverId, toolName, args, signal)
 }
 
 /**

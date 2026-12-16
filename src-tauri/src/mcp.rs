@@ -1,9 +1,9 @@
+use crate::mcp_runtime::runtime_command;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::oneshot;
 
 #[cfg(target_os = "windows")]
@@ -28,6 +28,44 @@ impl McpServerManager {
     }
 }
 
+impl McpProcess {
+    fn stop(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.clear();
+        }
+        if let Ok(mut child) = self.child.lock() {
+            // Package launchers often spawn a second process that owns the pipes.
+            if child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            #[cfg(unix)]
+            let _ = Command::new("/bin/kill")
+                .args(["-TERM", &format!("-{}", child.id())])
+                .stderr(Stdio::null())
+                .status();
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                .creation_flags(0x08000000)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn shutdown(app: &tauri::AppHandle) {
+    let state = app.state::<McpServerManager>();
+    let processes = std::mem::take(&mut *state.processes.lock().unwrap());
+    for process in processes.into_values() {
+        process.stop();
+    }
+}
+
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+
 fn encode_mcp_message(message: &str) -> Vec<u8> {
     format!("{}\n", message).into_bytes()
 }
@@ -43,11 +81,15 @@ fn mcp_message_id(message: &str) -> Result<Option<String>, String> {
 }
 
 fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<String, String> {
+    let mut reader = reader.take((MAX_FRAME + 1) as u64);
     let mut first_line = String::new();
     let bytes_read = reader
         .read_line(&mut first_line)
         .map_err(|e| format!("Failed to read MCP response: {}", e))?;
 
+    if bytes_read > MAX_FRAME {
+        return Err("MCP frame too large".into());
+    }
     if bytes_read == 0 {
         return Err("Unexpected EOF while reading MCP response".to_string());
     }
@@ -98,108 +140,15 @@ fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<String, String> {
 
     let content_length = content_length
         .ok_or_else(|| format!("Unsupported MCP response prelude: {}", first_line_trimmed))?;
+    if content_length > MAX_FRAME {
+        return Err("MCP frame too large".into());
+    }
     let mut body = vec![0; content_length];
     reader
         .read_exact(&mut body)
         .map_err(|e| format!("Unexpected EOF while reading MCP body: {}", e))?;
 
     String::from_utf8(body).map_err(|e| format!("MCP body is not valid UTF-8: {}", e))
-}
-
-/// 查找 npx 的完整路径
-fn find_npx_path() -> Option<String> {
-    // 常见的 npx 安装路径
-    let common_paths = vec![
-        // macOS/Linux - Volta
-        format!(
-            "{}/.volta/bin/npx",
-            std::env::var("HOME").unwrap_or_default()
-        ),
-        // macOS/Linux - Homebrew
-        "/usr/local/bin/npx".to_string(),
-        "/opt/homebrew/bin/npx".to_string(),
-        // macOS/Linux - nvm
-        format!(
-            "{}/.nvm/versions/node/*/bin/npx",
-            std::env::var("HOME").unwrap_or_default()
-        ),
-        // macOS/Linux - 用户本地
-        format!(
-            "{}/.local/bin/npx",
-            std::env::var("HOME").unwrap_or_default()
-        ),
-        format!("{}/bin/npx", std::env::var("HOME").unwrap_or_default()),
-        // Windows - Volta
-        format!(
-            "{}\\AppData\\Local\\Volta\\bin\\npx.cmd",
-            std::env::var("USERPROFILE").unwrap_or_default()
-        ),
-        // Windows - Node.js
-        "C:\\Program Files\\nodejs\\npx.cmd".to_string(),
-        format!(
-            "{}\\AppData\\Roaming\\npm\\npx.cmd",
-            std::env::var("USERPROFILE").unwrap_or_default()
-        ),
-    ];
-
-    // 首先尝试从 PATH 环境变量中查找
-    if let Ok(path_var) = std::env::var("PATH") {
-        // Windows 使用分号，Unix 使用冒号
-        let separator = if cfg!(target_os = "windows") {
-            ';'
-        } else {
-            ':'
-        };
-
-        // 在 Windows 上优先查找 npx.cmd
-        if cfg!(target_os = "windows") {
-            for path in path_var.split(separator) {
-                let npx_cmd = PathBuf::from(path).join("npx.cmd");
-                if npx_cmd.exists() {
-                    return Some(npx_cmd.to_string_lossy().to_string());
-                }
-            }
-            // 如果没找到 .cmd，再查找无扩展名的
-            for path in path_var.split(separator) {
-                let npx_path = PathBuf::from(path).join("npx");
-                if npx_path.exists() {
-                    return Some(npx_path.to_string_lossy().to_string());
-                }
-            }
-        } else {
-            // Unix 系统：先查找 npx，再查找 npx.cmd（如果存在）
-            for path in path_var.split(separator) {
-                let npx_path = PathBuf::from(path).join("npx");
-                if npx_path.exists() {
-                    return Some(npx_path.to_string_lossy().to_string());
-                }
-            }
-        }
-    }
-
-    // 检查常见路径
-    for path in &common_paths {
-        // 处理通配符路径（nvm）
-        if path.contains('*') {
-            if let Some(parent) = path.rsplit_once('/').map(|(p, _)| p) {
-                if let Ok(entries) = std::fs::read_dir(parent.replace("/*", "")) {
-                    for entry in entries.flatten() {
-                        let npx_path = entry.path().join("bin/npx");
-                        if npx_path.exists() {
-                            let found = npx_path.to_string_lossy().to_string();
-                            return Some(found);
-                        }
-                    }
-                }
-            }
-        } else {
-            let npx_path = PathBuf::from(&path);
-            if npx_path.exists() {
-                return Some(path.clone());
-            }
-        }
-    }
-    None
 }
 
 /// 启动 stdio 类型的 MCP 服务器
@@ -216,77 +165,25 @@ pub async fn start_mcp_stdio_server(
     {
         let mut processes = manager.processes.lock().unwrap();
         if let Some(old_process) = processes.remove(&server_id) {
-            if let Ok(mut old_child) = old_process.child.lock() {
-                let _ = old_child.kill();
-            }
+            old_process.stop();
         }
     }
 
-    // 处理 npx 命令 - 需要找到正确的 npx 路径
-    let mut cmd = if command == "npx" || command.ends_with("/npx") || command.ends_with("\\npx") {
-        // 尝试找到 npx 的完整路径
-        let npx_path = find_npx_path();
-
-        if let Some(npx) = npx_path {
-            // 在 Windows 上，.cmd 和 .bat 文件需要通过 cmd.exe 执行
-            #[cfg(target_os = "windows")]
-            {
-                if npx.ends_with(".cmd") || npx.ends_with(".bat") {
-                    let mut cmd = Command::new("cmd");
-                    cmd.args(&["/C", &npx]);
-                    cmd.args(&args);
-                    cmd
-                } else {
-                    let mut cmd = Command::new(&npx);
-                    cmd.args(&args);
-                    cmd
-                }
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                let mut cmd = Command::new(&npx);
-                cmd.args(&args);
-                cmd
-            }
-        } else {
-            // 如果找不到 npx，尝试通过 shell 执行
-            let full_command = if args.is_empty() {
-                command.clone()
-            } else {
-                format!("{} {}", command, args.join(" "))
-            };
-
-            #[cfg(target_os = "windows")]
-            {
-                let mut cmd = Command::new("cmd");
-                cmd.args(&["/C", &full_command]);
-                cmd
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                let mut cmd = Command::new("sh");
-                cmd.args(&["-c", &full_command]);
-                cmd
-            }
-        }
-    } else {
-        // 普通命令直接执行
-        let mut cmd = Command::new(&command);
-        cmd.args(&args);
-        cmd
-    };
+    let mut cmd = runtime_command(&command, env.get("PATH").map(String::as_str))
+        .unwrap_or_else(|| Command::new(&command));
+    cmd.args(&args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     // 设置标准输入输出
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    // 设置环境变量
-    for (key, value) in env {
-        cmd.env(key, value);
-    }
+    cmd.envs(env);
 
     // 在 Windows 上设置 CREATE_NO_WINDOW 标志，防止弹出控制台窗口
     #[cfg(target_os = "windows")]
@@ -311,6 +208,11 @@ pub async fn start_mcp_stdio_server(
         pending: pending.clone(),
     });
 
+    manager
+        .processes
+        .lock()
+        .unwrap()
+        .insert(server_id.clone(), process.clone());
     let reader_server_id = server_id.clone();
     let reader_app = app.clone();
     std::thread::spawn(move || {
@@ -318,17 +220,29 @@ pub async fn start_mcp_stdio_server(
         loop {
             match read_mcp_message(&mut reader) {
                 Ok(message) => {
-                    let parsed = serde_json::from_str::<serde_json::Value>(&message);
-                    let request_id = mcp_message_id(&message).ok().flatten();
-                    if let Some(request_id) = request_id {
-                        if let Some(sender) = pending.lock().unwrap().remove(&request_id) {
+                    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&message) else {
+                        continue;
+                    };
+                    if let Some(method) = parsed.get("method") {
+                        if let Some(id) = parsed.get("id") {
+                            let reply = if method == "ping" {
+                                serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}})
+                            } else {
+                                serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported method"}})
+                            };
+                            let _ = process
+                                .stdin
+                                .lock()
+                                .unwrap()
+                                .write_all(&encode_mcp_message(&reply.to_string()));
+                        } else {
+                            let _ = reader_app.emit("mcp://notification",
+                                serde_json::json!({ "serverId": &reader_server_id, "message": parsed }));
+                        }
+                    } else if let Some(id) = mcp_message_id(&message).ok().flatten() {
+                        if let Some(sender) = pending.lock().unwrap().remove(&id) {
                             let _ = sender.send(Ok(message));
                         }
-                    } else {
-                        let _ = reader_app.emit(
-                            "mcp://notification",
-                            serde_json::json!({ "serverId": &reader_server_id, "message": parsed.ok() }),
-                        );
                     }
                 }
                 Err(error) => {
@@ -336,6 +250,17 @@ pub async fn start_mcp_stdio_server(
                     for (_, sender) in waiting.drain() {
                         let _ = sender.send(Err(error.clone()));
                     }
+                    drop(waiting);
+                    let manager = reader_app.state::<McpServerManager>();
+                    let mut processes = manager.processes.lock().unwrap();
+                    if processes
+                        .get(&reader_server_id)
+                        .is_some_and(|old| Arc::ptr_eq(old, &process))
+                    {
+                        processes.remove(&reader_server_id);
+                    }
+                    drop(processes);
+                    process.stop();
                     let _ = reader_app.emit(
                         "mcp://closed",
                         serde_json::json!({ "serverId": &reader_server_id, "error": error }),
@@ -346,19 +271,10 @@ pub async fn start_mcp_stdio_server(
         }
     });
 
-    let stderr_server_id = server_id.clone();
+    // Drain potentially sensitive diagnostics without logging arguments or credentials.
     std::thread::spawn(move || {
-        let reader = BufReader::new(stderr);
-        for line in reader.lines().map_while(Result::ok) {
-            eprintln!("[MCP {}] {}", stderr_server_id, line);
-        }
+        let _ = std::io::copy(&mut BufReader::new(stderr), &mut std::io::sink());
     });
-
-    // 存储进程
-    {
-        let mut processes = manager.processes.lock().unwrap();
-        processes.insert(server_id.clone(), process);
-    }
 
     Ok(format!("Server {} started", server_id))
 }
@@ -375,11 +291,7 @@ pub async fn stop_mcp_server(
     };
 
     if let Some(process) = child {
-        let mut child = process.child.lock().unwrap();
-        child
-            .kill()
-            .map_err(|e| format!("Failed to kill process: {}", e))?;
-
+        process.stop();
         Ok(())
     } else {
         Err(format!("Server {} not found", server_id))
@@ -407,29 +319,44 @@ pub async fn send_mcp_message(
             .lock()
             .unwrap()
             .insert(request_id.clone(), sender);
+        let writer = process.stdin.clone();
         let payload = encode_mcp_message(&message);
-        {
-            let mut stdin = process.stdin.lock().unwrap();
-            stdin
-                .write_all(&payload)
-                .map_err(|e| format!("Failed to write framed MCP message: {}", e))?;
-
-            stdin
-                .flush()
-                .map_err(|e| format!("Failed to flush stdin: {}", e))?;
-        }
-
-        let timeout_ms = timeout_ms.unwrap_or(30_000);
-        match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), receiver).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("MCP response channel closed".to_string()),
-            Err(_) => {
-                process.pending.lock().unwrap().remove(&request_id);
-                Err(format!("MCP request timed out after {}ms", timeout_ms))
+        let waiting = process.pending.clone();
+        let write_id = request_id.clone();
+        let write = tauri::async_runtime::spawn_blocking(move || {
+            let mut stdin = writer.lock().unwrap();
+            if !waiting.lock().unwrap().contains_key(&write_id) {
+                return Ok(());
             }
-        }
+            stdin.write_all(&payload).and_then(|_| stdin.flush())
+        });
+        let result = async {
+            write
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            receiver
+                .await
+                .map_err(|_| "MCP response channel closed".to_string())?
+        };
+        let timeout_ms = timeout_ms.unwrap_or(30_000);
+        let response =
+            tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), result).await;
+        process.pending.lock().unwrap().remove(&request_id);
+        response.unwrap_or_else(|_| Err(format!("MCP request timed out after {}ms", timeout_ms)))
     } else {
         Err(format!("Server {} not found", server_id))
+    }
+}
+
+#[tauri::command]
+pub fn cancel_mcp_message(
+    server_id: String,
+    request_id: String,
+    manager: State<'_, McpServerManager>,
+) {
+    if let Some(process) = manager.processes.lock().unwrap().get(&server_id) {
+        process.pending.lock().unwrap().remove(&request_id);
     }
 }
 
@@ -446,14 +373,15 @@ pub async fn send_mcp_notification(
     };
 
     if let Some(process) = child {
-        let mut stdin = process.stdin.lock().unwrap();
-        stdin
-            .write_all(&encode_mcp_message(&message))
-            .map_err(|e| format!("Failed to write MCP notification: {}", e))?;
-        stdin
-            .flush()
-            .map_err(|e| format!("Failed to flush MCP notification: {}", e))?;
-        Ok(())
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut stdin = process.stdin.lock().unwrap();
+            stdin
+                .write_all(&encode_mcp_message(&message))
+                .and_then(|_| stdin.flush())
+                .map_err(|e| format!("Failed to write MCP notification: {e}"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     } else {
         Err(format!("Server {} not found", server_id))
     }

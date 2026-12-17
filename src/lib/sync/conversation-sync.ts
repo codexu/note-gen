@@ -1356,17 +1356,19 @@ async function persistMergedConversationItems(
 }
 
 async function refreshConversationStoreAfterSync() {
-  const { default: useChatStore } = await import('@/stores/chat')
+  const { default: useChatStore, conversationToResume } = await import('@/stores/chat')
   const state = useChatStore.getState()
   const current = state.currentConversationId
     ? await import('@/db/conversations').then(module => module.getConversation(state.currentConversationId as number))
     : null
   await state.initConversations()
+  const refreshed = useChatStore.getState()
+  if (refreshed.currentConversationId !== state.currentConversationId) return
   if (current) {
     await state.switchConversation(current.id)
     return
   }
-  const next = useChatStore.getState().conversations.find(item => item.archivedAt == null && item.messageCount > 0)
+  const next = conversationToResume(refreshed.conversations)
   if (state.currentConversationId && next) {
     await state.switchConversation(next.id)
   } else if (state.currentConversationId) {

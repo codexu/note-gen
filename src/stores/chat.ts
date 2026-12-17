@@ -161,6 +161,22 @@ export function currentArchivedConversation(state: ChatState) {
   return state.conversations.find(item => item.id === state.currentConversationId && item.archivedAt != null)
 }
 
+const LAST_CONVERSATION_KEY = 'chat.lastConversationSyncId'
+
+// History is ordered by pin status. Restoring a chat must ignore that order.
+export function conversationToResume(conversations: Conversation[], preferredSyncId?: string | null) {
+  let latest: Conversation | undefined
+  for (const item of conversations) {
+    if (item.archivedAt != null || item.messageCount <= 0) continue
+    if (item.syncId === preferredSyncId) return item
+    if (!latest || item.updatedAt > latest.updatedAt
+      || (item.updatedAt === latest.updatedAt && item.id > latest.id)) {
+      latest = item
+    }
+  }
+  return latest
+}
+
 let nextTemporaryChatId = -1
 let conversationListRequest = 0
 let appliedConversationListRequest = 0
@@ -306,21 +322,27 @@ const useChatStore = create<ChatState>((set, get) => ({
   },
 
   chats: [],
-  // 兼容旧代码：init 方法现在会初始化会话列表并切换到第一个会话
+  // 兼容旧的按标签初始化入口，恢复上次查看的会话。
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   init: async (_tagId: number) => {
-    set({ isTemporaryConversation: false })
     // 子组件的 effect 可能早于布局初始化执行，查询会话前必须等待所有表和迁移就绪。
     await initAllDatabases()
     // 先初始化会话列表
     await get().initConversations()
 
-    const { currentConversationId, conversations } = get()
+    const { currentConversationId, conversations, isTemporaryConversation, placeholderSequence } = get()
 
     // 如果没有当前会话
     if (!currentConversationId) {
-      const latest = conversations.find(item => !item.archivedAt && item.messageCount > 0)
-      if (latest) await get().switchConversation(latest.id)
+      if (isTemporaryConversation || placeholderSequence) return
+      let preferredSyncId: string | null = null
+      try {
+        preferredSyncId = window.localStorage.getItem(LAST_CONVERSATION_KEY)
+      } catch {
+        // Storage can be unavailable in a restricted webview.
+      }
+      const target = conversationToResume(conversations, preferredSyncId)
+      if (target) await get().switchConversation(target.id)
       // 如果没有历史会话，保持空状态，不创建新会话
     } else {
       // 加载当前会话的聊天记录
@@ -750,6 +772,18 @@ const useChatStore = create<ChatState>((set, get) => ({
 useChatStore.subscribe((state, previous) => {
   if (state.currentConversationId !== previous.currentConversationId) {
     agentSessionManager.setVisibleConversation(state.currentConversationId)
+  }
+  // New conversations receive their ID before their first message reaches the list.
+  if (!state.currentConversationId || state.isTemporaryConversation
+    || (state.currentConversationId === previous.currentConversationId && state.conversations === previous.conversations)) return
+  const current = state.conversations.find(item => item.id === state.currentConversationId)
+  if (!current?.syncId || current.archivedAt != null || !current.messageCount) return
+  try {
+    if (window.localStorage.getItem(LAST_CONVERSATION_KEY) !== current.syncId) {
+      window.localStorage.setItem(LAST_CONVERSATION_KEY, current.syncId)
+    }
+  } catch {
+    // Remembering the selection is optional and must not interrupt chat updates.
   }
 })
 

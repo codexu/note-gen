@@ -15,7 +15,7 @@ export interface AgentArtifactPaths {
   paths: Record<string, string>
 }
 
-const ARTIFACT_TOOLS = new Set(['skill_execute_script', 'skill_run_code'])
+const ARTIFACT_TOOLS = new Set(['skill_exec_command', 'skill_execute_script', 'skill_run_code'])
 const MAX_SOURCE_DEPTH = 5
 const MAX_TOOL_CALLS = 10_000
 
@@ -67,14 +67,16 @@ function outputBinding(call: Record<string, unknown>, data: Record<string, unkno
   if (outputSegments[0] !== 'outputs') return undefined
   const skillId = outputSegments[1]
   if (!validSkillId(skillId)) return undefined
-  // Registered scripts use the Skill output root; generated code uses one
-  // execution-specific runs directory. Never infer a root from stdout or cwd.
+  // Older replies used the Skill root or a per-execution directory. Current
+  // commands share a task directory. Never infer a binding from stdout or cwd.
   if (outputSegments.length !== 2 && (outputSegments.length !== 4 || outputSegments[2] !== 'runs')) return undefined
   const params = asRecord(call.params)
   const declaredSkillId = params?.skill_id ?? data.skill_id
   if (declaredSkillId !== undefined && declaredSkillId !== skillId) return undefined
-  if (data.execution_id !== undefined
-    && (typeof data.execution_id !== 'string' || outputSegments[2] !== 'runs' || outputSegments[3] !== data.execution_id)) return undefined
+  const runDirectory = call.toolName === 'skill_exec_command' ? data.task_id : data.execution_id
+  if (call.toolName === 'skill_exec_command' && typeof runDirectory !== 'string') return undefined
+  if (runDirectory !== undefined
+    && (typeof runDirectory !== 'string' || outputSegments[2] !== 'runs' || outputSegments[3] !== runDirectory)) return undefined
   return { absoluteDirectory: directory, relativeDirectory: outputSegments.join('/'), skillId }
 }
 

@@ -33,7 +33,7 @@ export interface PendingAgentConfirmation extends AgentEditPreview {
 
 interface AgentApprovalPanelProps {
   pendingConfirmation?: PendingAgentConfirmation
-  onConfirm?: (scope?: "once" | "conversation") => void
+  onConfirm?: (scope?: "once" | "conversation" | "skill-task") => void
   onCancel?: () => void
   readOnly?: boolean
   embedded?: boolean
@@ -81,8 +81,8 @@ export function AgentApprovalPanel({
   }, [pendingConfirmation, readOnly])
 
   React.useEffect(() => {
-    setExpanded(false)
-  }, [pendingConfirmation?.id, pendingConfirmation?.toolName, pendingConfirmation?.params])
+    setExpanded(!readOnly && pendingConfirmation?.toolName === "skill_exec_command")
+  }, [pendingConfirmation?.id, pendingConfirmation?.toolName, readOnly])
 
   React.useEffect(() => {
     setPreviewSkipped(false)
@@ -232,6 +232,7 @@ export function AgentApprovalPanel({
   const summaryFieldNames = new Set([
     "filePath", "fileName", "folderPath", "sourcePath", "targetPath", "newName",
     "name", "skill_id", "script_id", "scriptName", "source",
+    ...(pendingConfirmation.toolName === "skill_exec_command" ? ["program", "language", "workdir"] : []),
   ])
   const summaryFields = visibleFields.filter(field => (
     summaryFieldNames.has(field.name)
@@ -258,6 +259,9 @@ export function AgentApprovalPanel({
             <CardDescription className="line-clamp-2 break-all" title={summary}>
               {summary}
             </CardDescription>
+            {pendingConfirmation.toolName === "skill_exec_command" && !readOnly && (
+              <CardDescription>{description}</CardDescription>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {hasDetails && <CollapsibleTrigger asChild>
@@ -271,6 +275,15 @@ export function AgentApprovalPanel({
                 <XCircle data-icon="inline-start" />
                 {t("record.chat.input.agent.confirmation.cancel")}
               </Button>
+              {pendingConfirmation.canApproveSkillTask && <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!onConfirm || previewStale}
+                onClick={() => onConfirm?.("skill-task")}
+              >
+                {t("record.chat.input.agent.confirmation.skillTask")}
+              </Button>}
               {pendingConfirmation.canApproveForSession && <Button
                 type="button"
                 size="sm"

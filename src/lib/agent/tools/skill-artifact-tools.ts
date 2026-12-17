@@ -2,7 +2,7 @@ import { join } from '@tauri-apps/api/path'
 import { lstat, open, BaseDirectory } from '@tauri-apps/plugin-fs'
 import { inspectChatImage, type ImageInspectionCrop } from '@/lib/chat-image-context'
 import { skillManager } from '@/lib/skills/manager'
-import { getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
+import { getSkillTaskId, getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
 import { getWorkspacePath } from '@/lib/workspace'
 import type { AgentTool, AgentToolResult } from '../types'
 
@@ -37,7 +37,7 @@ function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new ArtifactAccessError('ARTIFACT_INSPECTION_CANCELLED', '产物读取或检查已取消。')
 }
 
-function normalizeArtifactPath(skillId: string, path: unknown): string[] {
+function normalizeArtifactPath(skillId: string, path: unknown, runId: string): string[] {
   if (typeof path !== 'string' || !path || path.length > 2048 || /[\0:]/.test(path)) {
     throw new ArtifactAccessError('ARTIFACT_INVALID_PATH', '请提供 Skill 输出目录中的相对路径。')
   }
@@ -53,10 +53,11 @@ function normalizeArtifactPath(skillId: string, path: unknown): string[] {
     }
     return segments
   }
-  return ['outputs', skillId, ...segments]
+  if (segments[0] === 'runs') return ['outputs', skillId, ...segments]
+  return ['outputs', skillId, 'runs', getSkillTaskId(runId), ...segments]
 }
 
-async function resolveArtifact(skillId: unknown, path: unknown, expectedWorkspaceIdentity?: string): Promise<ResolvedArtifact> {
+async function resolveArtifact(skillId: unknown, path: unknown, runId: string, expectedWorkspaceIdentity?: string): Promise<ResolvedArtifact> {
   if (typeof skillId !== 'string' || skillId.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skillId)) {
     throw new ArtifactAccessError('ARTIFACT_INVALID_SKILL', 'skill_id 必须是已安装 Skill 的准确标识。')
   }
@@ -69,7 +70,7 @@ async function resolveArtifact(skillId: unknown, path: unknown, expectedWorkspac
   if (!skill || skill.metadata.enabled === false) {
     throw new ArtifactAccessError('ARTIFACT_SKILL_UNAVAILABLE', '该 Skill 尚未安装或已停用。')
   }
-  const segments = normalizeArtifactPath(skillId, path)
+  const segments = normalizeArtifactPath(skillId, path, runId)
   // Capture the actual workspace once. Never resolve artifacts against the
   // default AppData/article root when a custom workspace is active.
   const workspaceRoot = workspace.isCustom ? workspace.path : 'article'
@@ -183,7 +184,7 @@ const skillInspectArtifactTool: AgentTool = {
     type: 'object',
     properties: {
       skill_id: { type: 'string', description: 'Exact installed Skill ID.' },
-      path: { type: 'string', description: 'Existing workspace-relative outputs/<skill_id>/... image path, or a path relative to that Skill output directory.' },
+      path: { type: 'string', description: 'Existing workspace-relative outputs/<skill_id>/... image path, or a path relative to the current task output root.' },
       prompt: { type: 'string', description: 'Specific visual checks, such as clipped text, overflowing tables, alignment, page breaks, or unreadable fonts.' },
       crop: {
         type: 'object',
@@ -203,7 +204,7 @@ const skillInspectArtifactTool: AgentTool = {
         throw new ArtifactAccessError('ARTIFACT_INVALID_PROMPT', '请提供具体的页面检查要求（最多 8000 字符）。')
       }
       const crop = parseCrop(input.crop)
-      const artifact = await resolveArtifact(input.skill_id, input.path, context.workspaceIdentity)
+      const artifact = await resolveArtifact(input.skill_id, input.path, context.runId, context.workspaceIdentity)
       const mimeType = IMAGE_MIME_TYPES[artifact.extension]
       if (!mimeType) throw new ArtifactAccessError('ARTIFACT_NOT_IMAGE', '请先将文档渲染为 PNG、JPEG、WebP、GIF 或 BMP 页面，再检查已有图片。')
       const bytes = await readArtifactBytes(artifact, MAX_IMAGE_BYTES, context.signal)
@@ -255,14 +256,14 @@ const skillReadArtifactTool: AgentTool = {
     type: 'object',
     properties: {
       skill_id: { type: 'string', description: 'Exact installed Skill ID.' },
-      path: { type: 'string', description: 'Existing workspace-relative outputs/<skill_id>/... text path, or a path relative to that Skill output directory.' },
+      path: { type: 'string', description: 'Existing workspace-relative outputs/<skill_id>/... text path, or a path relative to the current task output root.' },
     },
     required: ['skill_id', 'path'],
     additionalProperties: false,
   },
   execute: async (input, context) => {
     try {
-      const artifact = await resolveArtifact(input.skill_id, input.path, context.workspaceIdentity)
+      const artifact = await resolveArtifact(input.skill_id, input.path, context.runId, context.workspaceIdentity)
       if (!TEXT_EXTENSIONS.has(artifact.extension)) {
         throw new ArtifactAccessError('ARTIFACT_NOT_TEXT', '该产物不是支持的文本格式，不能当作 UTF-8 文字读取。')
       }

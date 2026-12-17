@@ -1,14 +1,16 @@
-import { copyFile, exists, lstat, mkdir } from '@tauri-apps/plugin-fs'
+import { copyFile, exists, lstat, mkdir, remove } from '@tauri-apps/plugin-fs'
 import { appDataDir } from '@tauri-apps/api/path'
 import { resolveAttachmentChildPath, type RuntimeChatAttachment } from '@/lib/chat-attachments'
 import { skillManager } from '@/lib/skills'
 import {
-  executeSkillCode,
-  getSkillRuntimeContext,
+  executeSkillCommand,
+  SKILL_LANGUAGES,
+  SKILL_PROGRAMS,
+  getSkillTaskContext,
   getSkillWorkspaceIdentity,
   inspectSkillEnvironment,
   installSkillNodeDependencies,
-  type SkillCodeLanguage,
+  installSkillProgram,
 } from '@/lib/skills/runtime'
 import { ensureSafeWorkspaceRelativePath, getWorkspacePath } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
@@ -32,6 +34,10 @@ async function refreshOutputFiles(paths: string[], workspaceIdentity: string): P
   if (!paths.length) return
   if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== workspaceIdentity) return
   const store = useArticleStore.getState()
+  if (paths.length > 20) {
+    await store.loadFileTree()
+    return
+  }
   let inserted = false
   for (const path of paths) {
     if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== workspaceIdentity) return
@@ -41,54 +47,46 @@ async function refreshOutputFiles(paths: string[], workspaceIdentity: string): P
   if (!inserted) await store.loadFileTree()
 }
 
-export const runSkillCodeTool: AgentTool = {
-  name: 'skill_run_code',
-  title: '运行 Skill 任务代码',
-  description: 'Run task-specific Python, JavaScript, or Bash source required by a loaded Skill, including official inline examples. Every invocation requires approval of this exact source, language, and arguments. Source is saved under the isolated runtime/generated directory; installed Skill files remain read-only. Use SKILL_ROOT_DIR to read package resources, SKILL_RUNTIME_DIR for scratch files, and SKILL_OUTPUT_DIR for final artifacts. The working directory is a unique outputs/<skill_id>/runs/<execution_id> directory. Prepare original attachment/workspace inputs with skill_prepare_inputs first. Never use this tool in read-only mode.',
+export const skillExecCommandTool: AgentTool = {
+  name: 'skill_exec_command',
+  title: '执行 Skill 命令',
+  description: 'Execute one command in the loaded Skill’s persistent task directory. Choose exactly ONE entry point: script_id from skill_load, a supported document program, or language plus complete source code. Pass literal argv without the executable. Relative paths resolve from workdir, with no shell expansion. Reuse files across commands in this task. Stage original files with skill_prepare_inputs first. For a PDF conversion use program soffice with args ["--headless","--convert-to","pdf","report.docx"].',
   category: 'skill',
   risk: 'script',
   inputSchema: {
     type: 'object',
     properties: {
-      skill_id: { type: 'string', description: 'Exact Skill ID previously loaded with skill_load.' },
-      language: { type: 'string', enum: ['python', 'javascript', 'bash'] },
-      code: { type: 'string', description: 'Complete source code to run, shown verbatim for this invocation’s approval. Maximum 128 KiB of UTF-8.' },
-      args: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Exact data arguments for this invocation. Do not include an interpreter or script path.' },
-      timeout: { type: 'number', minimum: 1000, maximum: 300000, description: 'Timeout in milliseconds; defaults to 60000.' },
+      skill_id: { type: 'string', description: 'Exact loaded Skill ID.' },
+      script_id: { type: 'string', description: 'Exact registered script ID, e.g. office/unpack.py. Omit for program or code.' },
+      program: { type: 'string', enum: SKILL_PROGRAMS, description: 'Document command available on this host.' },
+      language: { type: 'string', enum: [...SKILL_LANGUAGES], description: 'Only for code. Use javascript for CommonJS require() without top-level await. Use javascript-module for ESM imports or top-level await.' },
+      code: { type: 'string', description: 'Complete source, up to 128 KiB. Use SKILL_ROOT_DIR for package files and SKILL_OUTPUT_DIR for the shared task root.' },
+      args: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Exact string arguments. Use absolute staged paths for original inputs and paths relative to workdir for task files.' },
+      workdir: { type: 'string', description: 'Optional subdirectory relative to the task root. Defaults to . for every call. Created if missing.' },
+      create_dirs: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Directories relative to the task root, independent of workdir, to create before execution, e.g. ["images"].' },
+      timeout: { type: 'integer', minimum: 1000, maximum: 300000, description: 'Process timeout in milliseconds, default 60000.' },
     },
-    required: ['skill_id', 'language', 'code'],
+    required: ['skill_id'],
     additionalProperties: false,
   },
   execute: async (input, context) => {
     try {
       const skillId = skillIdFrom(input)
-      const workspaceIdentity = context.workspaceIdentity ?? getSkillWorkspaceIdentity(await getWorkspacePath())
-      if (!['python', 'javascript', 'bash'].includes(String(input.language)) || typeof input.code !== 'string') {
-        throw new Error('A supported language and complete source code are required')
-      }
-      if (input.args !== undefined && (!Array.isArray(input.args) || !input.args.every(arg => typeof arg === 'string'))) {
-        throw new Error('args must contain only strings')
-      }
-      const outcome = await executeSkillCode({
-        skillId,
-        language: input.language as SkillCodeLanguage,
-        code: input.code,
-        args: input.args as string[] | undefined,
-        timeout: typeof input.timeout === 'number' ? input.timeout : undefined,
-        signal: context.signal,
-        expectedWorkspaceIdentity: workspaceIdentity,
-      })
+      const prepared = context.skillCommand
+      if (!prepared || prepared.skillId !== skillId) throw new Error('Missing approved command snapshot.')
+      const identity = context.workspaceIdentity ?? getSkillWorkspaceIdentity(await getWorkspacePath())
+      const outcome = await executeSkillCommand(prepared, context.runId, identity, context.signal, context.onProgress)
       try {
         await refreshOutputFiles([
           ...(outcome.data.output_files || []),
           ...(outcome.data.partial_output_files || []),
-        ], workspaceIdentity)
+        ], identity)
       } catch (error) {
-        console.error('[skill_run_code] Failed to refresh output files', error)
+        console.error('[skill_exec_command] Failed to refresh output files', error)
       }
       return { ok: outcome.success, message: outcome.message, error: outcome.error, data: outcome.data }
     } catch (error) {
-      return errorResult(error, 'SKILL_CODE_EXECUTION_FAILED')
+      return errorResult(error, 'SKILL_COMMAND_FAILED')
     }
   },
 }
@@ -96,14 +94,14 @@ export const runSkillCodeTool: AgentTool = {
 export const installSkillNodeDependenciesTool: AgentTool = {
   name: 'skill_install_node_dependencies',
   title: '安装 Skill Node 依赖',
-  description: 'Install explicitly named npm registry packages into a loaded Skill’s isolated runtime. Use package names or exact semver specs, such as docx or docx@9.5.1. URLs, local paths, flags, tags, and version ranges are rejected. Every invocation requires separate approval of the exact package list. This does not change the installed Skill package.',
+  description: 'Install explicitly named npm registry packages into a loaded Skill’s isolated runtime. Use package names or exact semver specs, such as docx or docx@9.5.1. URLs, local paths, flags, tags, and version ranges are rejected. This does not change the installed Skill package.',
   category: 'skill',
   risk: 'script',
   inputSchema: {
     type: 'object',
     properties: {
       skill_id: { type: 'string', description: 'Exact loaded Skill ID.' },
-      packages: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Exact npm registry package specs to approve and install.' },
+      packages: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Exact npm registry package specs to install.' },
     },
     required: ['skill_id', 'packages'],
     additionalProperties: false,
@@ -126,7 +124,7 @@ export const installSkillNodeDependenciesTool: AgentTool = {
 export const inspectSkillEnvironmentTool: AgentTool = {
   name: 'skill_inspect_environment',
   title: '查看 Skill 运行环境',
-  description: 'Inspect Python, Node.js, npm, and the supported document command dependencies for a loaded Skill. Returns actual availability and paths for pandoc, soffice, pdftoppm, pdftotext, qpdf, and tesseract. Reads status only; does not install anything.',
+  description: 'Inspect Python, Node.js, npm, Bash, and the supported document command dependencies for a loaded Skill. Includes managed Python distribution versions and direct npm packages. Null means unknown. A system Python is only used to bootstrap a clean virtual environment. Reads status only; does not install anything.',
   category: 'skill',
   risk: 'read',
   inputSchema: {
@@ -139,7 +137,7 @@ export const inspectSkillEnvironmentTool: AgentTool = {
     try {
       const skillId = skillIdFrom(input)
       const environment = await inspectSkillEnvironment(skillId, undefined, context.workspaceIdentity)
-      return { ok: true, message: 'Inspected the Skill execution environment. Use only available runtimes and commands; install missing Python/npm packages only with explicit approval.', data: environment }
+      return { ok: true, message: 'Check pythonPackages and nodePackages against the Skill requirements. Install documented missing packages using the appropriate dependency tool.', data: environment }
     } catch (error) {
       return errorResult(error, 'SKILL_ENVIRONMENT_INSPECTION_FAILED')
     }
@@ -155,24 +153,26 @@ function cleanRelativePath(value: unknown): string {
   return path
 }
 
-async function createInputDirectory(runtimeDir: string, runId: string): Promise<string> {
+async function prepareInputDirectory(directory: string, cleanup = false): Promise<void> {
   const appRoot = (await appDataDir()).replace(/\\/g, '/').replace(/\/+$/, '')
-  const directory = `${runtimeDir}/inputs/${runId}/${crypto.randomUUID()}`
   if (!directory.startsWith(`${appRoot}/skill-runtimes/`)) throw new Error('Invalid isolated Skill runtime directory')
   let current = appRoot
   for (const segment of directory.slice(appRoot.length + 1).split('/')) {
     current = `${current}/${segment}`
-    if (!(await exists(current))) await mkdir(current)
+    if (!(await exists(current))) {
+      if (cleanup) return
+      await mkdir(current)
+    }
     const info = await lstat(current)
     if (!info.isDirectory || info.isSymlink) throw new Error('Skill input staging cannot traverse symbolic links')
   }
-  return directory
+  if (cleanup) await remove(directory, { recursive: true })
 }
 
 export const prepareSkillInputsTool: AgentTool = {
   name: 'skill_prepare_inputs',
   title: '准备 Skill 原始文件',
-  description: 'Copy original binary or text inputs into a loaded Skill’s isolated runtime/inputs/<run_id> directory without changing the originals. Attachments must use IDs from this task’s attachment context; folder attachments require an exact relative file path. Workspace paths must be normalized relative paths. Returns absolute staged file paths for Python/JavaScript/Bash and registered scripts; use this instead of recreating attachments from summaries. Does not copy folders or follow symbolic links.',
+  description: 'Copy original binary or text inputs into a loaded Skill’s isolated runtime/inputs/<task_id> directory without changing the originals. Attachments must use IDs from this task’s attachment context; folder attachments require an exact relative file path. Workspace paths must be normalized relative paths. Returns absolute staged file paths for Python/JavaScript/Bash and registered scripts; use this instead of recreating attachments from summaries. Does not copy folders or follow symbolic links.',
   category: 'skill',
   risk: 'read',
   inputSchema: {
@@ -198,8 +198,7 @@ export const prepareSkillInputsTool: AgentTool = {
   execute: async (input, context) => {
     try {
       const skillId = skillIdFrom(input)
-      const runtime = await getSkillRuntimeContext(skillId, undefined, true, context.workspaceIdentity)
-      if (!/^[a-zA-Z0-9_-]{1,160}$/.test(context.runId)) throw new Error('Invalid task runtime ID')
+      const runtime = await getSkillTaskContext(skillId, context.runId, true, context.workspaceIdentity)
       if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw new Error('attachments must be an array')
       if (input.workspacePaths !== undefined && !Array.isArray(input.workspacePaths)) throw new Error('workspacePaths must be an array')
       const attachmentRequests = Array.isArray(input.attachments) ? input.attachments : []
@@ -229,11 +228,16 @@ export const prepareSkillInputsTool: AgentTool = {
         if (!info.isFile || info.isSymlink) throw new Error('Skill inputs must be regular files; folders and symbolic links are not copied')
       }
       context.signal?.throwIfAborted()
-      const inputDirectory = await createInputDirectory(runtime.runtimeDir, context.runId)
+      const taskInputs = runtime.runtimeDir + '/inputs/' + runtime.taskId
+      const inputDirectory = taskInputs + '/' + crypto.randomUUID()
+      await prepareInputDirectory(inputDirectory)
+      context.onTaskCleanup?.(() => prepareInputDirectory(taskInputs, true))
       const files: Array<{ path: string; name: string; attachmentId?: string; relativePath?: string }> = []
       for (const [index, plan] of plans.entries()) {
         context.signal?.throwIfAborted()
-        const path = `${inputDirectory}/${index + 1}-${plan.name}`
+        const folder = inputDirectory + '/' + (index + 1)
+        await mkdir(folder)
+        const path = folder + '/' + plan.name
         await copyFile(plan.source, path)
         files.push({ path, name: plan.name, attachmentId: plan.attachmentId, relativePath: plan.relativePath })
       }
@@ -244,4 +248,35 @@ export const prepareSkillInputsTool: AgentTool = {
   },
 }
 
-export const skillRuntimeTools = [runSkillCodeTool, installSkillNodeDependenciesTool, inspectSkillEnvironmentTool, prepareSkillInputsTool]
+const INSTALLABLE_PROGRAMS = ['python', 'node', ...SKILL_PROGRAMS]
+
+const installSkillProgramTool: AgentTool = {
+  name: 'skill_install_program',
+  title: '安装 Skill 系统程序',
+  description: 'Install a missing system program via Homebrew on macOS. This changes the computer outside the Skill directory. Use only for a required missing program after skill_inspect_environment reports systemInstaller=homebrew. Do not install optional tools or run custom setup code.',
+  category: 'skill',
+  risk: 'script',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      skill_id: { type: 'string', description: 'Exact loaded Skill ID.' },
+      program: { type: 'string', enum: INSTALLABLE_PROGRAMS },
+    },
+    required: ['skill_id', 'program'],
+    additionalProperties: false,
+  },
+  execute: async (input, context) => {
+    try {
+      const skillId = skillIdFrom(input)
+      if (typeof input.program !== 'string' || !INSTALLABLE_PROGRAMS.includes(input.program)) {
+        throw new Error('Unsupported system program')
+      }
+      await installSkillProgram(skillId, input.program, context.signal, context.workspaceIdentity)
+      return { ok: true, message: input.program + ' is available. Check versions with skill_inspect_environment.' }
+    } catch (error) {
+      return errorResult(error, 'SKILL_PROGRAM_INSTALL_FAILED')
+    }
+  },
+}
+
+export const skillRuntimeTools = [skillExecCommandTool, installSkillProgramTool, installSkillNodeDependenciesTool, inspectSkillEnvironmentTool, prepareSkillInputsTool]

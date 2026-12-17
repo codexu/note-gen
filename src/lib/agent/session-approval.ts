@@ -15,17 +15,8 @@ export function getSessionApprovalScope(
     return null
   }
 
-  if (toolName === 'skill_execute_script' && tool.name === 'skill_execute_script') {
-    const skillId = typeof params.skill_id === 'string' ? params.skill_id : ''
-    const scriptId = typeof params.script_id === 'string' ? params.script_id : ''
-    const args = Array.isArray(params.args)
-      ? params.args.map(String)
-      : Array.isArray(params.arguments)
-        ? params.arguments.map(String)
-        : []
-    const permissionKey = skillId && scriptId
-      ? getSkillScriptPermissionKey(skillId, scriptId, args)
-      : null
+  if (toolName === 'skill_exec_command' && tool.name === toolName) {
+    const permissionKey = getSkillScriptPermissionKey(params)
     return permissionKey ? { type: 'runtime-script', permissionKey } : null
   }
 

@@ -44,11 +44,13 @@ const toolIcons: Record<string, LucideIcon> = {
   knowledge_read_sources: BookOpen,
   knowledge_cite_sources: Link2,
   skill_search_remote: Search,
+  skill_exec_command: Terminal,
   skill_run_code: Terminal,
   skill_execute_script: Terminal,
   skill_install_package: PackagePlus,
   skill_install_source: PackagePlus,
   skill_install_python_dependencies: PackagePlus,
+  skill_install_program: PackagePlus,
   skill_install_node_dependencies: PackagePlus,
   skill_validate_package: CheckCircle2,
   skill_uninstall: Trash2,
@@ -140,7 +142,10 @@ function getToolActivityTarget(event: AgentTraceEvent) {
 
   const skillId = getStringInput(input, "skill_id")
   if (skillId) {
-    return truncateActivityTarget(skillId)
+    const entry = event.toolName === "skill_exec_command"
+      ? getStringInput(input, "program") ?? getStringInput(input, "script_id") ?? getStringInput(input, "language")
+      : undefined
+    return truncateActivityTarget(entry ? [skillId, entry].join(" · ") : skillId)
   }
 
   const url = getStringInput(input, "url")

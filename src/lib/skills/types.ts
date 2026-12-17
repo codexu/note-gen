@@ -292,7 +292,7 @@ export const DEFAULT_USER_INVOCABLE = true
 export const SCRIPT_EXTENSIONS: Record<ScriptType, string[]> = {
   python: ['.py'],
   bash: ['.sh', '.bash'],
-  javascript: ['.js', '.mjs'],
+  javascript: ['.js', '.mjs', '.cjs'],
   node: ['.js'],
   shell: ['.sh'],
 }

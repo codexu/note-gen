@@ -1,8 +1,6 @@
 import { Tool, ToolResult } from '../types'
 import { skillManager } from '@/lib/skills'
-import { executeSkillRuntime, getSkillWorkspaceIdentity, installSkillPythonDependencies } from '@/lib/skills/runtime'
-import { getWorkspacePath } from '@/lib/workspace'
-import useArticleStore from '@/stores/article'
+import { installSkillPythonDependencies } from '@/lib/skills/runtime'
 
 /**
  * 选择 Skill 工具
@@ -248,55 +246,6 @@ export const loadSkillContentTool: Tool = {
   },
 }
 
-/**
- * 执行 Skill 脚本工具
- * 只能执行 Skill 加载阶段登记的 scripts/ 脚本。
- */
-export const executeSkillScriptTool: Tool = {
-  name: 'execute_skill_script',
-  description: `Execute one registered script from a loaded Skill.
-
-- script_id must exactly match an entry shown under the Skill's Available Scripts list.
-- Arbitrary commands, inline code, modules, absolute script paths, and generated runtime scripts are not supported.
-- Pass only data arguments needed by the registered script.
-- User-visible files must be written to the SKILL_OUTPUT_DIR environment variable.`,
-  category: 'system',
-  requiresConfirmation: false,
-  parameters: [
-    {
-      name: 'skill_id',
-      type: 'string',
-      description: 'The ID of the Skill (e.g., "pptx", "pdf", "weekly")',
-      required: true,
-    },
-    {
-      name: 'script_id',
-      type: 'string',
-      description: 'Registered script ID from the Skill Available Scripts list, e.g. "thumbnail.py" or "office/unpack.py".',
-      required: true,
-    },
-    {
-      name: 'args',
-      type: 'array',
-      description: 'Data arguments passed to the registered script. Maximum 20 items. Do not include an interpreter or script path.',
-      required: false,
-    },
-    {
-      name: 'arguments',
-      type: 'array',
-      description: 'Alias for args. Prefer args; this field is accepted for compatibility with models that emit "arguments".',
-      required: false,
-    },
-    {
-      name: 'timeout',
-      type: 'number',
-      description: 'Timeout in milliseconds for script execution. Default is 60000ms (1 minute). Maximum is 300000ms (5 minutes).',
-      required: false,
-    },
-  ],
-  execute: async (params: Record<string, any>): Promise<ToolResult> => executeRegisteredSkillScript(params),
-}
-
 export const installSkillPythonDependenciesTool: Tool = {
   name: 'install_skill_python_dependencies',
   description: `Create or update this Skill's isolated Python environment with explicitly named PyPI packages.
@@ -304,7 +253,7 @@ export const installSkillPythonDependenciesTool: Tool = {
 - Use only after a registered Python script reports a missing dependency or the Skill explicitly documents it.
 - Never guess packages from arbitrary stderr and never call this tool automatically.
 - URLs, local paths, flags, environment markers, and source distributions are rejected.
-- Every invocation requires user confirmation.`,
+- NoteGen applies the current permission mode.`,
   category: 'system',
   requiresConfirmation: true,
   parameters: [
@@ -352,85 +301,8 @@ export async function installSkillDependencies(
   }
 }
 
-export async function executeRegisteredSkillScript(
-  params: Record<string, any>,
-  signal?: AbortSignal,
-  expectedWorkspaceIdentity?: string,
-): Promise<ToolResult> {
-    try {
-      const workspaceIdentity = expectedWorkspaceIdentity ?? getSkillWorkspaceIdentity(await getWorkspacePath())
-      const { skill_id, script_id, timeout } = params
-      const rawArgs = Array.isArray(params.args)
-        ? params.args
-        : Array.isArray(params.arguments)
-          ? params.arguments
-          : []
-      const args = rawArgs.map((arg) => String(arg))
-
-      if (!skill_id || typeof skill_id !== 'string') {
-        return {
-          success: false,
-          error: 'Invalid skill_id: must be a non-empty string',
-        }
-      }
-
-      if (!script_id || typeof script_id !== 'string') {
-        return {
-          success: false,
-          error: 'Invalid script_id: must identify a registered Skill script',
-        }
-      }
-
-      const outcome = await executeSkillRuntime({
-        skillId: skill_id,
-        scriptId: script_id,
-        args,
-        timeout,
-        signal,
-        expectedWorkspaceIdentity: workspaceIdentity,
-      })
-
-      const outputFiles = [...(outcome.data.output_files || []), ...(outcome.data.partial_output_files || [])]
-      try {
-        if (outputFiles.length > 0 && getSkillWorkspaceIdentity(await getWorkspacePath()) === workspaceIdentity) {
-          const articleStore = useArticleStore.getState()
-          let insertedAny = false
-
-          for (const outputFile of outputFiles) {
-            if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== workspaceIdentity) break
-            const inserted = articleStore.insertLocalEntry(outputFile, false)
-            insertedAny = insertedAny || inserted
-            await articleStore.ensurePathExpanded(outputFile)
-          }
-
-          if (!insertedAny && getSkillWorkspaceIdentity(await getWorkspacePath()) === workspaceIdentity) {
-            await articleStore.loadFileTree()
-          }
-        }
-      } catch (error) {
-        // File-tree refresh must not replace the actual process result and logs.
-        console.error('[execute_skill_script] Failed to refresh output files', error)
-      }
-
-      return outcome
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-
-      console.error('[execute_skill_script] Execution error', {
-        error: errorMessage,
-        errorStack: error instanceof Error ? error.stack : undefined,
-      })
-
-      return {
-        success: false,
-        error: `Script execution error: ${errorMessage}`,
-      }
-    }
-}
-
 export const systemTools: Tool[] = [
   selectSkillTool,
   loadSkillContentTool,
-  executeSkillScriptTool,
   installSkillPythonDependenciesTool,
 ]

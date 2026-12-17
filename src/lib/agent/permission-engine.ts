@@ -48,6 +48,11 @@ export class AgentPermissionEngine {
     input: Record<string, unknown>,
     mode: AgentPermissionMode = 'ask'
   ): PermissionDecision {
+    // Availability, input validation and workspace isolation still apply at dispatch.
+    if (mode === 'auto-edit' && (tool.category === 'skill' || tool.category === 'mcp')) {
+      return { allowed: true, requiresApproval: false }
+    }
+
     if (tool.risk === 'read') {
       return {
         allowed: true,
@@ -103,20 +108,7 @@ export class AgentPermissionEngine {
     if (tool.risk === 'script') {
       // Only immutable, registered scripts may receive session approval.
       // Generated source and dependency installs always require their own approval.
-      if (tool.name !== 'skill_execute_script') {
-        return { allowed: true, requiresApproval: true, canApproveForSession: false }
-      }
-      const skillId = typeof input.skill_id === 'string' ? input.skill_id : ''
-      const scriptId = typeof input.script_id === 'string' ? input.script_id : ''
-      const args = Array.isArray(input.args)
-        ? input.args.map(String)
-        : Array.isArray(input.arguments)
-          ? input.arguments.map(String)
-          : []
-      const permissionKey = skillId && scriptId
-        ? getSkillScriptPermissionKey(skillId, scriptId, args)
-        : null
-
+      const permissionKey = tool.name === 'skill_exec_command' ? getSkillScriptPermissionKey(input) : null
       return {
         allowed: true,
         requiresApproval: true,

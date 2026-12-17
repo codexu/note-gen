@@ -50,7 +50,7 @@ function recoveryResult(call: Record<string, unknown>) {
 }
 
 function isSkillRun(call: Record<string, unknown>) {
-  return ['skill_run_code', 'skill_execute_script', 'execute_skill_script', 'run_skill_script'].includes(String(call.toolName))
+  return ['skill_exec_command', 'skill_run_code', 'skill_execute_script', 'execute_skill_script', 'run_skill_script'].includes(String(call.toolName))
 }
 
 function recoveryTool(call: Record<string, unknown>, detailed = false): Record<string, unknown> {
@@ -64,6 +64,7 @@ function recoveryTool(call: Record<string, unknown>, detailed = false): Record<s
     language: recoveryText(params.language ?? data.language, 40),
     script_id: recoveryText(params.script_id ?? data.script_id, 160),
     execution_id: recoveryText(data.execution_id, 80),
+    task_id: recoveryText(data.task_id, 80),
     exit_code: typeof data.exit_code === 'number' ? data.exit_code : undefined,
     error: recoveryText(result.error, detailed ? 500 : 240),
     message: detailed ? recoveryText(result.message, 500) : undefined,

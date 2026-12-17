@@ -127,6 +127,12 @@ const TOOL_CONFIRMATION_DISPLAY: Record<string, ToolConfirmationDisplayConfig> =
     descriptionKey: 'record.chat.input.agent.confirmation.tools.delete_folder.description',
     summaryFields: ['folderPath'],
   },
+  skill_exec_command: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.skill_exec_command.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.skill_exec_command.description',
+    summaryFields: ['skill_id', 'script_id', 'program', 'language', 'code', 'args', 'workdir', 'create_dirs', 'timeout'],
+    contentFields: ['code'],
+  },
   skill_execute_script: {
     titleKey: 'record.chat.input.agent.confirmation.tools.execute_skill_script.title',
     descriptionKey: 'record.chat.input.agent.confirmation.tools.execute_skill_script.description',
@@ -142,6 +148,11 @@ const TOOL_CONFIRMATION_DISPLAY: Record<string, ToolConfirmationDisplayConfig> =
     descriptionKey: 'record.chat.input.agent.confirmation.tools.run_skill_code.description',
     summaryFields: ['skill_id', 'language', 'code', 'args', 'timeout'],
     contentFields: ['code'],
+  },
+  skill_install_program: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.install_skill_program.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.install_skill_program.description',
+    summaryFields: ['skill_id', 'program'],
   },
   skill_install_node_dependencies: {
     titleKey: 'record.chat.input.agent.confirmation.tools.install_skill_node_dependencies.title',

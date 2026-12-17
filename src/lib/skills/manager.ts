@@ -968,11 +968,7 @@ class SkillManager {
       throw new Error(`Skill resource is binary and cannot be read as UTF-8 text: ${normalized}`)
     }
 
-    const content = await this.readFileContent(resource.storedPath, skill.metadata.scope)
-    const maxLength = 100_000
-    return content.length > maxLength
-      ? `${content.slice(0, maxLength)}\n\n[Resource truncated at ${maxLength} characters]`
-      : content
+    return this.readFileContent(resource.storedPath, skill.metadata.scope)
   }
 }
 

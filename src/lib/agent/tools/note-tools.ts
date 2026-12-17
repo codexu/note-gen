@@ -362,7 +362,7 @@ export const createFileTool: Tool = {
     {
       name: 'folderPath',
       type: 'string',
-      description: 'Optional: subfolder path, defaults to root directory. For temporary scripts executed by execute_skill_script, prefer paths like "skills/pptx/runtime"',
+      description: 'Optional subfolder path. Defaults to the workspace root. Use skill_exec_command for task code.',
       required: false,
     },
   ],

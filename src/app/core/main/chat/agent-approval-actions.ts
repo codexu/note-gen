@@ -4,7 +4,7 @@ import useChatStore from "@/stores/chat"
 import useSettingStore from "@/stores/setting"
 import emitter from "@/lib/emitter"
 
-export type AgentApprovalScope = "once" | "conversation"
+export type AgentApprovalScope = NonNullable<ConfirmationRecord["scope"]>
 
 function getActionableConfirmation(expectedId?: string) {
   const latestState = useChatStore.getState()
@@ -28,7 +28,9 @@ export function confirmPendingAgentAction(scope: AgentApprovalScope = "once", ex
 
   const effectiveScope = scope === "conversation" && pendingConfirmation.canApproveForSession
     ? "conversation"
-    : "once"
+    : scope === "skill-task" && pendingConfirmation.canApproveSkillTask && pendingConfirmation.toolName === "skill_exec_command"
+      ? "skill-task"
+      : "once"
   const confirmationRecord: ConfirmationRecord = {
     id: pendingConfirmation.id,
     runId: pendingConfirmation.runId,

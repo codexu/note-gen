@@ -467,7 +467,11 @@ function configureChatSession(
         const agent = getAgentState()
         if (agent.pendingConfirmation?.id !== id) {
           const record = agent.confirmationHistory.findLast(item => item.id === id)
-          finish(record?.status === 'confirmed' ? 'approved' : record?.status === 'superseded' ? 'steered' : 'denied')
+          if (record?.status === 'confirmed') {
+            finish(record.scope === 'skill-task' ? 'approved-skill-task' : 'approved')
+          } else {
+            finish(record?.status === 'superseded' ? 'steered' : 'denied')
+          }
         } else if (agent.runId !== runId || agent.activeChatId !== chatId
           || !agent.isRunning
           || (chatId !== undefined && chatId < 0 && (!state.isTemporaryConversation || !state.chats.some(chat => chat.id === chatId)))) {

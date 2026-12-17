@@ -128,6 +128,9 @@ export interface AgentSkillSummary {
 }
 
 export interface AgentToolExecutionContext {
+  onTaskCleanup?: (cleanup: () => Promise<void>) => void
+  skillCommand?: import('@/lib/skills/runtime').PreparedSkillCommand
+  onProgress?: (message: string) => void
   aiConfig?: AiConfig
   startConversationTask?: (firstMessage: Chat) => void
   requestUserQuestion?: (questions: AgentUserQuestion[], signal?: AbortSignal) => Promise<AgentUserAnswer[] | null>
@@ -153,6 +156,7 @@ export interface AgentChange {
 }
 
 export interface AgentEditPreview {
+  canApproveSkillTask?: boolean
   parseInlineMarkdown?: boolean
   kind?: 'editor' | 'file'
   operation?: 'create' | 'update' | 'delete'
@@ -293,7 +297,7 @@ export interface AgentSteeringPayload {
   imageAttachments?: AgentImageAttachment[]
 }
 
-export type AgentApprovalDecision = 'approved' | 'denied' | 'steered'
+export type AgentApprovalDecision = 'approved' | 'approved-skill-task' | 'denied' | 'steered'
 
 export interface AgentUserQuestion {
   question: string
@@ -325,14 +329,7 @@ export interface AgentRuntimeCallbacks {
   requestConfirmation?: (
     toolName: string,
     params: Record<string, unknown>,
-    context?: {
-      previewParams?: Record<string, unknown>
-      originalContent?: string
-      modifiedContent?: string
-      filePath?: string
-      from?: number
-      to?: number
-    }
+    context?: AgentEditPreview
   ) => Promise<AgentApprovalDecision>
 }
 
@@ -395,7 +392,7 @@ export interface ConfirmationRecord {
   params: Record<string, any>
   status: 'pending' | 'confirmed' | 'cancelled' | 'superseded'
   timestamp: number
-  scope?: 'once' | 'conversation'
+  scope?: 'once' | 'conversation' | 'skill-task'
   sessionApprovalType?: 'runtime-script'
   sessionApprovalKey?: string
 }

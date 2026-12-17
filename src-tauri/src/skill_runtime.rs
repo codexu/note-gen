@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::SeekFrom;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -11,6 +11,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
+use tauri::ipc::Channel;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -23,7 +24,7 @@ const MAX_CAPTURE_LINES: usize = 2000;
 const MAX_LOG_BYTES: usize = 10 * 1024 * 1024;
 const MIN_TIMEOUT_MS: u64 = 1_000;
 const MAX_TIMEOUT_MS: u64 = 300_000;
-const MAX_CODE_BYTES: usize = 200 * 1024;
+const MAX_CODE_BYTES: usize = 128 * 1024;
 
 #[derive(Default)]
 pub struct SkillProcessManager {
@@ -40,34 +41,37 @@ struct RunningProcess {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RunSkillScriptRequest {
+pub struct SkillCommandRequest {
     execution_id: String,
+    task_id: String,
     skill_id: String,
     skill_root: String,
     runtime_dir: String,
-    output_dir: String,
-    script_id: String,
-    script_hash: String,
-    script_type: String,
+    workspace_root: String,
+    command: SkillCommand,
     #[serde(default)]
     args: Vec<String>,
+    workdir: String,
+    #[serde(default)]
+    create_dirs: Vec<String>,
     timeout_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum SkillCommand {
+    Script { id: String, hash: String },
+    Code { language: String, code: String, hash: String },
+    Program { name: String },
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RunSkillCodeRequest {
-    execution_id: String,
-    skill_id: String,
-    skill_root: String,
-    runtime_dir: String,
-    output_dir: String,
-    language: String,
-    code: String,
-    code_hash: String,
-    #[serde(default)]
-    args: Vec<String>,
-    timeout_ms: u64,
+pub struct SkillCommandResult {
+    #[serde(flatten)]
+    process: RunSkillScriptResult,
+    output_files: Vec<String>,
+    output_scan_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,6 +163,10 @@ pub struct SkillEnvironmentStatus {
     node: SkillCommandStatus,
     npm: SkillCommandStatus,
     commands: Vec<SkillCommandStatus>,
+    system_installer: Option<&'static str>,
+    sandbox: Option<&'static str>,
+    python_packages: Option<BTreeMap<String, String>>,
+    node_packages: Option<BTreeMap<String, String>>,
 }
 
 struct CaptureResult {
@@ -166,154 +174,253 @@ struct CaptureResult {
     truncated: bool,
 }
 
+// All Skill entry points share the same task directory, process lifecycle and
+// dependency environment. The frontend supplies a task ID, never a free-form cwd.
 #[tauri::command]
-pub async fn run_skill_script(
+pub async fn run_skill_command(
     app_handle: AppHandle,
     manager: State<'_, SkillProcessManager>,
-    request: RunSkillScriptRequest,
-) -> Result<RunSkillScriptResult, String> {
-    validate_request(&request)?;
+    request: SkillCommandRequest,
+    on_output: Channel<String>,
+) -> Result<SkillCommandResult, String> {
+    if !is_safe_identifier(&request.skill_id, 64) || request.create_dirs.len() > 20 {
+        return Err("Invalid Skill ID or too many directories".to_string());
+    }
+    validate_arguments(&request.args)?;
     let execution_id = Uuid::parse_str(&request.execution_id)
-        .map_err(|_| "Invalid Skill execution ID".to_string())?
-        .to_string();
+        .map_err(|_| "Invalid Skill execution ID".to_string())?.to_string();
+    let task_id = Uuid::parse_str(&request.task_id)
+        .map_err(|_| "Invalid Skill task ID".to_string())?.to_string();
     let pending = register_pending_execution(&manager, &execution_id).await?;
     let result = async {
+        validate_absolute_path(&request.workspace_root, "Workspace")?;
+        let workspace = canonical_directory(&request.workspace_root, "Workspace")?;
         let skill_root = canonical_directory(&request.skill_root, "Skill root")?;
         validate_skill_root(&app_handle, &skill_root, &request.skill_id)?;
-        let scripts_root = canonical_directory(
-            &skill_root.join("scripts").to_string_lossy(),
-            "Skill scripts directory",
-        )?;
-        let script_path = tokio::fs::canonicalize(skill_root.join("scripts").join(&request.script_id))
-            .await
-            .map_err(|error| format!("Failed to resolve registered Skill script: {error}"))?;
-        if !script_path.starts_with(&scripts_root) || !script_path.is_file() {
-            return Err("Skill script must be a regular file below scripts/".to_string());
+        let global = app_handle.path().app_data_dir().map_err(|e| e.to_string())?
+            .join("skills").join(&request.skill_id);
+        if skill_root != workspace.join("skills").join(&request.skill_id)
+            && global.canonicalize().ok().as_ref() != Some(&skill_root) {
+            return Err("Skill does not belong to the active workspace".to_string());
         }
-        verify_hash(&script_path, &request.script_hash).await?;
-
         validate_absolute_path(&request.runtime_dir, "Skill runtime directory")?;
-        validate_absolute_path(&request.output_dir, "Skill output directory")?;
-        let runtime_dir =
-            ensure_canonical_directory(&request.runtime_dir, "Skill runtime directory").await?;
-        let output_dir =
-            ensure_canonical_directory(&request.output_dir, "Skill output directory").await?;
+        let runtime_dir = canonical_directory(&request.runtime_dir, "Skill runtime directory")?;
         validate_managed_runtime_directory(&app_handle, &runtime_dir, &request.runtime_dir, &skill_root, &request.skill_id)?;
-        validate_requested_output_directory(&request.output_dir, &output_dir, &request.skill_id)?;
-        let runtime_lock = lock_for_runtime(&manager, &runtime_dir).await;
-        let _runtime_guard = acquire_runtime_lock(runtime_lock, &pending).await?;
+        let lock = lock_for_runtime(&manager, &runtime_dir).await;
+        let _guard = acquire_runtime_lock(lock, &pending).await?;
+        let output_dir = task_directory(&workspace, &format!("outputs/{}/runs/{task_id}", request.skill_id)).await?;
+        validate_output_directory(&output_dir, &request.skill_id)?;
+        let cwd = task_directory(&output_dir, &request.workdir).await?;
+        for directory in &request.create_dirs {
+            task_directory(&output_dir, directory).await?;
+        }
+        let before = scan_outputs(&output_dir).await;
+        // Keep generated source and scratch files alive through process exit and pipe draining.
+        let scratch = tempfile::Builder::new().prefix("ng-").tempdir()
+            .map_err(|error| format!("Failed to create Skill temporary directory: {error}"))?;
+        let temp_dir = scratch.path().canonicalize().map_err(|error| error.to_string())?;
+        let scripts_root = skill_root.join("scripts");
+        let (program, args) = match &request.command {
+            SkillCommand::Program { name } => {
+                // Only document programs already exposed by environment inspection.
+                if !matches!(name.as_str(), "soffice" | "pdftoppm" | "pdftotext" | "pandoc" | "qpdf" | "tesseract") {
+                    return Err("Unsupported Skill command".to_string());
+                }
+                let path = inspect_command(name).await.path
+                    .ok_or_else(|| format!("Required command is unavailable: {name}"))?;
+                (SkillProgram::plain(path), request.args.clone())
+            }
+            SkillCommand::Script { id, hash } => {
+                validate_relative_script_id(id)?;
+                validate_hash(hash)?;
+                let path = scripts_root.join(id);
+                let script = tokio::fs::canonicalize(&path).await
+                    .map_err(|error| format!("Failed to resolve registered Skill script: {error}"))?;
+                if script != path || !script.is_file() {
+                    return Err("Skill script must be a regular file below scripts/".to_string());
+                }
+                let language = match script.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
+                    "py" => "python",
+                    "js" | "mjs" | "cjs" => "javascript",
+                    "sh" | "bash" => "bash",
+                    _ => return Err("Unsupported Skill script extension".to_string()),
+                };
+                verify_hash(&script, hash).await?;
+                let program = resolve_interpreter(language, &manager, &execution_id, &runtime_dir).await?;
+                verify_hash(&script, hash).await?;
+                (program, build_command_args(language, &script, &scripts_root, &request.args))
+            }
+            SkillCommand::Code { language, code, hash } => {
+                let script = prepare_source(&temp_dir, language, code, hash).await?;
+                let program = resolve_interpreter(language, &manager, &execution_id, &runtime_dir).await?;
+                verify_hash(&script, hash).await?;
+                (program, build_command_args(language, &script, &scripts_root, &request.args))
+            }
+        };
         ensure_not_cancelled(&pending)?;
-
-        let program = resolve_interpreter(&request.script_type, Some(&runtime_dir)).await?;
-        let command_args = build_command_args(
-            &request.script_type,
-            &script_path,
-            &scripts_root,
-            &request.args,
-        );
-
-        execute_skill_process(
+        let process = execute_skill_process(
             &manager, execution_id.clone(), &skill_root, &runtime_dir, &output_dir,
-            program, command_args, request.timeout_ms,
-        ).await
+            &cwd, &temp_dir, program, args, request.timeout_ms, Some(on_output),
+        ).await?;
+        let after = scan_outputs(&output_dir).await;
+        let mut files: Vec<_> = after.files.into_iter()
+            .filter(|(name, stamp)| before.files.get(name) != Some(stamp))
+            .map(|(name, _)| name).collect();
+        files.sort();
+        Ok(SkillCommandResult {
+            process,
+            output_files: files,
+            output_scan_error: before.error.or(after.error),
+        })
     }.await;
     manager.pending.lock().await.remove(&execution_id);
     result
 }
 
-#[tauri::command]
-pub async fn run_skill_code(
-    app_handle: AppHandle,
-    manager: State<'_, SkillProcessManager>,
-    request: RunSkillCodeRequest,
-) -> Result<RunSkillScriptResult, String> {
-    if !is_safe_identifier(&request.skill_id, 64) {
-        return Err("Invalid Skill ID".to_string());
+async fn task_directory(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut path = base.to_path_buf();
+    if relative == "." {
+        return Ok(path);
     }
-    validate_arguments(&request.args)?;
-    if request.code.is_empty() || request.code.len() > MAX_CODE_BYTES {
-        return Err(format!("Skill code must contain between 1 and {MAX_CODE_BYTES} UTF-8 bytes"));
+    if relative.len() > 1024 || relative.split('/').count() > 12 {
+        return Err("Skill directory is too long or deeply nested".to_string());
     }
-    validate_hash(&request.code_hash)?;
-    let code_hash = format!("{:x}", Sha256::digest(request.code.as_bytes()));
-    if !code_hash.eq_ignore_ascii_case(&request.code_hash) {
+    for name in relative.split('/') {
+        if name.is_empty() || name.starts_with('.') || name.contains(['\\', ':', '\0']) {
+            return Err("Expected a task-relative directory without traversal".to_string());
+        }
+        path.push(name);
+        match tokio::fs::create_dir(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Cannot create Skill directory: {e}")),
+        }
+        let info = tokio::fs::symlink_metadata(&path).await.map_err(|e| e.to_string())?;
+        if !info.is_dir() || info.is_symlink() || path.canonicalize().ok().as_ref() != Some(&path) {
+            return Err("Skill directory cannot be redirected".to_string());
+        }
+    }
+    Ok(path)
+}
+
+async fn prepare_source(
+    temp_dir: &Path, language: &str, code: &str, hash: &str,
+) -> Result<PathBuf, String> {
+    if code.is_empty() || code.len() > MAX_CODE_BYTES || code.contains('\0') {
+        return Err("Invalid Skill source size or content".to_string());
+    }
+    validate_hash(hash)?;
+    if format!("{:x}", Sha256::digest(code.as_bytes())) != hash {
         return Err("Skill code changed after approval".to_string());
     }
-    let extension = match request.language.as_str() {
+    let extension = match language {
         "python" => "py",
         "javascript" => "cjs",
+        "javascript-module" => "mjs",
         "bash" => "sh",
-        _ => return Err("Skill code language must be python, javascript, or bash".to_string()),
+        _ => return Err("Unsupported Skill language".to_string()),
     };
-    let execution_id = Uuid::parse_str(&request.execution_id)
-        .map_err(|_| "Invalid Skill execution ID".to_string())?
-        .to_string();
-    let pending = register_pending_execution(&manager, &execution_id).await?;
-    let result = async {
-        validate_absolute_path(&request.runtime_dir, "Skill runtime directory")?;
-        validate_absolute_path(&request.output_dir, "Skill output directory")?;
-        let skill_root = canonical_directory(&request.skill_root, "Skill root")?;
-        validate_skill_root(&app_handle, &skill_root, &request.skill_id)?;
-        let runtime_dir = ensure_canonical_directory(&request.runtime_dir, "Skill runtime directory").await?;
-        validate_managed_runtime_directory(&app_handle, &runtime_dir, &request.runtime_dir, &skill_root, &request.skill_id)?;
-        let output_dir = ensure_canonical_directory(&request.output_dir, "Skill output directory").await?;
-        validate_requested_output_directory(&request.output_dir, &output_dir, &request.skill_id)?;
-        if !output_dir.ends_with(Path::new("runs").join(&execution_id)) {
-            return Err("Generated Skill code must use its own runs/<execution-id> output directory".to_string());
-        }
-        let runtime_lock = lock_for_runtime(&manager, &runtime_dir).await;
-        let _runtime_guard = acquire_runtime_lock(runtime_lock, &pending).await?;
-        ensure_not_cancelled(&pending)?;
-        let generated_dir = ensure_canonical_directory(
-            &runtime_dir.join("generated").to_string_lossy(), "Generated Skill code directory",
-        ).await?;
-        if !generated_dir.starts_with(&runtime_dir) || generated_dir.starts_with(&skill_root) {
-            return Err("Generated Skill code must remain in its managed runtime directory".to_string());
-        }
-        let script_path = generated_dir.join(format!("{code_hash}.{extension}"));
-        let temporary_path = generated_dir.join(format!("{execution_id}.tmp"));
-        let mut temporary = tokio::fs::OpenOptions::new()
-            .write(true).create_new(true).open(&temporary_path).await
-            .map_err(|error| format!("Failed to create approved Skill code: {error}"))?;
-        let write_result = async {
-            temporary.write_all(request.code.as_bytes()).await?;
-            temporary.flush().await
-        }.await;
-        drop(temporary);
-        if let Err(error) = write_result {
-            let _ = tokio::fs::remove_file(&temporary_path).await;
-            return Err(format!("Failed to write approved Skill code: {error}"));
-        }
-        if script_path.exists() {
-            let metadata = tokio::fs::symlink_metadata(&script_path).await
-                .map_err(|error| format!("Failed to inspect generated Skill code: {error}"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                let _ = tokio::fs::remove_file(&temporary_path).await;
-                return Err("Generated Skill code path must be a regular file".to_string());
+    let script_path = temp_dir.join(format!("{hash}.{extension}"));
+    let mut script = tokio::fs::OpenOptions::new()
+        .write(true).create_new(true).open(&script_path).await
+        .map_err(|error| format!("Failed to create Skill source: {error}"))?;
+    script.write_all(code.as_bytes()).await.map_err(|error| error.to_string())?;
+    script.flush().await.map_err(|error| error.to_string())?;
+    Ok(script_path)
+}
+
+#[derive(Default)]
+struct OutputScan {
+    files: HashMap<String, (u64, std::time::SystemTime)>,
+    error: Option<String>,
+}
+
+// Scope both snapshots to this run. Never follow links or promote executables
+// into clickable chat artifacts. Report incomplete scans instead of silently
+// dropping the tail of a large document conversion.
+async fn scan_outputs(root: &Path) -> OutputScan {
+    let mut scan = OutputScan::default();
+    let result: Result<(), String> = async {
+        let mut stack = vec![(root.to_path_buf(), 0)];
+        let mut entries = 0;
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 16 || dir.canonicalize().ok().as_ref() != Some(&dir) {
+                return Err("Output directory changed or exceeded the depth limit".into());
             }
-            let result = verify_hash(&script_path, &code_hash).await;
-            let _ = tokio::fs::remove_file(&temporary_path).await;
-            result?;
-        } else if let Err(error) = tokio::fs::rename(&temporary_path, &script_path).await {
-            let _ = tokio::fs::remove_file(&temporary_path).await;
-            return Err(format!("Failed to prepare approved Skill code: {error}"));
+            let mut reader = tokio::fs::read_dir(&dir).await.map_err(|e| e.to_string())?;
+            while let Some(entry) = reader.next_entry().await.map_err(|e| e.to_string())? {
+                entries += 1;
+                if entries > 4096 {
+                    return Err("Output scan reached the 4096 entry limit".into());
+                }
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name.starts_with('.') || name.contains(['\\', ':']) || name == "node_modules" {
+                    continue;
+                }
+                let path = entry.path();
+                let kind = entry.file_type().await.map_err(|e| e.to_string())?;
+                if kind.is_dir() {
+                    stack.push((path, depth + 1));
+                } else if kind.is_file() {
+                    let ext = path.extension().and_then(|v| v.to_str()).unwrap_or_default().to_ascii_lowercase();
+                    if !matches!(ext.as_str(),
+                        "pdf" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "rtf" | "epub" |
+                        "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "bmp" | "gif" | "svg" |
+                        "json" | "jsonl" | "md" | "txt" | "log" | "xml" | "csv" | "tsv" | "ipynb" | "html" |
+                        "zip" | "tar" | "gz" | "yaml" | "yml" | "tex" | "srt" | "vtt" | "ics" |
+                        "mp3" | "m4a" | "wav" | "flac" | "ogg" | "mp4" | "mov" | "webm") {
+                        continue;
+                    }
+                    let info = entry.metadata().await.map_err(|e| e.to_string())?;
+                    let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+                    scan.files.insert(relative.to_string_lossy().replace('\\', "/"),
+                        (info.len(), info.modified().map_err(|e| e.to_string())?));
+                }
+            }
         }
-        verify_hash(&script_path, &code_hash).await?;
-        let program = if request.language == "python" {
-            ensure_managed_python(&manager, &execution_id, &runtime_dir).await?.to_string_lossy().to_string()
-        } else {
-            resolve_interpreter(&request.language, Some(&runtime_dir)).await?
-        };
-        let command_args = build_command_args(
-            &request.language, &script_path, &skill_root.join("scripts"), &request.args,
-        );
-        execute_skill_process(
-            &manager, execution_id.clone(), &skill_root, &runtime_dir, &output_dir,
-            program, command_args, request.timeout_ms,
-        ).await
+        Ok(())
     }.await;
-    manager.pending.lock().await.remove(&execution_id);
-    result
+    scan.error = result.err();
+    scan
+}
+
+// Apply the profile to scripts and their descendants, never to the host's
+// package manager. A failed sandbox launch must not retry unsandboxed.
+#[cfg(target_os = "macos")]
+fn macos_skill_command(
+    program: &str, skill: &Path, runtime: &Path, output: &Path, temp: &Path,
+) -> Result<Command, String> {
+    const PROFILE: &str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(deny file-read-data
+  (subpath (param "WORKSPACE")) (subpath (param "APPDATA"))
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/Library/Keychains")))
+(allow file-read-data (subpath (param "SKILL")) (subpath (param "PYTHON"))
+  (subpath (param "NODE")) (subpath (param "INPUTS")))
+(allow file-read-data file-write* (subpath (param "OUTPUT")) (subpath (param "TEMP")))
+(allow file-write* (literal "/dev/null") (literal "/dev/tty"))"#;
+    // These roots have already been validated as outputs/<skill>/runs/<task>
+    // and skill-runtimes/<scope>/<skill> respectively.
+    let workspace = output.ancestors().nth(4).ok_or("Missing workspace root")?;
+    let app_data = runtime.ancestors().nth(3).ok_or("Missing app data root")?;
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?);
+    let inputs = runtime.join("inputs").join(output.file_name().ok_or("Missing task ID")?);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    for (key, path) in [
+        ("WORKSPACE", workspace), ("APPDATA", app_data), ("HOME", home.as_path()),
+        ("SKILL", skill), ("PYTHON", &runtime.join("python-env")), ("NODE", &runtime.join("node")),
+        ("INPUTS", &inputs), ("OUTPUT", output), ("TEMP", temp),
+    ] {
+        command.arg("-D").arg(format!("{key}={}", path.display()));
+    }
+    command.arg("-p").arg(PROFILE).arg(program);
+    Ok(command)
 }
 
 async fn execute_skill_process(
@@ -322,18 +429,27 @@ async fn execute_skill_process(
     skill_root: &Path,
     runtime_dir: &Path,
     output_dir: &Path,
-    program: String,
+    cwd: &Path,
+    temp_dir: &Path,
+    program: SkillProgram,
     command_args: Vec<String>,
     timeout_ms: u64,
+    on_output: Option<Channel<String>>,
 ) -> Result<RunSkillScriptResult, String> {
-    let mut command = Command::new(program);
+    #[cfg(target_os = "macos")]
+    let mut command = macos_skill_command(&program.path, skill_root, runtime_dir, output_dir, temp_dir)?;
+    #[cfg(not(target_os = "macos"))]
+    let mut command = Command::new(&program.path);
+    if program.node_import_hook {
+        command.arg("--import").arg(node_import_hook());
+    }
     command
         .args(command_args)
         // Relative paths produced by third-party Skill scripts must land in
         // the user-visible output directory, never inside the installed Skill
         // package. Scripts that need package resources receive SKILL_ROOT_DIR
         // and should resolve bundled files from their own script location.
-        .current_dir(&output_dir)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -348,11 +464,21 @@ async fn execute_skill_process(
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("VIRTUAL_ENV", runtime_dir.join("python-env"))
         .env("NODE_PATH", runtime_dir.join("node").join("node_modules"))
-        .env("TMPDIR", &runtime_dir)
-        .env("TEMP", &runtime_dir)
-        .env("TMP", &runtime_dir);
+        .env("SKILL_TEMP_DIR", temp_dir)
+        .env("TMPDIR", temp_dir)
+        .env("TEMP", temp_dir)
+        .env("TMP", temp_dir);
     inherit_platform_environment(&mut command);
-    execute_prepared_skill_process(manager, execution_id, runtime_dir, command, timeout_ms).await
+    command.env("HOME", temp_dir).env("USERPROFILE", temp_dir);
+    #[cfg(target_os = "macos")]
+    for directory in ["/opt/homebrew/etc/fonts", "/usr/local/etc/fonts"] {
+        let config = Path::new(directory).join("fonts.conf");
+        if config.is_file() {
+            command.env("FONTCONFIG_FILE", config).env("FONTCONFIG_PATH", directory);
+            break;
+        }
+    }
+    execute_prepared_skill_process(manager, execution_id, runtime_dir, command, timeout_ms, on_output).await
 }
 
 async fn execute_prepared_skill_process(
@@ -361,6 +487,7 @@ async fn execute_prepared_skill_process(
     runtime_dir: &Path,
     mut command: Command,
     timeout_ms: u64,
+    on_output: Option<Channel<String>>,
 ) -> Result<RunSkillScriptResult, String> {
     let stdout_log = runtime_dir.join(format!("{execution_id}.stdout.log"));
     let stderr_log = runtime_dir.join(format!("{execution_id}.stderr.log"));
@@ -395,8 +522,8 @@ async fn execute_prepared_skill_process(
         .stderr
         .take()
         .ok_or("Failed to capture Skill stderr")?;
-    let stdout_task = tokio::spawn(capture_stream(stdout, stdout_log.clone()));
-    let stderr_task = tokio::spawn(capture_stream(stderr, stderr_log.clone()));
+    let stdout_task = tokio::spawn(capture_progress(stdout, stdout_log.clone(), on_output.clone(), "stdout"));
+    let stderr_task = tokio::spawn(capture_progress(stderr, stderr_log.clone(), on_output, "stderr"));
     let timeout_ms = timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
 
     let wait_result: Result<(std::process::ExitStatus, bool), String> = async {
@@ -461,29 +588,33 @@ pub async fn inspect_skill_python(
     request: SkillPythonRequest,
 ) -> Result<SkillPythonStatus, String> {
     let (_, runtime_dir) = validate_python_request(&app_handle, &request)?;
-    let managed = managed_python_path(&runtime_dir);
+    Ok(inspect_python_status(&runtime_dir).await)
+}
+
+async fn inspect_python_status(runtime_dir: &Path) -> SkillPythonStatus {
+    let managed = managed_python_path(runtime_dir);
     if managed.is_file() {
         let version = python_version(&managed).await;
-        return Ok(SkillPythonStatus {
+        return SkillPythonStatus {
             available: version.is_some(),
             managed: true,
             interpreter: Some(managed.to_string_lossy().to_string()),
             version,
-        });
+        };
     }
     match resolve_python_interpreter().await {
-        Ok((interpreter, version)) => Ok(SkillPythonStatus {
+        Ok((interpreter, version)) => SkillPythonStatus {
             available: true,
             managed: false,
             interpreter: Some(interpreter),
             version: Some(version),
-        }),
-        Err(_) => Ok(SkillPythonStatus {
+        },
+        Err(_) => SkillPythonStatus {
             available: false,
             managed: false,
             interpreter: None,
             version: None,
-        }),
+        },
     }
 }
 
@@ -529,7 +660,7 @@ pub async fn install_skill_python_dependencies(
             .env("PYTHONNOUSERSITE", "1").kill_on_drop(true);
         inherit_platform_environment(&mut command);
         let output = execute_prepared_skill_process(
-            &manager, execution_id.clone(), &runtime_dir, command, MAX_TIMEOUT_MS,
+            &manager, execution_id.clone(), &runtime_dir, command, MAX_TIMEOUT_MS, None,
         ).await?;
         let stdout = output.stdout;
         let stderr = output.stderr;
@@ -615,7 +746,7 @@ pub async fn install_skill_node_dependencies(
             .kill_on_drop(true);
         inherit_platform_environment(&mut command);
         let output = execute_prepared_skill_process(
-            &manager, execution_id.clone(), &runtime_dir, command, MAX_TIMEOUT_MS,
+            &manager, execution_id.clone(), &runtime_dir, command, MAX_TIMEOUT_MS, None,
         ).await?;
         let stdout = output.stdout;
         let stderr = output.stderr;
@@ -636,20 +767,138 @@ pub async fn install_skill_node_dependencies(
     result
 }
 
+// Inspect distribution metadata without importing Skill packages. An absent
+// environment is empty. A failed probe is unknown, never evidence to reinstall.
+async fn python_packages(runtime: &Path) -> Option<BTreeMap<String, String>> {
+    let python = managed_python_path(runtime);
+    if !python.is_file() {
+        return Some(BTreeMap::new());
+    }
+    let output = tokio::time::timeout(Duration::from_secs(5), Command::new(python)
+        .args(["-I", "-B", "-c", concat!(
+            "import importlib.metadata as m,json;",
+            "print(json.dumps({d.metadata['Name']:d.version for d in m.distributions() if d.metadata['Name']}))"
+        )])
+        .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output())
+        .await.ok()?.ok()?;
+    if !output.status.success() || output.stdout.len() > 128 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+async fn node_packages(runtime: &Path) -> Option<BTreeMap<String, String>> {
+    let root = runtime.join("node");
+    let manifest = root.join("package.json");
+    if !manifest.is_file() {
+        return Some(BTreeMap::new());
+    }
+    let manifest = read_package_metadata(&manifest, runtime).await?;
+    let mut packages = BTreeMap::new();
+    if let Some(dependencies) = manifest.get("dependencies").and_then(|d| d.as_object()) {
+        if dependencies.len() > 512 { return None; }
+        for name in dependencies.keys() {
+            validate_node_package_spec(name).ok()?;
+            let file = root.join("node_modules").join(name).join("package.json");
+            let package = read_package_metadata(&file, runtime).await?;
+            packages.insert(name.clone(), package.get("version")?.as_str()?.to_owned());
+        }
+    }
+    Some(packages)
+}
+
+async fn read_package_metadata(path: &Path, runtime: &Path) -> Option<serde_json::Value> {
+    let file = tokio::fs::canonicalize(path).await.ok()?;
+    if !file.starts_with(runtime) || !file.is_file() { return None; }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(file).await.ok()?.take(256 * 1024).read_to_end(&mut bytes).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn homebrew_path() -> Option<&'static Path> {
+    if !cfg!(target_os = "macos") { return None; }
+    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].into_iter()
+        .map(Path::new).find(|path| path.is_file())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallSkillProgramRequest {
+    skill_id: String,
+    skill_root: String,
+    runtime_dir: String,
+    execution_id: String,
+    program: String,
+}
+
+// The host selects the package and every flag. Never execute setup instructions
+// supplied as shell text by a Skill or install an arbitrary tap/formula.
+#[tauri::command]
+pub async fn install_skill_program(
+    app_handle: AppHandle,
+    manager: State<'_, SkillProcessManager>,
+    request: InstallSkillProgramRequest,
+) -> Result<(), String> {
+    let brew = homebrew_path().ok_or("System installation requires Homebrew on macOS")?;
+    let name = request.program.as_str();
+    let package = match name {
+        "python" | "node" | "pandoc" | "qpdf" | "tesseract" => name,
+        "pdftoppm" | "pdftotext" => "poppler",
+        "soffice" => "libreoffice",
+        _ => return Err("Unsupported system program".into()),
+    };
+    let (_, runtime) = validate_python_request(&app_handle, &SkillPythonRequest {
+        skill_id: request.skill_id, skill_root: request.skill_root, runtime_dir: request.runtime_dir,
+    })?;
+    let execution_id = dependency_execution_id(Some(&request.execution_id))?;
+    let pending = register_pending_execution(&manager, &execution_id).await?;
+    let result = async {
+        let lock = lock_for_runtime(&manager, &runtime).await;
+        let _guard = acquire_runtime_lock(lock, &pending).await?;
+        let available = || async {
+            if name == "python" { inspect_python_status(&runtime).await.available }
+            else { inspect_command(name).await.available }
+        };
+        if available().await { return Ok(()); }
+        let mut command = Command::new(brew);
+        command.arg("install").arg(if name == "soffice" { "--cask" } else { "--formula" })
+            .arg(package).current_dir("/").env_clear()
+            .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1").env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        inherit_platform_environment(&mut command);
+        let output = execute_prepared_skill_process(
+            &manager, execution_id.clone(), &runtime, command, MAX_TIMEOUT_MS, None,
+        ).await?;
+        if output.cancelled { return Err("System installation cancelled".into()); }
+        if output.timed_out { return Err("System installation timed out".into()); }
+        if output.exit_code != 0 || !available().await {
+            return Err(format!("Homebrew could not provide {name}: {}", output.stderr));
+        }
+        Ok(())
+    }.await;
+    manager.pending.lock().await.remove(&execution_id);
+    result
+}
+
 #[tauri::command]
 pub async fn inspect_skill_environment(
     app_handle: AppHandle,
     request: SkillPythonRequest,
 ) -> Result<SkillEnvironmentStatus, String> {
     // The caller chooses a Skill, never an executable or a version command.
-    let python = inspect_skill_python(app_handle, request).await?;
-    let (node, npm, pandoc, soffice, pdftoppm, pdftotext, qpdf, tesseract) = tokio::join!(
-        inspect_command("node"), inspect_command("npm"), inspect_command("pandoc"),
+    let (_, runtime) = validate_python_request(&app_handle, &request)?;
+    let python = inspect_python_status(&runtime).await;
+    let (node, npm, bash, pandoc, soffice, pdftoppm, pdftotext, qpdf, tesseract, python_packages, node_packages) = tokio::join!(
+        inspect_command("node"), inspect_command("npm"), inspect_command("bash"), inspect_command("pandoc"),
         inspect_command("soffice"), inspect_command("pdftoppm"), inspect_command("pdftotext"),
         inspect_command("qpdf"), inspect_command("tesseract"),
+        python_packages(&runtime), node_packages(&runtime),
     );
     Ok(SkillEnvironmentStatus {
-        python, node, npm, commands: vec![pandoc, soffice, pdftoppm, pdftotext, qpdf, tesseract],
+        system_installer: homebrew_path().map(|_| "homebrew"),
+        sandbox: cfg!(target_os = "macos").then_some("macos-sandbox-exec"),
+        python, node, npm, python_packages, node_packages, commands: vec![bash, pandoc, soffice, pdftoppm, pdftotext, qpdf, tesseract],
     })
 }
 
@@ -679,16 +928,6 @@ pub async fn cancel_skill_script(
         let _ = terminate_process_tree(process.pid, true).await;
     }
     Ok(true)
-}
-
-fn validate_request(request: &RunSkillScriptRequest) -> Result<(), String> {
-    if !is_safe_identifier(&request.skill_id, 64) {
-        return Err("Invalid Skill ID".to_string());
-    }
-    validate_arguments(&request.args)?;
-    validate_hash(&request.script_hash)?;
-    validate_relative_script_id(&request.script_id)?;
-    Ok(())
 }
 
 fn validate_arguments(args: &[String]) -> Result<(), String> {
@@ -818,26 +1057,8 @@ fn validate_output_directory(output_dir: &Path, skill_id: &str) -> Result<(), St
     if output_dir.ends_with(&base) || run_directory {
         Ok(())
     } else {
-        Err("Skill output directory must be outputs/<skill-id> or its runs/<execution-id> directory".to_string())
+        Err("Skill output directory must be outputs/<skill-id> or its runs/<task-id> directory".to_string())
     }
-}
-
-fn validate_requested_output_directory(requested: &str, output_dir: &Path, skill_id: &str) -> Result<(), String> {
-    validate_absolute_path(requested, "Skill output directory")?;
-    let requested = Path::new(requested);
-    validate_output_directory(requested, skill_id)?;
-    validate_output_directory(output_dir, skill_id)?;
-    if requested.ends_with(Path::new("outputs").join(skill_id)) {
-        return Ok(());
-    }
-    let base = requested.parent().and_then(Path::parent)
-        .ok_or("Invalid Skill run output directory")?;
-    let canonical_base = canonical_directory(&base.to_string_lossy(), "Skill output root")?;
-    let run_id = requested.file_name().ok_or("Missing Skill run output ID")?;
-    if output_dir != canonical_base.join("runs").join(run_id) {
-        return Err("Skill run outputs escaped the Skill output directory".to_string());
-    }
-    Ok(())
 }
 
 fn validate_runtime_directory(
@@ -989,7 +1210,7 @@ async fn ensure_managed_python(
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
     let output = execute_prepared_skill_process(
-        manager, execution_id.to_string(), runtime_dir, command, 120_000,
+        manager, execution_id.to_string(), runtime_dir, command, 120_000, None,
     ).await?;
     if output.cancelled {
         return Err("Python environment initialization was cancelled".to_string());
@@ -1028,7 +1249,20 @@ fn command_candidates(name: &str) -> Vec<PathBuf> {
         directories.push(PathBuf::from(&home).join(".volta/bin"));
         directories.push(PathBuf::from(&home).join(".local/share/mise/shims"));
         directories.push(PathBuf::from(&home).join(".asdf/shims"));
-        directories.push(PathBuf::from(home).join("Applications/LibreOffice.app/Contents/MacOS"));
+        directories.push(PathBuf::from(&home).join("Applications/LibreOffice.app/Contents/MacOS"));
+        if matches!(name, "node" | "npm") {
+            let nvm = std::env::var_os("NVM_DIR").map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(home).join(".nvm"));
+            if let Ok(installs) = std::fs::read_dir(nvm.join("versions/node")) {
+                let mut versions = installs.flatten().filter_map(|entry| {
+                    let version = entry.file_name().to_str()?.strip_prefix('v')?
+                        .split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
+                    Some((version, entry.path().join("bin")))
+                }).collect::<Vec<_>>();
+                versions.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                directories.extend(versions.into_iter().map(|(_, bin)| bin));
+            }
+        }
     }
     directories.push(PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS"));
     for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
@@ -1057,7 +1291,7 @@ fn command_candidates(name: &str) -> Vec<PathBuf> {
 
 async fn inspect_command(name: &str) -> SkillCommandStatus {
     let arguments: Vec<String> = match name {
-        "node" | "npm" | "pandoc" | "qpdf" | "tesseract" => vec!["--version".to_string()],
+        "node" | "npm" | "bash" | "pandoc" | "qpdf" | "tesseract" => vec!["--version".to_string()],
         "soffice" => vec!["--headless".to_string(), "--version".to_string()],
         "pdftoppm" | "pdftotext" => vec!["-v".to_string()],
         _ => return SkillCommandStatus { name: name.to_string(), available: false, path: None, version: None },
@@ -1271,50 +1505,42 @@ async fn resolve_python_interpreter() -> Result<(String, String), String> {
         .ok_or_else(|| "Required interpreter is unavailable for python".to_string())
 }
 
+struct SkillProgram {
+    path: String,
+    node_import_hook: bool,
+}
+
+impl SkillProgram {
+    fn plain(path: String) -> Self {
+        Self { path, node_import_hook: false }
+    }
+}
+
 async fn resolve_interpreter(
-    script_type: &str,
-    runtime_dir: Option<&Path>,
-) -> Result<String, String> {
-    if script_type == "python" {
-        if let Some(runtime_dir) = runtime_dir {
-            let managed = managed_python_path(runtime_dir);
-            if python_version(&managed).await.is_some() {
-                return Ok(managed.to_string_lossy().to_string());
-            }
+    script_type: &str, manager: &SkillProcessManager, execution_id: &str, runtime_dir: &Path,
+) -> Result<SkillProgram, String> {
+    match script_type {
+        "python" => {
+            let managed = ensure_managed_python(manager, execution_id, runtime_dir).await?;
+            Ok(SkillProgram::plain(managed.to_string_lossy().into_owned()))
         }
-        return resolve_python_interpreter()
-            .await
-            .map(|(interpreter, _)| interpreter);
-    }
-    if matches!(script_type, "javascript" | "node") {
-        let node = inspect_command("node").await;
-        return if node.available {
-            node.path.ok_or_else(|| "Required interpreter is unavailable for javascript".to_string())
-        } else {
-            Err("Required interpreter is unavailable for javascript".to_string())
-        };
-    }
-    let candidates: &[&str] = match script_type {
-        "bash" | "shell" => &["bash"],
-        _ => return Err(format!("Unsupported Skill script type: {script_type}")),
-    };
-    for candidate in candidates {
-        if Command::new(candidate)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|status| status.success())
-            .unwrap_or(false)
-        {
-            return Ok(candidate.to_string());
+        "javascript" | "javascript-module" => {
+            let node = inspect_command("node").await;
+            let path = node.path.ok_or("Node.js is unavailable")?;
+            let supports_register = node.version.as_deref()
+                .and_then(|v| parse_python_version(v.trim_start_matches('v')))
+                .is_some_and(|v| v >= (20, 6, 0) || (v.0 == 18 && v.1 >= 19));
+            Ok(SkillProgram {
+                path,
+                node_import_hook: supports_register && runtime_dir.join("node/node_modules").is_dir(),
+            })
         }
+        "bash" | "shell" => {
+            let bash = inspect_command("bash").await;
+            Ok(SkillProgram::plain(bash.path.ok_or("Bash is unavailable")?))
+        }
+        _ => Err(format!("Unsupported Skill script type: {script_type}")),
     }
-    Err(format!(
-        "Required interpreter is unavailable for {script_type}"
-    ))
 }
 
 fn build_command_args(
@@ -1331,6 +1557,7 @@ fn build_command_args(
             "-c".to_string(),
             concat!(
                 "import os,runpy,sys;",
+                "sys.stdout.reconfigure(line_buffering=True);",
                 "root=sys.argv.pop(1);script=sys.argv.pop(1);",
                 "sys.path[:0]=[os.path.dirname(script),root];",
                 "sys.argv[0]=script;runpy.run_path(script,run_name='__main__')"
@@ -1346,7 +1573,33 @@ fn build_command_args(
     command_args
 }
 
-async fn capture_stream<R>(mut reader: R, log_path: PathBuf) -> Result<CaptureResult, String>
+fn node_import_hook() -> String {
+    // NODE_PATH handles require(). For ESM bare imports, retry resolution
+    // relative to the managed npm prefix, preserving package exports.
+    let loader = r#"
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+export async function resolve(name, context, next) {
+  try { return await next(name, context); }
+  catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !/^[@a-zA-Z0-9_]/.test(name) || name.includes(':')) throw error;
+    const parentURL = pathToFileURL(join(process.env.SKILL_RUNTIME_DIR, 'node', 'entry.mjs')).href;
+    return next(name, { ...context, parentURL });
+  }
+}"#;
+    let hook = format!("data:text/javascript,{}", urlencoding::encode(loader));
+    let register = format!("import {{register}} from 'node:module'; register({hook:?});");
+    format!("data:text/javascript,{}", urlencoding::encode(&register))
+}
+
+#[cfg(test)]
+async fn capture_stream<R: AsyncRead + Unpin>(reader: R, log_path: PathBuf) -> Result<CaptureResult, String> {
+    capture_progress(reader, log_path, None, "stdout").await
+}
+
+async fn capture_progress<R>(
+    mut reader: R, log_path: PathBuf, on_output: Option<Channel<String>>, stream: &str,
+) -> Result<CaptureResult, String>
 where
     R: AsyncRead + Unpin,
 {
@@ -1355,6 +1608,7 @@ where
         .map_err(|error| format!("Failed to create Skill execution log: {error}"))?;
     let mut buffer = [0_u8; 8192];
     let mut tail = Vec::new();
+    let mut last_update: Option<Instant> = None;
     let mut logged = 0_usize;
     let mut truncated = false;
     loop {
@@ -1364,6 +1618,13 @@ where
             .map_err(|error| format!("Failed to read Skill process output: {error}"))?;
         if read == 0 {
             break;
+        }
+        if let Some(channel) = &on_output {
+            if last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(350)) {
+                let sample = String::from_utf8_lossy(&buffer[read.saturating_sub(512)..read]);
+                let _ = channel.send(format!("{stream} · {}", sample.trim()));
+                last_update = Some(Instant::now());
+            }
         }
         if logged < MAX_LOG_BYTES {
             let writable = read.min(MAX_LOG_BYTES - logged);

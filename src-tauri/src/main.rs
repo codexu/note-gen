@@ -101,7 +101,7 @@ use remote_skills::{
 use screenshot::cleanup_temp_screenshot_dir;
 use skill_runtime::{
     cancel_skill_script, inspect_skill_environment, inspect_skill_python,
-    install_skill_node_dependencies, install_skill_python_dependencies, run_skill_code, run_skill_script,
+    install_skill_node_dependencies, install_skill_program, install_skill_python_dependencies, run_skill_command,
     SkillProcessManager,
 };
 use skills::{
@@ -294,12 +294,12 @@ fn main() {
             inspect_remote_skill,
             install_remote_skill,
             cancel_remote_skill_download,
-            run_skill_script,
-            run_skill_code,
+            run_skill_command,
             cancel_skill_script,
             inspect_skill_python,
             inspect_skill_environment,
             install_skill_python_dependencies,
+            install_skill_program,
             install_skill_node_dependencies,
             mcp_http::mcp_http,
             mcp_oauth::mcp_authorize,

@@ -1043,7 +1043,7 @@ fn validate_generated_package(
         if normalized.starts_with("scripts/") {
             let supported = matches!(
                 path.extension().and_then(|extension| extension.to_str()),
-                Some("py" | "sh" | "bash" | "js" | "mjs")
+                Some("py" | "sh" | "bash" | "js" | "mjs" | "cjs")
             );
             if !supported {
                 errors.push(format!(

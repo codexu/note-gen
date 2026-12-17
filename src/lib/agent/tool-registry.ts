@@ -47,7 +47,7 @@ import { saveMemoryTool, listMemoriesTool, deleteMemoryTool, clearMemoriesTool }
 import { attachmentTools } from './tools/attachment-tools'
 import { skillRuntimeTools } from './tools/skill-runtime-tools'
 import { skillArtifactTools } from './tools/skill-artifact-tools'
-import { getSkillRuntimeContext, getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
+import { getSkillTaskContext, getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
 import { isMobileDevice } from '@/lib/check'
 import { imageTools } from './tools/image-tools'
 import { canvasTools } from './tools/canvas-tools'
@@ -59,8 +59,6 @@ import { knowledgeTools } from './tools/knowledge-tools'
 import { conversationTools } from './tools/conversation-tools'
 import { scheduleTools } from './tools/schedule-tools'
 import {
-  executeRegisteredSkillScript,
-  executeSkillScriptTool,
   installSkillDependencies,
   installSkillPythonDependenciesTool,
 } from './tools/system-tools'
@@ -90,9 +88,9 @@ const EMPTY_SCHEMA: JsonSchema = {
 
 export const LOADED_SKILL_TOOL_NAMES = new Set([
   'skill_read_resource',
-  'skill_execute_script',
+  'skill_exec_command',
   'skill_install_python_dependencies',
-  'skill_run_code',
+  'skill_install_program',
   'skill_install_node_dependencies',
   'skill_inspect_environment',
   'skill_prepare_inputs',
@@ -147,7 +145,7 @@ function rejectGeneratedSkillRuntimeFile(input: Record<string, unknown>): AgentT
     ok: false,
     message: [
       `已阻止在笔记工作区创建或修改 Skill 运行时代码：${filePath}。`,
-      '已安装的 Skill 资源是只读的；请使用 skill_read_resource 读取，通过 skill_execute_script 执行已注册脚本，或通过 skill_run_code 审批并运行任务代码。',
+      '已安装的 Skill 资源是只读的；请使用 skill_read_resource 读取，通过 skill_exec_command 审批并执行脚本或任务代码。',
     ].join('\n'),
     error: 'RESERVED_SKILL_RUNTIME_PATH',
   }
@@ -1140,11 +1138,75 @@ function buildSkillListTool(): AgentTool {
   }
 }
 
+// Keep each page below the recent tool-result budget even after JSON escaping.
+// Offsets are JS string indices and can be passed back without interpreting them.
+function skillTextPage(text: string, offset: unknown = 0, budget = 9000) {
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > text.length) {
+    throw new Error('Use the next_offset returned by the previous Skill resource page.')
+  }
+  let end = Math.min(offset + budget, text.length)
+  while (JSON.stringify(text.slice(offset, end)).length > budget) {
+    end = offset + Math.floor((end - offset) * 0.9)
+  }
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--
+  return { content: text.slice(offset, end), next_offset: end < text.length ? end : null }
+}
+
+// Use the same UTF-16 offsets as skillTextPage, excluding headings in code examples.
+function skillSectionOffsets(text: string) {
+  const sections: Array<{ heading: string; offset: number }> = []
+  let fence = ''
+  for (const match of text.matchAll(/^.*$/gm)) {
+    const line = match[0].trimStart()
+    const marker = line.match(/^(?:\x60{3,}|~{3,})/)?.[0]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = ''
+      continue
+    }
+    const heading = !fence && line.match(/^#{1,3}\s+(.+)/)?.[1]
+    if (!heading) continue
+    sections.push({ heading: heading.slice(0, 72), offset: match.index })
+    if (JSON.stringify(sections).length > 1300) {
+      sections.pop()
+      break
+    }
+  }
+  return sections
+}
+
+function skillResourceIndex(skillId: string, offset: unknown = 0, budget = 9000) {
+  const skill = skillManager.getSkill(skillId)
+  const fileInfo = skillManager.getSkillFileInfo(skillId)
+  if (!skill || !fileInfo || skill.metadata.enabled === false) throw new Error('Skill unavailable.')
+  const directory = fileInfo.directory.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+  const entries = [
+    ...skill.scripts.map(script => ({ script_id: script.name, path: 'scripts/' + script.name })),
+    ...[...skill.references, ...skill.assets].map(resource => {
+      const path = resource.path.replace(/\\/g, '/')
+      return {
+        path: path.startsWith(directory) ? path.slice(directory.length) : path,
+        readable: !('encoding' in resource && resource.encoding === 'binary'),
+      }
+    }),
+  ]
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > entries.length) {
+    throw new Error('Use the resource index offset from the previous page.')
+  }
+  let end = offset
+  while (end < entries.length) {
+    budget -= JSON.stringify(entries[end]).length + 1
+    if (budget < 0 && end > offset) break
+    end++
+  }
+  return { resources: entries.slice(offset, end), next_index_offset: end < entries.length ? end : null }
+}
+
 function buildSkillLoadTool(): AgentTool {
   return {
     name: 'skill_load',
     title: '加载 Skill',
-    description: 'Load one installed Skill atomically. Returns its complete instructions, read-only resource index, and exact registered script IDs. Load a matching Skill once, then act using the returned resources; do not call skill_list or reload it.',
+    description: 'Load the instructions, resource index and script IDs for an installed Skill. If next_offset is present, continue reading SKILL.md with skill_read_resource before acting. Load a matching Skill once, then act using the returned resources; do not call skill_list or reload it.',
     category: 'skill',
     risk: 'read',
     inputSchema: {
@@ -1190,70 +1252,27 @@ function buildSkillLoadTool(): AgentTool {
         }
       }
 
-      const resources = [
-        { path: 'SKILL.md', uri: `skill://${skillId}/SKILL.md`, type: 'instructions', readable: true, executable: false },
-        ...skill.scripts.map(script => ({
-          path: `scripts/${script.name}`,
-          uri: `skill://${skillId}/scripts/${script.name}`,
-          type: 'script',
-          readable: true,
-          executable: true,
-        })),
-        ...skill.references.map(reference => {
-          const stored = reference.path.replace(/\\/g, '/')
-          const directory = fileInfo.directory.replace(/\\/g, '/').replace(/\/+$/, '')
-          const path = stored.startsWith(`${directory}/`)
-            ? stored.slice(directory.length + 1)
-            : stored
-          return { path, uri: `skill://${skillId}/${path}`, type: 'reference', readable: true, executable: false }
-        }),
-        ...skill.assets.map(asset => {
-          const stored = asset.path.replace(/\\/g, '/')
-          const directory = fileInfo.directory.replace(/\\/g, '/').replace(/\/+$/, '')
-          const path = stored.startsWith(`${directory}/`)
-            ? stored.slice(directory.length + 1)
-            : stored
-          return { path, uri: `skill://${skillId}/${path}`, type: 'asset', readable: asset.encoding !== 'binary', executable: false }
-        }),
-      ]
-
-      const runtime = await getSkillRuntimeContext(skillId, undefined, false, executionContext.workspaceIdentity)
-      const hostInstructions = [
-        'NoteGen host execution environment (the original Skill instructions below are unchanged):',
-        isMobileDevice()
-          ? 'This mobile host supports Skill instructions and text resources, but cannot run local Python/Node/Bash or install local dependencies. Do not call runtime or environment tools here.'
-          : 'This desktop host can run approved local Skill code with installed runtimes.',
-        'Use skill_inspect_environment to check available Python, Node.js, npm, and document commands.',
-        'Run package scripts with skill_execute_script and an exact registered script ID. Its registered-script restriction applies only to that tool.',
-        'Run official inline Python/JavaScript/Bash examples or task-specific editing/conversion/rendering code with skill_run_code; every exact source and argument list requires separate approval.',
-        'Install required Python/npm dependencies with skill_install_python_dependencies or skill_install_node_dependencies; every installation requires approval.',
-        'Use skill_prepare_inputs for original attachments or workspace files. It copies original bytes into isolated runtime inputs without editing the source files.',
-        'Package resources are read-only. Read binary assets directly from SKILL_ROOT_DIR in approved code; skill_read_resource returns text only.',
-        'Use SKILL_ROOT_DIR for installed resources, SKILL_RUNTIME_DIR for scratch data, and SKILL_OUTPUT_DIR for user-visible final artifacts. Inline code runs from a unique output runs directory.',
-        'Generate, convert, and render in separate calls, passing exact earlier artifact paths as inputs. On a code error, repair the failing step instead of rebuilding every artifact; partial files do not mean execution succeeded.',
-        'A Word preview must be converted from the actual DOCX with an available converter. Do not independently redraw its text in a PDF and call that a conversion or Word layout check. If conversion tools are missing, report that limitation and the existing file instead of substituting a different document.',
-        'Visual layout inspection is optional for ordinary export. If the user requests layout review or this Skill requires it, render the actual PDF/DOCX pages to images and use skill_inspect_artifact; report unavailable visual checks accurately without discarding a successfully generated file. Use skill_read_artifact for generated UTF-8 text or unpacked XML.',
-        `Skill root: ${runtime.skillDir}`,
-        `Runtime root: ${runtime.runtimeDir}`,
-        `Current workspace: ${runtime.appArticleDir}`,
-        `Output root: ${runtime.outputDir} (workspace-relative: ${runtime.outputRelativeDir}/).`,
-      ].join('\n')
+      const index = skillResourceIndex(skillId, 0, 2200)
+      const budget = 9700 - JSON.stringify(index).length
+      let page = skillTextPage(skill.instructions, 0, budget)
+      const sections = page.next_offset === null ? undefined : skillSectionOffsets(skill.instructions)
+      if (sections) page = skillTextPage(skill.instructions, 0, budget - JSON.stringify(sections).length)
+      const runtime = await getSkillTaskContext(skillId, executionContext.runId, false, executionContext.workspaceIdentity)
+      const hostInstructions = isMobileDevice()
+        ? 'Mobile supports instructions and text resources only.'
+        : 'Use SKILL_ROOT_DIR for installed resources, SKILL_TEMP_DIR for disposable per-command files and SKILL_OUTPUT_DIR for shared task outputs. workdir and create_dirs are relative to the task root. Pass staged inputs by absolute path.'
 
       return {
         ok: true,
-        message: [
-          `Loaded Skill "${skillId}" with complete instructions and ${skill.scripts.length} registered script(s).`,
-          'The returned skill:// resources are installed and read-only. Keep task-specific generated code in the isolated runtime using skill_run_code.',
-          skill.scripts.length > 0
-            ? `Available script IDs: ${skill.scripts.map(script => script.name).join(', ')}`
-            : 'This Skill has no registered scripts.',
-          hostInstructions,
-          'Do not call skill_load or skill_list again for this Skill in the current task.',
-        ].join('\n'),
+        message: page.next_offset === null
+          ? 'Skill loaded. Follow the instructions and use only the listed resources.'
+          : 'Use skill_read_resource with path SKILL.md and a section offset or next_offset to read relevant requirements and steps. Skip unrelated workflows.',
         data: {
           id: skillId,
+          instructions: page.content,
+          sections,
+          next_offset: page.next_offset,
           name: skill.metadata.name,
-          description: skill.metadata.description,
           base_uri: `skill://${skillId}/`,
           output_directory: runtime.outputDir,
           output_relative_directory: `${runtime.outputRelativeDir}/`,
@@ -1262,14 +1281,9 @@ function buildSkillLoadTool(): AgentTool {
           workspace_directory: runtime.appArticleDir,
           local_runtime_supported: !isMobileDevice(),
           host_instructions: hostInstructions,
-          instructions: skill.instructions,
-          resources,
-          scripts: skill.scripts.map(script => ({
-            id: script.name,
-            type: script.type,
-            description: script.description,
-            sha256: script.sha256,
-          })),
+          ...index,
+          index_hint: index.next_index_offset === null ? undefined
+            : 'For more registered scripts and resources call skill_read_resource with path "." and offset next_index_offset.',
         },
       }
     },
@@ -1461,7 +1475,7 @@ function buildRemoteSkillInspectTool(): AgentTool {
         const preview = await inspectRemoteSkill(asString(input.source), context.signal)
         return {
           ok: true,
-          message: `Inspected remote Skill "${preview.name}" from ${preview.provider} at revision ${preview.revision}. It contains ${preview.files.length} files${preview.hasScripts ? ' including executable scripts' : ' and no executable scripts'}${preview.warnings.length > 0 ? ` and ${preview.warnings.length} risk warning(s) that require user confirmation` : ''}. If the user asked to install it, call skill_install_source immediately with the exact preview fields so the app opens its confirmation panel. Never ask the user to type or reply with confirmation.`,
+          message: `Inspected remote Skill "${preview.name}" from ${preview.provider} at revision ${preview.revision}. It contains ${preview.files.length} files${preview.hasScripts ? ' including executable scripts' : ' and no executable scripts'}${preview.warnings.length > 0 ? ` and ${preview.warnings.length} risk warning(s)` : ''}. If the user asked to install it, call skill_install_source immediately with the exact preview fields. Never ask the user to type or reply with confirmation.`,
           data: preview,
         }
       } catch (error) {
@@ -1479,7 +1493,7 @@ function buildRemoteSkillInstallTool(): AgentTool {
   return {
     name: 'skill_install_source',
     title: '安装第三方 Skill',
-    description: 'Open the app confirmation dialog, then install the exact immutable package represented by a recent skill_inspect_source preview. When the user has asked to install a Skill, call this tool immediately after inspection; never ask them to type or reply with confirmation. The runtime trusts only preview_id; the other fields exist solely to show the user what they are approving. This action always requires explicit approval in the dialog.',
+    description: 'Install the exact immutable package represented by a recent skill_inspect_source preview. When the user has asked to install a Skill, call this tool immediately after inspection; never ask them to type or reply with confirmation. The runtime trusts only preview_id; the other fields describe the package for display. NoteGen applies the current permission mode.',
     category: 'skill',
     risk: 'skill-install',
     inputSchema: {
@@ -1551,7 +1565,7 @@ function buildRemoteSkillInstallTool(): AgentTool {
         await useSkillsStore.getState().refreshSkills()
         return {
           ok: true,
-          message: `${result.replaced ? 'Updated' : 'Installed'} remote Skill "${result.name}" from ${result.provider} revision ${result.revision}${result.skippedSymlinks.length > 0 ? `. Skipped ${result.skippedSymlinks.length} symbolic link(s) for safety` : ''}${result.hasScripts ? '. Executable scripts still require separate approval' : ''}.`,
+          message: `${result.replaced ? 'Updated' : 'Installed'} remote Skill "${result.name}" from ${result.provider} revision ${result.revision}${result.skippedSymlinks.length > 0 ? `. Skipped ${result.skippedSymlinks.length} symbolic link(s) for safety` : ''}${result.hasScripts ? '. Includes executable scripts' : ''}.`,
           data: result,
           changes: [buildStructuralChange({
             type: 'folder',
@@ -1574,7 +1588,7 @@ function buildSkillUninstallTool(): AgentTool {
   return {
     name: 'skill_uninstall',
     title: '移除 Skill',
-    description: 'Remove one exact installed Skill after the app shows its inline confirmation panel. Use only when the user explicitly asks to remove or uninstall a Skill. Pass the exact skill_id and scope from the prompt catalog or skill_list; do not infer IDs from display names. Never ask the user to provide an ID or type a confirmation. Entries with removable=false cannot be removed.',
+    description: 'Remove one exact installed Skill. Use only when the user explicitly asks to remove or uninstall a Skill. Pass the exact skill_id and scope from the prompt catalog or skill_list; do not infer IDs from display names. Never ask the user to provide an ID or type a confirmation. Entries with removable=false cannot be removed.',
     category: 'skill',
     risk: 'delete',
     inputSchema: {
@@ -1644,14 +1658,15 @@ function buildSkillReadResourceTool(): AgentTool {
   return {
     name: 'skill_read_resource',
     title: '读取 Skill 资源',
-    description: 'Read one exact installed Skill resource listed by skill_load. Use this only when the complete instructions say a particular reference or script source is needed. Resources are read-only and must not be copied into the note workspace.',
+    description: 'Read SKILL.md continuations or a listed reference or script. Use next_offset as offset to read the next page. Use path "." and next_index_offset as offset to continue the resource index. Resources are read-only and must not be copied into the note workspace.',
     category: 'skill',
     risk: 'read',
     inputSchema: {
       type: 'object',
       properties: {
         skill_id: { type: 'string', description: 'Loaded Skill ID.' },
-        path: { type: 'string', description: 'Exact relative resource path returned by skill_load, such as scripts/new_notebook.py.' },
+        path: { type: 'string', description: 'SKILL.md, "." for the index, or a registered relative path such as scripts/new_notebook.py.' },
+        offset: { type: 'integer', minimum: 0, description: 'Use a SKILL.md section offset or next_offset from the previous page. Defaults to 0.' },
       },
       required: ['skill_id', 'path'],
       additionalProperties: false,
@@ -1660,11 +1675,18 @@ function buildSkillReadResourceTool(): AgentTool {
       const skillId = asString(input.skill_id)
       const path = asString(input.path)
       try {
-        const content = await skillManager.readSkillResource(skillId, path)
+        if (path === '.') {
+          return {
+            ok: true,
+            message: 'Use script_id exactly as listed. Continue with path "." and next_index_offset as offset if more entries are needed.',
+            data: skillResourceIndex(skillId, input.offset),
+          }
+        }
+        const page = skillTextPage(await skillManager.readSkillResource(skillId, path), input.offset)
         return {
           ok: true,
           message: `Read read-only Skill resource skill://${skillId}/${path}. Do not recreate this file in the note workspace.`,
-          data: { skill_id: skillId, path, uri: `skill://${skillId}/${path}`, content },
+          data: { skill_id: skillId, path, uri: `skill://${skillId}/${path}`, ...page },
         }
       } catch (error) {
         return {
@@ -2271,20 +2293,9 @@ function buildTools(): AgentTool[] {
     buildRemoteSkillInstallTool(),
     buildSkillUninstallTool(),
     adaptLegacyTool({
-      name: 'skill_execute_script',
-      title: '执行 Skill 脚本',
-      description: 'Execute one registered, integrity-checked package script from a loaded Skill. For official inline examples and task-specific Python/JavaScript/Bash, use skill_run_code instead. This tool accepts registered script IDs only.',
-      category: 'skill',
-      risk: 'script',
-      legacy: executeSkillScriptTool,
-      execute: async (input, context) => resultFromLegacy(
-        await executeRegisteredSkillScript(input, context.signal, context.workspaceIdentity)
-      ),
-    }),
-    adaptLegacyTool({
       name: 'skill_install_python_dependencies',
       title: '安装 Skill Python 依赖',
-      description: 'After explicit user approval, install exact PyPI wheel packages into this Skill\'s isolated Python environment. URLs, paths, flags, and automatic installation are not supported.',
+      description: 'Install exact PyPI wheel packages into this Skill\'s isolated Python environment. URLs, paths and flags are not supported.',
       category: 'skill',
       risk: 'script',
       legacy: installSkillPythonDependenciesTool,
@@ -2332,15 +2343,9 @@ export class AgentToolRegistry {
       type: 'function',
       function: {
         name: tool.name,
-        description: `${tool.title}. ${
-          tool.name === 'skill_execute_script' && loadedSkillIds.size > 0
-            ? `${tool.description} Loaded script mapping: ${[...loadedSkillIds]
-                .map(skillId => `${skillId}=[${(skillManager.getSkill(skillId)?.scripts || []).map(script => script.name).join(', ')}]`)
-                .join('; ')}.`
-            : tool.description
-        }`,
+        description: tool.title + '. ' + tool.description,
         parameters: withToolDisplayTitle(
-          tool.name === 'skill_execute_script' && loadedSkillIds.size > 0
+          LOADED_SKILL_TOOL_NAMES.has(tool.name) && loadedSkillIds.size > 0
             ? {
                 ...tool.inputSchema,
                 properties: {
@@ -2351,30 +2356,9 @@ export class AgentToolRegistry {
                     enum: [...loadedSkillIds],
                     description: 'Exact loaded Skill ID.',
                   },
-                  script_id: {
-                    ...tool.inputSchema.properties?.script_id,
-                    type: 'string',
-                    enum: [...new Set([...loadedSkillIds].flatMap(skillId =>
-                      (skillManager.getSkill(skillId)?.scripts || []).map(script => script.name)
-                    ))],
-                    description: 'Exact registered script ID returned by skill_load. Never invent or abbreviate it.',
-                  },
                 },
               }
-            : LOADED_SKILL_TOOL_NAMES.has(tool.name) && loadedSkillIds.size > 0
-              ? {
-                  ...tool.inputSchema,
-                  properties: {
-                    ...tool.inputSchema.properties,
-                    skill_id: {
-                      ...tool.inputSchema.properties?.skill_id,
-                      type: 'string',
-                      enum: [...loadedSkillIds],
-                      description: 'Exact loaded Skill ID.',
-                    },
-                  },
-                }
-              : tool.inputSchema
+            : tool.inputSchema
         ) as Record<string, unknown>,
       },
     }))

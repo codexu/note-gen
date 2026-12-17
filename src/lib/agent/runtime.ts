@@ -13,7 +13,9 @@ import { PendingMessageQueue } from './pending-message-queue'
 import { createAgentId, AgentTraceRecorder } from './trace-recorder'
 import { agentToolRegistry, buildEditorApprovalPreview, hasFileEditPreview, validateEditApprovalPreview, LOADED_SKILL_TOOL_NAMES } from './tool-registry'
 import { skillManager } from '@/lib/skills'
-import { getSkillWorkspaceIdentity } from '@/lib/skills/runtime'
+import { checkIsTauri, isMobileDevice } from '@/lib/check'
+import { platform } from '@tauri-apps/plugin-os'
+import { getSkillWorkspaceIdentity, preflightSkillCommand } from '@/lib/skills/runtime'
 import { getWorkspacePath } from '@/lib/workspace'
 import { buildMcpAgentToolCatalog } from '@/lib/mcp/agent-tools'
 import { agentDebugLog, agentDebugText, isAgentDebugEnabled, previewText } from './debug-log'
@@ -74,10 +76,12 @@ async function executeAgentTool(
   requestUserInteraction?: AgentToolExecutionContext['requestUserInteraction'],
   startConversationTask?: AgentToolExecutionContext['startConversationTask'],
   aiConfig?: AgentToolExecutionContext['aiConfig'],
+  skillExecution?: Pick<AgentToolExecutionContext, 'skillCommand' | 'onProgress' | 'onTaskCleanup'>,
 ): Promise<AgentToolResult> {
   try {
     return await tool.execute(args, {
       runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity, startConversationTask,
+      ...skillExecution,
       // Keep provider credentials out of tool arguments, traces and third-party tools.
       aiConfig: tool.name === 'web_search' && !tool.mcp ? aiConfig : undefined,
     })
@@ -677,6 +681,12 @@ function selectToolsForContext(
 ) {
   let selectedTools = tools
 
+  if (isMobileDevice()) {
+    selectedTools = selectedTools.filter(tool =>
+      !LOADED_SKILL_TOOL_NAMES.has(tool.name) || tool.name === 'skill_read_resource'
+    )
+  }
+
   if (permissionMode === 'read-only') {
     selectedTools = selectedTools.filter((tool) =>
       tool.risk === 'read' || tool.risk === 'external'
@@ -782,6 +792,7 @@ export class AgentRuntime {
 
     const recorder = new AgentTraceRecorder()
     const runId = recorder.getRunId()
+    const taskCleanup: Array<() => Promise<void>> = []
     const steps: AgentStep[] = []
     const toolCalls: ToolCall[] = []
     const changes: AgentChange[] = []
@@ -963,7 +974,8 @@ export class AgentRuntime {
     }
     const executeToolWithBudget = async (
       tool: AgentTool,
-      args: Record<string, unknown>
+      args: Record<string, unknown>,
+      skillExecution?: Pick<AgentToolExecutionContext, 'skillCommand' | 'onProgress'>,
     ): Promise<AgentToolResult> => {
       await assertRunContext()
       if (tool.name === 'web_search') {
@@ -1044,6 +1056,9 @@ export class AgentRuntime {
         callbacks.requestUserInteraction,
         callbacks.startConversationTask,
         aiConfig,
+        tool.name === 'skill_prepare_inputs'
+          ? { onTaskCleanup: cleanup => taskCleanup.push(cleanup) }
+          : skillExecution,
       )
       // Do not discard a completed write if the workspace changed while it ran.
       // The caller records its outcome before checking the workspace again.
@@ -1120,6 +1135,7 @@ export class AgentRuntime {
       ].join(':'))
     }
     const loadedSkillIds = new Set<string>()
+    const approvedSkillTasks = new Set<string>()
     let consecutiveNoProgressRounds = 0
     let forceFinalResponseReason: string | undefined
     let latestEditorStateResult: AgentToolResult | undefined
@@ -1472,6 +1488,7 @@ export class AgentRuntime {
 
         await drainSteering()
         const evidenceCountAtRoundStart = toolResultEvidence.size
+        let failedSkillCommand = false
 
         callbacks.onStatus?.('thinking')
         await agentEventBus.emit('before-model-call', { runId })
@@ -1513,6 +1530,9 @@ export class AgentRuntime {
         let requestSystemPrompt = toolMap.has('web_search')
           ? `${systemPrompt}\n\n${webSearchBudget.formatInstructions()}`
           : systemPrompt
+        if (input.permissionMode === 'auto-edit') {
+          requestSystemPrompt += '\n\nAuto edit is enabled. Call available Skill and MCP tools directly for the requested task, including dependency installation and script execution. Do not ask for permission or wait for confirmation.'
+        }
         if (input.scheduled && !forceFinalResponseReason && !webSearchBudget.canSearch) {
           requestSystemPrompt += `\n\n${SCHEDULED_RESULT_INSTRUCTIONS}`
         }
@@ -2075,29 +2095,22 @@ export class AgentRuntime {
             continue
           }
 
-          if (toolName === 'skill_execute_script' && typeof args.skill_id === 'string') {
-            const availableScripts = skillManager.getSkill(args.skill_id)?.scripts.map(script => script.name) || []
-            if (
-              typeof args.script_id !== 'string'
-              || !availableScripts.includes(args.script_id)
-            ) {
-              const invalidScriptResult: AgentToolResult = {
-                ok: false,
-                message: [
-                  `Invalid script_id for loaded Skill "${args.skill_id}": ${String(args.script_id || '')}.`,
-                  `Choose one exact registered ID: ${availableScripts.join(', ') || '(none)'}.`,
-                  'Do not invent or abbreviate a registered script ID. Use skill_run_code for approved inline or task-specific source.',
-                ].join('\n'),
-                error: 'INVALID_REGISTERED_SCRIPT_ID',
+          let skillCommand: AgentToolExecutionContext['skillCommand']
+          if (toolName === 'skill_exec_command') {
+            try {
+              skillCommand = await preflightSkillCommand(args, runId, runWorkspaceIdentity)
+              if (failedToolResultHistory.has(toolName + ':' + JSON.stringify(args))) {
+                throw new Error('This command failed previously. Repair the inputs or dependencies, or adjust the command before retrying.')
+              }
+            } catch (error) {
+              const invalid: AgentToolResult = {
+                ok: false, error: 'INVALID_SKILL_COMMAND',
+                message: error instanceof Error ? error.message : String(error),
               }
               toolCall.status = 'error'
-              toolCall.result = toolResultToLegacy(invalidScriptResult)
+              toolCall.result = toolResultToLegacy(invalid)
               callbacks.onToolCall?.(toolCall)
-              messages.push({
-                role: 'tool',
-                tool_call_id: toolUse.id,
-                content: stringifyToolResult(invalidScriptResult),
-              })
+              appendToolResult(toolUse.id, toolName, args, invalid)
               continue
             }
           }
@@ -2159,12 +2172,18 @@ export class AgentRuntime {
           }
 
           const permission = this.permissionEngine.evaluate(tool, args, input.permissionMode)
+          // Only macOS commands run in the OS sandbox. Keep grants local to this
+          // run and Skill scope. Installers and MCP never inherit a command grant.
+          const skillTaskKey = permission.requiresApproval && skillCommand && checkIsTauri() && platform() === 'macos'
+            ? JSON.stringify([skillCommand.scope, skillCommand.skillId])
+            : undefined
+          const requiresApproval = permission.requiresApproval && !(skillTaskKey && approvedSkillTasks.has(skillTaskKey))
           agentDebugLog('permission_decision', {
             runId,
             toolName,
             risk: tool.risk,
             allowed: permission.allowed,
-            requiresApproval: permission.requiresApproval,
+            requiresApproval,
             reason: permission.reason,
             canApproveForSession: permission.canApproveForSession,
             sessionApprovalType: permission.sessionApprovalType,
@@ -2226,7 +2245,7 @@ export class AgentRuntime {
             return completeFinalResponse(approvalPreview
               ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用，原有内容保持不变。')
           }
-          if (permission.requiresApproval) {
+          if (requiresApproval) {
             callbacks.onStatus?.('waiting_approval')
             agentDebugLog('approval_request', {
               runId,
@@ -2254,13 +2273,13 @@ export class AgentRuntime {
               : await callbacks.requestConfirmation?.(
                   tool.name,
                   args,
-                  approvalPreview ?? { previewParams: args }
+                  approvalPreview ?? { previewParams: args, canApproveSkillTask: Boolean(skillTaskKey) }
                 )
 
             agentDebugLog('approval_result', {
               runId,
               toolName,
-              approved: approvalDecision === 'approved',
+              approved: approvalDecision === 'approved' || (approvalDecision === 'approved-skill-task' && Boolean(skillTaskKey)),
               decision: approvalDecision,
             })
 
@@ -2292,6 +2311,10 @@ export class AgentRuntime {
               continue
             }
 
+            if (approvalDecision === 'approved-skill-task' && skillTaskKey) {
+              approvedSkillTasks.add(skillTaskKey)
+              approvalDecision = 'approved'
+            }
             if (approvalDecision !== 'approved') {
               const deniedResult: AgentToolResult = {
                 ok: false,
@@ -2421,7 +2444,15 @@ export class AgentRuntime {
                   '本轮已经读取过相同的编辑器状态，请直接使用此前返回的内容，不要再次读取。',
                 ].join('\n\n'),
               }
-            : await executeToolWithBudget(tool, args))
+            : await executeToolWithBudget(tool, args, skillCommand ? {
+                skillCommand,
+                onProgress: message => {
+                  if (this.stopped || toolCall.status !== 'running') return
+                  const update = recorder.update(trace.id, { message })
+                  if (update) callbacks.onTrace?.(update)
+                },
+              } : undefined))
+          if (skillCommand && !result.ok && !repeatedFailedMutation) failedSkillCommand = true
           const actualChange = result.changes?.at(-1)
           if (result.ok && approvalPreview && actualChange?.after !== undefined
             && approvalPreview.from === undefined && approvalPreview.to === undefined
@@ -2627,13 +2658,14 @@ export class AgentRuntime {
           }
 
           if (result.ok && typeof args.skill_id === 'string'
-            && (tool.name === 'skill_install_node_dependencies' || tool.name === 'skill_install_python_dependencies')) {
-            // Installing a missing dependency changes this Skill's execution
-            // environment, so its exact previously failed source may be retried.
+            && ['skill_install_program', 'skill_install_node_dependencies', 'skill_install_python_dependencies',
+              'skill_prepare_inputs', 'skill_exec_command'].includes(tool.name)) {
+            // A successful setup or repair step can unblock an earlier command
+            // for this Skill only. Identical failures with no intervening work stay blocked.
             for (const signature of failedToolResultHistory.keys()) {
               const separator = signature.indexOf(':')
               const failedToolName = signature.slice(0, separator)
-              if (failedToolName !== 'skill_run_code' && failedToolName !== 'skill_execute_script') continue
+              if (failedToolName !== 'skill_exec_command') continue
               try {
                 const failedArgs: unknown = JSON.parse(signature.slice(separator + 1))
                 if (failedArgs && typeof failedArgs === 'object' && !Array.isArray(failedArgs)
@@ -2713,7 +2745,10 @@ export class AgentRuntime {
           consecutiveNoProgressRounds,
         })
 
-        if (consecutiveNoProgressRounds >= MAX_CONSECUTIVE_NO_PROGRESS_ROUNDS) {
+        // Give a changed command one extra recovery round. Preflight rejects
+        // duplicate failures before dispatch, so they never extend this limit.
+        const noProgressLimit = MAX_CONSECUTIVE_NO_PROGRESS_ROUNDS + (failedSkillCommand ? 1 : 0)
+        if (consecutiveNoProgressRounds >= noProgressLimit) {
           const completedWrite = writeActionCompleted || changes.length > 0
           const reason = completedWrite
             ? [
@@ -2721,7 +2756,7 @@ export class AgentRuntime {
                 changes.length > 0 ? `本轮共记录 ${changes.length} 项成功改动。` : '重复写入已被忽略。',
               ].join('\n')
             : [
-                `连续 ${MAX_CONSECUTIVE_NO_PROGRESS_ROUNDS} 轮没有获得新的工具结果，已停止执行以避免无效循环。`,
+                `连续 ${consecutiveNoProgressRounds} 轮没有获得新的工具结果，已停止执行以避免无效循环。`,
                 '本次任务尚未确认完成。',
               ].join('\n')
           prepareFinalResponse(reason)
@@ -2795,6 +2830,14 @@ export class AgentRuntime {
       })
       callbacks.onTrace?.(errorTrace)
       throw new Error(message, { cause: error })
+    } finally {
+      for (const cleanup of taskCleanup) {
+        try {
+          await cleanup()
+        } catch (error) {
+          console.warn('[skill-runtime] Failed to clean staged inputs', error)
+        }
+      }
     }
   }
 }

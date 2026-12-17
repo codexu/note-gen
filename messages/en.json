@@ -5195,7 +5195,7 @@
               },
               "auto-edit": {
                 "title": "Auto edit",
-                "description": "Edit local content automatically; deletions, scripts, skill installation, and other sensitive actions still require approval."
+                "description": "Automatically edit local content and allow all Skill and MCP actions, including installation, removal, scripts and changes or deletions to external data. Deleting notes still requires approval."
               }
             }
           },
@@ -5219,6 +5219,7 @@
             "confirm": "Confirm",
             "confirmed": "Confirmed",
             "cancelled": "Cancelled",
+            "skillTask": "Allow all sandboxed commands for this Skill in this task",
             "session": "Allow for this session",
             "notification": {
               "title": "NoteGen needs your approval",
@@ -5250,6 +5251,9 @@
               "args": "Arguments",
               "packages": "Packages",
               "timeout": "Timeout (ms)",
+              "program": "Program",
+              "workdir": "Task working directory",
+              "create_dirs": "Create directories",
               "script_id": "Registered script"
             },
             "tools": {
@@ -5330,6 +5334,10 @@
                 "title": "Delete file",
                 "description": "The selected file will be permanently deleted."
               },
+              "skill_exec_command": {
+                "title": "Run Skill command",
+                "description": "This command can access local files and programs. Review the command, arguments and directories before running it."
+              },
               "execute_skill_script": {
                 "title": "Run script",
                 "description": "A registered script from this Skill will be executed."
@@ -5355,13 +5363,17 @@
                   "large-uncompressed-size": "The extracted size is {actualSize}, above the recommended limit of {recommendedSize}.",
                   "many-files": "The Skill contains {actual} files, above the recommended count of {recommended}.",
                   "deep-paths": "The directory depth is {actual}, above the recommended depth of {recommended}.",
-                  "executable-scripts": "The Skill contains executable scripts. Running them will still require separate confirmation.",
+                  "executable-scripts": "The Skill contains executable scripts. Auto edit allows them to run without confirmation.",
                   "symbolic-links": "The Skill contains {count} symbolic link(s). They will be skipped if installation continues."
                 }
               },
               "run_skill_code": {
                 "title": "Run Skill code",
                 "description": "The complete code and arguments below will run on this computer with access to local files and programs. This approval applies only to this code and these arguments."
+              },
+              "install_skill_program": {
+                "title": "Install system program",
+                "description": "Use Homebrew to install a required program on this Mac for use across applications."
               },
               "install_skill_node_dependencies": {
                 "title": "Install Skill Node.js packages",

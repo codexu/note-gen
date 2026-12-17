@@ -5108,7 +5108,7 @@
               },
               "auto-edit": {
                 "title": "自动修改",
-                "description": "自动修改本地内容；删除、脚本、技能安装等操作仍需批准。"
+                "description": "自动修改本地内容。所有 Skill 和 MCP 操作均免确认，包括安装、卸载、执行脚本和修改或删除外部数据。删除普通笔记仍需确认。"
               }
             }
           },
@@ -5132,6 +5132,7 @@
             "confirm": "确认",
             "confirmed": "已确认",
             "cancelled": "已取消",
+            "skillTask": "本次任务允许此 Skill 的所有沙箱命令",
             "session": "本次会话允许",
             "notification": {
               "title": "NoteGen 需要你的确认",
@@ -5163,6 +5164,9 @@
               "args": "参数",
               "packages": "依赖包",
               "timeout": "超时（毫秒）",
+              "program": "程序",
+              "workdir": "任务内工作目录",
+              "create_dirs": "预先创建目录",
               "script_id": "已登记脚本"
             },
             "tools": {
@@ -5243,6 +5247,10 @@
                 "title": "删除文件",
                 "description": "将永久删除所选文件。"
               },
+              "skill_exec_command": {
+                "title": "执行 Skill 命令",
+                "description": "将在本机运行下列命令，可访问本机文件和程序。请核对执行内容、参数和目录。"
+              },
               "execute_skill_script": {
                 "title": "运行脚本",
                 "description": "将执行此 Skill 中已注册的脚本。"
@@ -5268,13 +5276,17 @@
                   "large-uncompressed-size": "解压后大小为 {actualSize}，超过建议上限 {recommendedSize}。",
                   "many-files": "包含 {actual} 个文件，超过建议数量 {recommended}。",
                   "deep-paths": "目录深度为 {actual} 层，超过建议深度 {recommended} 层。",
-                  "executable-scripts": "包含可执行脚本；安装后运行脚本仍会单独请求确认。",
+                  "executable-scripts": "包含可执行脚本。自动修改模式下可直接运行。",
                   "symbolic-links": "包含 {count} 个符号链接；继续安装时会跳过这些链接。"
                 }
               },
               "run_skill_code": {
                 "title": "运行 Skill 代码",
                 "description": "将在本机执行下方完整代码和参数，可访问本机文件及程序。本次确认仅适用于当前代码和参数。"
+              },
+              "install_skill_program": {
+                "title": "安装系统程序",
+                "description": "通过 Homebrew 在 Mac 上安装所需程序。安装结果对其他应用也可用。"
               },
               "install_skill_node_dependencies": {
                 "title": "安装 Skill Node.js 依赖",

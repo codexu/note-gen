@@ -5605,6 +5605,7 @@
         "generating": "正在生成组件…",
         "previewActions": "生成完成后可操作",
         "openSource": "打开来源",
+        "openArtifact": "在 NoteGen 标签页中打开并定位",
         "saveArtifact": "另存文件",
         "copied": "已复制",
         "saved": "文件已另存",
@@ -5619,10 +5620,10 @@
         }
       },
       "artifacts": {
-        "open": "打开 {name}",
+        "open": "在 NoteGen 标签页中打开 {name} 并在文件树中定位",
         "saveAs": "另存为 {name}",
         "saved": "文件已另存",
-        "openFailed": "无法打开文件",
+        "openFailed": "无法打开或定位文件",
         "saveFailed": "另存文件失败",
         "actionFailed": "操作失败，请确认文件仍存在后重试。",
         "desktopOnly": "请在桌面端打开或另存生成的文件。",
@@ -5634,7 +5635,7 @@
           "MISSING_FILE": "文件已被移动或删除。",
           "SYMLINK_BLOCKED": "无法访问通过符号链接指向的文件。",
           "UNSUPPORTED_PLATFORM": "请在桌面端打开或另存生成的文件。",
-          "OPEN_FAILED": "系统未能打开该文件，请确认已安装对应应用。",
+          "OPEN_FAILED": "请确认文件仍在当前工作区，刷新文件树后重试。",
           "SAVE_FAILED": "无法复制到所选位置，请重试。"
         }
       }

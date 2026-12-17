@@ -73,7 +73,7 @@ function useResponseAction(sourceKey?: string) {
 
 const actionIcons = {
   copy: 'copy', 'open-note': 'file-text', 'open-source': 'book-open',
-  'open-artifact': 'external-link', 'save-artifact': 'download',
+  'open-artifact': 'folder', 'save-artifact': 'download',
 } as const
 
 /** Markdown citations use the same workspace checks and navigation as structured source actions. */
@@ -124,6 +124,7 @@ export function ResponseActionButton({ action, variant = 'outline' }: {
       ? context.artifacts.artifacts.some(artifact => artifact.path === action.path || artifact.absolutePath === action.path)
       : true
   const available = !context.isPreview && referenceAvailable
+  const title = action.type === 'open-artifact' ? t('openArtifact') : action.label
   const perform = async () => {
     if (context.isPreview || busy.current) return
     busy.current = true
@@ -133,7 +134,7 @@ export function ResponseActionButton({ action, variant = 'outline' }: {
     finally { busy.current = false; setPending(false) }
   }
   return <Button type="button" variant={variant} size="sm" className="max-w-full" disabled={!available || pending}
-    title={context.isPreview ? t('previewActions') : !available ? t('unavailable') : action.label} onClick={() => void perform()}>
+    title={context.isPreview ? t('previewActions') : !available ? t('unavailable') : title} onClick={() => void perform()}>
     {pending ? <Spinner data-icon="inline-start" /> : <ResponseIcon name={action.icon ?? actionIcons[action.type]} data-icon="inline-start" />}
     <span className="truncate">{action.label}</span>
   </Button>

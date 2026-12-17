@@ -1,7 +1,6 @@
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { save } from '@tauri-apps/plugin-dialog'
 import { copyFile, lstat } from '@tauri-apps/plugin-fs'
-import { openPath } from '@tauri-apps/plugin-opener'
 import { checkIsTauri, isMobileDevice } from '@/lib/check'
 import { getWorkspacePath } from '@/lib/workspace'
 
@@ -204,8 +203,9 @@ export async function resolveChatArtifact(href: string, context: ChatArtifactCon
 
 /** Call only from an explicit user action, never while rendering model output. */
 export async function openChatArtifact(href: string, context: ChatArtifactContext): Promise<void> {
+  const { revealChatNote } = await import('@/lib/chat-ui/reveal-chat-note')
   const artifact = await resolveChatArtifact(href, context)
-  try { await openPath(artifact.absolutePath) } catch { throw new ChatArtifactError('OPEN_FAILED') }
+  try { await revealChatNote(artifact.relativePath, { openInTab: true }) } catch { throw new ChatArtifactError('OPEN_FAILED') }
 }
 
 /** A native Save dialog grants the chosen destination; the source stays allowlisted. */

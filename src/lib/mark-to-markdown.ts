@@ -1,4 +1,5 @@
-import { Mark } from "@/db/marks";
+import type { Mark } from "@/db/marks";
+import { parseTodoMarkContent } from "@/app/core/main/mark/mark-list-item-content";
 
 /**
  * Convert a Mark record to markdown format based on its type
@@ -8,6 +9,20 @@ export function markToMarkdown(mark: Mark): string {
     case 'text':
       // Text: insert content directly
       return mark.content || '';
+
+    case 'todo': {
+      const todo = parseTodoMarkContent(mark, { preserveFormatting: true });
+      const title = (todo.title.trim() || mark.desc?.trim() || '').replace(/[\r\n]+/g, ' ');
+      const task = `- [${todo.completed ? 'x' : ' '}] ${title}`;
+      if (!todo.description.trim()) return task;
+
+      // Keep description blocks inside the task, aligned with the list marker.
+      const description = todo.description
+        .replace(/\r\n?/g, '\n')
+        .replace(/^\n+|\n+$/g, '')
+        .replace(/^(?=.)/gm, '  ');
+      return `${task}\n\n${description}`;
+    }
     
     case 'image':
       // Image: insert as markdown image with description

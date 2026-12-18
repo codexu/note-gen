@@ -4134,7 +4134,7 @@ export function TipTapEditor({
             }
             toast({
               title: '已插入记录',
-              description: mark.desc || mark.content?.slice(0, 50) || '记录内容'
+              description: mark.type === 'todo' ? markdown.split('\n', 1)[0] : mark.desc || mark.content?.slice(0, 50) || '记录内容'
             })
           }).catch(error => {
             if (isCurrentOperation()) console.error('Failed to insert dropped mark:', error)

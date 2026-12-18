@@ -25,7 +25,8 @@ async function getMermaid(): Promise<MermaidApi> {
       mermaid.initialize({
         startOnLoad: false,
         theme: 'default',
-        securityLevel: 'loose',
+        // Imported or synced notes are untrusted, so keep Mermaid callbacks and executable links disabled.
+        securityLevel: 'strict',
         fontFamily: 'inherit',
       })
       return mermaid

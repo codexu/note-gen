@@ -1,6 +1,8 @@
 import mitt from 'mitt'
 import type { Editor } from '@tiptap/core'
-import type { CanvasDocument } from '@/types/canvas'
+import type { MarkdownFile } from '@/lib/files'
+import type { Mark } from '@/db/marks'
+import type { CanvasProject, CanvasDocument } from '@/types/canvas'
 import type { WikiRelatedFilesRequest } from '@/components/wiki/wiki-related-files'
 
 // 定义事件类型
@@ -139,6 +141,12 @@ interface Events {
   'record-assets-downloaded': { paths: string[] };
   'quick-prompt-insert': string;
   'quick-prompt-send': string;
+  'reveal-chat-panel': undefined;
+  'search-add-context': {
+    source: { kind: 'file'; file: MarkdownFile } | { kind: 'record'; mark: Mark }
+      | { kind: 'canvas'; project: CanvasProject } | { kind: 'conversation'; key: string; title: string; excerpt: string }
+    accept: () => void
+  };
   'chat-history-focus': { conversationId: number; chatId: number };
   'conversation-compaction-status': {
     conversationId: number;
@@ -195,7 +203,7 @@ interface Events {
   // Agent 编辑器工具事件 - 内联定义避免重复
   'editor-get-selection': { resolve: (data: { text: string; from: number; to: number; html?: string; startLine?: number; endLine?: number }) => void };
   'editor-get-content': { resolve: (data: { markdown: string; text: string; wordCount: number; charCount: number; totalLines?: number; numberedLines?: string; version: number; selection?: { text: string; from: number; to: number; startLine: number; endLine: number } }) => void };
-  'editor-insert': { isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void };
+  'editor-insert': { requireEditable?: boolean; isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void };
   'editor-undo': void;
   'editor-redo': void;
   'editor-agent-restore': {

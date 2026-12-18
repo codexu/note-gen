@@ -30,6 +30,8 @@ import {
 
 export interface KnowledgeSearchOptions extends KnowledgeWikiSearchScope {
   mode?: 'auto' | 'rag' | 'keyword'
+  onSemanticUnavailable?: () => void
+  signal?: AbortSignal
   limit?: number
 }
 
@@ -251,9 +253,16 @@ async function searchOriginalKnowledge(
     if (!current || candidate.score > current.score) candidates.set(key, candidate)
   }
 
-  if (options.mode !== 'keyword' && settings.semanticSearchEnabled && readyVectorKeys.size > 0) {
+  let keywordOnly = options.mode === 'keyword' || !settings.semanticSearchEnabled
+  if (!keywordOnly && readyVectorKeys.size > 0) {
     try {
-      const queryEmbedding = await fetchEmbedding(normalizedQuery)
+      options.signal?.throwIfAborted()
+      const queryEmbedding = await fetchEmbedding(normalizedQuery, { silent: Boolean(options.onSemanticUnavailable) })
+      options.signal?.throwIfAborted()
+      if (!queryEmbedding && options.onSemanticUnavailable) {
+        keywordOnly = true
+        options.onSemanticUnavailable()
+      }
       if (queryEmbedding) {
         const vectorResults = await getSimilarDocuments(
           queryEmbedding,
@@ -269,6 +278,11 @@ async function searchOriginalKnowledge(
         }))
       }
     } catch (error) {
+      options.signal?.throwIfAborted()
+      if (options.onSemanticUnavailable) {
+        keywordOnly = true
+        options.onSemanticUnavailable()
+      }
       console.warn('统一知识库 Embedding 不可用，已降级为本地检索:', error)
     }
   }
@@ -334,6 +348,7 @@ async function searchOriginalKnowledge(
 
   for (const source of sources) {
     if (candidates.size >= candidatePoolSize * 2) break
+    options.signal?.throwIfAborted()
     const cached = await lookupKnowledgeLexicalText(source)
     if (cached.text !== undefined && lexicalScore(cached.text, normalizedQuery) === 0) continue
     const document = liveHits.has(source.sourceKey) ? liveHits.get(source.sourceKey) : await readCurrent(source.sourceKey)
@@ -377,7 +392,7 @@ async function searchOriginalKnowledge(
     id, filename: candidate.sourceKey, content: candidate.content, similarity: candidate.score,
   }))
   await assertCurrent()
-  const reranked = options.mode === 'keyword' || !settings.semanticSearchEnabled
+  const reranked = keywordOnly
     ? rankingInput
     : await rerankDocuments(
     normalizedQuery,
@@ -458,6 +473,7 @@ async function searchCurrentKnowledge(query: string, options: KnowledgeSearchOpt
   const checkSelection = captureWikiSelectionGuard()
   const context = await getWikiContext()
   const assertCurrent = async () => {
+    options.signal?.throwIfAborted()
     agent?.signal?.throwIfAborted()
     if (!isCurrent()) throw new Error('WIKI_CONTEXT_CHANGED')
     await assertWikiContextCurrent(context.id)

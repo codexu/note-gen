@@ -20,7 +20,7 @@ import { getDefaultArticleAbsolutePath, getFilePathOptions, getWorkspacePath } f
 import { ChatVoiceInput } from './chat-voice-input'
 import { ChatSend, type ChatSendHandle } from "./chat-send"
 import { isLinkedFolder, LinkedResource, MarkdownFile, LinkedFolder } from "@/lib/files"
-import emitter from "@/lib/emitter"
+import emitter, { type Events } from "@/lib/emitter"
 import { ChatToolsDrawer } from "@/app/mobile/chat/components/chat-tools-drawer"
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ImageAttachments, ImageAttachment } from "./image-attachments"
@@ -146,7 +146,7 @@ export const ChatInput = React.memo(function ChatInput() {
     requestAnimationFrame(() => textareaRef.current?.focus())
   }), [setText])
 
-  const { primaryModel, aiModelList, autoLinkOpenContent } = useSettingStore()
+  const { primaryModel, aiModelList, autoLinkOpenContent, workspacePath } = useSettingStore()
   const archivedConversation = useChatStore(currentArchivedConversation)
   const savedTaskId = useChatStore(state => {
     if (state.loading || !state.currentConversationId || state.chats.length !== 1) return
@@ -274,7 +274,16 @@ export const ChatInput = React.memo(function ChatInput() {
   } | null>(null)
   const [selectedSkills, setSelectedSkills] = useState<SkillMetadata[]>([])
   const [activeTabContexts, setActiveTabContexts] = useState<MentionedContext[]>([])
-  const [mentionedContexts, setMentionedContexts] = useState<MentionedContext[]>([])
+  const [mentionedContexts, setMentionedContexts] = useState<(MentionedContext & { searchDraft?: string })[]>([])
+  const searchDraft = JSON.stringify([workspacePath, currentConversationId, isTemporaryConversation, placeholderSequence])
+  useEffect(() => {
+    // A result explicitly added to one draft shouldn't follow a conversation switch.
+    const expired = mentionedContexts.filter(context => context.searchDraft && context.searchDraft !== searchDraft)
+    if (!expired.length) return
+    const keys = new Set(expired.map(getMentionedContextKey))
+    setMentionedContexts(current => current.filter(context => !expired.includes(context)))
+    setLockedKeys(current => current.filter(key => !keys.has(key)))
+  }, [searchDraft, mentionedContexts])
   const chatSendRef = useRef<ChatSendHandle | null>(null)
   const composerMenuRef = useRef<ChatComposerMenuHandle>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -287,7 +296,7 @@ export const ChatInput = React.memo(function ChatInput() {
   const activeQuote = lockedQuote || pendingQuote || (autoLinkOpenContent ? editorSelectionQuote : null)
   const visibleActiveTabContexts = React.useMemo(
     () => activeTabContexts.filter(context => {
-      if (context.kind === 'record') {
+      if (context.kind === 'record' || context.kind === 'conversation') {
         return activeQuote?.articlePath !== context.record.articlePath
       }
       if (context.kind === 'canvas') {
@@ -316,7 +325,7 @@ export const ChatInput = React.memo(function ChatInput() {
           )
         )
       }
-      if (context.kind === 'record') {
+      if (context.kind === 'record' || context.kind === 'conversation') {
         return activeQuote?.articlePath !== context.record.articlePath
       }
       return canvasSelectionContext?.canvasId !== context.canvas.canvasId
@@ -340,7 +349,7 @@ export const ChatInput = React.memo(function ChatInput() {
       if (context.kind === 'file') {
         keys.add(`file:${context.file.path}`)
         keys.add(`file:${context.file.relativePath}`)
-      } else if (context.kind === 'record') {
+      } else if (context.kind === 'record' || context.kind === 'conversation') {
         keys.add(context.record.articlePath)
       } else {
         keys.add(`canvas:${context.canvas.canvasId}`)
@@ -398,7 +407,7 @@ export const ChatInput = React.memo(function ChatInput() {
     contextUsageAgentRuntime,
     canvasSelectionContext ? JSON.stringify(canvasSelectionContext) : '',
     ...visibleActiveTabContexts.map(context => {
-      if (context.kind === 'record') return context.record.fullContent
+      if (context.kind === 'record' || context.kind === 'conversation') return context.record.fullContent
       if (context.kind === 'canvas') return JSON.stringify(context.canvas)
       return `${context.file.name}\n${context.file.relativePath}`
     }),
@@ -406,7 +415,7 @@ export const ChatInput = React.memo(function ChatInput() {
       if (context.kind === 'file') {
         return `${context.file.name}\n${context.file.relativePath}`
       }
-      if (context.kind === 'record') {
+      if (context.kind === 'record' || context.kind === 'conversation') {
         return context.record.fullContent
       }
       return JSON.stringify(context.canvas)
@@ -607,6 +616,49 @@ export const ChatInput = React.memo(function ChatInput() {
       })),
     }
   }
+
+  function addMention(context: MentionedContext, draft?: string) {
+    const key = getMentionedContextKey(context)
+    const next = draft ? { ...context, searchDraft: draft } : context
+    setMentionedContexts(current => {
+      const index = current.findIndex(item => getMentionedContextKey(item) === key)
+      if (index === -1) return [...current, next]
+      // Two keywords can point at different excerpts of the same message.
+      if (context.kind !== 'conversation') return current
+      return current.map((item, i) => i === index ? next : item)
+    })
+  }
+
+  useEffect(() => {
+    const attach = ({ source, accept }: Events['search-add-context']) => {
+      const chat = useChatStore.getState()
+      if (currentArchivedConversation(chat) || chat.currentConversationId !== currentConversationId
+        || chat.isTemporaryConversation !== isTemporaryConversation || chat.placeholderSequence !== placeholderSequence
+        || useSettingStore.getState().workspacePath !== workspacePath) return
+      if (source.kind === 'file') {
+        if (!associatedComposerItemKeys.has(`file:${source.file.relativePath}`) || activeQuote?.articlePath === source.file.relativePath) {
+          addMention(source, searchDraft)
+        }
+      } else if (source.kind === 'record') {
+        const record = createRecordQuote(source.mark)
+        if (!associatedComposerItemKeys.has(record.articlePath)) addMention({ kind: 'record', record }, searchDraft)
+      } else if (source.kind === 'canvas') {
+        if (!associatedComposerItemKeys.has(`canvas:${source.project.id}`)) {
+          addMention({ kind: 'canvas', canvas: createCanvasContext(source.project) }, searchDraft)
+        }
+      } else {
+        addMention({ kind: 'conversation', record: {
+          articlePath: source.key, fileName: source.title, quote: source.excerpt, fullContent: source.excerpt,
+          startLine: -1, endLine: -1, from: -1, to: -1,
+        } }, searchDraft)
+      }
+      accept()
+      window.requestAnimationFrame(() => textareaRef.current?.focus())
+    }
+    emitter.on('search-add-context', attach)
+    return () => emitter.off('search-add-context', attach)
+  }, [associatedComposerItemKeys, activeQuote?.articlePath, searchDraft, currentConversationId,
+    isTemporaryConversation, placeholderSequence, workspacePath, t])
 
   // 添加输入到历史记录
   function addToHistory(input: string) {
@@ -1897,7 +1949,7 @@ ${previewLines.join('\n')}
                 ...visibleActiveTabContexts,
                 ...visibleMentionedContexts,
               ].flatMap(context =>
-                context.kind === 'record' ? [context.record] : []
+                context.kind === 'record' || context.kind === 'conversation' ? [context.record] : []
               )}
               mentionedCanvases={[
                 ...visibleActiveTabContexts,
@@ -1930,39 +1982,21 @@ ${previewLines.join('\n')}
             && linkedResource.path === file.path
           )
           if (!duplicatesLinkedFile) {
-            const context: MentionedContext = { kind: 'file', file }
-            const key = getMentionedContextKey(context)
-            setMentionedContexts(current =>
-              current.some(selected => getMentionedContextKey(selected) === key)
-                ? current
-                : [...current, context]
-            )
+            addMention({ kind: 'file', file })
           }
           replaceComposerMenuToken()
         }}
         onRecordSelect={mark => {
           const record = createRecordQuote(mark)
           if (activeQuote?.articlePath !== record.articlePath) {
-            const context: MentionedContext = { kind: 'record', record }
-            const key = getMentionedContextKey(context)
-            setMentionedContexts(current =>
-              current.some(selected => getMentionedContextKey(selected) === key)
-                ? current
-                : [...current, context]
-            )
+            addMention({ kind: 'record', record })
           }
           replaceComposerMenuToken()
         }}
         onCanvasSelect={project => {
           const canvas = createCanvasContext(project)
           if (canvasSelectionContext?.canvasId !== canvas.canvasId) {
-            const context: MentionedContext = { kind: 'canvas', canvas }
-            const key = getMentionedContextKey(context)
-            setMentionedContexts(current =>
-              current.some(selected => getMentionedContextKey(selected) === key)
-                ? current
-                : [...current, context]
-            )
+            addMention({ kind: 'canvas', canvas })
           }
           replaceComposerMenuToken()
         }}

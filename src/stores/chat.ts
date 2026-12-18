@@ -147,7 +147,7 @@ interface ChatState {
   // 会话初始化和管理
   initConversations: () => Promise<void> // 初始化会话列表
   createConversation: (title?: string) => Promise<number> // 创建新会话
-  switchConversation: (id: number) => Promise<void> // 切换会话
+  switchConversation: (id: number, shouldActivate?: () => boolean) => Promise<void> // 切换会话
   updateConversationTitle: (id: number, title: string) => Promise<void> // 更新会话标题
   setConversationArchived: (id: number, archived: boolean) => Promise<void>
   deleteArchivedConversation: (id: number) => Promise<void>
@@ -622,7 +622,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     return id
   },
 
-  switchConversation: async (id: number) => {
+  switchConversation: async (id: number, shouldActivate) => {
     const previousConversationId = get().currentConversationId
     const target = get().conversations.find(item => item.id === id)
     if (previousConversationId && previousConversationId !== id) {
@@ -636,6 +636,7 @@ const useChatStore = create<ChatState>((set, get) => ({
     }
     // 然后加载消息
     const data = await getChatsByConversation(id)
+    if (shouldActivate && !shouldActivate()) return
     // 加载期间已删除的对话不能再成为当前会话。
     if (target && !get().conversations.some(item => item.id === id && item.syncId === target.syncId)) return
     set({

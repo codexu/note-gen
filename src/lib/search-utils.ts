@@ -1,204 +1,183 @@
-export interface SearchMatch {
-  text: string
-  index: number
-  length: number
-  isExact: boolean
-}
+import type { ConversationPreview } from '@/db/chats'
+import { parseTodoMarkContent } from '@/app/core/main/mark/mark-list-item-content'
+import type { Conversation } from '@/db/conversations'
+import type { Mark } from '@/db/marks'
+import type { Tag } from '@/db/tags'
+import type { SearchCanvas } from '@/hooks/use-canvas-search-projects'
+import type { Article } from '@/stores/article'
+import { createKnowledgeSourceKey, type KnowledgeSourceType } from '@/types/knowledge'
+import { getPathName, normalizeRelativePath } from './path'
+import { recordTagIds } from './record-tags'
 
-export interface SearchableItem {
-  id: string
+export type SearchFilter = 'all' | KnowledgeSourceType | 'conversation'
+export type SearchOrder = 'relevance' | 'updated' | 'title'
+export type Initials = (title: string) => string
+
+export interface SearchResult {
+  key: string
+  type: KnowledgeSourceType | 'conversation'
   title: string
-  content: string
-  metadata?: Record<string, any>
+  snippet: string
+  path?: string
+  remote?: boolean
+  markId?: number
+  recordType?: Mark['type']
+  tags?: string[]
+  canvasId?: string
+  nodeIds?: string[]
+  // Only a term present in the document may be sent to the editor.
+  locate?: string
+  wiki?: boolean
+  related?: boolean
+  initials?: boolean
+  timestamp?: number
+  conversationId?: number
+  conversationSyncId?: string
+  chatId?: number
+  latestMessage?: boolean
 }
 
-export interface SearchResult<T = any> {
-  item: T
-  matches: SearchMatch[]
-  score: number
-  highlightText: string
-  matchType: 'exact' | 'fuzzy'
-}
-
-/**
- * 在文本中查找所有精确匹配项
- */
-function findExactMatches(text: string, query: string): SearchMatch[] {
-  const matches: SearchMatch[] = []
-  const searchText = text.toLowerCase()
-  const searchQuery = query.toLowerCase().trim()
-  
-  if (!searchQuery) return matches
-  
-  let index = 0
-  while (index < searchText.length) {
-    const foundIndex = searchText.indexOf(searchQuery, index)
-    if (foundIndex === -1) break
-    
-    matches.push({
-      text: text.substring(foundIndex, foundIndex + searchQuery.length),
-      index: foundIndex,
-      length: searchQuery.length,
-      isExact: true
-    })
-    
-    index = foundIndex + 1
+export function fileResult(path: string, remote = false): SearchResult {
+  const name = getPathName(path)
+  return {
+    type: 'article',
+    key: `article:${path}`,
+    title: name.replace(/\.[^.]+$/, '') || name,
+    path, remote, snippet: '',
   }
-  
+}
+
+export function snippet(text: string, index = 0, length = 0) {
+  const start = Math.max(0, index - 42)
+  const end = Math.min(text.length, index + Math.max(180, length))
+  return (start ? '…' : '') + text.slice(start, end).trim() + (end < text.length ? '…' : '')
+}
+
+export function recordMetadata(marks: Mark[], tags: Tag[]) {
+  const names = new Map(tags.map(tag => [tag.id, tag.name]))
+  return new Map(marks.map(mark => {
+    const ids = recordTagIds(mark)
+    const labels = ids.map(id => names.get(id)).filter((name): name is string => Boolean(name))
+    const todo = mark.type === 'todo' ? parseTodoMarkContent(mark, { preserveFormatting: true }) : undefined
+    return [mark.id, { mark, ids, labels, todo }]
+  }))
+}
+
+interface SearchData {
+  articles: Article[]
+  records: ReturnType<typeof recordMetadata>
+  canvases: SearchCanvas[]
+}
+
+function titleRank(title: string, query: string) {
+  if (title === query) return 0
+  if (title.startsWith(query)) return 1
+  if (title.includes(query)) return 2
+}
+
+export function search(data: SearchData, value: string, filter: SearchFilter, tagId?: number, initials?: Initials) {
+  const query = value.trim().toLowerCase()
+  if (!query) return []
+  const matches: { result: SearchResult; rank: number }[] = []
+  function add(result: SearchResult, body: string, metadata = '', hasTitle = true) {
+    const title = result.title.toLowerCase()
+    const index = body.toLowerCase().indexOf(query)
+    const rank = titleRank(title, query) ?? (index >= 0 ? 3 : metadata.toLowerCase().includes(query) ? 4 : -1)
+    if (rank < 0) {
+      if (!hasTitle || !initials || !initials(title).includes(query)) return
+      result.initials = true
+    }
+    result.snippet = snippet(body, Math.max(index, 0), query.length)
+    if (index >= 0 && (result.type === 'article' || result.type === 'record')) result.locate = value.trim()
+    matches.push({ rank: rank < 0 ? 5 : rank, result })
+  }
+
+  if (filter === 'all' || filter === 'article') {
+    for (const article of data.articles) {
+      const path = normalizeRelativePath(article.path)
+      if (!path) continue
+      add(fileResult(path), article.article, path)
+    }
+  }
+  if (filter === 'all' || filter === 'record') {
+    for (const { mark, ids, labels, todo } of data.records.values()) {
+      if (tagId && !ids.includes(tagId)) continue
+      const body = todo?.description ?? (mark.content || mark.desc || '')
+      const title = todo?.title || mark.desc || body.slice(0, 50) || mark.url || labels[0] || ''
+      const urlHit = mark.url?.toLowerCase().includes(query)
+      const result: SearchResult = {
+        key: createKnowledgeSourceKey('record', mark.id), type: 'record', title,
+        markId: mark.id, recordType: mark.type, timestamp: mark.createdAt, tags: labels, snippet: '',
+      }
+      add(result, body, [mark.url, ...labels].join('\n'), Boolean(todo?.title || mark.desc))
+      if (!result.snippet && todo?.title) result.snippet = snippet(todo.title)
+      if (urlHit && !result.locate) result.snippet = mark.url
+    }
+  }
+  if (filter === 'all' || filter === 'canvas') {
+    for (const project of data.canvases) {
+      const result: SearchResult = {
+        key: createKnowledgeSourceKey('canvas', project.id), type: 'canvas',
+        title: project.title, canvasId: project.id, timestamp: project.updatedAt, snippet: '',
+      }
+      add(result, project.content)
+      if (result.snippet) {
+        result.nodeIds = project.nodes.filter(node =>
+          node.fields.some(field => field.toLowerCase().includes(query))
+        ).map(node => node.id)
+      }
+    }
+  }
   return matches
 }
 
-/**
- * 在文本中查找模糊匹配项（分词匹配）
- */
-function findFuzzyMatches(text: string, query: string): SearchMatch[] {
-  const matches: SearchMatch[] = []
-  const searchText = text.toLowerCase()
-  const searchQuery = query.toLowerCase().trim()
-  
-  if (!searchQuery || searchQuery.length < 2) return matches
-  
-  // 将查询词拆分成单个字符进行模糊匹配
-  const queryChars = searchQuery.split('')
-  
-  // 对于中文和英文都有效的模糊匹配
-  // 查找包含查询词中任意字符的词语
-  const words = text.split(/[\s\n,.，。、；;！!？?()（）\[\]【】]+/).filter(w => w.length > 0)
-  
-  for (const word of words) {
-    const wordLower = word.toLowerCase()
-    
-    // 检查是否包含查询词的部分字符
-    let matchCount = 0
-    for (const char of queryChars) {
-      if (wordLower.includes(char)) {
-        matchCount++
-      }
-    }
-    
-    // 如果匹配了查询词的大部分字符，认为是模糊匹配
-    const matchRatio = matchCount / queryChars.length
-    if (matchRatio >= 0.5 && word.length >= 2) {
-      const wordIndex = searchText.indexOf(wordLower)
-      if (wordIndex !== -1) {
-        matches.push({
-          text: text.substring(wordIndex, wordIndex + word.length),
-          index: wordIndex,
-          length: word.length,
-          isExact: false
-        })
-      }
-    }
-  }
-  
-  return matches
-}
-
-/**
- * 计算搜索结果的评分
- */
-function calculateScore(
-  contentMatches: SearchMatch[],
-  titleMatches: SearchMatch[],
-  matchType: 'exact' | 'fuzzy'
-): number {
-  let score = 0
-  
-  // 精确匹配基础分更高
-  const baseScore = matchType === 'exact' ? 100 : 50
-  
-  // 标题匹配权重 3x
-  score += titleMatches.length * baseScore * 3
-  
-  // 内容匹配权重 1x
-  score += contentMatches.length * baseScore
-  
-  // 匹配数量加成
-  score += (contentMatches.length + titleMatches.length) * 5
-  
-  return score
-}
-
-/**
- * 生成高亮文本片段
- */
-function generateHighlight(text: string, matches: SearchMatch[], maxLength: number = 200): string {
-  if (matches.length === 0) {
-    return text.substring(0, maxLength)
-  }
-  
-  // 使用第一个匹配位置作为中心
-  const firstMatch = matches[0]
-  const start = Math.max(0, firstMatch.index - 50)
-  const end = Math.min(text.length, firstMatch.index + maxLength)
-  
-  let snippet = text.substring(start, end)
-  
-  if (start > 0) snippet = '...' + snippet
-  if (end < text.length) snippet = snippet + '...'
-  
-  return snippet
-}
-
-/**
- * 执行搜索（自动合并精确和模糊搜索结果）
- */
-export function search<T extends SearchableItem>(
-  items: T[],
+export function conversationMatches(
+  conversations: Conversation[],
+  previews: Map<number, ConversationPreview> | undefined,
   query: string,
-  options: { maxResults?: number } = {}
-): SearchResult<T>[] {
-  if (!query.trim()) return []
-  
-  const { maxResults = 100 } = options
-  const exactResults: SearchResult<T>[] = []
-  const fuzzyResults: SearchResult<T>[] = []
-  
-  for (const item of items) {
-    // 精确搜索
-    const exactTitleMatches = findExactMatches(item.title, query)
-    const exactContentMatches = findExactMatches(item.content, query)
-    
-    if (exactTitleMatches.length > 0 || exactContentMatches.length > 0) {
-      const score = calculateScore(exactContentMatches, exactTitleMatches, 'exact')
-      const highlightText = generateHighlight(item.content, exactContentMatches)
-      
-      exactResults.push({
-        item,
-        matches: [...exactTitleMatches, ...exactContentMatches],
-        score,
-        highlightText,
-        matchType: 'exact'
-      })
-    } else {
-      // 只有在没有精确匹配时才进行模糊搜索
-      const fuzzyTitleMatches = findFuzzyMatches(item.title, query)
-      const fuzzyContentMatches = findFuzzyMatches(item.content, query)
-      
-      if (fuzzyTitleMatches.length > 0 || fuzzyContentMatches.length > 0) {
-        const score = calculateScore(fuzzyContentMatches, fuzzyTitleMatches, 'fuzzy')
-        const highlightText = generateHighlight(item.content, fuzzyContentMatches)
-        
-        fuzzyResults.push({
-          item,
-          matches: [...fuzzyTitleMatches, ...fuzzyContentMatches],
-          score,
-          highlightText,
-          matchType: 'fuzzy'
-        })
-      }
+  initials?: Initials,
+): ReturnType<typeof search> {
+  const needle = query.toLowerCase()
+  if (!needle) return []
+  return conversations.flatMap(conversation => {
+    const preview = previews?.get(conversation.id)
+    const rank = titleRank(conversation.title.toLowerCase(), needle) ?? (preview ? 3 : 5)
+    if (rank === 5 && !initials?.(conversation.title).includes(needle)) return []
+    const result: SearchResult = {
+      key: `conversation:${conversation.syncId}`, type: 'conversation', title: conversation.title,
+      conversationId: conversation.id, conversationSyncId: conversation.syncId,
+      chatId: preview?.chatId, snippet: preview?.preview ?? '', timestamp: conversation.updatedAt,
+      initials: rank === 5,
+    }
+    return [{ result, rank }]
+  })
+}
+
+// Directory batches can arrive frequently. Only score file paths again, never
+// re-scan all Markdown bodies for a change in the file tree.
+export function mergeFileMatches(
+  content: ReturnType<typeof search>,
+  files: { path: string; isLocale: boolean; item: { modifiedAt?: string } }[],
+  value: string,
+  initials?: Initials,
+) {
+  const query = value.toLowerCase()
+  const matches = [...content]
+  if (query) {
+    const seen = new Set(content.map(({ result }) => result.key))
+    for (const file of files) {
+      const literal = file.path.toLowerCase().includes(query)
+      if (!literal && !initials) continue
+      const result = fileResult(file.path, !file.isLocale)
+      if (seen.has(result.key)) continue
+      if (!literal && !initials?.(result.title).includes(query)) continue
+      seen.add(result.key)
+      if (file.item.modifiedAt) result.timestamp = Date.parse(file.item.modifiedAt) || 0
+      result.initials = !literal
+      matches.push({ result, rank: literal ? titleRank(result.title.toLowerCase(), query) ?? 4 : 5 })
     }
   }
-  
-  // 精确匹配按评分排序
-  exactResults.sort((a, b) => b.score - a.score)
-  
-  // 模糊匹配按评分排序
-  fuzzyResults.sort((a, b) => b.score - a.score)
-  
-  // 合并结果：精确匹配在前，模糊匹配在后
-  const allResults = [...exactResults, ...fuzzyResults]
-  
-  // 限制结果数量
-  return allResults.slice(0, maxResults)
+  return matches.sort((a, b) => a.rank - b.rank
+    || a.result.title.localeCompare(b.result.title)
+    || a.result.key.localeCompare(b.result.key)).map(match => match.result)
 }

@@ -159,6 +159,10 @@ export async function buildMentionedContext(input: {
   }
 
   for (const record of input.records) {
+    if (record.articlePath.startsWith('conversation:')) {
+      context += ['## 用户引用的历史对话片段', record.fileName, '', record.fullContent, ''].join('\n')
+      continue
+    }
     context += ['## 用户通过 @ 关联的记录', `记录：${record.fileName}`, '', record.fullContent, ''].join('\n')
   }
 

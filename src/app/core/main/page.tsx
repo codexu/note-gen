@@ -3,6 +3,8 @@
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { LeftSidebar } from "./left-sidebar"
 import { EditorLayout } from './editor/editor-layout'
+import emitter from '@/lib/emitter'
+import { usePluginUiStore } from '@/lib/plugins/ui-registry'
 import { PluginRightSidebar } from '@/components/plugins/plugin-right-sidebar'
 import dynamic from 'next/dynamic'
 import { useSidebarStore } from "@/stores/sidebar"
@@ -198,6 +200,15 @@ function ResizableWrapper() {
     if (!sidebar.rightSidebarVisible) await sidebar.toggleRightSidebar()
     else expandPanel(rightPanelRef.current)
   }, [expandPanel])
+
+  useEffect(() => {
+    const revealChat = () => {
+      usePluginUiStore.getState().setActiveRightView(null)
+      void revealRightPanel()
+    }
+    emitter.on('reveal-chat-panel', revealChat)
+    return () => emitter.off('reveal-chat-panel', revealChat)
+  }, [revealRightPanel])
 
   // 根据可见面板数量动态构建布局
   const renderLayout = () => {

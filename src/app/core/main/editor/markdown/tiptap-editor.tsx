@@ -443,7 +443,7 @@ export function TipTapEditor({
     citation: WikiTopicCitation; filePath: string; trigger: HTMLElement
   } | null>(null)
   const pendingQuote = useChatStore((state) => state.pendingQuote)
-  const pendingSearchKeyword = useArticleStore((state) => state.pendingSearchKeyword)
+  const pendingSearchKeyword = useArticleStore(state => state.pendingSearchPath === activeFilePath ? state.pendingSearchKeyword : '')
   const setPendingSearchKeyword = useArticleStore((state) => state.setPendingSearchKeyword)
   const setEditorViewState = useArticleStore((state) => state.setEditorViewState)
   const getEditorViewState = useArticleStore((state) => state.getEditorViewState)
@@ -1644,7 +1644,9 @@ export function TipTapEditor({
     if (!controller) return
     controller.setEditable(editingAllowed && !readOnlyRef.current && !agentReviewActiveRef.current)
 
-    const pendingKeyword = hasMobileRecordFormat ? '' : useArticleStore.getState().pendingSearchKeyword.trim()
+    const pending = useArticleStore.getState()
+    const pendingKeyword = isActiveRef.current && pending.pendingSearchPath === activeFilePathRef.current
+      ? pending.pendingSearchKeyword.trim() : ''
     if (pendingKeyword) {
       controller.find(pendingKeyword)
       setPendingSearchKeyword('')
@@ -1661,7 +1663,7 @@ export function TipTapEditor({
         || path !== activeFilePathRef.current || sourceEditorControllerRef.current !== controller) return
       controller.openSearch()
     })
-  }, [editingAllowed, hasMobileRecordFormat, setPendingSearchKeyword])
+  }, [editingAllowed, setPendingSearchKeyword])
 
   const handleSourceUndoRedoChange = useCallback((state: { undo: boolean; redo: boolean }) => {
     if (!isActive) return
@@ -3713,12 +3715,18 @@ export function TipTapEditor({
   useEffect(() => {
     if (
       !isActive
-      || hasMobileRecordFormat
       || !activeFilePath
       || !pendingSearchKeyword.trim()
     ) {
       return
     }
+
+    const isCurrentSearch = () => {
+      const pending = useArticleStore.getState()
+      return isActiveRef.current && activeFilePathRef.current === activeFilePath
+        && pending.pendingSearchPath === activeFilePath && pending.pendingSearchKeyword === pendingSearchKeyword
+    }
+    if (!isCurrentSearch()) return
 
     if (isSourceView) {
       const sourceController = sourceEditorControllerRef.current
@@ -3738,7 +3746,7 @@ export function TipTapEditor({
     const maxReadyAttempts = 20
 
     const applyPendingSearch = () => {
-      if (cancelled || editor.isDestroyed) return
+      if (cancelled || editor.isDestroyed || !isCurrentSearch()) return
 
       if (!isInitializedRef.current || !isReadyRef.current) {
         if (readyAttempts >= maxReadyAttempts) {
@@ -3757,11 +3765,18 @@ export function TipTapEditor({
       }
 
       storage.searchTerm = pendingSearchKeyword
-      openSearchReplace()
+      storage.caseSensitive = false
       editor.view.dispatch(editor.state.tr)
+      if (!storage.results.length) {
+        storage.searchTerm = ''
+        editor.view.dispatch(editor.state.tr)
+        setPendingSearchKeyword('')
+        return
+      }
+      if (!hasMobileRecordFormat) openSearchReplace()
 
       focusTimer = setTimeout(() => {
-        if (cancelled || editor.isDestroyed) return
+        if (cancelled || editor.isDestroyed || !isCurrentSearch()) return
 
         const results = storage.results || []
         const resultIndex = getResultIndexToFocus(results, 0)
@@ -4381,6 +4396,7 @@ export function TipTapEditor({
     // Insert content at cursor
     const handleInsert = ({
       isCancelled,
+      requireEditable,
       filePath,
       content,
       position,
@@ -4388,16 +4404,12 @@ export function TipTapEditor({
       expectedVersion,
       expectedSelection,
       resolve,
-    }: {
-      isCancelled?: () => boolean;
-      filePath: string;
-      content: string;
-      position?: number;
-      replaceSelection?: boolean;
-      expectedVersion?: number;
-      expectedSelection?: string;
-      resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void;
-    }) => {
+    }: Events['editor-insert']) => {
+      const cannotEdit = () => requireEditable && (
+        !editingAllowed || !isActiveRef.current || agentReviewActiveRef.current
+        || (isSourceView ? sourceEditorControllerRef.current?.isComposing() !== false
+          : !isReadyRef.current || !editor?.isEditable || editor.isDestroyed || editor.view.composing)
+      )
       if (
         !editor
         || normalizePathForCompare(filePath) !== normalizePathForCompare(activeFilePath)
@@ -4406,7 +4418,7 @@ export function TipTapEditor({
         resolve({ success: false, insertedLength: 0 })
         return
       }
-      if (readOnlyRef.current || (!isSourceView && isInitializingVisualContentRef.current)) {
+      if (cannotEdit() || readOnlyRef.current || (!isSourceView && isInitializingVisualContentRef.current)) {
         resolve({ success: false, insertedLength: 0 })
         return
       }
@@ -4466,7 +4478,7 @@ export function TipTapEditor({
         runDeferredEditorCommand(() => {
           if (isCancelled?.()) throw new Error('The editor operation was cancelled before the edit')
           if (!isCurrentOperation()) throw new Error('The editor context changed before the edit')
-          if (readOnlyRef.current) throw new Error('Editor is read-only')
+          if (cannotEdit() || readOnlyRef.current) throw new Error('Editor is read-only')
           if (isInitializingVisualContentRef.current) throw new Error('The editor is not ready')
           if (expectedVersion !== undefined && expectedVersion !== contentVersionRef.current) {
             throw new Error('The editor revision changed before the edit')

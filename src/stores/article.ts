@@ -1125,10 +1125,9 @@ interface NoteState {
   ) => Promise<void>
   clearTabs: () => void
 
-  matchPosition: number | null
-  setMatchPosition: (position: number | null) => void
   pendingSearchKeyword: string
-  setPendingSearchKeyword: (keyword: string) => void
+  pendingSearchPath: string
+  setPendingSearchKeyword: (keyword: string, path?: string) => void
 
   html2md: boolean
   initHtml2md: () => Promise<void>
@@ -1254,7 +1253,7 @@ interface NoteState {
   setVectorCalcStatus: (path: string, status: 'idle' | 'calculating' | 'completed') => void
 
   allArticle: Article[]
-  loadAllArticle: () => Promise<void>
+  loadAllArticle: (signal?: AbortSignal) => Promise<boolean>
 }
 
 const useArticleStore = create<NoteState>((set, get) => ({
@@ -1994,13 +1993,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
     await persistEditorState({ openTabs: [], activeTabId: '' })
   },
 
-  matchPosition: null,
-  setMatchPosition: (position: number | null) => {
-    set({ matchPosition: position })
-  },
   pendingSearchKeyword: '',
-  setPendingSearchKeyword: (keyword: string) => {
-    set({ pendingSearchKeyword: keyword })
+  pendingSearchPath: '',
+  setPendingSearchKeyword: (keyword, path = '') => {
+    set({ pendingSearchKeyword: keyword, pendingSearchPath: path })
   },
 
   html2md: false,
@@ -2522,6 +2518,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
       // 切换工作区时立即移除旧的本地树和仅远端节点。
       set({
         fileTree: [],
+        pendingSearchKeyword: '',
+        pendingSearchPath: '',
         fileTreeInitialized: false,
         fileTreeWorkspaceKey: workspaceKey,
         pendingFileTreeRenames: {},
@@ -4412,10 +4410,11 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
 
   allArticle: [],
-  loadAllArticle: async () => {
+  loadAllArticle: async (signal) => {
+    let complete = true
     const readSequence = ++allArticlesReadSequence
     const workspace = await getWorkspacePath()
-    if (readSequence !== allArticlesReadSequence) return
+    if (signal?.aborted || readSequence !== allArticlesReadSequence) return false
     const workspaceKey = workspace.isCustom ? workspace.path : ''
     if (indexedArticleWorkspace !== workspaceKey) {
       indexedArticleWorkspace = workspaceKey
@@ -4430,6 +4429,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       const options = isCustomWorkspace ? undefined : { baseDir: BaseDirectory.AppData }
       // Entries can disappear during a sync move or become unreadable while scanning.
       const res = await readDir(dirPath, options).catch((error: unknown) => {
+        complete = false
         if (!basePath) console.warn('Unable to scan the workspace folder for search:', error)
         return []
       })
@@ -4444,6 +4444,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       
       // 添加文件到结果列表
       for (const file of files) {
+        if (signal?.aborted || readSequence !== allArticlesReadSequence) return []
         // 构建工作区相对路径，统一使用 `/` 分隔符，避免 Windows 下生成反斜杠路径
         const relativePath = basePath ? `${basePath}/${file.name}` : file.name
         
@@ -4451,6 +4452,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         const fullPath = await join(dirPath, file.name)
         const article = await readTextFile(fullPath, options).catch(() => null)
         if (article !== null) allArticles.push({ article, path: relativePath })
+        else complete = false
       }
       
       // 递归处理子目录
@@ -4460,6 +4462,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       )
       
       for (const dir of directories) {
+        if (signal?.aborted || readSequence !== allArticlesReadSequence) return []
         const newDirPath = await join(dirPath, dir.name)
         const newBasePath = basePath ? `${basePath}/${dir.name}` : dir.name
         const subDirArticles = await readDirRecursively(newDirPath, newBasePath, isCustomWorkspace)
@@ -4477,7 +4480,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
       allArticle = await readDirRecursively('article', '', false)
     }
 
-    if (readSequence === allArticlesReadSequence) set({ allArticle })
+    if (signal?.aborted || readSequence !== allArticlesReadSequence) return false
+    set({ allArticle })
+    return complete
   }
 }))
 

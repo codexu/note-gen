@@ -12,6 +12,7 @@ import {
   Gauge,
   LockKeyhole,
   LockKeyholeOpen,
+  MessagesSquare,
   Package,
   Palette,
   Radar,
@@ -41,10 +42,12 @@ export interface MentionedRecord extends PendingQuote {
 export type MentionedContext =
   | { kind: "file"; file: MarkdownFile }
   | { kind: "record"; record: MentionedRecord }
+  | { kind: "conversation"; record: PendingQuote }
   | { kind: "canvas"; canvas: CanvasSelectionContext }
 
 export function getMentionedContextKey(context: MentionedContext) {
   if (context.kind === "file") return `file:${context.file.path}`
+  if (context.kind === "conversation") return context.record.articlePath
   if (context.kind === "record") return `record:${context.record.articlePath}`
   return `canvas:${context.canvas.canvasId}`
 }
@@ -234,6 +237,9 @@ function MentionedContextBadge({
   const contextKey = getMentionedContextKey(context)
   if (context.kind === "file") {
     return <ContextBadge icon={<FileText />} label={context.file.name} contextKey={contextKey} locked={locked} onToggleLock={onToggleLock} onRemove={onRemove} />
+  }
+  if (context.kind === "conversation") {
+    return <ContextBadge icon={<MessagesSquare />} label={context.record.fileName} contextKey={contextKey} locked={locked} onToggleLock={onToggleLock} onRemove={onRemove} />
   }
   if (context.kind === "record") {
     const RecordIcon = MARK_TYPE_ICONS[context.record.markType]

@@ -102,7 +102,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   sidebarSearchFocusRequest: 0,
   requestSidebarSearchFocus: async () => {
     // The outline has its own heading search; global search belongs to files.
-    const leftSidebarTab = get().leftSidebarTab === 'outline' ? 'files' : get().leftSidebarTab
+    const tab = get().leftSidebarTab
+    const leftSidebarTab = isBuiltInLeftSidebarTab(tab) && tab !== 'outline' ? tab : 'files'
     set((state) => ({
       leftSidebarVisible: true,
       leftSidebarTab,

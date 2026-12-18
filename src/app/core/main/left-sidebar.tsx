@@ -11,7 +11,7 @@ import { NoteSidebar } from "./mark"
 import { FileActions } from "./file/file-actions"
 import { MarkActions } from "./mark/mark-actions"
 import { useLocale, useTranslations } from "next-intl"
-import { isBuiltInLeftSidebarTab, useSidebarStore } from "@/stores/sidebar"
+import { useSidebarStore } from "@/stores/sidebar"
 import { ExpandableTabs } from "@/components/ui/expandable-tabs"
 import { cn } from "@/lib/utils"
 import { motion } from "framer-motion"
@@ -172,7 +172,7 @@ export function LeftSidebar() {
           </TabsContent>
         ) : null}
         <div className={cn('flex min-h-0 flex-1 flex-col', showOutline && 'hidden')}>
-        <SidebarSearch activeTab={isBuiltInLeftSidebarTab(leftSidebarTab) && leftSidebarTab !== 'outline' ? leftSidebarTab : 'files'}>
+        <SidebarSearch>
           <div className="relative min-h-0 flex-1">
             <TabsContent
               forceMount

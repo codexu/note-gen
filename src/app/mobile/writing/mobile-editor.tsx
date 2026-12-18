@@ -7,6 +7,7 @@ import { TipTapEditor } from '@/app/core/main/editor/markdown/tiptap-editor'
 import type { Editor } from '@tiptap/react'
 import { Loader2 } from 'lucide-react'
 import useArticleStore from '@/stores/article'
+import { rememberMobileNote, searchWorkspaceKey } from '@/lib/search-recent'
 import useSettingStore from '@/stores/setting'
 import emitter, { type Events } from '@/lib/emitter'
 import type { EditorTextSaveState } from '@/lib/editor-text-save'
@@ -50,6 +51,15 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
   const receivedEditRef = useRef(false)
   const awaitingInitialContentRef = useRef(Boolean(activeFilePath))
   const savePromiseRef = useRef<Promise<void> | null>(null)
+
+  useEffect(() => {
+    if (!isActive || !activeFilePath || articleLoading || isLoading) return
+    let current = true
+    void searchWorkspaceKey().then(key => {
+      if (current) rememberMobileNote(key, activeFilePath)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [activeFilePath, articleLoading, isActive, isLoading])
 
   // 监听 activeFilePath 变化
   useEffect(() => {

@@ -2,7 +2,7 @@ import emitter from '@/lib/emitter'
 import { getDb } from "./index"
 import { Store } from '@tauri-apps/plugin-store';
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
-import { tagPathMatches } from '@/lib/record-tags'
+import { tagPathMatches, tagPaths } from '@/lib/record-tags'
 import { normalizeTagBoolean, invalidateLocalTagSyncIdentity } from '@/lib/tag-sync'
 
 export interface Tag {
@@ -105,17 +105,19 @@ async function initializeTagSchema(db: TagDatabase) {
 
 }
 
+const ACTIVE_TAG_MEMBERSHIP = `
+  select id as markId, tagId from marks where deleted = 0
+  union
+  select marks.id, related.value from marks
+  join record_tag_metadata metadata on metadata.markId = marks.id
+  join json_each(metadata.tagIds) related
+  where marks.deleted = 0
+`
+
 export async function getTags() {
   const db = await getDb();
   const tags = await db.select<Tag[]>(`
-    with membership as (
-      select id as markId, tagId from marks where deleted = 0
-      union
-      select marks.id, related.value from marks
-      join record_tag_metadata metadata on metadata.markId = marks.id
-      join json_each(metadata.tagIds) related
-      where marks.deleted = 0
-    ), totals as (
+    with membership as (${ACTIVE_TAG_MEMBERSHIP}), totals as (
       select parent.id, count(distinct membership.markId) as total from tags parent
       join tags child on child.id = parent.id or substr(child.name, 1, length(parent.name) + 1) = parent.name || '/'
       join membership on membership.tagId = child.id
@@ -129,6 +131,31 @@ export async function getTags() {
     isLocked: normalizeTagBoolean(tag.isLocked) ?? false,
     isPin: normalizeTagBoolean(tag.isPin) ?? false,
   }))
+}
+
+export async function getTagPickerData() {
+  const db = await getDb()
+  const tags = await db.select<Tag[]>('select id, name from tags')
+  const paths = tagPaths(tags)
+  // A path can be a shared parent without its own tag row. Count records
+  // directly for each path so siblings never double-count a shared record.
+  const rows = await db.select<Array<{ path: string; count: number }>>(`
+    with membership as (${ACTIVE_TAG_MEMBERSHIP})
+    select parent.value as path, count(distinct membership.markId) as count
+    from json_each($1) parent
+    join tags child on child.name = parent.value
+      or substr(child.name, 1, length(parent.value) + 1) = parent.value || '/'
+    join membership on membership.tagId = child.id
+    group by parent.value
+    union all
+    select '', count(*) from marks where deleted = 0
+  `, [JSON.stringify(paths)])
+  const counts = new Map(rows.map(row => [row.path, row.count]))
+  const options = paths.flatMap(path => {
+    const count = counts.get(path)
+    return path && count ? [{ path, count }] : []
+  })
+  return { tags, options, total: counts.get('') ?? 0 }
 }
 
 export async function insertTag(tag: Partial<Tag>) {

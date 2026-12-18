@@ -2,6 +2,7 @@ import type { Mark } from "@/db/marks"
 import { getMarkListItemContent } from "./mark-list-item-content"
 
 export const RECORD_TAB_PREFIX = "record://mark/"
+export const SOURCE_PREFIX = '#notegen-sources-'
 
 export type RecordTabType = Mark["type"]
 export type RecordTabKind = "file" | "record"

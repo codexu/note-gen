@@ -6,7 +6,17 @@ import type { CanvasProject, CanvasDocument } from '@/types/canvas'
 import type { WikiRelatedFilesRequest } from '@/components/wiki/wiki-related-files'
 
 // 定义事件类型
+export interface OrganizeAnchor {
+  path: string
+  version: number
+  position: number
+  markdown: string
+  source: boolean
+  instance: object
+}
+
 interface Events {
+  'editor-organize-anchor': (anchor: OrganizeAnchor) => void;
   'wiki-show-related-files': WikiRelatedFilesRequest;
   'workspace-file-changed': {
     kind: 'created' | 'changed' | 'deleted' | 'moved' | 'rescan'
@@ -82,7 +92,6 @@ interface Events {
   'toolbar-shortcut-image': unknown;
   'toolbar-shortcut-file': unknown;
   'toolbar-shortcut-todo': unknown;
-  'editor-ai-streaming': { isStreaming: boolean; targetFilePath?: string; terminate?: () => void };
   'toolbar-shortcut-recording': unknown;
   'mobile-dock-swipe': 'previous' | 'next';
   'toolbar-shortcut-scan': unknown;
@@ -142,6 +151,8 @@ interface Events {
   'quick-prompt-insert': string;
   'quick-prompt-send': string;
   'reveal-chat-panel': undefined;
+  'organize-editor-visible': boolean;
+  'reveal-editor-panel': undefined;
   'search-add-context': {
     source: { kind: 'file'; file: MarkdownFile } | { kind: 'record'; mark: Mark }
       | { kind: 'canvas'; project: CanvasProject } | { kind: 'conversation'; key: string; title: string; excerpt: string }
@@ -203,7 +214,20 @@ interface Events {
   // Agent 编辑器工具事件 - 内联定义避免重复
   'editor-get-selection': { resolve: (data: { text: string; from: number; to: number; html?: string; startLine?: number; endLine?: number }) => void };
   'editor-get-content': { resolve: (data: { markdown: string; text: string; wordCount: number; charCount: number; totalLines?: number; numberedLines?: string; version: number; selection?: { text: string; from: number; to: number; startLine: number; endLine: number } }) => void };
-  'editor-insert': { requireEditable?: boolean; isCancelled?: () => boolean; filePath: string; content: string; position?: number; replaceSelection?: boolean; expectedVersion?: number; expectedSelection?: string; expectedSelectionToken?: string; resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void };
+  'editor-insert': {
+    requireEditable?: boolean
+    isCancelled?: () => boolean
+    filePath: string
+    content: string
+    position?: number
+    replaceSelection?: boolean
+    expectedVersion?: number
+    expectedSelection?: string
+    expectedSelectionToken?: string
+    // Keep the undo snapshot local. Generic insert results also go to Agent tools.
+    onApplied?: (markdown: string) => void
+    resolve: (result: { success: boolean; insertedLength: number; newCursorPosition?: number; versionMismatch?: boolean; error?: string }) => void
+  };
   'editor-undo': void;
   'editor-redo': void;
   'editor-agent-restore': {
@@ -229,6 +253,7 @@ interface Events {
   'mobile-editor-toggle-outline': void;
   'editor-search-trigger': void | { filePath: string };
   'record-editor-save-requested': { markId: number };
+  'record-prepare-organize': { ids: ReadonlySet<number>; saves: Promise<boolean>[] };
   'editor-can-undo-redo': { resolve: (can: { undo: boolean; redo: boolean }) => void };
   'editor-prepare-deactivate': { resolve: (canDeactivate: boolean) => void };
   'editor-undo-redo-changed': { undo: boolean; redo: boolean };

@@ -38,7 +38,6 @@ type MarkMoreMenuProps = {
 export function MarkMoreMenu({ trashState, onToggleTrash }: MarkMoreMenuProps) {
   const t = useTranslations('record.mark.toolbar')
   const {
-    marks,
     visibleMarkIds,
     isMultiSelectMode,
     selectedMarkIds,
@@ -53,8 +52,7 @@ export function MarkMoreMenu({ trashState, onToggleTrash }: MarkMoreMenuProps) {
     recordSortMode,
     setRecordSortMode,
   } = useSettingStore()
-  const visibleCount = visibleMarkIds.length > 0 ? visibleMarkIds.length : marks.length
-  const isAllSelected = visibleCount > 0 && selectedMarkIds.size === visibleCount
+  const isAllSelected = visibleMarkIds.length > 0 && visibleMarkIds.every(id => selectedMarkIds.has(id))
 
   const handleSelectAll = () => {
     if (isAllSelected) {
@@ -124,7 +122,7 @@ export function MarkMoreMenu({ trashState, onToggleTrash }: MarkMoreMenuProps) {
         <DropdownMenuGroup>
           {isMultiSelectMode ? (
             <>
-              <DropdownMenuItem onSelect={handleSelectAll} disabled={marks.length === 0}>
+              <DropdownMenuItem onSelect={handleSelectAll} disabled={visibleMarkIds.length === 0}>
                 <ListChecks />
                 {isAllSelected ? t('deselectAll') : t('selectAll')}
               </DropdownMenuItem>
@@ -134,7 +132,7 @@ export function MarkMoreMenu({ trashState, onToggleTrash }: MarkMoreMenuProps) {
               </DropdownMenuItem>
             </>
           ) : (
-            <DropdownMenuItem onSelect={() => setMultiSelectMode(true)} disabled={marks.length === 0}>
+            <DropdownMenuItem onSelect={() => setMultiSelectMode(true)} disabled={visibleMarkIds.length === 0}>
               <SquareCheckBig />
               {t('multiSelect')}
             </DropdownMenuItem>

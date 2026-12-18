@@ -17,7 +17,7 @@ import { MarkListCompactView } from "./mark-list-compact-view";
 import { MarkListCardView } from "./mark-list-card-view";
 import { PhotoPreviewProvider } from "@/components/photo-preview-provider";
 
-export const MarkList = React.memo(function MarkList({ records, queueTagIds }: { records?: Mark[]; queueTagIds?: number[] } = {}) {
+export const MarkList = React.memo(function MarkList({ records, queueTagIds, scopeTagId }: { records?: Mark[]; queueTagIds?: number[]; scopeTagId?: number } = {}) {
   const t = useTranslations('record.mark.list')
   const {
     marks,
@@ -46,10 +46,10 @@ export const MarkList = React.memo(function MarkList({ records, queueTagIds }: {
   // The tag navigator already labels the selected scope; only show additional filters here.
   const filterSummary = React.useMemo(() => buildRecordFilterSummary(listFilters), [listFilters])
 
-  React.useEffect(() => {
-    setVisibleMarkIds(filteredMarks.map((mark: Mark) => mark.id))
+  React.useLayoutEffect(() => {
+    setVisibleMarkIds(filteredMarks.map(mark => mark.id), { ...listFilters, tagId: scopeTagId ?? listFilters.tagId })
     return () => setVisibleMarkIds([])
-  }, [filteredMarks, setVisibleMarkIds])
+  }, [filteredMarks, listFilters, scopeTagId, setVisibleMarkIds])
 
   const view = (() => {
     switch (recordViewMode) {

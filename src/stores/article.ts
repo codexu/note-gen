@@ -168,6 +168,7 @@ let editorWorkspaceTransitionInProgress = false
 /** A disk refresh must never force a save, including a previously failed one. */
 export function isArticleDiskReloadBlocked(path: string, workspaceRoot: string): boolean {
   return editorWorkspaceTransitionInProgress
+    || editorPathsReferToSameFile(useArticleStore.getState().aiGeneratingFilePath ?? '', path, workspaceRoot)
     || isFileDeletionPending(path)
     || isEditorPathMutationLocked(path, workspaceRoot)
     || [...pendingArticleSaves.keys(), ...inFlightArticleSaves.keys()].some(savePath =>
@@ -1205,6 +1206,8 @@ interface NoteState {
   justPulledFile: boolean // 标记是否刚从远程拉取文件（用于避免立即推送）
   skipSyncOnSave: boolean // 标记是否跳过同步（用于程序写入时）
   aiGeneratingFilePath: string | null // 标记当前正在 AI 生成的文件路径
+  aiGenerationContent: string
+  aiGenerationStatus: string
   aiTerminateFn: (() => void) | null // AI 生成的终止函数
   readArticle: (
     path: string,
@@ -2424,7 +2427,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         helpers.mapEditorNavigationHistoryForPathChange(layout, oldPath, newPath)
       ))
     }
-    if (nextActiveFilePath !== currentActiveFilePath) {
+    if (nextActiveFilePath !== currentActiveFilePath && get().activeFilePath === currentActiveFilePath) {
       await get().setActiveFilePath(
         nextActiveFilePath,
         autoSync,
@@ -3521,6 +3524,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
   justPulledFile: false, // 标记是否刚从远程拉取文件
   skipSyncOnSave: false, // 标记是否跳过同步
   aiGeneratingFilePath: null, // 标记当前正在 AI 生成的文件路径
+  aiGenerationContent: '',
+  aiGenerationStatus: '',
   aiTerminateFn: null, // AI 生成的终止函数
 
   setReadFilePath: (path: string) => {
@@ -3559,6 +3564,11 @@ const useArticleStore = create<NoteState>((set, get) => ({
     if (get().activeFilePath !== actualPath) return Promise.resolve()
 
     return runArticleReadOnce(actualPath, async (requestGeneration) => {
+      // Reopening a streaming note must not race a disk write or pull a remote version.
+      if (get().aiGeneratingFilePath === actualPath) {
+        set({ currentArticle: get().aiGenerationContent, loading: false, readFilePath: '', isPulling: false, justPulledFile: false })
+        return
+      }
       const isCurrentArticleRead = () => (
       articleReadGeneration === requestGeneration
       && get().activeFilePath === actualPath
@@ -3851,6 +3861,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
   saveCurrentArticle: async (content: string, pathOverride?: string, diskState?: EditorTextSaveState) => {
     const path = normalizeRelativePath(pathOverride ?? get().activeFilePath)
+    if (path === get().aiGeneratingFilePath) return
     if (isFileDeletionPending(path)) return
     if (path && !isSyncTextPath(path)) {
       throw new Error('Binary files cannot be saved through the article text editor')

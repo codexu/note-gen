@@ -231,6 +231,7 @@ export async function getMarkPreviews(id?: number) {
       tagId,
       type,
       ${MARK_PREVIEW_CONTENT_SQL} as content,
+      sourceId,
       url,
       substr(desc, 1, 500) as desc,
       deleted,
@@ -260,6 +261,25 @@ export async function getTrashMarkPreviews() {
   `)
   return attachMarkTagIds(marks)
 }
+
+async function getActiveMarksBy(column: 'id' | 'sourceId', ids: readonly (string | number)[]): Promise<Mark[]> {
+  const db = await getDb()
+  const found = new Map<number | string, Mark>()
+  for (let offset = 0; offset < ids.length; offset += 400) {
+    const batch = ids.slice(offset, offset + 400)
+    const rows = await db.select<Mark[]>(
+      `select ${MARK_COLUMNS} from marks where deleted = 0 and ${column} in (${batch.map((_, i) => `$${i + 1}`).join(',')})`, batch,
+    )
+    for (const row of rows) {
+      const key = row[column]
+      if (key != null) found.set(key, row)
+    }
+  }
+  return attachMarkTagIds(ids.flatMap(id => found.get(id) ?? []))
+}
+
+export const getActiveMarksByIds = (ids: readonly number[]) => getActiveMarksBy('id', ids)
+export const getMarksBySourceIds = (keys: readonly string[]) => getActiveMarksBy('sourceId', keys)
 
 export async function getMarkById(id: number) {
   const db = await getDb()

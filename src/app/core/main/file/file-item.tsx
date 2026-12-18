@@ -162,6 +162,7 @@ export function FileItem({
   }
 
   const path = computedParentPath(item)
+  const generating = useArticleStore(state => state.aiGeneratingFilePath === path)
   const pendingRenameTarget = Object.entries(pendingFileTreeRenames)
     .find(([source, target]) => source === path || target === path)?.[1]
   const renamePending = isRenaming || Boolean(pendingRenameTarget)
@@ -170,7 +171,7 @@ export function FileItem({
 
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
   const tReading = useTranslations('editor.readingMode')
-  const canSetReadOnly = /\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template)$/i.test(item.name)
+  const canSetReadOnly = !generating && /\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template)$/i.test(item.name)
   const setFileReadOnly = (value: boolean): boolean => {
     if (!useEditorReadingStore.getState().setReadOnly(readingWorkspacePath, path, value)) {
       toast({ title: tReading('busy'), variant: 'destructive' })
@@ -215,7 +216,7 @@ export function FileItem({
     isFolder: false,
     kind: 'file' as const,
   }
-  const canOpenInNewWindow = item.isLocale && item.name !== '' && canOpenInEditorWindow(standaloneTab)
+  const canOpenInNewWindow = !generating && item.isLocale && item.name !== '' && canOpenInEditorWindow(standaloneTab)
 
   const ragStatus: FileTreeRagStatus | undefined = showKnowledgeBaseStatus && !isInSkillsFolder(path)
     ? { status: item.vectorCalcStatus === 'calculating' ? 'calculating' : hasVector ? 'indexed' : 'idle' }

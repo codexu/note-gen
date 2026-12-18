@@ -125,7 +125,8 @@ interface MarkState {
   isMultiSelectMode: boolean
   setMultiSelectMode: (mode: boolean) => void
   visibleMarkIds: number[]
-  setVisibleMarkIds: (ids: number[]) => void
+  visibleFilters?: RecordFilters
+  setVisibleMarkIds: (ids: number[], filters?: RecordFilters) => void
   pendingScrollMarkId: number | null
   setPendingScrollMarkId: (id: number | null) => void
   highlightedMarkId: number | null
@@ -293,9 +294,7 @@ const useMarkStore = create<MarkState>((set, get) => ({
     set({ selectedMarkIds: new Set<number>(), isMultiSelectMode: false })
   },
   selectAll: () => {
-    const { marks, visibleMarkIds } = get()
-    const ids = visibleMarkIds.length > 0 ? visibleMarkIds : marks.map(mark => mark.id)
-    const allIds = new Set(ids)
+    const allIds = new Set(get().visibleMarkIds)
     set({ selectedMarkIds: allIds, isMultiSelectMode: true })
   },
   isMultiSelectMode: false,
@@ -306,8 +305,8 @@ const useMarkStore = create<MarkState>((set, get) => ({
     }
   },
   visibleMarkIds: [],
-  setVisibleMarkIds: (ids) => {
-    set({ visibleMarkIds: ids })
+  setVisibleMarkIds: (ids, filters) => {
+    set({ visibleMarkIds: ids, visibleFilters: filters })
   },
   pendingScrollMarkId: null,
   setPendingScrollMarkId: (id) => {

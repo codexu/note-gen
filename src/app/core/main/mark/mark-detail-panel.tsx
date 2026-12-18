@@ -914,6 +914,20 @@ function MarkDetailView({ mark, groupId, tabId, onClose, isActive }: RecordDetai
   }), [getStatus, groupId, retry, tabId])
 
   useEffect(() => {
+    if (isTrash) return
+    const prepare = ({ ids, saves }: { ids: ReadonlySet<number>; saves: Promise<boolean>[] }) => {
+      if (!ids.has(mark.id)) return
+      if (getStatus() === 'failed' || (hasUnflushedContent.current && !markdownFlushRef.current?.())) {
+        saves.push(Promise.resolve(false))
+      } else if (getStatus() !== 'idle') {
+        saves.push(retry())
+      }
+    }
+    emitter.on('record-prepare-organize', prepare)
+    return () => emitter.off('record-prepare-organize', prepare)
+  }, [getStatus, isTrash, mark.id, retry])
+
+  useEffect(() => {
     if (!isActive || isTrash) return
 
     const flushRecord = ({ markId }: { markId: number }) => {

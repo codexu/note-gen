@@ -59,10 +59,9 @@ export function MarkActions() {
       {(!trashState || practicingOrganize) && (
         <TooltipButton
           buttonId="onboarding-target-organize-notes"
-          icon={<Sparkles className="h-4 w-4" />}
+          icon={<Sparkles />}
           tooltipText={t('toolbar.organizeNotes')}
           onClick={handleOrganize}
-          variant="ghost"
           side="bottom"
         />
       )}

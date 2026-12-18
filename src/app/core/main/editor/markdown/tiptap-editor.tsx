@@ -100,7 +100,7 @@ import {
 } from '@/lib/editor-layout-styles'
 import { getCanvasDragId, hasCanvasDragData } from '@/lib/canvas/canvas-dnd'
 import { canvasDocumentToPngFile } from '@/lib/canvas/static-export'
-import { isRecordTabPath } from '@/app/core/main/mark/mark-record-tab'
+import { isRecordTabPath, SOURCE_PREFIX } from '@/app/core/main/mark/mark-record-tab'
 import { getCanvasProject } from '@/db/canvases'
 import useCanvasStore from '@/stores/canvas'
 import { useSidebarStore } from '@/stores/sidebar'
@@ -188,6 +188,10 @@ import {
 } from './editor-presence'
 import { editorExtensions } from './editor-extensions'
 
+const OrganizeSourcesDialog = dynamic(
+  () => import('@/app/core/main/mark/organize-sources-dialog').then(module => module.OrganizeSourcesDialog),
+  { ssr: false },
+)
 const WikiCitationDialog = dynamic(
   () => import('@/components/wiki/wiki-citation-dialog').then(module => module.WikiCitationDialog),
   { ssr: false }
@@ -433,12 +437,16 @@ export function TipTapEditor({
   )
   const [editorRenderDurationMs, setEditorRenderDurationMs] = useState<number | null>(null)
   const t = useTranslations('editor')
+  const tOrganize = useTranslations('record.chat.note')
+  const aiGenerationStatus = useArticleStore(state =>
+    showOverlay && state.aiGeneratingFilePath === activeFilePath ? state.aiGenerationStatus : '')
   const tSelfHosted = useTranslations('settings.sync.selfHosted')
   const tMermaid = useTranslations('editor.mermaid.templates')
   const tImage = useTranslations('editor.image')
   const tSourceMode = useTranslations('settings.editor.sourceMode')
   const tAgentDiff = useTranslations('agentDiffNavigation')
   const tCitation = useTranslations('wiki.citation')
+  const [recordSources, setRecordSources] = useState<string>()
   const [wikiCitation, setWikiCitation] = useState<{
     citation: WikiTopicCitation; filePath: string; trigger: HTMLElement
   } | null>(null)
@@ -452,7 +460,10 @@ export function TipTapEditor({
   ))
   // This is an editor-session reading preference, not a filesystem permission.
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
-  useEffect(() => { setWikiCitation(null) }, [activeFilePath, isActive, readingWorkspacePath])
+  useEffect(() => {
+    setWikiCitation(null)
+    setRecordSources(undefined)
+  }, [activeFilePath, isActive, readingWorkspacePath])
   const fileReadOnly = useEditorReadingStore(state => Boolean(
     state.readOnlyFiles[readingKey(readingWorkspacePath, activeFilePath)],
   ))
@@ -2239,6 +2250,10 @@ export function TipTapEditor({
     }
 
     const openLink = async (href: string) => {
+      if (href.startsWith(SOURCE_PREFIX)) {
+        setRecordSources(href)
+        return
+      }
       if (href.startsWith('#')) return
 
       const protocol = getLinkProtocol(href)
@@ -2297,6 +2312,12 @@ export function TipTapEditor({
       if (!anchor || !editor.view.dom.contains(anchor)) return
       const href = anchor.getAttribute('href')?.trim()
       if (!href) return
+      if (href.startsWith(SOURCE_PREFIX)) {
+        event.preventDefault()
+        event.stopPropagation()
+        setRecordSources(href)
+        return
+      }
       const modifiedClick = event.metaKey || event.ctrlKey
 
       if (modifiedClick) {
@@ -3920,7 +3941,9 @@ export function TipTapEditor({
       // On parse failure trySetMarkdownContent keeps the exact text in source mode.
       trySetMarkdownContent(editor, event.content, {
         preserveViewState: true,
-        ...(fromDisk && { resetHistory: true, emitUpdate: false }),
+        // Streaming snapshots are already saved. Keep them out of the user's undo history.
+        resetHistory: fromDisk || autoScrollRef.current,
+        ...(fromDisk && { emitUpdate: false }),
       })
       return true
     } finally {
@@ -4393,9 +4416,21 @@ export function TipTapEditor({
       })
     }
 
+    const handleOrganizeAnchor = (resolve: Events['editor-organize-anchor']) => {
+      if (!editor || !editingAllowed || !isActiveRef.current || readOnlyRef.current || agentReviewActiveRef.current
+        || (isSourceView ? sourceEditorControllerRef.current?.isComposing() !== false
+          : !isReadyRef.current || !editor.isEditable || editor.isDestroyed || editor.view.composing)) return
+      const markdown = getCurrentMarkdownSnapshot()
+      resolve({
+        path: activeFilePath, version: contentVersionRef.current, position: getCurrentEditorSelection().to,
+        markdown, source: isSourceView, instance: editor,
+      })
+    }
+
     // Insert content at cursor
     const handleInsert = ({
       isCancelled,
+      onApplied,
       requireEditable,
       filePath,
       content,
@@ -4457,6 +4492,7 @@ export function TipTapEditor({
           }
           if (isCancelled?.()) throw new Error('编辑操作已取消，未写入。')
           sourceController.applyEdits([{ from: insertFrom, to: insertTo, text: content }])
+          onApplied?.(markdown.slice(0, insertFrom) + content + markdown.slice(insertTo))
           sourceController.setSelection(nextSelection.from, nextSelection.to)
           sourceSelectionRef.current = nextSelection
         } catch (error) {
@@ -4502,6 +4538,7 @@ export function TipTapEditor({
           const updatedMarkdown = buildAgentRangeMarkdown(editor, currentMarkdown, transaction.doc)
           editor.view.dispatch(transaction)
           if (!editor.state.doc.eq(transaction.doc)) throw new EditorEditSkipped('改动未应用。')
+          onApplied?.(updatedMarkdown)
           rememberMarkdown(editor, updatedMarkdown)
           visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
           if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
@@ -5083,6 +5120,7 @@ export function TipTapEditor({
       disposePluginEditor = pluginRegistration.dispose
 
       emitter.on('editor-agent-restore', handleAgentRestore)
+      emitter.on('editor-organize-anchor', handleOrganizeAnchor)
       emitter.on('editor-agent-file-lock', handleAgentFileLock)
       emitter.on('editor-agent-diff-preview', handleAgentDiffPreview)
       emitter.on('editor-agent-diff-clear', handleAgentDiffClear)
@@ -5128,6 +5166,7 @@ export function TipTapEditor({
       emitter.off('editor-agent-diff-preview', handleAgentDiffPreview)
       emitter.off('editor-agent-diff-clear', handleAgentDiffClear)
       emitter.off('editor-agent-restore', handleAgentRestore)
+      emitter.off('editor-organize-anchor', handleOrganizeAnchor)
       emitter.off('editor-agent-file-lock', handleAgentFileLock)
       handleAgentDiffClear()
       emitter.off('mobile-editor-toggle-outline', handleMobileToggleOutline)
@@ -5277,6 +5316,9 @@ export function TipTapEditor({
           } : {}),
         } as CSSProperties}
       >
+      {isActive && recordSources && (
+        <OrganizeSourcesDialog href={recordSources} mobile={isMobile} close={() => setRecordSources(undefined)} />
+      )}
       {isActive && wikiCitation && wikiCitation.filePath === activeFilePath && (
         <WikiCitationDialog
           citation={wikiCitation.citation}
@@ -5653,12 +5695,16 @@ export function TipTapEditor({
         <div className="absolute inset-0 z-50 flex items-start justify-end p-4 bg-background/20 pointer-events-none">
           <div className="flex items-center gap-2 bg-background/90 border rounded-md px-3 py-2 shadow-md pointer-events-auto">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
-            <span className="text-xs text-muted-foreground">AI 整理中</span>
+            <span role="status" className="text-xs text-muted-foreground">
+              {aiGenerationStatus || tOrganize('generating')} · {t('readingMode.readOnly')}
+            </span>
             {onTerminate && (
               <Button
                 variant="ghost"
                 size="icon"
                 className="size-6"
+                aria-label={tOrganize('stop')}
+                title={tOrganize('stop')}
                 onClick={onTerminate}
               >
                 <X className="size-3" />

@@ -399,7 +399,8 @@ export function TagManage() {
           <div ref={recordArea} className="flex h-full min-h-0 flex-col overflow-hidden">
         {loadError ? <div className="flex flex-col items-center gap-2 p-6"><p className="text-sm text-muted-foreground">{common('error')}</p><Button variant="outline" onClick={() => void initialize()}>{t('retry')}</Button></div>
           : !ready ? <div className="flex justify-center p-6"><Spinner /></div>
-          : <MarkList records={scopedMarks} queueTagIds={selectedPath ? tags.filter(tag => tagPathMatches(tag.name, selectedPath)).map(tag => tag.id) : undefined} />}
+          : <MarkList records={scopedMarks} scopeTagId={selected?.id ?? destination?.id}
+            queueTagIds={selectedPath ? tags.filter(tag => tagPathMatches(tag.name, selectedPath)).map(tag => tag.id) : undefined} />}
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>

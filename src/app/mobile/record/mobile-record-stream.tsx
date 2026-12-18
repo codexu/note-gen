@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
@@ -15,7 +15,7 @@ import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from 
 import { MobileActionDrawer } from '@/app/mobile/components/mobile-action-drawer'
 import { MobileMeSheet } from '@/app/mobile/components/mobile-me-sheet'
 import { MobileRecordTagTree } from './mobile-record-tag-tree'
-import { ArrowDown, Trash2, MoveRight, CheckSquare, Filter, Plus, ListChecks, RotateCcw, Search, ChevronDown, XCircle, ImageIcon, MoreVertical, Pencil } from 'lucide-react'
+import { ArrowDown, Trash2, MoveRight, CheckSquare, Filter, Plus, ListChecks, RotateCcw, Search, ChevronDown, XCircle, ImageIcon, MoreVertical, Pencil, Sparkles } from 'lucide-react'
 import { filterMarks, getTrashRecordFilters } from '@/app/core/main/mark/mark-filters'
 import { canEditRecordDescription } from '@/app/core/main/mark/mark-list-item-content'
 import { getMarkTypeChipClasses, getMarkTypeListBadgeClasses, MARK_TYPE_OPTIONS } from '@/app/core/main/mark/mark-type-meta'
@@ -31,6 +31,7 @@ import { cn } from '@/lib/utils'
 import { Spinner } from '@/components/ui/spinner'
 import { refreshRemoteRecordsNow } from '@/lib/sync/auto-data-sync-queue'
 import { toast } from '@/hooks/use-toast'
+import emitter from '@/lib/emitter'
 
 const TIME_OPTIONS: RecordTimePreset[] = ['all', 'today', 'last7Days', 'last30Days']
 const PULL_REFRESH_THRESHOLD = 72
@@ -68,6 +69,12 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     setRecordTimePreset,
     resetRecordFilters,
     setVisibleMarkIds,
+    selectedMarkIds: selectedIds,
+    setSelectedMarkIds: setSelectedIds,
+    isMultiSelectMode: multiMode,
+    setMultiSelectMode: setMultiMode,
+    toggleMarkSelection: toggleSelect,
+    clearSelection,
     initRecordFilters,
     pendingScrollMarkId,
     setPendingScrollMarkId,
@@ -75,8 +82,6 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
   } = useMarkStore()
   const { tags, fetchTags, currentTagId, setCurrentTagId, initTags } = useTagStore()
 
-  const [multiMode, setMultiMode] = useState(false)
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [tagDrawerOpen, setTagDrawerOpen] = useState(false)
   const [createTagOpen, setCreateTagOpen] = useState(false)
   const [typeFilterOpen, setTypeFilterOpen] = useState(false)
@@ -138,10 +143,8 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
   }, [])
 
   useEffect(() => {
-    if (!multiMode) {
-      setSelectedIds(new Set())
-    }
-  }, [multiMode])
+    if (!preview) return () => clearSelection()
+  }, [clearSelection, preview])
 
   const records = marks
   const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag.name])), [tags])
@@ -204,12 +207,12 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     return () => observer.disconnect()
   }, [filteredRecords.length, visibleRecordCount])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (preview) return
 
-    setVisibleMarkIds(filteredRecords.map((mark: Mark) => mark.id))
+    setVisibleMarkIds(filteredRecords.map(mark => mark.id), mobileRecordFilters)
     return () => setVisibleMarkIds([])
-  }, [filteredRecords, preview, setVisibleMarkIds])
+  }, [filteredRecords, mobileRecordFilters, preview, setVisibleMarkIds])
 
   useEffect(() => {
     if (!pendingScrollMarkId || preview) return
@@ -343,15 +346,6 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     updatePullDistance(0)
   }
 
-  function toggleSelect(id: number) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
   async function handleDelete(mark: Mark) {
     if (trashState) {
       const accepted = await confirm(`${t('record.mark.toolbar.deleteForever')}?\n${t('record.trash.syncWarning')}`, {
@@ -429,7 +423,8 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
   }
 
   const selectedCount = selectedIds.size
-  const isAllSelected = filteredRecords.length > 0 && selectedIds.size === filteredRecords.length
+  const emptySelection = (multiMode || selectedCount > 0) && !filteredRecords.some(record => selectedIds.has(record.id))
+  const isAllSelected = filteredRecords.length > 0 && filteredRecords.every(mark => selectedIds.has(mark.id))
 
   const canMoveBetweenTags = tags.length >= 2
   const isFilterActive = Boolean(
@@ -562,6 +557,13 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
         </div>
 
         <div className="flex items-center">
+          {!preview && !trashState && (
+            <Button variant="ghost" size="icon" disabled={emptySelection}
+              aria-label={t('record.mark.toolbar.organizeNotes')}
+              onClick={() => emitter.emit('toolbar-organize', undefined)}>
+              <Sparkles />
+            </Button>
+          )}
           {trashState ? (
             <>
               <Button variant="ghost" size="icon" onClick={handleRestoreAll} disabled={marks.length === 0} title={t('record.trash.restoreAll')}>

@@ -18,6 +18,7 @@ import {
   DrawerTitle,
 } from '@/components/ui/drawer'
 import { MobileRecordTools } from '@/components/mobile-record-tools'
+import type { OrganizeNotesHandle } from '@/app/core/main/mark/organize-notes'
 import useRecordingStore from '@/stores/recording'
 import emitter from '@/lib/emitter'
 import useMarkStore from '@/stores/mark'
@@ -54,7 +55,12 @@ export function AppFootbar() {
   const router = useRouter()
   const t = useTranslations()
   const [quickActionOpen, setQuickActionOpen] = useState(false)
-  const organizeRef = useRef<{ openOrganize: () => void }>(null)
+  const organizeRef = useRef<OrganizeNotesHandle>(null)
+  useEffect(() => {
+    const organize = () => organizeRef.current?.openOrganize()
+    emitter.on('toolbar-organize', organize)
+    return () => emitter.off('toolbar-organize', organize)
+  }, [])
   const pendingOrganizeRef = useRef(false)
   const dockSwipeStartRef = useRef<{ x: number; y: number } | null>(null)
   const suppressDockClickRef = useRef(false)

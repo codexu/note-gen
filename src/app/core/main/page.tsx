@@ -195,6 +195,20 @@ function ResizableWrapper() {
     else expandPanel(centerPanelRef.current)
   }, [expandPanel])
 
+  const [organizing, setOrganizing] = useState(false)
+  useEffect(() => {
+    const showDraft = (visible: boolean) => {
+      setOrganizing(visible)
+      if (visible) void revealEditorPanel()
+    }
+    emitter.on('organize-editor-visible', showDraft)
+    emitter.on('reveal-editor-panel', revealEditorPanel)
+    return () => {
+      emitter.off('organize-editor-visible', showDraft)
+      emitter.off('reveal-editor-panel', revealEditorPanel)
+    }
+  }, [revealEditorPanel])
+
   const revealRightPanel = useCallback(async () => {
     const sidebar = useSidebarStore.getState()
     if (!sidebar.rightSidebarVisible) await sidebar.toggleRightSidebar()
@@ -257,11 +271,16 @@ function ResizableWrapper() {
         collapsible={true}
         collapsedSize="0%"
       >
-        <EditorLayout
-          revealEditorPanel={revealEditorPanel}
-          revealRecordPanel={revealLeftPanel}
-          revealAgentPanel={revealRightPanel}
-        />
+        <div className="relative h-full min-h-0 w-full">
+          <div inert={organizing} className={organizing ? 'invisible h-full' : 'h-full'}>
+            <EditorLayout
+              revealEditorPanel={revealEditorPanel}
+              revealRecordPanel={revealLeftPanel}
+              revealAgentPanel={revealRightPanel}
+            />
+          </div>
+          <div id="organize-editor-host" className="absolute inset-0 empty:hidden" />
+        </div>
       </ResizablePanel>
     )
 

@@ -115,6 +115,7 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
         />
         <SimpleMobileTool
           toolId="organize"
+          label={t('record.mark.toolbar.organizeNotes')}
           onToolClick={handleToolClick}
         />
       </div>

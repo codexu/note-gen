@@ -278,9 +278,10 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
         applyLayoutPreferences
         isActive={isActive}
         editable={!aiStreaming}
+        readOnly={aiStreaming}
         autoScroll={aiStreaming}
         showOverlay={aiStreaming}
-        onTerminate={() => aiTerminateFn?.()}
+        onTerminate={aiStreaming ? aiTerminateFn ?? undefined : undefined}
       />
     </div>
   )

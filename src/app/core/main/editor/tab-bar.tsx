@@ -1,6 +1,7 @@
 'use client'
 
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
+import useArticleStore from '@/stores/article'
 
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { WikiFolderIcon } from '@/components/wiki/wiki-folder-icon'
@@ -119,7 +120,9 @@ function SortableTabWithMenu({
   const t = useTranslations('tabContext')
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
   const assetsPath = useSettingStore(state => state.assetsPath)
-  const readOnly = useEditorReadingStore(state => Boolean(state.readOnlyFiles[readingKey(readingWorkspacePath, tab.path)]))
+  const generating = useArticleStore(state => state.aiGeneratingFilePath === tab.path)
+  const reading = useEditorReadingStore(state => Boolean(state.readOnlyFiles[readingKey(readingWorkspacePath, tab.path)]))
+  const readOnly = generating || reading
   const tReading = useTranslations('editor.readingMode')
   const tDiskReload = useTranslations('editor.diskReload')
   const recordTypeT = useTranslations('record.mark.type')
@@ -135,7 +138,7 @@ function SortableTabWithMenu({
   const pluginState = pluginTab && workspaceId ? workspaceStates[workspaceId]?.[pluginTab.pluginId] : undefined
   const pluginIcon = pluginView?.icon
   const displayName = plugin && pluginView ? resolvePluginViewTitle(plugin, pluginView, locale, pluginState?.settings) : tab.name
-  const canDetach = canOpenInEditorWindow(tab)
+  const canDetach = !generating && canOpenInEditorWindow(tab)
   const canClose = tabs.length > 1 || tab.kind !== 'blank' || !tab.autoCreated
   const recordTypeLabel = isRecordTab ? recordTypeT(tab.markType || 'text') : ''
   const baseTitle = isRecordTab ? `${recordTypeLabel}: ${tab.name}` : tab.kind === 'blank' || tab.kind === 'browser' || pluginTab ? displayName : tab.path
@@ -221,7 +224,7 @@ function SortableTabWithMenu({
               <RotateCw />{tDiskReload('action')}
             </ContextMenuItem>
           )}
-          {readOnly && (
+          {reading && !generating && (
             <ContextMenuItem onClick={() => {
               if (!useEditorReadingStore.getState().setReadOnly(readingWorkspacePath, tab.path, false)) {
                 toast.error(tReading('busy'))

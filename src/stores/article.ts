@@ -3989,8 +3989,12 @@ const useArticleStore = create<NoteState>((set, get) => ({
               }
             }
 
-            if (!await saveLocalEditorText(pathOptions, saveContent, write === 'conflict')) return
+            if (!await saveLocalEditorText(pathOptions, saveContent, write === 'conflict')) {
+              if (!pendingArticleSaves.has(path)) emitter.emit('editor-save-progress', { path, status: 'idle' })
+              return
+            }
           }
+          if (!pendingArticleSaves.has(path)) emitter.emit('editor-save-progress', { path, status: 'saved' })
           get().markFileDirty(savePath)
 
           // 更新缓存树
@@ -4091,6 +4095,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         })
       }, 500)
       pendingArticleSaves.set(path, pendingSave)
+      emitter.emit('editor-save-progress', { path, status: 'saving' })
     }
   },
 

@@ -33,7 +33,7 @@ export function PluginCommandPalette() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (useInitialSetupStore.getState().visible || event.isComposing || event.repeat) return
+      if (useInitialSetupStore.getState().visible || event.isComposing || event.repeat || event.altKey) return
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'p') {
         event.preventDefault()
         setOpen((current) => !current)

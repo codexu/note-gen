@@ -12,6 +12,7 @@ import ShowSourceLineNumbers from '@/app/core/setting/editor/show-source-line-nu
 import SourceWrap from '@/app/core/setting/editor/source-wrap'
 import ShowUndoRedo from '@/app/core/setting/editor/show-undo-redo'
 import ShowMobileToolbar from '@/app/core/setting/editor/show-mobile-toolbar'
+import WritingModes from '@/app/core/setting/editor/writing-modes'
 import ShowEditorStats from '@/app/core/setting/editor/show-editor-stats'
 import { ContentTextScaleSettings } from '@/app/core/setting/general/interface-settings/content-text-scale'
 import useSettingStore from '@/stores/setting'
@@ -32,6 +33,7 @@ export default function EditorPage() {
       <SettingSection title={t('editing.title')} desc={t('editing.desc')}>
         <ItemGroup>
           <EditorMode />
+          <WritingModes />
           {editorViewMode === 'source' ? (
             <>
               <ShowSourceLineNumbers />

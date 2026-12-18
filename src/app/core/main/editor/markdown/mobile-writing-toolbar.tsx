@@ -179,7 +179,7 @@ export function MobileWritingToolbar({
             title="返回一级菜单"
             variant="default"
             size="sm"
-            className={cn('shrink-0 rounded-full px-2.5 text-xs', recordHost ? 'h-11 min-w-11' : 'h-9 min-w-9')}
+            className="h-11 min-w-11 shrink-0 rounded-lg px-2.5 text-xs"
             onPointerDown={preventFocusSteal}
             onMouseDown={preventFocusSteal}
             onClick={() => setActiveMenu('root')}
@@ -197,15 +197,16 @@ export function MobileWritingToolbar({
             <Button
               key={item.kind === 'menu' ? item.menu : item.action}
               type="button"
+              aria-pressed={item.kind === 'action' ? isActive : undefined}
               aria-label={item.label}
               title={item.label}
               variant="ghost"
               size="sm"
               className={cn(
-                'shrink-0 rounded-full px-2.5 text-xs',
-                recordHost ? 'h-11 min-w-11' : 'h-9 min-w-9',
+                'shrink-0 rounded-lg px-2.5 text-xs',
+                'h-11 min-w-11',
                 'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
-                isActive && 'bg-muted text-foreground',
+                isActive && 'bg-primary/10 text-primary',
               )}
               onPointerDown={preventFocusSteal}
               onMouseDown={preventFocusSteal}

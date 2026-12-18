@@ -16,7 +16,6 @@ import { useTranslations } from 'next-intl'
 import { SendHorizontal } from 'lucide-react'
 import { SlashMenu, SlashMenuRef } from './slash-menu'
 import type { SlashCommandItem } from './suggestion'
-import { registerMenuKeyDownHandler } from './suggestion'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 
@@ -37,41 +36,22 @@ interface CustomPromptState {
 }
 
 // Menu dimensions
-const MENU_MAX_HEIGHT = 288 // max-h-72 = 288px
+const MENU_MAX_HEIGHT = 368
 const MENU_WIDTH = 416 // 26rem = 416px
 const MARGIN = 8
 
-function calculateMenuPosition(clientRect: DOMRect): { top: number; left: number } {
-  // Default position: below the cursor
-  let top = clientRect.bottom + MARGIN
-  let left = clientRect.left
-
-  // Get viewport dimensions
-  const viewportHeight = window.innerHeight
-  const viewportWidth = window.innerWidth
-  const menuWidth = Math.min(MENU_WIDTH, viewportWidth - MARGIN * 2)
-
-  // Check if menu would overflow bottom of screen
-  const availableHeightBelow = viewportHeight - clientRect.bottom - MARGIN
-  const availableHeightAbove = clientRect.top - MARGIN
-
-  if (availableHeightBelow < MENU_MAX_HEIGHT && availableHeightAbove > availableHeightBelow) {
-    // Show above the cursor instead
-    top = clientRect.top - MENU_MAX_HEIGHT - MARGIN
-  }
-
-  // Ensure top is not negative
-  top = Math.max(MARGIN, top)
-
-  // Ensure left doesn't overflow right edge
-  if (left + menuWidth > viewportWidth - MARGIN) {
-    left = viewportWidth - menuWidth - MARGIN
-  }
-
-  // Ensure left is not negative
-  left = Math.max(MARGIN, left)
-
-  return { top, left }
+function calculateMenuPosition(clientRect: DOMRect, limit = MENU_MAX_HEIGHT) {
+  const viewport = window.visualViewport
+  const start = (viewport?.offsetTop ?? 0) + MARGIN
+  const end = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - MARGIN
+  const width = Math.min(MENU_WIDTH, window.innerWidth - MARGIN * 2)
+  const left = Math.max(MARGIN, Math.min(clientRect.left, window.innerWidth - width - MARGIN))
+  const below = end - clientRect.bottom - MARGIN
+  const above = clientRect.top - MARGIN - start
+  const flip = below < limit && above > below
+  const maxHeight = Math.max(0, Math.min(limit, flip ? above : below))
+  const top = flip ? clientRect.top - maxHeight - MARGIN : clientRect.bottom + MARGIN
+  return { top, left, maxHeight, bottom: flip ? window.innerHeight - clientRect.top + MARGIN : undefined }
 }
 
 export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
@@ -94,7 +74,7 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
   const menuContainerRef = useRef<HTMLDivElement>(null)
   const customPromptRef = useRef<HTMLFormElement>(null)
   const customPromptInputRef = useRef<HTMLInputElement>(null)
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
+  const [position, setPosition] = useState<ReturnType<typeof calculateMenuPosition> | null>(null)
 
   const hideMenu = useCallback(() => {
     menuSessionRef.current += 1
@@ -178,7 +158,7 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
       }>
       setCustomPrompt({
         visible: true,
-        position: calculateMenuPosition(event.detail.clientRect),
+        position: calculateMenuPosition(event.detail.clientRect, 60),
         value: '',
       })
       hideMenu()
@@ -225,37 +205,69 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
     return () => document.removeEventListener('mousedown', handlePointerDown)
   }, [customPrompt.visible, hideCustomPrompt])
 
-  // Register keyDown handler when menu becomes visible
   useLayoutEffect(() => {
-    if (state.visible && state.editor === editor && !editor.isDestroyed && menuRef.current) {
-      const session = menuSessionRef.current
-      const handler = (props: { event: KeyboardEvent }) => {
-        if (session !== menuSessionRef.current || props.event.isComposing || editor.isDestroyed) return false
-        return menuRef.current?.onKeyDown?.(props) ?? false
+    if (!state.visible || editor.isDestroyed || !state.clientRect) return
+    const scroll = editor.view.dom.closest('.editor-scroll-container')
+    const rect = state.clientRect
+    const originalScroll = scroll?.scrollTop ?? 0
+    const place = () => {
+      if (editor.isDestroyed) return
+      const offset = originalScroll - (scroll?.scrollTop ?? 0)
+      const anchor = new DOMRect(rect.left, rect.top + offset, rect.width, rect.height)
+      const bounds = scroll?.getBoundingClientRect()
+      if (bounds && (anchor.bottom < bounds.top || anchor.top > bounds.bottom)) {
+        if (!state.onSelectItem) exitSuggestion(editor.view)
+        hideMenu()
+        return
       }
-      return registerMenuKeyDownHandler(editor.view, handler)
+      setPosition(calculateMenuPosition(anchor))
     }
-  }, [editor, state.editor, state.session, state.visible])
+    const viewport = window.visualViewport
+    viewport?.addEventListener('resize', place)
+    viewport?.addEventListener('scroll', place)
+    window.addEventListener('resize', place)
+    scroll?.addEventListener('scroll', place, { passive: true })
+    return () => {
+      viewport?.removeEventListener('resize', place)
+      viewport?.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+      scroll?.removeEventListener('scroll', place)
+    }
+  }, [editor, hideMenu, state.clientRect, state.onSelectItem, state.visible])
 
   useLayoutEffect(() => {
     if (!state.visible || state.editor !== editor || editor.isDestroyed) {
       return
     }
 
-    const session = menuSessionRef.current
+    const session = state.session
+    const root = editor.view.dom
+    const owner = root.ownerDocument
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (session !== menuSessionRef.current || event.defaultPrevented || event.isComposing || editor.isDestroyed) return
-      // Typing in the editor goes through Suggestion's handler. Only intercept
-      // here for the block-insert menu or when focus is inside the menu itself.
-      if (!state.onSelectItem && (!(event.target instanceof Node) || !menuContainerRef.current?.contains(event.target))) return
+      if (session !== menuSessionRef.current || editor.isDestroyed || event.defaultPrevented) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const inMenu = menuContainerRef.current?.contains(target)
+      const inText = target === root || (target.closest('[contenteditable]') === root && !target.closest('input, textarea'))
+      if (!inMenu && !inText) return
+      if (event.isComposing || (inText && editor.view.composing)) return
+      if (event.keyCode === 229 && !event.key.startsWith('Arrow')) return
+
+      // The editor keeps focus while typing "/". Consume navigation before
+      // ProseMirror's keymaps or the browser can move its selection.
+      if (event.key === 'Escape' && menuRef.current?.onKeyDown({ event })) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         if (!state.onSelectItem) exitSuggestion(editor.view)
+        else editor.view.focus()
         hideMenu()
         return
       }
-
       if (menuRef.current?.onKeyDown({ event })) {
         event.preventDefault()
         event.stopPropagation()
@@ -269,10 +281,10 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
       }
     }
 
-    document.addEventListener('keydown', handleKeyDown, true)
+    owner.addEventListener('keydown', handleKeyDown, true)
     document.addEventListener('mousedown', handlePointerDown)
     return () => {
-      document.removeEventListener('keydown', handleKeyDown, true)
+      owner.removeEventListener('keydown', handleKeyDown, true)
       document.removeEventListener('mousedown', handlePointerDown)
     }
   }, [editor, hideMenu, state.editor, state.onSelectItem, state.session, state.visible])
@@ -320,7 +332,9 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
           ref={menuContainerRef}
           style={{
             position: 'fixed',
-            top: slashMenuContext.position.top,
+            top: slashMenuContext.position.bottom === undefined ? slashMenuContext.position.top : undefined,
+            bottom: slashMenuContext.position.bottom,
+            maxHeight: slashMenuContext.position.maxHeight,
             left: slashMenuContext.position.left,
             zIndex: 9999,
           }}
@@ -352,7 +366,7 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
         >
           <form
             ref={customPromptRef}
-            className="flex w-[min(26rem,calc(100vw-1rem))] items-center gap-2 rounded-lg border border-border bg-background/95 p-2 shadow-lg backdrop-blur supports-[backdrop-filter]:bg-background/60"
+            className="flex w-[min(26rem,calc(100vw-1rem))] items-center gap-2 editor-panel p-2"
             onSubmit={handleCustomPromptSubmit}
           >
             <Input

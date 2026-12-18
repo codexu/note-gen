@@ -1121,6 +1121,19 @@ export function Outline({
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={searchQuery}
+            aria-label={t('outline.searchPlaceholder')}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || !normalizedSearchQuery) return
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                event.preventDefault()
+                setSearchQuery('')
+              } else if (event.key === 'Enter') {
+                event.preventDefault()
+                const match = visibleHeadings.find(heading => getNormalizedSearchText(heading.text).includes(normalizedSearchQuery))
+                if (match) scrollToHeading(match.id)
+              }
+            }}
             onChange={(event) => setSearchQuery(event.target.value)}
             placeholder={t('outline.searchPlaceholder')}
             disabled={headings.length === 0}

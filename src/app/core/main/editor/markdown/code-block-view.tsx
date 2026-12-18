@@ -3,57 +3,29 @@
 import type { Editor, NodeViewRendererProps } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
-import { Check, Copy } from 'lucide-react'
+import { CODE_BLOCK_LANGUAGE_OPTIONS, type CodeBlockLanguageOption } from './code-block-languages'
+import { Check, ChevronDown, Copy, WrapText, SquareCode, ListOrdered, ChevronsDownUp, ChevronsUpDown, Expand, Shrink, CornerDownLeft } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { toast } from '@/hooks/use-toast'
-import { ResponsiveSelect } from '@/components/responsive-select'
+import { useTranslations } from 'next-intl'
+import { writeClipboardText } from './editor-clipboard'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import useArticleStore from '@/stores/article'
 import { CodeBlockPluginDiscovery, PluginCodeBlockPreview, useCodeBlockRenderer } from '@/components/plugins/plugin-code-block-preview'
 
-const COPY_FEEDBACK_TIMEOUT_MS = 1200
-const AUTO_LANGUAGE_VALUE = '__auto__'
+const recentLanguagesKey = 'notegen.editor.recentLanguages'
 
-interface CodeBlockLanguageOption {
-  value: string
-  label: string
-  shortLabel: string
+function recentLanguages(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(recentLanguagesKey) ?? '[]')
+    if (Array.isArray(value)) return value.filter(item => typeof item === 'string').slice(0, 4)
+  } catch { /* Keep the default order when storage is unavailable. */ }
+  return []
 }
 
-const CODE_BLOCK_LANGUAGE_OPTIONS: CodeBlockLanguageOption[] = [
-  { value: AUTO_LANGUAGE_VALUE, label: 'Auto Detect', shortLabel: 'AUTO' },
-  { value: 'plaintext', label: 'Plain Text', shortLabel: 'TXT' },
-  { value: 'bash', label: 'Bash', shortLabel: 'BASH' },
-  { value: 'shell', label: 'Shell', shortLabel: 'SH' },
-  { value: 'c', label: 'C', shortLabel: 'C' },
-  { value: 'cpp', label: 'C++', shortLabel: 'C++' },
-  { value: 'csharp', label: 'C#', shortLabel: 'C#' },
-  { value: 'css', label: 'CSS', shortLabel: 'CSS' },
-  { value: 'diff', label: 'Diff', shortLabel: 'DIFF' },
-  { value: 'go', label: 'Go', shortLabel: 'GO' },
-  { value: 'graphql', label: 'GraphQL', shortLabel: 'GQL' },
-  { value: 'html', label: 'HTML', shortLabel: 'HTML' },
-  { value: 'ini', label: 'INI', shortLabel: 'INI' },
-  { value: 'java', label: 'Java', shortLabel: 'JAVA' },
-  { value: 'javascript', label: 'JavaScript', shortLabel: 'JS' },
-  { value: 'json', label: 'JSON', shortLabel: 'JSON' },
-  { value: 'kotlin', label: 'Kotlin', shortLabel: 'KT' },
-  { value: 'less', label: 'Less', shortLabel: 'LESS' },
-  { value: 'lua', label: 'Lua', shortLabel: 'LUA' },
-  { value: 'makefile', label: 'Makefile', shortLabel: 'MAKE' },
-  { value: 'markdown', label: 'Markdown', shortLabel: 'MD' },
-  { value: 'objectivec', label: 'Objective-C', shortLabel: 'OBJC' },
-  { value: 'perl', label: 'Perl', shortLabel: 'PERL' },
-  { value: 'php', label: 'PHP', shortLabel: 'PHP' },
-  { value: 'python', label: 'Python', shortLabel: 'PY' },
-  { value: 'r', label: 'R', shortLabel: 'R' },
-  { value: 'ruby', label: 'Ruby', shortLabel: 'RB' },
-  { value: 'rust', label: 'Rust', shortLabel: 'RS' },
-  { value: 'scss', label: 'SCSS', shortLabel: 'SCSS' },
-  { value: 'sql', label: 'SQL', shortLabel: 'SQL' },
-  { value: 'swift', label: 'Swift', shortLabel: 'SWIFT' },
-  { value: 'typescript', label: 'TypeScript', shortLabel: 'TS' },
-  { value: 'yaml', label: 'YAML', shortLabel: 'YAML' },
-]
+const COPY_FEEDBACK_TIMEOUT_MS = 1200
+const AUTO_LANGUAGE_VALUE = '__auto__'
 
 const CODE_BLOCK_LANGUAGE_BY_VALUE = new Map(
   CODE_BLOCK_LANGUAGE_OPTIONS.map((option) => [option.value, option])
@@ -93,30 +65,6 @@ function isSelectAllShortcut(event: KeyboardEvent<HTMLElement>) {
   )
 }
 
-async function writeClipboardText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-
-  const textArea = document.createElement('textarea')
-  textArea.value = text
-  textArea.setAttribute('readonly', '')
-  textArea.style.position = 'fixed'
-  textArea.style.inset = '0 auto auto 0'
-  textArea.style.opacity = '0'
-  document.body.appendChild(textArea)
-  textArea.select()
-
-  try {
-    if (!document.execCommand('copy')) {
-      throw new Error('Copy command failed')
-    }
-  } finally {
-    document.body.removeChild(textArea)
-  }
-}
-
 export interface CodeBlockViewProps {
   editor: Editor
   node: ProseMirrorNode
@@ -138,6 +86,8 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
     const unsubscribe = useArticleStore.subscribe((state, previous) => {
       if (state.activeFilePath === previous.activeFilePath && state.activeTabId === previous.activeTabId) return
       focusEpochRef.current += 1
+      setExpanded(false)
+      setLanguagesOpen(false)
       if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current)
     })
     return () => {
@@ -146,13 +96,28 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
       if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current)
     }
   }, [editor])
+  const t = useTranslations('editor.controls')
+  const [languagesOpen, setLanguagesOpen] = useState(false)
+  const [recent, setRecent] = useState<string[]>([])
+  const [numbered, setNumbered] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [wrap, setWrap] = useState(false)
   const [copied, setCopied] = useState(false)
   const language = normalizeLanguage(node.attrs.language)
   const selectedLanguageValue = language ?? AUTO_LANGUAGE_VALUE
   const selectedLanguageOption = getLanguageOption(language)
-  const languageOptions = CODE_BLOCK_LANGUAGE_BY_VALUE.has(selectedLanguageValue)
+  const allLanguages = CODE_BLOCK_LANGUAGE_BY_VALUE.has(selectedLanguageValue)
     ? CODE_BLOCK_LANGUAGE_OPTIONS
     : [selectedLanguageOption, ...CODE_BLOCK_LANGUAGE_OPTIONS]
+  const languageOptions = recent.length ? [
+    ...recent.flatMap(value => allLanguages.filter(option => option.value === value)),
+    ...allLanguages.filter(option => !recent.includes(option.value)),
+  ] : allLanguages
+  const label = (option: CodeBlockLanguageOption) => {
+    if (option.value === AUTO_LANGUAGE_VALUE) return t('auto')
+    return option.value === 'plaintext' ? t('plain') : option.label
+  }
   const codeText = node.textContent
   const { providers, provider, select } = useCodeBlockRenderer(language ?? '')
   const [showSource, setShowSource] = useState(() => initialShowSource || shouldRevealSource())
@@ -160,6 +125,45 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
   useLayoutEffect(() => {
     onSourceVisibilityChange(sourceVisible)
   }, [onSourceVisibilityChange, sourceVisible])
+  useLayoutEffect(() => {
+    const pre = element.querySelector('pre')
+    if (!pre) return
+    if (numbered && sourceVisible) {
+      pre.dataset.lineNumbers = codeText.split('\n').map((_, i) => i + 1).join('\n')
+    }
+    return () => { delete pre.dataset.lineNumbers }
+  }, [codeText, element, numbered, sourceVisible])
+
+  useLayoutEffect(() => {
+    element.classList.toggle('code-collapsed', collapsed && sourceVisible)
+    element.classList.toggle('code-expanded', expanded && sourceVisible)
+    if (!collapsed && !expanded) return
+    const reveal = () => {
+      if (editor.isDestroyed) return
+      const pos = getPos()
+      const { head } = editor.state.selection
+      const inside = typeof pos === 'number' && head > pos && head < pos + node.nodeSize
+      if (inside) setCollapsed(false)
+      else setExpanded(false)
+    }
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented || !expanded
+        || !element.getClientRects().length || editor.isDestroyed || editor.view.composing) return
+      event.preventDefault()
+      setExpanded(false)
+      editor.view.focus()
+    }
+    editor.on('selectionUpdate', reveal)
+    if (collapsed) editor.on('focus', reveal)
+    document.addEventListener('keydown', escape)
+    return () => {
+      editor.off('selectionUpdate', reveal)
+      if (collapsed) editor.off('focus', reveal)
+      document.removeEventListener('keydown', escape)
+      element.classList.remove('code-collapsed', 'code-expanded')
+    }
+  }, [collapsed, expanded, element, editor, getPos, node.nodeSize, sourceVisible])
+
   const handleShowSource = useCallback((value: boolean, focus = false) => {
     if (editor.isDestroyed) return
     if (!value) editor.commands.blur()
@@ -221,10 +225,10 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
     if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current)
     focusFrameRef.current = window.requestAnimationFrame(() => {
       focusFrameRef.current = null
-      if (!isCurrent() || editor.isDestroyed) return
+      if (!isCurrent() || editor.isDestroyed || element.classList.contains('code-collapsed')) return
       editor.commands.focus()
     })
-  }, [editor])
+  }, [editor, element])
 
   const selectCodeBlockContent = useCallback(() => {
     if (editor.isDestroyed) return
@@ -248,7 +252,7 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
   }, [editor, getPos, node.nodeSize])
 
   const handleToolbarKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isSelectAllShortcut(event)) {
+    if (event.target instanceof HTMLInputElement || !isSelectAllShortcut(event)) {
       return
     }
 
@@ -258,11 +262,16 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
   }, [selectCodeBlockContent])
 
   const handleLanguageChange = useCallback((value: string) => {
+    setLanguagesOpen(false)
+    if (!editor.isEditable || editor.isDestroyed) return
+    const next = [value, ...recentLanguages().filter(item => item !== value)].slice(0, 4)
+    try { localStorage.setItem(recentLanguagesKey, JSON.stringify(next)) } catch { /* Optional preference. */ }
+    setRecent(next)
     updateAttributes({
       language: value === AUTO_LANGUAGE_VALUE ? null : value,
     })
     restoreEditorFocus()
-  }, [restoreEditorFocus, updateAttributes])
+  }, [editor, restoreEditorFocus, updateAttributes])
 
   const handleCopy = useCallback(async (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
@@ -279,21 +288,16 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
       await writeClipboardText(codeText)
       if (!isCurrent()) return
       setCopied(true)
-      toast({
-        title: '复制成功',
-        description: '已复制代码块内容',
-      })
     } catch {
       if (!isCurrent()) return
       toast({
-        title: '复制失败',
-        description: '无法复制代码块内容',
+        title: t('copyFailed'),
         variant: 'destructive',
       })
     } finally {
       restoreEditorFocus(isCurrent)
     }
-  }, [codeText, editor, element, restoreEditorFocus])
+  }, [codeText, editor, element, restoreEditorFocus, t])
 
   return (
     <>
@@ -304,28 +308,79 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
           onKeyDown={handleToolbarKeyDown}
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <ResponsiveSelect
-            title="选择代码块语言"
-            value={selectedLanguageValue}
-            onValueChange={handleLanguageChange}
-            className="code-block-language-trigger"
-            triggerContent={<span className="code-block-language-trigger-label" title={selectedLanguageOption.label}>{selectedLanguageOption.shortLabel}</span>}
-            options={languageOptions.map(option => ({
-              value: option.value,
-              label: (
-                <span className="code-block-language-option">
-                  <span className="code-block-language-option-code">{option.shortLabel}</span>
-                  <span>{option.label}</span>
-                </span>
-              ),
-            }))}
-          />
+          <Popover open={languagesOpen} onOpenChange={open => {
+            if (open) setRecent(recentLanguages())
+            setLanguagesOpen(open && editor.isEditable)
+          }}>
+            <PopoverTrigger asChild>
+              <button type="button" className="code-block-language-trigger" aria-label={t('language')}
+                title={t('language')}>
+                <SquareCode className="size-4" />
+                <span className="truncate">{label(selectedLanguageOption)}</span>
+                <ChevronDown className="size-3.5" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent className="editor-panel w-56 p-0" align="start" collisionPadding={8}
+              onEscapeKeyDown={() => restoreEditorFocus()}
+              onCloseAutoFocus={event => event.preventDefault()}>
+              <Command label={t('language')}>
+                <CommandInput placeholder={t('findLanguage')} />
+                <CommandList className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3.5rem))]">
+                  <CommandEmpty>{t('noLanguage')}</CommandEmpty>
+                  {languageOptions.map(option => (
+                    <CommandItem key={option.value} value={option.value} keywords={[option.shortLabel, label(option)]}
+                      onSelect={() => handleLanguageChange(option.value)}
+                      data-checked={option.value === selectedLanguageValue}>
+                      <span className="min-w-0 flex-1 truncate">{label(option)}</span>
+                      <span className="text-xs text-muted-foreground">{option.shortLabel}</span>
+                    </CommandItem>
+                  ))}
+                </CommandList>
+              </Command>
+            </PopoverContent>
+          </Popover>
           {!providers.length ? <CodeBlockPluginDiscovery language={language ?? ''} active compact /> : null}
+          <button type="button" aria-expanded={!collapsed} title={t(collapsed ? 'expandCode' : 'foldCode')}
+            aria-label={t(collapsed ? 'expandCode' : 'foldCode')} onClick={() => {
+              if (!collapsed) editor.commands.blur()
+              setExpanded(false)
+              setCollapsed(!collapsed)
+            }}>
+            {collapsed ? <><ChevronsUpDown className="size-4" />{codeText.split('\n').length}</> : <ChevronsDownUp className="size-4" />}
+          </button>
+          <button type="button" aria-pressed={numbered} title={t('lineNumbers')} aria-label={t('lineNumbers')}
+            onMouseDown={event => event.preventDefault()} onClick={() => {
+              setNumbered(!numbered)
+              if (!numbered) setWrap(false)
+            }}><ListOrdered className="size-4" /></button>
+          <button type="button" className="code-block-wrap-button" aria-pressed={wrap}
+            title={t('wrap')} aria-label={t('wrap')} onMouseDown={event => event.preventDefault()}
+            onClick={() => {
+              setWrap(!wrap)
+              if (!wrap) setNumbered(false)
+            }}>
+            <WrapText className="size-4" />
+          </button>
+          <button type="button" title={t(expanded ? 'restoreCode' : 'expandEditor')} aria-label={t(expanded ? 'restoreCode' : 'expandEditor')}
+            aria-pressed={expanded} onClick={() => {
+              setCollapsed(false)
+              setExpanded(!expanded)
+              if (editor.isEditable) handleShowSource(true, true)
+            }}>{expanded ? <Shrink className="size-4" /> : <Expand className="size-4" />}</button>
+          {editor.isEditable && <button type="button" title={t('exitCode')} aria-label={t('exitCode')} onClick={() => {
+            const pos = getPos()
+            if (typeof pos !== 'number' || editor.isDestroyed) return
+            setExpanded(false)
+            const end = pos + node.nodeSize
+            const next = editor.state.doc.resolve(end).nodeAfter
+            if (next?.type.name === 'paragraph') editor.chain().focus().setTextSelection(end + 1).run()
+            else editor.chain().focus().setTextSelection(end - 1).exitCode().run()
+          }}><CornerDownLeft className="size-4" /></button>}
           <button
             type="button"
             className="code-block-copy-button"
-            title={copied ? '已复制' : '复制代码块'}
-            aria-label={copied ? '已复制代码块' : '复制代码块'}
+            title={t(copied ? 'copied' : 'copy')}
+            aria-label={t(copied ? 'copied' : 'copy')}
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleCopy}
           >

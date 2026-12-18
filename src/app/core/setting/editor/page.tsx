@@ -2,6 +2,7 @@
 import { UserRoundCog } from "lucide-react"
 import { SettingSection, SettingType } from "../components/setting-base";
 import { useTranslations } from 'next-intl';
+import WritingModes from '@/app/core/setting/editor/writing-modes'
 import ShowEditorStats from './show-editor-stats';
 import ShowUndoRedo from './show-undo-redo';
 import Outline from './outline';
@@ -28,6 +29,7 @@ export default function EditorSettingPage() {
       <SettingSection title={t('display.title')} desc={t('display.desc')}>
         <ItemGroup>
           <EditorMode />
+          <WritingModes />
           {editorViewMode === 'source' ? (
             <>
               <ShowSourceLineNumbers />

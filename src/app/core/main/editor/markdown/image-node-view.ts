@@ -8,6 +8,7 @@ import type {
 } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { NodeView } from '@tiptap/pm/view'
+import type { UploadPreview } from './async-editor-operations'
 import { shouldTransformImageSrcToWorkspaceAsset } from './image-src'
 import { observeElementNearViewport } from './viewport-activation'
 
@@ -62,6 +63,7 @@ export type ImageViewportObserver = (
 ) => () => void
 
 export interface ImageNodeViewOptions {
+  takeUploadPreview?: (src: string) => UploadPreview | undefined
   activateImageSource?: ImageSourceActivator
   alwaysPreserveAspectRatio?: boolean
   getSourceContextKey?: () => string
@@ -350,13 +352,35 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
     wrapper.style.display = 'block'
     wrapper.style.position = 'relative'
 
+    let preview = options.takeUploadPreview?.(getStringAttribute(node.attrs, 'src'))
     const image = document.createElement('img')
     image.className = 'max-w-full rounded-lg'
-    image.loading = 'lazy'
+    image.loading = preview ? 'eager' : 'lazy'
     image.decoding = 'async'
 
     wrapper.appendChild(image)
+    if (preview) wrapper.appendChild(preview.frame)
     container.appendChild(wrapper)
+
+    const releasePreview = () => {
+      if (!preview) return
+      preview.frame.remove()
+      preview.release()
+      preview = undefined
+    }
+
+    // The preview owns layout until the final image can paint. Changing the
+    // src of the visible <img> directly can clear its pixels in WebKit.
+    let decodingPreview = false
+    const revealLoadedImage = () => {
+      if (!preview || decodingPreview) return
+      if (typeof image.decode !== 'function') {
+        releasePreview()
+        return
+      }
+      decodingPreview = true
+      void image.decode().then(releasePreview, releasePreview)
+    }
 
     const handleListeners = new Map<HTMLElement, (event: PointerEvent) => void>()
 
@@ -375,6 +399,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
       const attributeHeight = parseImageDimension(attributes.height)
       const sourceState = image.dataset.imageSourceState as ImageSourceState | undefined
 
+      if (sourceState === 'error') releasePreview()
       if (sourceState === 'active') {
         image.removeAttribute('data-image-placeholder')
         image.style.removeProperty('aspect-ratio')
@@ -447,6 +472,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
 
       setImageSourceState(image, 'active')
       applyImageDimensions()
+      revealLoadedImage()
     }
 
     const handleImageError = (): void => {
@@ -569,6 +595,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
       }
 
       if (sourceChanged) {
+        if (previousSourceIdentity) releasePreview()
         sourceActivationGeneration += 1
         clearSourceObserver()
         invalidateImageSourceActivation(image)
@@ -688,6 +715,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
       isResizing = false
       activeDirection = null
       resizeSnapshot = null
+      delete container.dataset.resizeDimensions
       container.dataset.resizeState = 'false'
       container.classList.remove('image-resize-active')
       clearResizeListeners()
@@ -748,6 +776,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
         minWidth,
         minHeight
       )
+      container.dataset.resizeDimensions = Math.round(resizeCurrent.width) + ' × ' + Math.round(resizeCurrent.height)
       applyLiveDimensions(resizeCurrent)
     }
 
@@ -924,6 +953,7 @@ export function createImageNodeView(options: ImageNodeViewOptions = {}): NodeVie
         }
 
         destroyed = true
+        releasePreview()
         sourceActivationGeneration += 1
         clearSourceObserver()
         sourceContextCleanup?.()

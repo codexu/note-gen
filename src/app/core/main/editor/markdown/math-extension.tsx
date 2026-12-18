@@ -1,10 +1,15 @@
 'use client'
 
-import { InputRule, Node, mergeAttributes, nodeInputRule } from '@tiptap/core'
-import { ReactNodeViewRenderer, NodeViewWrapper, ReactNodeViewProps } from '@tiptap/react'
+import { Extension, InputRule, Node, mergeAttributes, nodeInputRule, type Editor } from '@tiptap/core'
+import { ReactNodeViewRenderer, NodeViewWrapper, useEditorState, type ReactNodeViewProps } from '@tiptap/react'
+import { Plugin, PluginKey, Selection } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { closeHistory } from '@tiptap/pm/history'
+import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeLatexForKatex } from '@/lib/latex'
-import { Textarea } from '@/components/ui/textarea'
+import MathEditor from './math-editor'
+import { useTranslations } from 'next-intl'
 import { useViewportActivation } from './viewport-activation'
 import { createViewportWorkQueue } from './viewport-work-scheduler'
 import { updateNodeViewOnMarkupChange } from './node-view-update'
@@ -37,8 +42,7 @@ function cacheKatexHtml(key: string, html: string) {
 
 function useLazyKatex<ElementType extends HTMLElement>(
   latex: string,
-  displayMode: boolean,
-  isEditing: boolean
+  displayMode: boolean
 ) {
   const [renderedHtml, setRenderedHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -46,7 +50,7 @@ function useLazyKatex<ElementType extends HTMLElement>(
   const { elementRef, isActive, activate } = useViewportActivation<ElementType>()
 
   useEffect(() => {
-    if (!isActive || isEditing) return
+    if (!isActive) return
 
     const renderVersion = ++renderVersionRef.current
     const cacheKey = `${displayMode ? 'block' : 'inline'}:${latex}`
@@ -85,163 +89,187 @@ function useLazyKatex<ElementType extends HTMLElement>(
       cancelWork()
       renderVersionRef.current++
     }
-  }, [displayMode, isActive, isEditing, latex])
+  }, [displayMode, isActive, latex])
 
   return { activate, elementRef, error, renderedHtml }
 }
 
-// Inline Math Component
-function InlineMathView({ node, updateAttributes }: ReactNodeViewProps) {
-  const [isEditing, setIsEditing] = useState(false)
-  const [latex, setLatex] = useState(node.attrs.latex || '')
-  const { activate, elementRef, error, renderedHtml } = useLazyKatex<HTMLSpanElement>(
-    node.attrs.latex || '',
-    false,
-    isEditing
-  )
+type MathType = 'inline' | 'block'
 
-  useEffect(() => {
-    if (!isEditing) setLatex(node.attrs.latex || '')
-  }, [isEditing, node.attrs.latex])
+interface MathDraft {
+  host: HTMLSpanElement
+  decorations: DecorationSet
+  type: MathType
+  initialLatex?: string
+  from: number
+  to: number
+}
 
-  const handleUpdate = () => {
-    updateAttributes({ latex })
-    activate()
-    setIsEditing(false)
+const draftKey = new PluginKey<MathDraft | null>('mathDraft')
+
+// The draft lives in the view. Cancelling it doesn't insert an empty formula,
+// replace selected text or create an undo step.
+export const MathEditing = Extension.create({
+  name: 'mathEditing',
+  addProseMirrorPlugins() {
+    return [new Plugin<MathDraft | null>({
+      key: draftKey,
+      state: {
+        init: () => null,
+        apply(tr, draft) {
+          const action = tr.getMeta(draftKey) as MathDraft | null | undefined
+          if (action !== undefined) return action
+          if (!draft || !tr.docChanged) return draft
+          const start = tr.mapping.mapResult(draft.from, 1)
+          const end = draft.from === draft.to ? start : tr.mapping.mapResult(draft.to, -1)
+          if (start.deleted || end.deleted || start.pos > end.pos) return null
+          if (!tr.before.slice(draft.from, draft.to).eq(tr.doc.slice(start.pos, end.pos))) return null
+          return {
+            ...draft, from: start.pos, to: end.pos,
+            decorations: draft.decorations.map(tr.mapping, tr.doc),
+          }
+        },
+      },
+      props: { decorations: state => draftKey.getState(state)?.decorations ?? null },
+    })]
+  },
+})
+
+export function openMathEditor(editor: Editor, type: MathType, pos?: number) {
+  if (editor.isDestroyed || !editor.isEditable) return false
+  const { state, view } = editor
+  const current = draftKey.getState(state)
+  if (current) {
+    current.host.querySelector('textarea')?.focus()
+    return true
   }
+  const { selection } = state
+  if (pos === undefined && selection.$from.parent.type.spec.code) return false
+  const existing = pos === undefined ? null : state.doc.nodeAt(pos)
+  if (pos !== undefined && existing?.type.name !== type + 'Math') return false
+  const host = view.dom.ownerDocument.createElement('span')
+  host.dataset.editingMath = type
+  const from = pos ?? selection.from
+  const to = existing ? from + existing.nodeSize : selection.to
+  const decorations = [Decoration.widget(from, host, {
+    side: 1, marks: [], stopEvent: () => true, ignoreSelection: true,
+  })]
+  if (existing) {
+    decorations.push(Decoration.node(from, to, { class: 'math-draft-original' }))
+  }
+  const draft: MathDraft = {
+    host, type, from, to,
+    decorations: DecorationSet.create(state.doc, decorations),
+    initialLatex: existing ? String(existing.attrs.latex ?? '') : undefined,
+  }
+  view.dispatch(state.tr.setMeta(draftKey, draft))
+  return true
+}
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleUpdate()
+export function isEditingMath(editor: Editor) {
+  return !editor.isDestroyed && !!draftKey.getState(editor.state)
+}
+
+export function closeMathEditor(editor: Editor) {
+  if (isEditingMath(editor)) {
+    editor.view.dispatch(editor.state.tr.setMeta(draftKey, null))
+  }
+}
+
+export function MathDraftContent({ editor }: { editor: Editor }) {
+  const draft = useEditorState<MathDraft | null>({
+    editor,
+    selector: ({ editor: current }) => draftKey.getState(current.state) ?? null,
+    equalityFn: Object.is,
+  })
+  if (!draft) return null
+  const apply = (latex: string, type: MathType) => {
+    if (editor.isDestroyed || !editor.isEditable || draftKey.getState(editor.state) !== draft) return
+    const { from, to, initialLatex } = draft
+    if (initialLatex !== undefined && type !== draft.type) {
+      const tr = editor.state.tr.setMeta(draftKey, null)
+      if (tr.doc.nodeAt(from)?.type.name !== draft.type + 'Math') return
+      const { nodes } = editor.schema
+      const math = nodes[type + 'Math'].create({ latex })
+      tr.replaceRangeWith(from, to, type === 'inline' ? nodes.paragraph.create(null, math) : math)
+      if (!tr.docChanged) return
+      tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(to))))
+      editor.view.dispatch(closeHistory(tr))
+    } else if (initialLatex !== undefined) {
+      const tr = editor.state.tr.setMeta(draftKey, null)
+      if (initialLatex !== latex) {
+        const node = tr.doc.nodeAt(from)
+        if (!node || node.type.name !== type + 'Math') return
+        tr.setNodeMarkup(from, undefined, { ...node.attrs, latex })
+      }
+      tr.setSelection(Selection.near(tr.doc.resolve(to)))
+      editor.view.dispatch(closeHistory(tr))
+    } else {
+      editor.chain().command(({ tr }) => {
+        closeHistory(tr)
+        tr.setMeta(draftKey, null)
+        return true
+      }).insertContentAt({ from, to }, { type: type + 'Math', attrs: { latex } }).run()
     }
-    if (e.key === 'Escape') {
-      setLatex(node.attrs.latex || '')
-      setIsEditing(false)
-    }
+    editor.view.focus()
   }
-
-  if (isEditing) {
-    return (
-      <NodeViewWrapper as="span" className="inline-math-wrapper inline">
-        <input
-          type="text"
-          value={latex}
-          onChange={(e) => setLatex(e.target.value)}
-          onBlur={handleUpdate}
-          onKeyDown={handleKeyDown}
-          className="inline-math-input px-2 py-1 border rounded bg-background text-foreground min-w-25 focus:outline-none focus:ring-2 focus:ring-primary"
-          autoFocus
-        />
-        {error && <span className="ml-2 text-xs text-destructive">{error}</span>}
-      </NodeViewWrapper>
-    )
-  }
-
-  return (
-    <NodeViewWrapper
-      as="span"
-      className="inline-math-wrapper inline mx-1 px-1 py-0.5 rounded bg-muted/50 cursor-pointer hover:bg-muted transition-colors"
-      onClick={() => {
-        activate()
-        setIsEditing(true)
+  return createPortal(
+    <MathEditor
+      type={draft.type}
+      initialLatex={draft.initialLatex}
+      loadKatex={getKatex}
+      onApply={apply}
+      onCancel={() => {
+        if (editor.isDestroyed || draftKey.getState(editor.state) !== draft) return
+        closeMathEditor(editor)
+        editor.view.focus()
       }}
-    >
-      {renderedHtml ? (
-        <span
-          ref={elementRef}
-          className="tiptap-mathematics-render tiptap-mathematics-render--editable"
-          data-type="inline-math"
-          dangerouslySetInnerHTML={{ __html: renderedHtml }}
-        />
-      ) : (
-        <span ref={elementRef} className="font-mono text-sm" data-type="inline-math">
-          ${node.attrs.latex || ''}$
-        </span>
-      )}
-      {error ? <span className="ml-2 text-xs text-destructive">{error}</span> : null}
-    </NodeViewWrapper>
+    />,
+    draft.host,
   )
 }
 
-// Block Math Component
-function BlockMathView({ node, updateAttributes }: ReactNodeViewProps) {
-  const [isEditing, setIsEditing] = useState(false)
-  const [latex, setLatex] = useState(node.attrs.latex || '')
-  const { activate, elementRef, error, renderedHtml } = useLazyKatex<HTMLDivElement>(
-    node.attrs.latex || '',
-    true,
-    isEditing
-  )
-  const blockPlaceholder = String(node.attrs.latex || '')
-  const truncatedBlockPlaceholder = blockPlaceholder.length > BLOCK_MATH_PLACEHOLDER_LIMIT
-    ? `${blockPlaceholder.slice(0, BLOCK_MATH_PLACEHOLDER_LIMIT)}…`
-    : blockPlaceholder
-
-  useEffect(() => {
-    if (!isEditing) setLatex(node.attrs.latex || '')
-  }, [isEditing, node.attrs.latex])
-
-  const handleUpdate = () => {
-    updateAttributes({ latex })
+function MathView({ editor, node, getPos }: ReactNodeViewProps) {
+  const block = node.type.name === 'blockMath'
+  const t = useTranslations('editor.controls')
+  const latex = String(node.attrs.latex || '')
+  const { activate, elementRef, error, renderedHtml } = useLazyKatex<HTMLSpanElement>(latex, block)
+  const placeholder = block && latex.length > BLOCK_MATH_PLACEHOLDER_LIMIT
+    ? latex.slice(0, BLOCK_MATH_PLACEHOLDER_LIMIT) + '…'
+    : latex
+  const edit = () => {
+    if (!editor.isEditable || editor.isDestroyed) return
     activate()
-    setIsEditing(false)
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleUpdate()
-    }
-    if (e.key === 'Escape') {
-      setLatex(node.attrs.latex || '')
-      setIsEditing(false)
-    }
-  }
-
-  if (isEditing) {
-    return (
-      <NodeViewWrapper className="block-math-wrapper my-4">
-        <Textarea
-          value={latex}
-          onChange={(e) => setLatex(e.target.value)}
-          onBlur={handleUpdate}
-          onKeyDown={handleKeyDown}
-          rows={3}
-          maxRows={12}
-          className="block-math-input min-h-15 font-mono"
-          autoFocus
-        />
-        {error && <span className="mt-1 text-xs text-destructive">{error}</span>}
-      </NodeViewWrapper>
-    )
+    const pos = getPos()
+    if (typeof pos === 'number') openMathEditor(editor, block ? 'block' : 'inline', pos)
   }
 
   return (
-    <NodeViewWrapper
-      className="block-math-wrapper my-4 p-4 rounded-lg bg-muted/30 cursor-pointer hover:bg-muted/50 transition-colors"
-      onClick={() => {
-        activate()
-        setIsEditing(true)
-      }}
-    >
-      {renderedHtml ? (
-        <div
-          ref={elementRef}
-          className="tiptap-mathematics-render tiptap-mathematics-render--editable overflow-x-auto"
-          data-type="block-math"
-          dangerouslySetInnerHTML={{ __html: renderedHtml }}
-        />
-      ) : (
-        <div
-          ref={elementRef}
-          className="min-h-16 overflow-x-auto whitespace-pre-wrap text-center font-mono text-sm text-muted-foreground"
-          data-type="block-math"
-        >
-          {`$$${truncatedBlockPlaceholder}$$`}
-        </div>
-      )}
-      {error ? <span className="mt-1 text-xs text-destructive">{error}</span> : null}
+    <NodeViewWrapper as={block ? 'div' : 'span'} className={block ? 'block-math-wrapper my-4' : 'inline-math-wrapper inline'}>
+      <span
+        role="button"
+        tabIndex={editor.isEditable ? 0 : -1}
+        aria-label={t('edit') + ' LaTeX'}
+        title={latex}
+        ref={elementRef}
+        data-type={block ? 'block-math' : 'inline-math'}
+        className={block
+          ? 'tiptap-mathematics-render block cursor-pointer overflow-x-auto rounded-xl border border-transparent px-3 text-center hover:border-border hover:bg-muted/40'
+          : 'tiptap-mathematics-render mx-0.5 inline-block cursor-pointer rounded px-0.5 hover:bg-muted'}
+        onClick={edit}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            event.stopPropagation()
+            edit()
+          }
+        }}
+      >
+        {renderedHtml
+          ? <span dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+          : <span className="font-mono text-sm">{placeholder}</span>}
+        {error && <span className="text-xs text-destructive">{error}</span>}
+      </span>
     </NodeViewWrapper>
   )
 }
@@ -295,7 +323,7 @@ export const InlineMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(InlineMathView, { update: updateNodeViewOnMarkupChange })
+    return ReactNodeViewRenderer(MathView, { update: updateNodeViewOnMarkupChange })
   },
 
   addInputRules() {
@@ -372,7 +400,7 @@ export const BlockMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(BlockMathView, { update: updateNodeViewOnMarkupChange })
+    return ReactNodeViewRenderer(MathView, { update: updateNodeViewOnMarkupChange })
   },
 
   addInputRules() {

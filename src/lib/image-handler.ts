@@ -15,6 +15,9 @@ import {
   uploadStaticAssetNow,
 } from '@/lib/sync/static-asset-sync-queue'
 
+export type ImageUploadStage = 'saving' | 'syncing' | 'uploading'
+type ReportImageStage = (stage: ImageUploadStage) => void
+
 export interface ImageUploadResult {
   /** Webview 可访问的 URL（用于编辑器显示） */
   src: string
@@ -30,13 +33,16 @@ export interface ImageUploadResult {
  */
 export async function saveImageToWorkspace(
   file: File,
-  activeFilePath: string
+  activeFilePath: string,
+  report?: ReportImageStage
 ): Promise<ImageUploadResult> {
+  report?.('saving')
   const syncSource = captureStaticAssetSyncSource()
   const { imageRelativePath, markdownRelativePath } = await saveImageLocally(file, activeFilePath)
   const articleStore = useArticleStore.getState()
 
   if (articleStore.syncStaticAssets) {
+    report?.('syncing')
     enqueueStaticAssetSync(imageRelativePath, syncSource)
     try {
       await uploadStaticAssetNow(imageRelativePath, syncSource)
@@ -52,8 +58,14 @@ export async function saveImageToWorkspace(
   }
 }
 
-export async function saveImageToEditor(file: File, activeFilePath: string): Promise<ImageUploadResult> {
-  if (!activeFilePath.startsWith(RECORD_TAB_PREFIX)) return saveImageToWorkspace(file, activeFilePath)
+export async function saveImageToEditor(
+  file: File,
+  activeFilePath: string,
+  report?: ReportImageStage
+): Promise<ImageUploadResult> {
+  if (!activeFilePath.startsWith(RECORD_TAB_PREFIX)) return saveImageToWorkspace(file, activeFilePath, report)
+
+  report?.('saving')
 
   const id = activeFilePath.slice(RECORD_TAB_PREFIX.length)
   const numericId = Number(id)
@@ -83,7 +95,8 @@ export async function saveImageToEditor(file: File, activeFilePath: string): Pro
  */
 export async function handleImageUpload(
   file: File,
-  activeFilePath?: string
+  activeFilePath?: string,
+  report?: ReportImageStage
 ): Promise<ImageUploadResult> {
   // 检查是否配置了图床
   const isConfigured = await isImageHostingConfigured()
@@ -91,6 +104,7 @@ export async function handleImageUpload(
   // 1. 如果配置了图床，尝试上传
   if (isConfigured) {
     try {
+      report?.('uploading')
       const imageHostingUrl = await uploadImage(file)
       if (imageHostingUrl) {
         return {
@@ -112,7 +126,7 @@ export async function handleImageUpload(
   // 2. 如果没有配置图床，保存到本地
   if (activeFilePath) {
     try {
-      return await saveImageToEditor(file, activeFilePath)
+      return await saveImageToEditor(file, activeFilePath, report)
     } catch (error) {
       console.error('Failed to save image locally:', error)
       throw error

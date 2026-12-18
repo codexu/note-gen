@@ -151,7 +151,7 @@ export function AgentDiffNavigation({ editor, scrollContainerRef }: {
 
   return (
     <>
-      <div role="group" aria-label={t('label')} className="agent-diff-navigation-bar absolute right-6 top-2 z-40 inline-flex max-w-[calc(100%-3rem)] flex-wrap items-center gap-1 rounded-md border p-1 font-sans shadow-sm">
+      <div role="group" aria-label={t('label')} className="agent-diff-navigation-bar editor-panel editor-tools absolute right-6 top-2 z-40 inline-flex max-w-[calc(100%-3rem)] flex-wrap items-center gap-1 p-1 font-sans">
         <Button type="button" variant="ghost" size="icon-sm" aria-label={t('previous')} aria-keyshortcuts="Alt+ArrowUp" title={`${t('previous')} (Alt+↑)`} disabled={current === 0} onClick={() => jumpTo(current - 1)}>
           <ChevronUp />
         </Button>

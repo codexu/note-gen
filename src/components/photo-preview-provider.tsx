@@ -83,7 +83,7 @@ function PhotoToolbar({ scale, onScale }: OverlayProps) {
   )
 }
 
-function PhotoOverlay(props: OverlayProps) {
+export function PhotoOverlay(props: OverlayProps) {
   const { images, index, overlayVisible, rotate, onRotate, onClose } = props
 
   if (!overlayVisible) {

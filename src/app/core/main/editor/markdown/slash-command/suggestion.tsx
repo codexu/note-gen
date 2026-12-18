@@ -28,23 +28,21 @@ import {
   Image as ImageIcon,
   FilePlus,
 } from 'lucide-react'
-import { SuggestionProps } from '@tiptap/suggestion'
+import type { SuggestionProps, Trigger } from '@tiptap/suggestion'
 import { type Editor, type Range } from '@tiptap/core'
-import type { EditorView } from '@tiptap/pm/view'
 import { open } from '@tauri-apps/plugin-dialog'
-import { readFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, join } from '@tauri-apps/api/path'
-import { handleImageUpload } from '@/lib/image-handler'
 import useArticleStore from '@/stores/article'
 import { toast } from '@/hooks/use-toast'
 import { getWorkspacePath, isAbsoluteFsPath } from '@/lib/workspace'
-import { isMobileDevice } from '@/lib/check'
-import { pickImagesFromPhotoLibrary } from '@/lib/image-picker'
 import { isRecordTabPath } from '@/app/core/main/mark/mark-record-tab'
-import { createUploadPlaceholder, trackEditorRange } from '../async-editor-operations'
+import { CODE_BLOCK_LANGUAGE_OPTIONS } from '../code-block-languages'
+import { openMathEditor } from '../math-extension'
+import { trackEditorRange } from '../async-editor-operations'
 
 export interface SlashCommandItem {
   id?: string
+  codeLanguage?: string
   title: string
   description?: string
   icon: React.ReactNode
@@ -352,29 +350,76 @@ export interface SlashCommandTranslations {
     journey: string
     journeyDesc: string
   }
-  imageUpload: {
-    success: string
-    saveSuccess: string
-    savePath: string
-    failed: string
-  }
   fileInsert: {
     failed: string
   }
 }
 
-// 导出搜索函数供外部使用
+const aliases: Record<string, string[]> = {
+  heading: ['biaoti', 'bt'], bullet: ['wuxuliebiao', 'wxlb', 'liebiao', 'lb'],
+  ordered: ['youxuliebiao', 'yxlb', 'liebiao', 'lb'], task: ['renwu', 'rw', 'daiban', 'db'],
+  image: ['tupian', 'tp'], file: ['wenjian', 'wj', 'fujian', 'fj'], table: ['biaoge', 'bg'],
+  blockquote: ['yinyong', 'yy'], code: ['daima', 'dm', 'daimakuai', 'dmk'],
+  hr: ['fengexian', 'fgx'], math: ['gongshi', 'gs', 'shuxue', 'sx'],
+  mermaid: ['liuchengtu', 'lct', 'tubiao', 'tb'], ai: ['zhineng', 'zn'],
+}
+
+export function commandKey(item: SlashCommandItem) {
+  const terms = item.searchTerms ?? []
+  if (item.id) return 'plugin:' + item.id
+  if (item.codeLanguage) return 'code:' + item.codeLanguage
+  if (terms[0] === 'math') return terms[1] + '-math'
+  if (terms[0] === 'heading') return terms[1]
+  if (terms[0] === 'mermaid' || terms[0] === 'ai') return terms[0] + ':' + terms[1]
+  return terms[0]
+}
+
+const syntax: Record<string, string> = {
+  bullet: '-', ordered: '1.', task: '- [ ]', image: '![]()', table: '| |', blockquote: '>',
+  hr: '---', code: '```', 'inline-math': '$…$', 'block-math': '$$…$$',
+}
+
+export function commandSyntax(item: SlashCommandItem) {
+  const key = commandKey(item)
+  if (item.codeLanguage) return syntax.code + item.codeLanguage
+  return /^h[1-6]$/.test(key) ? '#'.repeat(Number(key[1])) : syntax[key]
+}
+
 export function filterItems(items: SlashCommandItem[], query: string): SlashCommandItem[] {
   if (!query || query.length === 0) {
     return items
   }
-  const search = query.toLowerCase()
-  return items.filter(
-    (item) =>
-      item.title.toLowerCase().includes(search) ||
-      item.searchTerms?.some((term) => term.toLowerCase().includes(search)) ||
-      item.description?.toLowerCase().includes(search)
-  )
+  const search = query.trim().toLowerCase()
+  const language = CODE_BLOCK_LANGUAGE_OPTIONS.find(option => option.value !== '__auto__'
+    && (option.value === search || option.shortLabel.toLowerCase() === search || option.label.toLowerCase() === search))
+  const code = items.find(item => commandKey(item) === 'code')
+  if (language && code) {
+    return [{
+      ...code,
+      codeLanguage: language.value,
+      title: language.label + ' · ' + code.title,
+      command: ({ editor, range }) => {
+        editor.chain().focus().deleteRange(range).setCodeBlock({ language: language.value }).run()
+      },
+    }]
+  }
+  const rank = (item: SlashCommandItem) => {
+    const names = [item.title, ...(item.searchTerms ?? [])].map(term => term.toLowerCase())
+    if (!item.id && item.searchTerms) {
+      names.push(...(aliases[item.searchTerms[0]] ?? []))
+      const key = commandKey(item)
+      if (/^h[1-6]$/.test(key)) names.push('bt' + key[1], 'biaoti' + key[1])
+    }
+    if (names.includes(search)) return 0
+    if (names.some(name => name.startsWith(search))) return 1
+    if (names.some(name => name.includes(search))) return 2
+    if (item.description?.toLowerCase().includes(search)) return 3
+    return -1
+  }
+  return items.map(item => ({ item, score: rank(item) }))
+    .filter(entry => entry.score >= 0)
+    .sort((a, b) => a.score - b.score)
+    .map(entry => entry.item)
 }
 
 export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): SlashCommandItem[] => {
@@ -449,12 +494,6 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
       erDiagramDesc: '插入实体关系图',
       journey: '旅程图',
       journeyDesc: '插入用户旅程图',
-    },
-    imageUpload: {
-      success: '上传成功',
-      saveSuccess: '保存成功',
-      savePath: '保存路径: __PATH__',
-      failed: '插入图片失败',
     },
     fileInsert: {
       failed: '插入文件链接失败',
@@ -603,61 +642,9 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
       ),
       group: tr.groups.block,
       searchTerms: ['image', 'picture', 'photo', 'img'],
-      command: async ({ editor, range }: { editor: Editor; range: Range }) => {
-        const target = getSlashCommandTarget(editor)
+      command: ({ editor, range }) => {
         editor.chain().focus().deleteRange(range).run()
-        const placeholder = createUploadPlaceholder(editor, range.from)
-
-        try {
-          let fileObj: File | null = null
-
-          if (isMobileDevice()) {
-            fileObj = (await pickImagesFromPhotoLibrary())[0] || null
-          } else {
-            const file = await open({
-              multiple: false,
-              filters: [
-                {
-                  name: 'Images',
-                  extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
-                },
-              ],
-            })
-
-            if (typeof file === 'string') {
-              const fileData = await readFile(file)
-              const ext = file.split('.').pop() || 'png'
-              const fileName = file.split('/').pop() || `image.${ext}`
-              const arrayBuffer = new Uint8Array(fileData).buffer
-              fileObj = new File([arrayBuffer], fileName, { type: `image/${ext}` })
-            }
-          }
-
-          if (!fileObj || !target.isCurrent() || placeholder.position() === undefined) return
-          const result = await handleImageUpload(fileObj, target.path)
-          if (!target.isCurrent()) return
-          const position = placeholder.position()
-          if (position === undefined) return
-
-          placeholder.remove()
-          editor.chain().insertContentAt(position, {
-            type: 'image',
-            attrs: {
-              src: result.src,
-              alt: fileObj.name,
-              relativeSrc: result.relativePath,
-            },
-          }).run()
-        } catch (error) {
-          if (!target.isCurrent()) return
-          toast({
-            title: tr.imageUpload.failed,
-            description: error instanceof Error ? error.message : 'Unknown error',
-            variant: 'destructive',
-          })
-        } finally {
-          placeholder.remove()
-        }
+        document.dispatchEvent(new CustomEvent('tiptap-insert-image', { detail: { editor } }))
       },
     },
     {
@@ -757,7 +744,10 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
       icon: <Sigma className="w-4 h-4" />,
       group: tr.groups.math,
       searchTerms: ['math', 'inline', 'latex', 'formula', 'inline-math'],
-      ...createCustomEventCommand('tiptap-insert-inline-math'),
+      command: ({ editor, range }) => {
+        editor.commands.deleteRange(range)
+        openMathEditor(editor, 'inline')
+      },
     },
     {
       title: tr.items.blockMath,
@@ -765,7 +755,10 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
       icon: <Sigma className="w-4 h-4" />,
       group: tr.groups.math,
       searchTerms: ['math', 'block', 'latex', 'formula', 'block-math', 'display'],
-      ...createCustomEventCommand('tiptap-insert-block-math'),
+      command: ({ editor, range }) => {
+        editor.commands.deleteRange(range)
+        openMathEditor(editor, 'block')
+      },
     },
 
     // 图表
@@ -839,19 +832,9 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
   return isMobileRecord ? items : [...directAiItems, ...items]
 }
 
-// Simple slash match function - hardcoded to match "/"
-function findSlashMatch(config: {
-  char: string
-  allowSpaces: boolean
-  allowedPrefixes: string[] | null
-  startOfLine: boolean
-  $position: any
-}) {
-  const { $position } = config
-  const $pos = $position
-
+function findSlashMatch({ $position: $pos }: Trigger) {
   const parent = $pos.parent
-  if (!parent?.isTextblock) {
+  if (!parent.isTextblock || parent.type.spec.code || $pos.marks().some(mark => mark.type.spec.code)) {
     return null
   }
 
@@ -886,16 +869,6 @@ function findSlashMatch(config: {
 }
 
 export { findSlashMatch }
-
-type MenuKeyDownHandler = (props: { event: KeyboardEvent }) => boolean
-const menuKeyDownHandlers = new WeakMap<EditorView, MenuKeyDownHandler>()
-
-export function registerMenuKeyDownHandler(view: EditorView, handler: MenuKeyDownHandler) {
-  menuKeyDownHandlers.set(view, handler)
-  return () => {
-    if (menuKeyDownHandlers.get(view) === handler) menuKeyDownHandlers.delete(view)
-  }
-}
 
 export const suggestionOptions = {
   items: ({ query, editor }: { query: string; editor: Editor }) => {
@@ -943,24 +916,6 @@ export const suggestionOptions = {
           },
         })
         document.dispatchEvent(event)
-      },
-
-      onKeyDown: (props: { view: EditorView; event: KeyboardEvent }) => {
-        // Call menu's keyDown handler first
-        const menuKeyDownHandler = menuKeyDownHandlers.get(props.view)
-        if (menuKeyDownHandler) {
-          if (menuKeyDownHandler(props)) {
-            return true
-          }
-        }
-
-        if (props.event.key === 'Escape') {
-          const hideEvent = new CustomEvent('slash-command-hide')
-          document.dispatchEvent(hideEvent)
-          return true
-        }
-
-        return false
       },
 
       onExit: (props: SuggestionProps) => {

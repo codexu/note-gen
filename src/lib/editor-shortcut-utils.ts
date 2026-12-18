@@ -151,7 +151,8 @@ export function keyboardEventMatchesShortcut(event: KeyboardEvent, shortcut: str
   const extraModPressed = isMac ? event.ctrlKey : event.metaKey
 
   return (
-    eventKey === key &&
+    // macOS Option can turn a letter into a symbol (e.g. Option+P).
+    (eventKey === key || (isMac && event.altKey && /^[A-Z]$/.test(key) && event.code === `Key${key}`)) &&
     event.shiftKey === expectedModifiers.has('Shift') &&
     event.altKey === expectedModifiers.has('Alt') &&
     modPressed === expectedModifiers.has('Mod') &&

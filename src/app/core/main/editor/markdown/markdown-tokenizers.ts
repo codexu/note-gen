@@ -1,10 +1,12 @@
-import { getExtensionField, type AnyExtension, type MarkdownTokenizer } from '@tiptap/core'
+import { MarkdownManager } from '@tiptap/markdown'
+import { Extension, getExtensionField, type AnyExtension, type MarkdownTokenizer } from '@tiptap/core'
 import { ColorHighlight, TextColor } from './color-marks'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import { MarkdownTaskList } from './markdown-task-list'
+import { Table } from '@tiptap/extension-table'
 import Underline from '@tiptap/extension-underline'
 import { wikiMetadataTokenizer } from './wiki-metadata-tokenizer'
-import { Lexer, Tokenizer, type Marked, type MarkedOptions, type Token, type TokenizerExtension } from 'marked'
+import { Lexer, Tokenizer, type Marked, type MarkedOptions, type TokensList } from 'marked'
 import { createCjkMarkdownLexer } from '@/lib/markdown/cjk-emphasis'
 
 // When typing the second currency symbol, the next amount isn't available yet.
@@ -117,14 +119,32 @@ function requireTokenizer(extension: AnyExtension): MarkdownTokenizer {
   return tokenizer
 }
 
-// MarkdownManager registers flatten(baseExtensions) in declaration order, rather
-// than the priority-sorted schema order. Marked tries later registrations first.
+// Checking the first two lines is sufficient. Avoid splitting the whole
+// remaining file for every ordinary paragraph in Tiptap's table tokenizer.
+const upstreamTable = requireTokenizer(Table)
+function tableStart(source: string) {
+  const first = source.indexOf('\n')
+  if (first < 0 || !source.slice(0, first).includes('|')) return -1
+  const second = source.indexOf('\n', first + 1)
+  const separator = source.slice(first + 1, second < 0 ? undefined : second)
+  return separator.includes('|') && /^[ \t|:]*-[ \t|:-]*$/.test(separator) ? 0 : -1
+}
+export const tableTokenizer: MarkdownTokenizer = {
+  ...upstreamTable, start: tableStart,
+  tokenize(source, tokens, helpers) {
+    if (tableStart(source) < 0) return undefined
+    return upstreamTable.tokenize(source, tokens, helpers)
+  },
+}
+
+// Match Tiptap's priority-sorted extension order. Marked tries later registrations first.
 const markdownTokenizers: readonly MarkdownTokenizer[] = [
   requireTokenizer(MarkdownOrderedList),
   requireTokenizer(MarkdownTaskList),
   requireTokenizer(ColorHighlight),
   requireTokenizer(TextColor),
   requireTokenizer(Underline),
+  tableTokenizer,
   inlineMathTokenizer,
   blockMathTokenizer,
   mermaidTokenizer,
@@ -147,6 +167,14 @@ function continuationLineCandidate(source: string): false | undefined {
   const newline = source.indexOf('\n')
   if (newline >= 0 && newline + 1 < source.length && source[newline + 1] !== '\n') return false
 }
+
+interface LexRequest {
+  source: string
+  prepared?: TokensList
+  capture: (tokens: TokensList) => void
+}
+
+export const lexRequests = new WeakMap<object, LexRequest>()
 
 export function createIsolatedMarkdownLexer(): Marked {
   const isolated = createCjkMarkdownLexer()
@@ -205,13 +233,22 @@ export function createIsolatedMarkdownLexer(): Marked {
       },
     },
   })
-  // Tiptap constructs helper lexers without options. They must inherit this
-  // isolated instance's extensions, including for nested lists and inline marks.
+  // Tiptap creates a new Lexer for every parse. Supply the worker result
+  // exactly once and keep its link definitions available to nested parsers.
   isolated.Lexer = class EditorLexer<ParserOutput = string, RendererOutput = string>
     extends Lexer<ParserOutput, RendererOutput> {
     constructor(options?: MarkedOptions<ParserOutput, RendererOutput>) {
-      // Marked exposes a generic Lexer constructor for this string-output instance.
       super(options ?? (isolated.defaults as unknown as MarkedOptions<ParserOutput, RendererOutput>))
+    }
+
+    override lex(source: string): TokensList {
+      const request = lexRequests.get(isolated)
+      if (!request || request.source !== source) return super.lex(source)
+      lexRequests.delete(isolated)
+      const tokens = request.prepared ?? super.lex(source)
+      this.tokens.links = tokens.links
+      request.capture(tokens)
+      return tokens
     }
   }
   return isolated
@@ -219,37 +256,12 @@ export function createIsolatedMarkdownLexer(): Marked {
 
 export function createMarkdownLexer(): Marked {
   const isolated = createIsolatedMarkdownLexer()
-  const helper = {
-    inlineTokens: (source: string) => helperLexer.inlineTokens(source),
-    blockTokens: (source: string) => helperLexer.blockTokens(source),
-  }
-
-  for (const { name, start, level = 'inline', tokenize } of markdownTokenizers) {
-    const extension: TokenizerExtension = {
-      name,
-      level,
-      start: typeof start === 'function'
-        ? start
-        : typeof start === 'string'
-          ? source => source.indexOf(start)
-          : source => {
-            const result = tokenize(source, [], helper)
-            return result && result.raw ? source.indexOf(result.raw) : -1
-          },
-      tokenizer: (source, tokens) => {
-        const result = tokenize(source, tokens, helper)
-        if (!result || !result.type) return undefined
-        return {
-          ...result,
-          type: result.type || name,
-          raw: result.raw || '',
-          tokens: (result.tokens || []) as Token[],
-        }
-      },
-      childTokens: [],
-    }
-    isolated.use({ extensions: [extension] })
-  }
-  const helperLexer = new isolated.Lexer()
+  // Use the same helper lexers, list continuation rules and priority handling
+  // as the main thread without importing DOM-dependent editor components.
+  new MarkdownManager({
+    marked: isolated as unknown as typeof import('marked').marked,
+    extensions: markdownTokenizers.map(markdownTokenizer =>
+      Extension.create({ name: markdownTokenizer.name, markdownTokenizer })),
+  })
   return isolated
 }

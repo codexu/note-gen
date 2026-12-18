@@ -33,7 +33,8 @@ type CopyFormat = 'markdown' | 'html' | 'json' | 'text'
 
 export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, submenuLabel }: CopyButtonProps) {
   const t = useTranslations('record.mark.detail')
-  const label = kind === 'record' ? t('copyBody') : '复制'
+  const controls = useTranslations('editor.controls')
+  const label = kind === 'record' ? t('copyBody') : controls('copyDocument')
   const [isOpen, setIsOpen] = useState(false)
   const [copying, setCopying] = useState<CopyFormat | null>(null)
 
@@ -46,20 +47,20 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
       const content = await getContent()
       if (typeof content === 'string') await navigator.clipboard.writeText(content)
       toast({
-        title: '复制成功',
-        description: `已复制为 ${format.toUpperCase()} 格式`
+        title: controls('copyDone'),
+        description: controls('copiedFormat', { format: format.toUpperCase() })
       })
     } catch {
       toast({
-        title: '复制失败',
-        description: '无法复制到剪贴板',
+        title: controls('copyError'),
+        description: controls('copyErrorDetail'),
         variant: 'destructive'
       })
     } finally {
       setCopying(null)
       setIsOpen(false)
     }
-  }, [])
+  }, [controls])
 
   const getCurrentMarkdown = useCallback(
     () => getMarkdown?.() ?? markdown ?? editor.getMarkdown(),
@@ -121,7 +122,7 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
       </DropdownMenuItem>
       <DropdownMenuItem onClick={handleCopyText} disabled={copying !== null}>
         <FileText size={12} />
-        <span>纯文本</span>
+        <span>{controls('plainText')}</span>
       </DropdownMenuItem>
     </DropdownMenuGroup>
   )
@@ -145,10 +146,10 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
       <DropdownMenuTrigger asChild>
         <button
           title={label}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-0"
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <Copy className="size-3" />
-          <span>{label}</span>
+          <span className="sr-only xl:not-sr-only">{label}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

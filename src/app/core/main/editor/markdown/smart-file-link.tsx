@@ -40,7 +40,9 @@ type MenuEntry =
   | { id: string; type: 'folder'; suggestion: MarkdownFolderLinkSuggestion }
   | { id: string; type: 'enhance' }
 
-function findLinkInputContext(editor: Editor): MarkdownLinkInputContext | null {
+type LinkContext = MarkdownLinkInputContext & { wiki?: boolean }
+
+function findLinkInputContext(editor: Editor): LinkContext | null {
   const { selection } = editor.state
   if (!selection.empty || !selection.$from.parent.isTextblock || selection.$from.parent.type.spec.code) {
     return null
@@ -48,6 +50,11 @@ function findLinkInputContext(editor: Editor): MarkdownLinkInputContext | null {
 
   const cursor = selection.from
   const textBefore = selection.$from.parent.textBetween(0, selection.$from.parentOffset, undefined, '\ufffc')
+  if (editor.isActive('code') || editor.isActive('link')) return null
+  const wiki = /(?<![!\\])\[\[([^\[\]\n]{0,160})$/.exec(textBefore)
+  if (wiki) {
+    return { wiki: true, linkText: '', targetText: wiki[1], targetFrom: cursor - wiki[0].length, cursor }
+  }
   const match = textBefore.match(/\[([^\]\n]+)\]\(([^)\n]*)$/)
   if (!match) return null
 
@@ -85,7 +92,9 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
   const t = useTranslations('editor.smartFileLink')
   const isMobile = useIsMobile()
   const automaticSearchEnabled = useRagSettingsStore(state => state.automaticSearchEnabled)
-  const [context, setContext] = useState<MarkdownLinkInputContext | null>(null)
+  const [context, setContext] = useState<LinkContext | null>(null)
+  const contextRef = useRef(context)
+  contextRef.current = context
   const [files, setFiles] = useState<MarkdownFile[]>([])
   const [currentRelativePath, setCurrentRelativePath] = useState<string | null>(null)
   const [enhancedSuggestions, setEnhancedSuggestions] = useState<MarkdownFileLinkSuggestion[]>([])
@@ -95,6 +104,10 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
   const requestIdRef = useRef(0)
 
   const refreshContext = useCallback(() => {
+    if (editor.isDestroyed || !editor.isEditable || !editor.isFocused || editor.view.composing) {
+      setContext(null)
+      return
+    }
     const nextContext = findLinkInputContext(editor)
     setContext(nextContext)
     if (!nextContext) return
@@ -103,7 +116,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     const menuWidth = 360
     setPosition({
       left: Math.max(8, Math.min(coordinates.left, window.innerWidth - menuWidth - 8)),
-      top: Math.min(coordinates.bottom + 6, window.innerHeight - 320),
+      top: Math.max(8, Math.min(coordinates.bottom + 6, window.innerHeight - 320)),
     })
   }, [editor])
 
@@ -111,16 +124,24 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     const handleTransaction = ({ transaction }: { transaction: { docChanged: boolean } }) => {
       if (transaction.docChanged) {
         refreshContext()
-      } else {
+      } else if (editor.state.selection.from !== contextRef.current?.cursor) {
         setContext(null)
       }
     }
     const hideSuggestions = () => setContext(null)
 
+    const dom = editor.view.dom
+    let frame = 0
+    const afterComposition = () => { frame = requestAnimationFrame(refreshContext) }
+    dom.addEventListener('compositionstart', hideSuggestions)
+    dom.addEventListener('compositionend', afterComposition)
     editor.on('transaction', handleTransaction)
     editor.on('focus', hideSuggestions)
     editor.on('blur', hideSuggestions)
     return () => {
+      cancelAnimationFrame(frame)
+      dom.removeEventListener('compositionstart', hideSuggestions)
+      dom.removeEventListener('compositionend', afterComposition)
       editor.off('transaction', handleTransaction)
       editor.off('focus', hideSuggestions)
       editor.off('blur', hideSuggestions)
@@ -132,7 +153,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     if (!context) return
 
     const basePath = isRecordTabPath(activeFilePath) ? '' : toWorkspaceRelativePath(activeFilePath).then(path => path || null)
-    void Promise.all([getAllMarkdownFiles(), basePath]).then(([nextFiles, relativePath]) => {
+    void Promise.all([getAllMarkdownFiles(false, true), basePath]).then(([nextFiles, relativePath]) => {
       if (cancelled) return
       setFiles(nextFiles)
       setCurrentRelativePath(relativePath)
@@ -169,7 +190,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     })
   }, [context, currentRelativePath, files, pathMode])
 
-  const canEnhance = !!context && !pathMode && automaticSearchEnabled && !isEnhancing
+  const canEnhance = !!context && !context.wiki && !pathMode && automaticSearchEnabled && !isEnhancing
   const secondaryQuickSuggestions = useMemo(() => {
     const enhancedPaths = new Set(enhancedSuggestions.map(suggestion => suggestion.relativePath))
     return quickSuggestions.filter(suggestion => !enhancedPaths.has(suggestion.relativePath))
@@ -211,7 +232,24 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
   }, [entries.length])
 
   const insertSuggestion = useCallback((suggestion: MarkdownFileLinkSuggestion) => {
-    if (!context) return
+    if (!context || !editor.isEditable || editor.view.composing) return
+    if (context.wiki) {
+      const current = findLinkInputContext(editor)
+      if (!current?.wiki || current.cursor !== context.cursor || current.targetText !== context.targetText) return
+      const { doc, schema, tr } = editor.state
+      const title = suggestion.name.replace(/\.md$/i, '') || suggestion.name
+      const href = suggestion.href.replace(/\(/g, '%28').replace(/\)/g, '%29')
+      const mark = schema.marks.link.create({ href })
+      const $cursor = doc.resolve(context.cursor)
+      const suffix = $cursor.parent.textBetween($cursor.parentOffset, Math.min($cursor.parent.content.size, $cursor.parentOffset + 2), '', '\ufffc')
+      const end = context.cursor + (suffix === ']]' ? 2 : 0)
+      tr.replaceWith(context.targetFrom, end, schema.text(title, [mark]))
+      tr.removeStoredMark(schema.marks.link)
+      editor.view.dispatch(tr.scrollIntoView())
+      editor.view.focus()
+      setContext(null)
+      return
+    }
     editor.chain()
       .focus()
       .deleteRange({ from: context.targetFrom, to: context.cursor })
@@ -269,7 +307,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     if (!context) return
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return
+      if (event.isComposing || event.keyCode === 229 || editor.view.composing || !editor.isFocused || !entries.length) return
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         event.stopPropagation()
@@ -291,7 +329,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
 
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [context, entries, selectEntry, selectedIndex])
+  }, [context, editor, entries, selectEntry, selectedIndex])
 
   if (!context || typeof document === 'undefined' || (entries.length === 0 && !isEnhancing)) return null
 
@@ -300,7 +338,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
   return createPortal(
     <div
       className={cn(
-        'fixed',
+        'fixed z-50',
         isMobile
           ? 'inset-x-2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
           : 'w-[360px] max-w-[calc(100vw-16px)]',
@@ -308,7 +346,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
       style={isMobile ? undefined : { left: position.left, top: position.top }}
       onMouseDown={event => event.preventDefault()}
     >
-      <Command value={entries[selectedIndex]?.id} shouldFilter={false} className="border shadow-lg">
+      <Command value={entries[selectedIndex]?.id} shouldFilter={false} className="editor-panel">
         <CommandList className="max-h-72 overflow-y-auto">
           {enhancedSuggestions.length > 0 && (
             <CommandGroup heading={t('enhancedResults')}>

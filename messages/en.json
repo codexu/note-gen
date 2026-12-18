@@ -1387,7 +1387,16 @@
           "source": "Markdown source"
         }
       },
+      "typewriterMode": {
+        "title": "Typewriter mode",
+        "desc": "Keep the line you are typing near the middle of the visual editor."
+      },
+      "writingFocusMode": {
+        "title": "Focus mode",
+        "desc": "Dim other blocks while writing in the visual editor."
+      },
       "stats": {
+        "selected": "{count} selected",
         "title": "Writing statistics",
         "desc": "Show the character count in the mobile editor status bar",
         "characters": "{count} characters",
@@ -3925,6 +3934,18 @@
           "collapseAllHeadings": {
             "title": "Collapse all headings",
             "desc": "Collapse all heading sections in full-document visual mode."
+          },
+          "moveBlockUp": {
+            "title": "Move block up",
+            "desc": "Move the current block or selected blocks up."
+          },
+          "moveBlockDown": {
+            "title": "Move block down",
+            "desc": "Move the current block or selected blocks down."
+          },
+          "formatCjk": {
+            "title": "Format Chinese text",
+            "desc": "Adjust Chinese punctuation and spacing in the selection or paragraph."
           },
           "expandAllHeadings": {
             "title": "Expand all headings",
@@ -6963,6 +6984,18 @@
       "openVisual": "Open visual editor",
       "preparing": "Preparing visual editor…"
     },
+    "writingAi": {
+      "instruction": "Enter writing instructions",
+      "empty": "Enter some text first",
+      "noResult": "The model returned no text to insert.",
+      "failed": "Generation failed"
+    },
+    "backlinks": {
+      "title": "Backlinks",
+      "loading": "Looking for notes",
+      "empty": "No local notes link to this document.",
+      "partial": "Some notes could not be read. Results may be incomplete."
+    },
     "smartFileLink": {
       "fileMatches": "File matches",
       "pathMatches": "Path matches",
@@ -7004,8 +7037,8 @@
     },
     "blockHandle": {
       "controls": "Block actions",
-      "addBelow": "Add a line below",
-      "dragOrOpen": "Drag block or click to open actions",
+      "addBelow": "Insert below",
+      "dragOrOpen": "Drag a block or click for actions. Shift-drag a heading to move its section.",
       "copyContent": "Copy content",
       "copyMarkdown": "Copy Markdown",
       "duplicate": "Duplicate block",
@@ -7020,7 +7053,96 @@
       "titleLabel": "Alert title",
       "normalQuote": "Regular quote"
     },
+    "controls": {
+      "moreActions": "More actions",
+      "backToList": "Back to commands",
+      "tableSize": "{rows} rows × {cols} columns",
+      "moveEarlier": "Move earlier",
+      "moveLater": "Move later",
+      "pinItem": "Pin to the top of Common",
+      "unpinItem": "Unpin and rank by usage",
+      "expandCode": "Unfold code",
+      "foldCode": "Fold code",
+      "lineNumbers": "Line numbers",
+      "restoreCode": "Exit full screen (Esc)",
+      "expandEditor": "Edit code in full screen",
+      "exitCode": "Continue below code",
+      "locateError": "Locate error",
+      "selectRow": "Select row",
+      "selectColumn": "Select column",
+      "enterWriting": "Immersive writing",
+      "leaveWriting": "Exit immersive writing (Esc)",
+      "readingProgress": "Scroll progress",
+      "saved": "Saved",
+      "saving": "Saving",
+      "selectedBlocks": "{count} blocks selected",
+      "copyDocument": "Copy",
+      "exportDocument": "Export",
+      "copyDone": "Copied",
+      "copiedFormat": "Copied as {format}",
+      "copyError": "Copy failed",
+      "copyErrorDetail": "Could not copy to the clipboard",
+      "plainText": "Plain text",
+      "preparePdf": "Preparing PDF",
+      "saveAsPdf": "Choose “Save as PDF” in the system print dialog.",
+      "printReady": "PDF print dialog opened",
+      "exportDone": "Exported",
+      "exportError": "Export failed",
+      "finishMath": "Save or cancel the current formula before switching to source mode.",
+      "common": "Common",
+      "filter": "Type to filter",
+      "none": "No matching commands",
+      "insert": "Insert",
+      "edit": "Edit",
+      "save": "Save",
+      "cancel": "Cancel",
+      "preview": "Preview",
+      "inline": "Inline equation",
+      "block": "Block equation",
+      "empty": "Type LaTeX or choose a template above",
+      "invalid": "Cannot preview this expression",
+      "fraction": "Fraction",
+      "power": "Superscript",
+      "subscript": "Subscript",
+      "root": "Square root",
+      "sum": "Sum",
+      "integral": "Integral",
+      "limit": "Limit",
+      "matrix": "Matrix",
+      "greek": "Greek letters",
+      "wrap": "Wrap lines",
+      "language": "Select code language",
+      "findLanguage": "Search languages or aliases",
+      "copy": "Copy code block",
+      "copied": "Copied code block",
+      "copyFailed": "Could not copy code block",
+      "auto": "Auto detect",
+      "plain": "Plain text",
+      "selection": "Selection toolbar",
+      "clear": "Clear formatting",
+      "copySelection": "Copy selected code",
+      "selectCode": "Select all code",
+      "copiedSelection": "Selected code copied",
+      "search": "Find",
+      "replacement": "Replace with",
+      "replace": "Replace",
+      "all": "All",
+      "replaceAll": "Replace all",
+      "replaceOne": "Replace current",
+      "matchCase": "Match case",
+      "previous": "Previous",
+      "next": "Next",
+      "close": "Close",
+      "findReplace": "Find and replace",
+      "noResult": "No matches",
+      "noLanguage": "No languages found",
+      "deleteTable": "Delete this table?",
+      "remove": "Delete",
+      "diagram": "Edit diagram",
+      "multi": "Use a block equation for multiple lines"
+    },
     "bubbleMenu": {
+      "formatCjk": "Format Chinese text",
       "colors": {
         "text": "Text color",
         "highlight": "Highlight color",
@@ -7102,7 +7224,21 @@
     },
     "image": {
       "insert": "Insert Image",
-      "uploading": "Uploading...",
+      "actionFailed": "Image action failed",
+      "previewImage": "Preview image",
+      "actions": "More image actions",
+      "copyPicture": "Copy image",
+      "copyAddress": "Copy image address",
+      "replacePicture": "Replace image",
+      "savePng": "Save as PNG",
+      "retry": "Retry",
+      "dismiss": "Cancel",
+      "waitForUpload": "Wait for images to finish processing before switching to source mode.",
+      "preparing": "Preparing",
+      "saving": "Saving",
+      "syncing": "Syncing",
+      "uploading": "Uploading",
+      "done": "Done",
       "uploadSuccess": "Image uploaded to image hosting",
       "saveSuccess": "Image saved locally",
       "uploadFailed": "Failed to insert image",
@@ -7118,6 +7254,7 @@
       "editSrc": "Edit URL",
       "editSize": "Set Size",
       "resetSize": "Reset Size",
+      "aspectRatio": "Lock aspect ratio",
       "widthPlaceholder": "W",
       "heightPlaceholder": "H",
       "altPlaceholder": "Enter alt text...",
@@ -7159,6 +7296,8 @@
       }
     },
     "slashCommand": {
+      "categories": "Categories",
+      "commands": "Commands",
       "groups": {
         "ai": "AI",
         "heading": "Heading",

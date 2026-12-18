@@ -28,6 +28,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import type { Editor } from '@tiptap/core'
+import dynamic from 'next/dynamic'
 import { LazyTipTapEditor } from '@/app/core/main/editor/markdown/lazy-tiptap-editor'
 import useArticleStore from '@/stores/article'
 import {
@@ -44,7 +46,12 @@ import { PluginCommandPalette } from '@/components/plugins/plugin-command-palett
 import { PluginHostBridge } from '@/components/plugins/plugin-host-bridge'
 import useSettingStore, { DEVELOPER_MODE_CHANGED_EVENT } from '@/stores/setting'
 
+const Outline = dynamic(() => import('@/app/core/main/editor/markdown/outline'), { ssr: false })
+
 export default function EditorWindowPage() {
+  const [visualEditor, setVisualEditor] = useState<Editor | null>(null)
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const toggleOutline = useCallback(() => setOutlineOpen(open => !open), [])
   const t = useTranslations('editorWindow')
   const tEditor = useTranslations('editor')
   const locale = useLocale()
@@ -281,10 +288,17 @@ export default function EditorWindowPage() {
           onChange={handleContentChange}
           placeholder={tEditor('placeholder')}
           activeFilePath={session.absolutePath}
+          onVisualEditorChange={setVisualEditor}
+          outlineInLayout
+          outlineOpen={outlineOpen && !!visualEditor}
+          onToggleOutline={toggleOutline}
           applyLayoutPreferences
           isActive
           standalone
         />
+        {visualEditor && outlineOpen && (
+          <Outline editor={visualEditor} isOpen documentKey={session.absolutePath} />
+        )}
       </div>
       <PluginHostBridge
         ready={pluginSettingsReady && Boolean(session)}

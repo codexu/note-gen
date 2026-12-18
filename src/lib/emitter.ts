@@ -35,6 +35,7 @@ interface Events {
   'editor-reload-from-disk': { path: string };
   'editor-disk-change': { path: string; workspaceRoot: string };
   'editor-external-change-preserved': { path: string; fileName: string };
+  'editor-save-progress': { path: string; status: 'saving' | 'saved' | 'idle' };
   'editor-save-failed': { path: string };
   'editor-file-content-updated': { path: string; content: string };
   'editor-file-path-changed': { oldPath: string; newPath: string; content?: string };
@@ -173,6 +174,7 @@ interface Events {
     position: { top: number; left: number; right: number; bottom: number };
   };
   'ai-streaming-complete': {
+    before?: Editor['state']['doc'];
     originalText: string;
     suggestedText: string;
     type: string;

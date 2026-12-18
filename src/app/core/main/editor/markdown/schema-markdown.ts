@@ -1,37 +1,33 @@
-import { flattenExtensions, getExtensionField, type Editor, type JSONContent, type MarkdownTokenizer, type RawCommands } from '@tiptap/core'
+import { flattenExtensions, sortExtensions, getExtensionField, type Editor, type JSONContent, type MarkdownTokenizer, type RawCommands } from '@tiptap/core'
 import { Markdown, type MarkdownExtensionOptions } from '@tiptap/markdown'
 import { Fragment, Mark, type Node as ProseMirrorNode, type Schema } from '@tiptap/pm/model'
-import { createIsolatedMarkdownLexer, MARKDOWN_TOKENIZER_NAMES } from './markdown-tokenizers'
+import { createIsolatedMarkdownLexer, lexRequests, MARKDOWN_TOKENIZER_NAMES } from './markdown-tokenizers'
 import type { PreparedMarkdownTokens } from './markdown-lexer-async'
 import { WIKI_METADATA_REPLACE_DOCUMENT } from './wiki-metadata-tokenizer'
 
-/** Reuse background tokens through the public lexer boundary. Keep Tiptap's
- * extension handlers, DOM-dependent HTML parsing and schema normalization.
- */
-export function parsePreparedMarkdown(editor: Editor, prepared: PreparedMarkdownTokens): JSONContent | null {
-  const manager = editor.markdown
-  if (!manager) return null
-  if (prepared.tokenizerNames?.join('\n') !== MARKDOWN_TOKENIZER_NAMES.join('\n')) return null
-  const tokenizerNames = flattenExtensions(editor.extensionManager.baseExtensions)
-    .map(extension => getExtensionField<MarkdownTokenizer | undefined>(extension, 'markdownTokenizer')?.name)
-    .filter((name): name is string => Boolean(name))
-  if (tokenizerNames.join('\n') !== MARKDOWN_TOKENIZER_NAMES.join('\n')) return null
+export interface SourceBlock { type: string; raw: string }
 
-  const instance = manager.instance
-  const lexer = instance.lexer
-  const callLexer = lexer.bind(instance)
-  let consumed = false
-  instance.lexer = (source, options) => {
-    if (!consumed && source === prepared.source) {
-      consumed = true
-      return prepared.tokens
-    }
-    return callLexer(source, options)
-  }
+export function parseEditorMarkdown(editor: Editor, source: string, prepared?: PreparedMarkdownTokens | null) {
+  const manager = editor.markdown
+  if (!manager) throw new Error('Markdown manager was not initialized')
+  const blocks: SourceBlock[] = []
+  const names = sortExtensions(flattenExtensions(editor.extensionManager.baseExtensions))
+    .map(extension => getExtensionField<MarkdownTokenizer | undefined>(extension, 'markdownTokenizer')?.name)
+    .filter(Boolean)
+  const expected = MARKDOWN_TOKENIZER_NAMES.join('\n')
+  const reusable = prepared?.source === source && prepared.tokenizerNames.join('\n') === expected
+    && names.join('\n') === expected
+  lexRequests.set(manager.instance, {
+    source,
+    prepared: reusable ? prepared.tokens : undefined,
+    capture(tokens) {
+      for (const { type, raw } of tokens) blocks.push({ type, raw })
+    },
+  })
   try {
-    return manager.parse(prepared.source)
+    return { json: manager.parse(source), blocks }
   } finally {
-    instance.lexer = lexer
+    lexRequests.delete(manager.instance)
   }
 }
 

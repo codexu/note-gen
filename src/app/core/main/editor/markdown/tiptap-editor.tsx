@@ -2,61 +2,43 @@
 
 import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
-
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
-import { CurrentNodePlaceholder } from './current-node-placeholder'
-import { PendingEditorUploads, createUploadPlaceholder, trackEditorRange } from './async-editor-operations'
-import Link from '@tiptap/extension-link'
-import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
-import { MarkdownOrderedList } from './markdown-ordered-list'
-import { MarkdownTaskList } from './markdown-task-list'
-import { hasEmptyParagraph, serializeMarkdownSelection, writeClipboardBlocks } from './markdown-selection'
-import CharacterCount from '@tiptap/extension-character-count'
-import { ColorHighlight, TextColor, normalizeTextColor } from './color-marks'
-import Underline from '@tiptap/extension-underline'
-import TextAlign from '@tiptap/extension-text-align'
-import Typography from '@tiptap/extension-typography'
-import Dropcursor from '@tiptap/extension-dropcursor'
-import { getSelectionRanges } from '@tiptap/extension-node-range'
-import { renderTableToMarkdown, Table } from '@tiptap/extension-table'
-import { TableRow } from '@tiptap/extension-table-row'
-import { TableCell } from '@tiptap/extension-table-cell'
-import { TableHeader } from '@tiptap/extension-table-header'
+import { createUploadPlaceholder, hasPendingEditorUploads, trackEditorRange, type UploadPreview } from './async-editor-operations'
+import { hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
+import { normalizeTextColor } from './color-marks'
 import Image from '@tiptap/extension-image'
-import { parsePreparedMarkdown, SchemaMarkdown } from './schema-markdown'
+import type { SourceHistory } from './source-markdown-editor'
+import { useWritingModes } from './use-writing-modes'
+import { moveBlock, formatCjk } from './writing-actions'
+import { mapViewSelection, scrollFraction } from './view-position'
+import { useEditorPersistence } from './use-editor-persistence'
+import { rememberMarkdown, restoreMarkdownSnapshot } from './markdown-snapshot'
+import { parseEditorMarkdown } from './schema-markdown'
 import { prepareMarkdownTokens, type PreparedMarkdownTokens } from './markdown-lexer-async'
-import { SearchAndReplace } from '@sereneinserenade/tiptap-search-and-replace'
-import { Extension, nodeInputRule, type Editor as CoreEditor, type JSONContent, type MarkdownToken } from '@tiptap/core'
-import { Fragment, Slice, type Node as ProseMirrorNode, type NodeType } from '@tiptap/pm/model'
-import { AllSelection, EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
-import { closeHistory, redoDepth, undoDepth } from '@tiptap/pm/history'
+import { Extension, nodeInputRule, type Editor as CoreEditor } from '@tiptap/core'
+import { EditorState, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { closeHistory, isHistoryTransaction, redoDepth, undoDepth } from '@tiptap/pm/history'
 import { StepMap } from '@tiptap/pm/transform'
-import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import 'katex/dist/katex.min.css'
-import { InlineMath, BlockMath, EscapedDollar } from './math-extension'
+import {
+  InlineMath, BlockMath, EscapedDollar, MathEditing, MathDraftContent, closeMathEditor, isEditingMath, openMathEditor,
+} from './math-extension'
 import { MermaidDiagram } from './mermaid-extension'
 import { WikiMetadata } from './wiki-metadata-extension'
 import { WikiCitations } from './wiki-citation-extension'
 import type { WikiTopicCitation } from '@/types/wiki'
 import { SearchReplacePanel } from './search-replace-panel'
-import { useEffect, useId, useLayoutEffect, useRef, useCallback, useMemo, useState, type CSSProperties, type ReactNode, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent, type WheelEvent as ReactWheelEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useCallback, useMemo, useState, type CSSProperties, type ReactNode, type RefObject, type UIEvent as ReactUIEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { open } from '@tauri-apps/plugin-dialog'
 import { BaseDirectory, readFile } from '@tauri-apps/plugin-fs'
-import { appDataDir, join } from '@tauri-apps/api/path'
-import { handleImageUpload, saveImageToEditor } from '@/lib/image-handler'
+import { handleImageUpload, saveImageToEditor, type ImageUploadStage } from '@/lib/image-handler'
 import useArticleStore from '@/stores/article'
 import { cn, convertImage, convertImageByWorkspace } from '@/lib/utils'
 import { resolveImagePathFromMarkdown } from '@/lib/markdown-image-path'
 import { ensureLocalLibraryFile } from '@/lib/sync/remote-library'
-import {
-  getDefaultArticleAbsolutePath,
-  getFilePathOptions,
-  getWorkspacePath,
-  isAbsoluteFsPath,
-} from '@/lib/workspace'
+import { getDefaultArticleAbsolutePath, getWorkspacePath } from '@/lib/workspace'
 import { isMobileDevice } from '@/lib/check'
 import { pickImagesFromPhotoLibrary } from '@/lib/image-picker'
 import { useTranslations } from 'next-intl'
@@ -77,14 +59,7 @@ import { MobileRecordEditorTools, RecordEditorHistory } from './footer-bar/recor
 import { Outline } from './outline'
 import { SlashCommand, suggestionOptions } from './slash-command'
 import { SlashCommandPortal } from './slash-command/slash-command-portal'
-import type { SlashCommandItem } from './slash-command/suggestion'
-import {
-  fetchCompletionStream,
-  sanitizeCompletionOutput,
-  fetchEditorAiGenerationStream,
-  sanitizeEditorAiGenerationOutput,
-  type EditorAiGenerationAction,
-} from '@/lib/ai/completion'
+import { useEditorAi } from './use-editor-ai'
 import { fetchAiPolishStream, fetchAiConciseStream, fetchAiExpandStream } from '@/lib/ai/rewrite'
 import { fetchAiTranslateStream } from '@/lib/ai/translate'
 import { AISuggestion } from './ai-suggestion'
@@ -103,13 +78,7 @@ import {
   workspaceRootsReferToSameLocation,
 } from '@/lib/editor-deactivation'
 import { QuoteMark } from './quote-mark'
-import {
-  MarkdownParagraph,
-  normalizeMarkdownPlaceholders,
-  stripUnsupportedMarkdownControlCharacters,
-} from './markdown-paragraph'
-import { GitHubAlertBlockquoteEditor } from './github-alert-blockquote-view'
-import { StableCodeBlockLowlight } from './code-block-extension'
+import { stripUnsupportedMarkdownControlCharacters } from './markdown-paragraph'
 import { shouldTransformImageSrcToWorkspaceAsset } from './image-src'
 import useSettingStore from '@/stores/setting'
 import { useEditorOutlineStore } from '@/stores/editor-outline'
@@ -148,7 +117,7 @@ import { HeadingFolding, setHeadingsFolded } from './heading-folding'
 import useEditorShortcutStore from '@/stores/editor-shortcut'
 import type { EditorShortcutCommandId } from '@/config/editor-shortcuts'
 import { isAiSuggestionShortcutVisible } from '@/lib/ai-suggestion-shortcut-state'
-import { getFileManagerDragPath, hasFileManagerDragData } from '@/app/core/main/file/file-dnd'
+import { hasFileManagerDragData } from '@/app/core/main/file/file-dnd'
 import { getMarkLocalAssetPath, type Mark } from '@/db/marks'
 import { SmartFileLink } from './smart-file-link'
 import { isLargeMarkdownDocument } from './large-markdown'
@@ -160,10 +129,7 @@ import type {
   SourceMarkdownEditorController,
   SourceMarkdownEditorViewState,
 } from './source-markdown-editor'
-import {
-  BlockHandleControls,
-  type EditorBlockConversionType,
-} from './block-handle-controls'
+import { BlockHandleControls } from './block-handle-controls'
 import dynamic from 'next/dynamic'
 import {
   openMarkdownCollaboration,
@@ -174,11 +140,54 @@ import { MainStatusBarPortal } from '../../main-status-bar'
 import { SelfHostedNoteConflicts } from './sync/self-hosted-note-conflicts'
 import { EditorDiskReload, type EditorDiskBinding } from './editor-disk-reload'
 import { PluginEditorContextMenu } from '@/components/plugins/plugin-editor-context-menu'
+import { EditorScrollbar } from './editor-scrollbar'
+import {
+  registerBlockHandle,
+  type EditorBlockTarget,
+  getEditorBlockTextSelection,
+  getEditorBlockActiveType,
+  openEditorBlockInsertMenu,
+  duplicateEditorBlock,
+  canMoveEditorBlock,
+  moveEditorBlockByOffset,
+  copyEditorBlockContent,
+  copyEditorBlockMarkdown,
+  clearEditorBlockFormatting,
+  deleteEditorBlock,
+  convertEditorBlock,
+  clearEditorNativeDropCursor
+} from './block-drag'
+import {
+  INTERNAL_IMAGE_FILE_PATH_RE,
+  getLinkProtocol,
+  normalizeLocalFilePath,
+  getFilePathFromFileUrl,
+  escapeMarkdownText,
+  normalizePathForCompare,
+  getFileUrlsFromDataTransfer,
+  getDroppedFileMarkdownLinks,
+  resolveLocalLinkPath,
+  isInternalFilePath,
+  openLocalPathWithDefaultApp
+} from './editor-file-links'
+import {
+  PasteMarkdown,
+  getPlainTextTableClipboardContent
+} from './editor-clipboard'
+import {
+  type SelfHostedRemoteCursor,
+  SelfHostedRemoteCursors,
+  updateSelfHostedRemoteCursors,
+  projectRemoteCursor,
+  getEditorPresenceSelection,
+  mergeCollaborationSetupMarkdown,
+  isFullDocumentRange,
+  isFullDocumentSelection,
+  isFocusWithinEditor,
+  BlurSelectionHighlight
+} from './editor-presence'
+import { editorExtensions } from './editor-extensions'
 
-const MathEditorDialog = dynamic(
-  () => import('./math-editor-dialog').then((module) => module.MathEditorDialog),
-  { ssr: false }
-)
 const WikiCitationDialog = dynamic(
   () => import('@/components/wiki/wiki-citation-dialog').then(module => module.WikiCitationDialog),
   { ssr: false }
@@ -191,989 +200,11 @@ const SourceMarkdownEditor = dynamic(
   }
 )
 
-const EDITOR_SCROLLBAR_MIN_THUMB_SIZE = 44
-// Keep classification for diagnostics while measuring full-document visual loading.
-const ENABLE_LARGE_DOCUMENT_SOURCE_FALLBACK = false
+// Defer visual rendering when tokenization alone has already been slow.
+const SLOW_MARKDOWN_LEX_MS = 350
 
-interface EditorScrollMetrics {
-  clientHeight: number
-  scrollHeight: number
-  scrollTop: number
-}
-
-function EditorScrollbar({
-  refreshKey,
-  scrollContainerId,
-  scrollContainerRef,
-}: {
-  refreshKey: EditorViewMode
-  scrollContainerId: string
-  scrollContainerRef: { current: HTMLDivElement | null }
-}) {
-  const dragStateRef = useRef<{ pointerId: number; startY: number; startScrollTop: number } | null>(null)
-  const [metrics, setMetrics] = useState<EditorScrollMetrics>({
-    clientHeight: 0,
-    scrollHeight: 0,
-    scrollTop: 0,
-  })
-
-  const updateMetrics = useCallback(() => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer) return
-
-    setMetrics({
-      clientHeight: scrollContainer.clientHeight,
-      scrollHeight: scrollContainer.scrollHeight,
-      scrollTop: scrollContainer.scrollTop,
-    })
-  }, [scrollContainerRef])
-
-  useLayoutEffect(() => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer) return
-
-    const resizeObserver = new ResizeObserver(updateMetrics)
-    resizeObserver.observe(scrollContainer)
-    if (scrollContainer.firstElementChild) {
-      resizeObserver.observe(scrollContainer.firstElementChild)
-    }
-    const editorContent = scrollContainer.querySelector(
-      '.ProseMirror, textarea'
-    )
-    if (editorContent) {
-      resizeObserver.observe(editorContent)
-    }
-
-    scrollContainer.addEventListener('scroll', updateMetrics, { passive: true })
-    updateMetrics()
-
-    return () => {
-      resizeObserver.disconnect()
-      scrollContainer.removeEventListener('scroll', updateMetrics)
-    }
-  }, [refreshKey, scrollContainerRef, updateMetrics])
-
-  const maxScrollTop = Math.max(0, metrics.scrollHeight - metrics.clientHeight)
-  const thumbHeight = metrics.scrollHeight > 0
-    ? Math.min(
-      metrics.clientHeight,
-      Math.max(EDITOR_SCROLLBAR_MIN_THUMB_SIZE, metrics.clientHeight ** 2 / metrics.scrollHeight)
-    )
-    : metrics.clientHeight
-  const thumbTravel = Math.max(0, metrics.clientHeight - thumbHeight)
-  const thumbTop = maxScrollTop > 0 ? metrics.scrollTop / maxScrollTop * thumbTravel : 0
-  const hasOverflow = maxScrollTop > 1
-
-  const scrollToThumbPosition = useCallback((thumbPosition: number) => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer || thumbTravel <= 0) return
-
-    const clampedPosition = Math.max(0, Math.min(thumbTravel, thumbPosition))
-    scrollContainer.scrollTop = clampedPosition / thumbTravel * maxScrollTop
-  }, [maxScrollTop, scrollContainerRef, thumbTravel])
-
-  const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !hasOverflow) return
-
-    event.preventDefault()
-    event.stopPropagation()
-    event.currentTarget.setPointerCapture(event.pointerId)
-
-    const clickedThumb = event.target instanceof Element
-      && event.target.closest('[data-editor-scrollbar-thumb]')
-
-    if (!clickedThumb) {
-      const trackRect = event.currentTarget.getBoundingClientRect()
-      scrollToThumbPosition(event.clientY - trackRect.top - thumbHeight / 2)
-    }
-
-    dragStateRef.current = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
-      startScrollTop: scrollContainerRef.current?.scrollTop ?? 0,
-    }
-  }, [hasOverflow, scrollContainerRef, scrollToThumbPosition, thumbHeight])
-
-  const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const dragState = dragStateRef.current
-    const scrollContainer = scrollContainerRef.current
-    if (!dragState || dragState.pointerId !== event.pointerId || !scrollContainer || thumbTravel <= 0) return
-
-    event.preventDefault()
-    const scrollDelta = (event.clientY - dragState.startY) / thumbTravel * maxScrollTop
-    scrollContainer.scrollTop = Math.max(0, Math.min(maxScrollTop, dragState.startScrollTop + scrollDelta))
-  }, [maxScrollTop, scrollContainerRef, thumbTravel])
-
-  const handlePointerEnd = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragStateRef.current?.pointerId !== event.pointerId) return
-    dragStateRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-  }, [])
-
-  const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer || !hasOverflow) return
-
-    const pageSize = Math.max(40, scrollContainer.clientHeight * 0.85)
-    const scrollBy = event.key === 'ArrowUp'
-      ? -40
-      : event.key === 'ArrowDown'
-        ? 40
-        : event.key === 'PageUp'
-          ? -pageSize
-          : event.key === 'PageDown'
-            ? pageSize
-            : null
-
-    if (scrollBy !== null) {
-      event.preventDefault()
-      scrollContainer.scrollBy({ top: scrollBy })
-    } else if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault()
-      scrollContainer.scrollTo({ top: event.key === 'Home' ? 0 : maxScrollTop })
-    }
-  }, [hasOverflow, maxScrollTop, scrollContainerRef])
-
-  const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer || !hasOverflow || event.deltaY === 0) return
-
-    event.preventDefault()
-    const deltaY = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? event.deltaY * 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-        ? event.deltaY * scrollContainer.clientHeight
-        : event.deltaY
-    scrollContainer.scrollTop += deltaY
-  }, [hasOverflow, scrollContainerRef])
-
-  return (
-    <div
-      role="scrollbar"
-      aria-label="编辑器滚动条"
-      aria-controls={scrollContainerId}
-      aria-orientation="vertical"
-      aria-valuemin={0}
-      aria-valuemax={Math.round(maxScrollTop)}
-      aria-valuenow={Math.round(metrics.scrollTop)}
-      tabIndex={hasOverflow ? 0 : -1}
-      className={cn(
-        'editor-custom-scrollbar absolute inset-y-0 right-0 z-30 w-3 touch-none select-none',
-        !hasOverflow && 'pointer-events-none opacity-0'
-      )}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerEnd}
-      onPointerCancel={handlePointerEnd}
-      onKeyDown={handleKeyDown}
-      onWheel={handleWheel}
-    >
-      <div
-        data-editor-scrollbar-thumb
-        className="editor-custom-scrollbar-thumb absolute left-0 right-0"
-        style={{ height: thumbHeight, transform: `translateY(${thumbTop}px)` }}
-      />
-    </div>
-  )
-}
-
-const AI_GENERATION_LOADING_TEXT = '···'
 const MOBILE_SCROLL_TOP_THRESHOLD = 160
-function createDragHandleElement(): HTMLElement {
-  const element = document.createElement('div')
-  element.className = 'tiptap-drag-handle'
-  element.addEventListener('dragstart', (event) => {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-  })
-  return element
-}
-
-type EditorBlockTarget = {
-  editor: CoreEditor
-  from: number
-  to: number
-  expectedDoc?: CoreEditor['state']['doc']
-}
-
-type EditorBlockDragState = EditorBlockTarget & {
-  startDoc: CoreEditor['state']['doc']
-  targetPos: number | null
-  dropTransaction?: Transaction | null
-}
-
-type EditorBlockPointerDragState = EditorBlockDragState & {
-  pointerId: number
-  startX: number
-  startY: number
-  pointerX: number
-  pointerY: number
-  moved: boolean
-  indicatorPos: number | null
-  preview: HTMLDivElement
-  previewSnapshot?: {
-    dom: HTMLElement
-    clones: Map<Node, Node>
-    undo: { node: Node; parent: Node; nextSibling: Node | null }[]
-  }
-  indicator: HTMLDivElement
-  handle: HTMLElement
-  controls: HTMLElement
-  controlsOffsetY: number
-  controlsFixedLeft: number
-  controlsPosition: string
-  controlsLeft: string
-  controlsTop: string
-  tableFrom: number | null
-  originalOpacity: string
-}
-
-type ResolvedEditorBlockTarget = EditorBlockTarget & {
-  node: ProseMirrorNode
-}
-
-function resolveEditorBlockTarget(target: EditorBlockTarget | null): ResolvedEditorBlockTarget | null {
-  if (
-    !target
-    || target.editor.isDestroyed
-    || (target.expectedDoc && target.editor.state.doc !== target.expectedDoc)
-  ) {
-    return null
-  }
-
-  const { doc } = target.editor.state
-  if (
-    !Number.isInteger(target.from)
-    || !Number.isInteger(target.to)
-    || target.from < 0
-    || target.to <= target.from
-    || target.to > doc.content.size
-  ) {
-    return null
-  }
-
-  const node = doc.nodeAt(target.from)
-  if (!node || target.to !== target.from + node.nodeSize) {
-    return null
-  }
-
-  return { ...target, node }
-}
-
-function getEditorTablePositionForRow(editor: CoreEditor, rowFrom: number): number | null {
-  const $position = editor.state.doc.resolve(rowFrom)
-  for (let depth = $position.depth; depth > 0; depth -= 1) {
-    if ($position.node(depth).type.name === 'table') return $position.before(depth)
-  }
-  return null
-}
-
-function getEditorBlockDragTarget(target: EditorBlockTarget): EditorBlockTarget | null {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return null
-  }
-
-  const { editor, from: targetFrom, to: targetTo } = resolvedTarget
-  const { selection } = editor.state
-  // A blurred editor can retain an old multi-block selection. The hovered
-  // handle must still drag its own block instead of that stale selection.
-  if (!editor.isFocused || selection.empty) {
-    return target
-  }
-
-  const selectionRanges = getSelectionRanges(selection.$from, selection.$to, 0)
-  if (selectionRanges.length < 2) {
-    return target
-  }
-
-  const targetIsSelected = selectionRanges.some(({ $from, $to }) => (
-    targetFrom === $from.pos && targetTo === $to.pos
-  ))
-  if (!targetIsSelected) {
-    return target
-  }
-
-  return {
-    editor,
-    from: selectionRanges[0].$from.pos,
-    to: selectionRanges[selectionRanges.length - 1].$to.pos,
-  }
-}
-
-function getEditorBlockTextSelection(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return null
-  }
-
-  const { from, node } = resolvedTarget
-  if ((node.type.name === 'paragraph' || node.type.name === 'heading') && node.isTextblock) {
-    return {
-      from: from + 1,
-      to: from + node.nodeSize - 1,
-    }
-  }
-
-  if (node.type.name !== 'listItem' && node.type.name !== 'taskItem') {
-    return null
-  }
-
-  const firstChild = node.firstChild
-  if (!firstChild?.isTextblock) {
-    return null
-  }
-
-  const childFrom = from + 1
-  return {
-    from: childFrom + 1,
-    to: childFrom + firstChild.nodeSize - 1,
-  }
-}
-
-function getEditorBlockActiveType(target: EditorBlockTarget | null): EditorBlockConversionType | null {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  const selection = getEditorBlockTextSelection(target)
-  if (!resolvedTarget || !selection) {
-    return null
-  }
-
-  const $from = resolvedTarget.editor.state.doc.resolve(selection.from)
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    const nodeName = $from.node(depth).type.name
-    if (nodeName === 'bulletList' || nodeName === 'orderedList' || nodeName === 'taskList') {
-      return nodeName
-    }
-  }
-
-  const textBlock = $from.parent
-  if (textBlock.type.name === 'heading') {
-    const level = Number(textBlock.attrs.level)
-    if (level >= 1 && level <= 6) {
-      return `heading${level}` as EditorBlockConversionType
-    }
-  }
-
-  return textBlock.type.name === 'paragraph' ? 'paragraph' : null
-}
-
-function dispatchIsolatedEditorBlockTransaction(editor: CoreEditor, tr: Transaction) {
-  editor.view.dispatch(closeHistory(tr))
-  if (!editor.isDestroyed) {
-    editor.view.dispatch(closeHistory(editor.state.tr))
-  }
-}
-
-function insertEditorBlockBelow(target: EditorBlockTarget | null, command?: SlashCommandItem['command']) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  const { editor, from, to, node } = resolvedTarget
-  const { doc, schema } = editor.state
-  const $from = doc.resolve(from)
-  const parent = $from.parent
-  const insertIndex = $from.index() + 1
-  let insertedNode: ProseMirrorNode | null = null
-
-  if (node.type.name === 'listItem' || node.type.name === 'taskItem') {
-    const attrs = node.type.name === 'taskItem' ? { checked: false } : undefined
-    const listItem = node.type.createAndFill(attrs)
-    if (listItem && parent.canReplace(insertIndex, insertIndex, Fragment.from(listItem))) {
-      insertedNode = listItem
-    }
-  } else {
-    const paragraph = schema.nodes.paragraph?.createAndFill()
-    if (paragraph && parent.canReplace(insertIndex, insertIndex, Fragment.from(paragraph))) {
-      insertedNode = paragraph
-    }
-  }
-
-  if (!insertedNode) {
-    return
-  }
-
-  const tr = editor.state.tr.insert(to, insertedNode)
-  if (!tr.docChanged) {
-    return
-  }
-
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(to + 1, tr.doc.content.size))))
-  editor.view.focus()
-  dispatchIsolatedEditorBlockTransaction(editor, tr.scrollIntoView())
-  command?.({
-    editor,
-    range: {
-      from: editor.state.selection.from,
-      to: editor.state.selection.to,
-    },
-  })
-}
-
-function openEditorBlockInsertMenu(target: EditorBlockTarget | null, clientRect: DOMRect) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  if (resolvedTarget.node.type.name === 'tableRow') {
-    resolvedTarget.editor.chain().focus().addRowAfter().run()
-    return
-  }
-
-  const frozenTarget: EditorBlockTarget = {
-    editor: resolvedTarget.editor,
-    from: resolvedTarget.from,
-    to: resolvedTarget.to,
-    expectedDoc: resolvedTarget.editor.state.doc,
-  }
-
-  document.dispatchEvent(new CustomEvent('slash-command-show', {
-    detail: {
-      editor: resolvedTarget.editor,
-      range: {
-        from: resolvedTarget.editor.state.selection.from,
-        to: resolvedTarget.editor.state.selection.to,
-      },
-      clientRect,
-      query: '',
-      onSelectItem: (item: SlashCommandItem) => {
-        insertEditorBlockBelow(frozenTarget, item.command)
-      },
-    },
-  }))
-}
-
-function duplicateEditorBlock(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  const { editor, from, to } = resolvedTarget
-  const slice = editor.state.doc.slice(from, to)
-  const tr = editor.state.tr.replaceRange(to, to, slice)
-  if (!tr.docChanged) {
-    return
-  }
-
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(to + 1, tr.doc.content.size))))
-  editor.view.focus()
-  dispatchIsolatedEditorBlockTransaction(editor, tr.scrollIntoView())
-}
-
-function canMoveEditorBlock(target: EditorBlockTarget | null, direction: -1 | 1) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return false
-  }
-
-  const $from = resolvedTarget.editor.state.doc.resolve(resolvedTarget.from)
-  const index = $from.index()
-  return direction < 0 ? index > 0 : index < $from.parent.childCount - 1
-}
-
-function moveEditorBlockByOffset(target: EditorBlockTarget | null, direction: -1 | 1) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  const { editor, from, to } = resolvedTarget
-  const $from = editor.state.doc.resolve(from)
-  const index = $from.index()
-  if (direction < 0 ? index === 0 : index >= $from.parent.childCount - 1) {
-    return
-  }
-  const sibling = $from.parent.child(index + direction)
-
-  moveEditorBlock({
-    editor,
-    from,
-    to,
-    startDoc: editor.state.doc,
-    targetPos: direction < 0 ? from - sibling.nodeSize : to + sibling.nodeSize,
-  })
-}
-
-function copyEditorBlockContent(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  const text = resolvedTarget.editor.state.doc.textBetween(
-    resolvedTarget.from,
-    resolvedTarget.to,
-    '\n',
-    '\n',
-  )
-  void navigator.clipboard.writeText(text)
-}
-
-function copyEditorBlockMarkdown(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) return
-
-  const { editor, from, to } = resolvedTarget
-  if (!editor.markdown) return
-  void writeClipboardBlocks(editor.view, editor.markdown, editor.state.doc.slice(from, to))
-}
-
-function clearEditorBlockFormatting(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  const selection = getEditorBlockTextSelection(target)
-  if (!resolvedTarget || !selection) {
-    return
-  }
-
-  const { editor } = resolvedTarget
-  const startDoc = editor.state.doc
-  editor
-    .chain()
-    .focus()
-    .command(({ tr }) => {
-      closeHistory(tr)
-      return true
-    })
-    .setTextSelection(selection)
-    .unsetAllMarks()
-    .clearNodes()
-    .scrollIntoView()
-    .run()
-
-  if (!editor.isDestroyed && editor.state.doc !== startDoc) {
-    editor.view.dispatch(closeHistory(editor.state.tr))
-  }
-}
-
-function deleteEditorBlock(target: EditorBlockTarget | null) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  if (!resolvedTarget) {
-    return
-  }
-
-  const { editor, from, to } = resolvedTarget
-  const tr = editor.state.tr.deleteRange(from, to)
-  if (!tr.docChanged) {
-    return
-  }
-
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(from, tr.doc.content.size))))
-  editor.view.focus()
-  dispatchIsolatedEditorBlockTransaction(editor, tr.scrollIntoView())
-}
-
-function convertEditorBlock(target: EditorBlockTarget | null, type: EditorBlockConversionType) {
-  const resolvedTarget = resolveEditorBlockTarget(target)
-  const selection = getEditorBlockTextSelection(target)
-  if (!resolvedTarget || !selection) {
-    return
-  }
-
-  const { editor } = resolvedTarget
-  const startDoc = editor.state.doc
-  const chain = editor
-    .chain()
-    .focus()
-    .command(({ tr }) => {
-      closeHistory(tr)
-      return true
-    })
-    .setTextSelection(selection)
-    .clearNodes()
-
-  if (type === 'paragraph') {
-    chain.setParagraph().run()
-  } else if (type.startsWith('heading')) {
-    const level = Number(type.slice('heading'.length)) as 1 | 2 | 3 | 4 | 5 | 6
-    chain.setHeading({ level }).run()
-  } else if (type === 'bulletList') {
-    chain.toggleBulletList().run()
-  } else if (type === 'orderedList') {
-    chain.toggleOrderedList().run()
-  } else {
-    chain.toggleTaskList().run()
-  }
-
-  if (!editor.isDestroyed && editor.state.doc !== startDoc) {
-    editor.view.dispatch(closeHistory(editor.state.tr))
-  }
-}
-
-function createEditorBlockDropTransaction(state: EditorBlockDragState, targetPos: number) {
-  const { editor, from, to, startDoc } = state
-  if (editor.isDestroyed || editor.state.doc !== startDoc || (targetPos >= from && targetPos <= to)) return null
-  const slice = startDoc.slice(from, to)
-  const tr = editor.state.tr.deleteRange(from, to)
-  const insertPos = tr.mapping.map(targetPos)
-  const $insert = tr.doc.resolve(insertPos)
-  if (!$insert.parent.canReplace($insert.index(), $insert.index(), slice.content)) return null
-  tr.insert(insertPos, slice.content)
-  tr.setSelection(Selection.near(tr.doc.resolve(insertPos)))
-  return tr.setMeta('uiEvent', 'drop')
-}
-
-function moveEditorBlock(state: EditorBlockDragState) {
-  const { editor, startDoc, targetPos } = state
-  if (editor.isDestroyed || editor.state.doc !== startDoc || targetPos === null) return
-  const transaction = state.dropTransaction ?? createEditorBlockDropTransaction(state, targetPos)
-  if (!transaction) return
-  editor.view.focus()
-  dispatchIsolatedEditorBlockTransaction(editor, transaction)
-}
-
-type EditorBlockDragBounds = {
-  top: number
-  bottom: number
-  left: number
-  right: number
-  width: number
-  height: number
-}
-
-function getEditorBlockHandleGeometry(editor: CoreEditor, pos: number, dom: HTMLElement) {
-  const bounds = dom.getBoundingClientRect()
-  const node = editor.state.doc.nodeAt(pos)
-  let left = bounds.left
-  let top = bounds.top
-  let bottom = bounds.bottom
-  let lineDom = dom
-  if (node?.type.name === 'listItem' || node?.type.name === 'taskItem') {
-    // An li includes all its nested lists. Its handle belongs to its own first
-    // paragraph, not to the entire descendant rectangle.
-    const paragraph = editor.view.nodeDOM(pos + 1)
-    if (paragraph instanceof HTMLElement) {
-      lineDom = paragraph
-      top = paragraph.getBoundingClientRect().top
-    }
-    if (node.firstChild && node.childCount > 1) {
-      const followingBlock = editor.view.nodeDOM(pos + 1 + node.firstChild.nodeSize)
-      if (followingBlock instanceof HTMLElement) bottom = followingBlock.getBoundingClientRect().top
-    } else if (dom.nextElementSibling instanceof HTMLElement) {
-      bottom = dom.nextElementSibling.getBoundingClientRect().top
-    }
-    // Include markers and indentation in the hit area, and keep every nesting
-    // level on the same gutter as ordinary blocks.
-    for (let parent = dom.parentElement; parent && parent !== editor.view.dom; parent = parent.parentElement) {
-      if (parent.tagName === 'UL' || parent.tagName === 'OL') left = parent.getBoundingClientRect().left
-    }
-  }
-  const lineHeight = Number.parseFloat(getComputedStyle(lineDom).lineHeight) || 24
-  const handleTop = node?.type.name === 'tableRow'
-    ? bounds.top + (bounds.height - 24) / 2
-    : top + Math.max(0, (Math.min(lineHeight, bounds.height) - 24) / 2)
-  return { left, right: bounds.right, top, bottom, handleTop }
-}
-
-// Hit-test the browser DOM, then inspect only the local ProseMirror path and
-// adjacent blocks. Mouse movement must not measure every block in the document.
-function getEditorBlockCandidatesAtPoint(editor: CoreEditor, clientX: number, clientY: number) {
-  const editorDom = editor.view.dom
-  const editorBounds = editorDom.getBoundingClientRect()
-  if (editorBounds.width <= 0 || editorBounds.height <= 0) return []
-
-  const findChildAtY = (element: Element): HTMLElement | null => {
-    let left = 0
-    let right = element.children.length - 1
-    let nearest: HTMLElement | null = null
-    let nearestDistance = Number.POSITIVE_INFINITY
-    while (left <= right) {
-      const middle = Math.floor((left + right) / 2)
-      const child = element.children[middle]
-      if (!(child instanceof HTMLElement)) break
-      const bounds = child.getBoundingClientRect()
-      const distance = Math.max(bounds.top - clientY, clientY - bounds.bottom, 0)
-      if (bounds.height > 0 && distance < nearestDistance) {
-        nearest = child
-        nearestDistance = distance
-      }
-      if (bounds.bottom < clientY || bounds.height <= 0) left = middle + 1
-      else if (bounds.top > clientY) right = middle - 1
-      else break
-    }
-    return nearest
-  }
-
-  const ownerDocument = editorDom.ownerDocument
-  const hitX = Math.max(editorBounds.left + 1, Math.min(clientX, editorBounds.right - 1))
-  let element = ownerDocument.elementFromPoint(hitX, clientY)
-  if (element === editorDom || !element || !editorDom.contains(element)) {
-    // The handle gutter and block margins can fall outside a text node. Probe
-    // inside the content before resolving a nearby top-level block by height.
-    element = ownerDocument.elementFromPoint((editorBounds.left + editorBounds.right) / 2, clientY)
-  }
-  if (!(element instanceof HTMLElement) || element === editorDom || !editorDom.contains(element)) {
-    element = findChildAtY(editorDom)
-  }
-  if (!(element instanceof HTMLElement)) return []
-
-  // A list's marker/indentation hit targets its container rather than its text.
-  // Its children are vertically ordered; table rows remain a complete unit.
-  while (/^(UL|OL|LI|TABLE|THEAD|TBODY|TFOOT)$/.test(element.tagName)) {
-    const child = findChildAtY(element)
-    if (!child || child === element) break
-    element = child
-  }
-
-  let position: number
-  try {
-    position = editor.view.posAtDOM(element, 0)
-  } catch {
-    return []
-  }
-  const doc = editor.state.doc
-  const $position = doc.resolve(Math.max(0, Math.min(position, doc.content.size)))
-  const candidates = new Set<number>()
-  const addBoundary = (node: ProseMirrorNode | null, pos: number, last: boolean) => {
-    while (node?.isBlock) {
-      candidates.add(pos)
-      if (node.isTextblock || node.childCount === 0) break
-      const child: ProseMirrorNode = node.child(last ? node.childCount - 1 : 0)
-      pos += 1 + (last ? node.content.size - child.nodeSize : 0)
-      node = child
-    }
-  }
-
-  if (!$position.parent.inlineContent) {
-    addBoundary($position.nodeBefore, $position.pos - ($position.nodeBefore?.nodeSize ?? 0), true)
-    addBoundary($position.nodeAfter, $position.pos, false)
-  }
-  for (let depth = 1; depth <= $position.depth; depth += 1) {
-    const node = $position.node(depth)
-    const pos = $position.before(depth)
-    candidates.add(pos)
-    const parent = $position.node(depth - 1)
-    const index = $position.index(depth - 1)
-    const previous = parent.maybeChild(index - 1)
-    addBoundary(previous, pos - (previous?.nodeSize ?? 0), true)
-    addBoundary(parent.maybeChild(index + 1), pos + node.nodeSize, false)
-  }
-  return [...candidates]
-}
-
-function getEditorBlockTargetAtPoint(editor: CoreEditor, clientX: number, clientY: number): EditorBlockTarget | null {
-  let target: EditorBlockTarget | null = null
-  let bestScore = Number.POSITIVE_INFINITY
-  for (const pos of getEditorBlockCandidatesAtPoint(editor, clientX, clientY)) {
-    const node = editor.state.doc.nodeAt(pos)
-    if (!node?.isBlock || node.type.name === 'tableCell' || node.type.name === 'tableHeader') continue
-    const $position = editor.state.doc.resolve(pos)
-    if ($position.index() === 0 && ($position.parent.type.name === 'listItem' || $position.parent.type.name === 'taskItem')) continue
-    // A table's nested drag unit is the complete row, including cell padding.
-    let insideTableRow = false
-    for (let depth = $position.depth; depth > 0; depth -= 1) {
-      if ($position.node(depth).type.name === 'tableRow') insideTableRow = true
-    }
-    if (insideTableRow) continue
-    const dom = editor.view.nodeDOM(pos)
-    if (!(dom instanceof HTMLElement)) continue
-    const bounds = getEditorBlockHandleGeometry(editor, pos, dom)
-    if (bounds.bottom <= bounds.top || bounds.right <= bounds.left) continue
-    const distanceY = Math.max(bounds.top - clientY, clientY - bounds.bottom, 0)
-    if (distanceY > 6) continue
-    const isListItem = node.type.name === 'listItem' || node.type.name === 'taskItem'
-    const hitLeft = isListItem ? bounds.left - 64 : bounds.left
-    const distanceX = Math.max(hitLeft - clientX, clientX - bounds.right, 0)
-    const rowGutterPenalty = node.type.name === 'tableRow' && clientX < bounds.left - 24 ? 2 : 0
-    const score = distanceY * 1000 + distanceX * 2 - $position.depth + rowGutterPenalty
-    if (score < bestScore) {
-      bestScore = score
-      target = { editor, from: pos, to: pos + node.nodeSize }
-    }
-  }
-  return target
-}
-
-function getEditorBlockDragBounds(dom: HTMLElement): EditorBlockDragBounds {
-  return dom.getBoundingClientRect()
-}
-
-function createEditorBlockDragPreviewDom() {
-  const preview = document.createElement('div')
-  preview.className = 'tiptap-block-drag-preview'
-  preview.setAttribute('aria-hidden', 'true')
-  return preview
-}
-
-function updateEditorBlockDragPreview(dragState: EditorBlockPointerDragState, clientX: number, clientY: number) {
-  const { editor, from, to, startDoc, tableFrom } = dragState
-  const editorDom = editor.view.dom
-  const slice = startDoc.slice(from, to)
-  const $source = startDoc.resolve(from)
-  const clearPreview = () => {
-    editorDom.style.opacity = dragState.originalOpacity
-    dragState.dropTransaction = null
-    dragState.targetPos = null
-    dragState.indicatorPos = null
-    dragState.preview.style.visibility = 'hidden'
-    dragState.indicator.style.visibility = 'hidden'
-  }
-  type DropTarget = { pos: number; anchor: number; before: boolean; bounds: EditorBlockDragBounds; score: number }
-  let best: DropTarget | null = null
-  for (const pos of getEditorBlockCandidatesAtPoint(editor, clientX, clientY)) {
-    const node = startDoc.nodeAt(pos)
-    if (!node?.isBlock || node.type.name === 'tableCell' || node.type.name === 'tableHeader') continue
-    if (pos >= from && pos < to) continue
-    if (tableFrom !== null && (node.type.name !== 'tableRow' || getEditorTablePositionForRow(editor, pos) !== tableFrom)) continue
-    const dom = editor.view.nodeDOM(pos)
-    if (!(dom instanceof HTMLElement)) continue
-    const bounds = getEditorBlockDragBounds(dom)
-    if (bounds.height <= 0 || bounds.width <= 0) continue
-    const before = clientY < bounds.top + bounds.height / 2
-    const dropPos = before ? pos : pos + node.nodeSize
-    if (dropPos > from && dropPos < to) continue
-    const $drop = startDoc.resolve(dropPos)
-    let insideTable = false
-    if (slice.content.firstChild?.type.name === 'table') {
-      for (let depth = $drop.depth; depth > 0; depth -= 1) {
-        if ($drop.node(depth).type.name === 'table') insideTable = true
-      }
-    }
-    if (insideTable || !$drop.parent.canReplace($drop.index(), $drop.index(), slice.content)) continue
-    const distanceY = Math.max(bounds.top - clientY, clientY - bounds.bottom, 0)
-    const distanceX = Math.max(bounds.left - clientX, clientX - bounds.right, 0)
-    const sourceType = slice.content.firstChild?.type.name
-    if ((sourceType === 'tableRow' || sourceType === 'listItem' || sourceType === 'taskItem') && distanceY > 12) continue
-    const score = distanceY * 1000 + distanceX * 2 - $drop.depth
-    if (!best || score < best.score) {
-      best = { pos: dropPos, anchor: pos, before, bounds, score }
-    }
-  }
-
-  const target = best
-  const editorBounds = editorDom.getBoundingClientRect()
-  let insideEditor = clientX >= editorBounds.left - 64 && clientX <= editorBounds.right + 16
-    && clientY >= editorBounds.top - 16 && clientY <= editorBounds.bottom + 16
-  if (tableFrom !== null) {
-    const tableDom = editor.view.nodeDOM(tableFrom)
-    if (tableDom instanceof HTMLElement) {
-      const tableBounds = getEditorBlockDragBounds(tableDom)
-      insideEditor = insideEditor && clientY >= tableBounds.top - 8 && clientY <= tableBounds.bottom + 8
-    }
-  }
-  if (!target || !insideEditor || (target.pos >= from && target.pos <= to)) {
-    clearPreview()
-    return
-  }
-
-  const transaction = createEditorBlockDropTransaction(dragState, target.pos)
-  if (!transaction) {
-    clearPreview()
-    return
-  }
-  if (target.pos === dragState.indicatorPos) return
-
-  // Keep one snapshot for this drag. Revert its previous move before placing
-  // blocks at the next target, instead of cloning the entire editor per target.
-  // The live editor retains its layout so hit testing cannot chase the preview.
-  if (!dragState.previewSnapshot) {
-    const snapshot = editorDom.cloneNode(true) as HTMLElement
-    const clones = new Map<Node, Node>()
-    const pairNodes = (original: Node, clone: Node) => {
-      clones.set(original, clone)
-      original.childNodes.forEach((child, index) => pairNodes(child, clone.childNodes[index]))
-    }
-    pairNodes(editorDom, snapshot)
-    snapshot.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'))
-    snapshot.contentEditable = 'false'
-    snapshot.inert = true
-    snapshot.setAttribute('aria-hidden', 'true')
-    dragState.previewSnapshot = { dom: snapshot, clones, undo: [] }
-  }
-  const { dom: snapshot, clones, undo } = dragState.previewSnapshot
-  for (let index = undo.length - 1; index >= 0; index -= 1) {
-    const operation = undo[index]
-    operation.parent.insertBefore(operation.node, operation.nextSibling)
-  }
-  undo.length = 0
-  const rememberPosition = (node: Node) => {
-    if (node.parentNode) undo.push({ node, parent: node.parentNode, nextSibling: node.nextSibling })
-  }
-  const originalBounds = editorDom.getBoundingClientRect()
-  Object.assign(snapshot.style, {
-    position: 'fixed', left: `${originalBounds.left}px`, top: `${originalBounds.top}px`,
-    width: `${originalBounds.width}px`, height: 'auto', minHeight: '0',
-    margin: '0', opacity: '1', pointerEvents: 'none', boxSizing: 'border-box',
-  })
-  const anchorDom = editor.view.nodeDOM(target.anchor)
-  const anchor = anchorDom && clones.get(anchorDom)
-  if (!(anchor instanceof HTMLElement) || !anchor.parentNode) {
-    clearPreview()
-    return
-  }
-  const parent = anchor.parentNode
-  const reference = target.before ? anchor : anchor.nextSibling
-  const moved: HTMLElement[] = []
-  for (let pos = from; pos < to;) {
-    const node = startDoc.nodeAt(pos)
-    const dom = editor.view.nodeDOM(pos)
-    const clone = dom && clones.get(dom)
-    if (!node || !(clone instanceof HTMLElement)) {
-      clearPreview()
-      return
-    }
-    rememberPosition(clone)
-    parent.insertBefore(clone, reference)
-    clone.style.opacity = '0.72'
-    moved.push(clone)
-    pos += node.nodeSize
-  }
-  // deleteRange may also remove an emptied list/blockquote. Mirror exactly the
-  // ancestors removed by that deletion, rather than leaving an empty container.
-  const deletion = editor.state.tr.deleteRange(from, to)
-  for (let depth = $source.depth; depth > 0; depth -= 1) {
-    const ancestorPos = $source.before(depth)
-    const mapped = deletion.mapping.mapResult(ancestorPos, 1)
-    if (!mapped.deletedAcross && deletion.doc.nodeAt(mapped.pos)?.type === $source.node(depth).type) continue
-    const dom = editor.view.nodeDOM(ancestorPos)
-    const clone = dom && clones.get(dom)
-    if (clone instanceof HTMLElement && !moved.some(element => clone.contains(element))) {
-      rememberPosition(clone)
-      clone.remove()
-    }
-  }
-  const root = editorDom.closest('.tiptap-editor') ?? document.body
-  if (dragState.preview.firstChild !== snapshot) dragState.preview.replaceChildren(snapshot)
-  Object.assign(dragState.preview.style, {
-    visibility: 'visible', left: '0', top: '0', width: '0', opacity: '1', filter: 'none',
-  })
-  if (!dragState.preview.isConnected) root.appendChild(dragState.preview)
-  if (!dragState.indicator.isConnected) root.appendChild(dragState.indicator)
-  const movedBounds = moved[0].getBoundingClientRect()
-  Object.assign(dragState.indicator.style, {
-    visibility: 'visible', left: `${movedBounds.left}px`, top: `${movedBounds.top}px`, width: `${movedBounds.width}px`,
-  })
-  // Clip to the editor's scrolling viewport, including when a tall code block
-  // or a nested list is moved close to the visible window edge.
-  for (let element = editorDom.parentElement; element; element = element.parentElement) {
-    if (!/(auto|scroll)/.test(getComputedStyle(element).overflowY)) continue
-    const viewport = element.getBoundingClientRect()
-    dragState.preview.style.clipPath = `inset(${Math.max(0, viewport.top)}px ${Math.max(0, innerWidth - viewport.right)}px ${Math.max(0, innerHeight - viewport.bottom)}px ${Math.max(0, viewport.left)}px)`
-    dragState.preview.style.width = '100vw'
-    dragState.preview.style.height = '100vh'
-    break
-  }
-  editorDom.style.opacity = '0'
-  dragState.targetPos = target.pos
-  dragState.dropTransaction = transaction
-  dragState.indicatorPos = target.pos
-}
-
-function clearEditorNativeDropCursor(editor: CoreEditor) {
-  if (!editor.isDestroyed) {
-    editor.view.dom.dispatchEvent(new Event('dragend'))
-  }
-}
-
-const INTERNAL_TEXT_FILE_PATH_RE = /\.(?:md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template)$/i
-const INTERNAL_IMAGE_FILE_PATH_RE = /\.(?:jpg|jpeg|png|gif|bmp|webp|svg)$/i
-const WINDOWS_ABSOLUTE_PATH_RE = /^[a-zA-Z]:[\\/]/
-
-function getDroppedMarkImageMimeType(fileName: string) {
+function getEditorImageMimeType(fileName: string) {
   const extension = fileName.split('.').pop()?.toLowerCase()
 
   if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg'
@@ -1181,10 +212,6 @@ function getDroppedMarkImageMimeType(fileName: string) {
   if (extension === 'gif') return 'image/gif'
   if (extension === 'svg') return 'image/svg+xml'
   return 'image/png'
-}
-
-function isEditorAiGenerationAction(action: unknown): action is EditorAiGenerationAction {
-  return action === 'section' || action === 'summary' || action === 'custom'
 }
 
 function getEditorPositionRect(targetEditor: TipTapReactEditor, position: number) {
@@ -1205,332 +232,6 @@ function getInsertedContentRange(targetEditor: TipTapReactEditor, from: number, 
     from,
     to: from + insertedSize,
   }
-}
-
-type DroppedFileWithPath = File & {
-  path?: string
-  webkitRelativePath?: string
-}
-
-type DroppedFileLink = {
-  label: string
-  path: string
-}
-
-function safeDecodeURIComponent(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
-function getLinkProtocol(href: string): string | null {
-  if (WINDOWS_ABSOLUTE_PATH_RE.test(href)) {
-    return null
-  }
-
-  return href.match(/^([a-z][a-z0-9+.-]*):/i)?.[1].toLowerCase() ?? null
-}
-
-function stripLocalLinkFragment(href: string): string {
-  const hashIndex = href.indexOf('#')
-  return hashIndex >= 0 ? href.slice(0, hashIndex) : href
-}
-
-function normalizeLocalFilePath(path: string): string {
-  const normalized = path.trim().replace(/\\/g, '/')
-  const hasUncPrefix = normalized.startsWith('//')
-  const hasLeadingSlash = normalized.startsWith('/')
-  const segments: string[] = []
-
-  normalized.split('/').forEach((segment) => {
-    if (!segment || segment === '.') {
-      return
-    }
-
-    if (segment === '..') {
-      if (segments.length > 0 && segments[segments.length - 1] !== '..') {
-        segments.pop()
-      } else if (!hasLeadingSlash) {
-        segments.push(segment)
-      }
-      return
-    }
-
-    segments.push(segment)
-  })
-
-  const normalizedPath = segments.join('/')
-  if (hasUncPrefix) {
-    return `//${normalizedPath}`
-  }
-
-  return hasLeadingSlash ? `/${normalizedPath}` : normalizedPath
-}
-
-function getFilePathFromFileUrl(href: string): string {
-  try {
-    const url = new URL(href)
-    let pathname = safeDecodeURIComponent(url.pathname)
-
-    if (url.hostname && url.hostname !== 'localhost') {
-      pathname = `//${url.hostname}${pathname}`
-    }
-
-    if (pathname.startsWith('/') && WINDOWS_ABSOLUTE_PATH_RE.test(pathname.slice(1))) {
-      return pathname.slice(1)
-    }
-
-    return pathname
-  } catch {
-    const withoutProtocol = href.replace(/^file:\/\//i, '')
-    return safeDecodeURIComponent(stripLocalLinkFragment(withoutProtocol))
-  }
-}
-
-function getPathName(path: string): string {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
-  return normalized.split('/').filter(Boolean).pop() || normalized || path
-}
-
-function normalizeWorkspacePathSegments(path: string): string[] {
-  const normalized = path
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\.?\//, '')
-    .replace(/\/+/g, '/')
-
-  if (!normalized) {
-    return []
-  }
-
-  const segments: string[] = []
-
-  normalized.split('/').forEach((segment) => {
-    if (!segment || segment === '.') {
-      return
-    }
-
-    if (segment === '..') {
-      if (segments.length > 0) {
-        segments.pop()
-      }
-      return
-    }
-
-    segments.push(segment)
-  })
-
-  return segments
-}
-
-function toMarkdownRelativePath(currentFilePath: string, targetWorkspacePath: string): string {
-  const currentSegments = normalizeWorkspacePathSegments(currentFilePath)
-  const currentDirSegments = currentSegments.slice(0, -1)
-  const targetSegments = normalizeWorkspacePathSegments(targetWorkspacePath)
-
-  let commonPrefixLength = 0
-  while (
-    commonPrefixLength < currentDirSegments.length &&
-    commonPrefixLength < targetSegments.length &&
-    currentDirSegments[commonPrefixLength] === targetSegments[commonPrefixLength]
-  ) {
-    commonPrefixLength += 1
-  }
-
-  const upwardSegments = new Array(currentDirSegments.length - commonPrefixLength).fill('..')
-  const downwardSegments = targetSegments.slice(commonPrefixLength)
-  return [...upwardSegments, ...downwardSegments].join('/') || getPathName(targetWorkspacePath)
-}
-
-function encodeLocalLinkHref(path: string): string {
-  return encodeURI(path)
-    .replace(/#/g, '%23')
-    .replace(/\?/g, '%3F')
-    .replace(/\(/g, '%28')
-    .replace(/\)/g, '%29')
-}
-
-function toFileUrl(path: string): string {
-  const normalized = normalizeLocalFilePath(path)
-  const encodedPath = encodeLocalLinkHref(normalized)
-
-  if (normalized.startsWith('//')) {
-    return `file:${encodedPath}`
-  }
-
-  if (normalized.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(normalized)) {
-    return `file://${normalized.startsWith('/') ? '' : '/'}${encodedPath}`
-  }
-
-  return encodedPath
-}
-
-function escapeMarkdownLinkText(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]')
-}
-
-function escapeMarkdownText(text: string): string {
-  return text.replace(/\\/g, '\\\\')
-}
-
-function createMarkdownLink(href: string, label: string): string {
-  return `[${escapeMarkdownLinkText(label)}](${href})`
-}
-
-function getDroppedFilePath(file: File): string | null {
-  const droppedFile = file as DroppedFileWithPath
-  return droppedFile.path || droppedFile.webkitRelativePath || null
-}
-
-function normalizePathForCompare(path: string): string {
-  const normalized = normalizeLocalFilePath(path).replace(/\/+$/, '')
-  return WINDOWS_ABSOLUTE_PATH_RE.test(normalized) ? normalized.toLowerCase() : normalized
-}
-
-function getPathInsideRoot(path: string, root: string): string | null {
-  const normalizedPath = normalizePathForCompare(path)
-  const normalizedRoot = normalizePathForCompare(root)
-
-  if (normalizedPath === normalizedRoot) {
-    return ''
-  }
-
-  if (!normalizedPath.startsWith(`${normalizedRoot}/`)) {
-    return null
-  }
-
-  return normalizeLocalFilePath(path).slice(normalizeLocalFilePath(root).replace(/\/+$/, '').length + 1)
-}
-
-async function getWorkspaceRelativePathForAbsolutePath(path: string): Promise<string | null> {
-  const workspace = await getWorkspacePath()
-
-  if (workspace.isCustom) {
-    return getPathInsideRoot(path, workspace.path)
-  }
-
-  const appDir = await appDataDir()
-  const defaultWorkspacePath = await join(appDir, 'article')
-  return getPathInsideRoot(path, defaultWorkspacePath)
-}
-
-async function getMarkdownHrefForDroppedPath(path: string, currentFilePath: string): Promise<string> {
-  const normalizedPath = normalizeLocalFilePath(path)
-  const markdownPath = isRecordTabPath(currentFilePath) ? '' : currentFilePath
-
-  if (isAbsoluteFsPath(normalizedPath)) {
-    const workspaceRelativePath = await getWorkspaceRelativePathForAbsolutePath(normalizedPath)
-
-    if (workspaceRelativePath !== null) {
-      return encodeLocalLinkHref(toMarkdownRelativePath(markdownPath, workspaceRelativePath))
-    }
-
-    return toFileUrl(normalizedPath)
-  }
-
-  return encodeLocalLinkHref(toMarkdownRelativePath(markdownPath, normalizedPath))
-}
-
-async function createMarkdownLinksForDroppedPaths(files: DroppedFileLink[], currentFilePath: string): Promise<string[]> {
-  return await Promise.all(
-    files.map(async (file) => {
-      const href = await getMarkdownHrefForDroppedPath(file.path, currentFilePath)
-      return createMarkdownLink(href, file.label)
-    })
-  )
-}
-
-function getFileUrlsFromDataTransfer(dataTransfer: DataTransfer): string[] {
-  const uriList = dataTransfer.getData('text/uri-list')
-
-  if (uriList) {
-    return uriList
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => line && !line.startsWith('#') && line.startsWith('file://'))
-  }
-
-  const plainText = dataTransfer.getData('text/plain') || dataTransfer.getData('text')
-  if (!plainText) {
-    return []
-  }
-
-  return plainText
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => line.startsWith('file://'))
-}
-
-async function getDroppedFileMarkdownLinks(dataTransfer: DataTransfer, currentFilePath: string): Promise<string[]> {
-  const droppedFiles: DroppedFileLink[] = []
-
-  if (hasFileManagerDragData(dataTransfer)) {
-    const path = getFileManagerDragPath(dataTransfer).trim()
-    if (path) {
-      droppedFiles.push({ path, label: getPathName(path) })
-    }
-  } else {
-    const fileUrls = getFileUrlsFromDataTransfer(dataTransfer)
-
-    if (fileUrls.length > 0) {
-      fileUrls.forEach((fileUrl) => {
-        const path = normalizeLocalFilePath(getFilePathFromFileUrl(fileUrl))
-        droppedFiles.push({ path, label: getPathName(path) })
-      })
-    } else {
-      Array.from(dataTransfer.files || []).forEach((file) => {
-        const path = getDroppedFilePath(file)
-        if (path) {
-          droppedFiles.push({ path, label: file.name || getPathName(path) })
-        }
-      })
-    }
-  }
-
-  return await createMarkdownLinksForDroppedPaths(droppedFiles, currentFilePath)
-}
-
-function resolveLocalLinkPath(href: string, currentFilePath: string): string {
-  const decodedPath = safeDecodeURIComponent(stripLocalLinkFragment(href)).trim()
-
-  if (!decodedPath) {
-    return ''
-  }
-
-  if (isAbsoluteFsPath(decodedPath)) {
-    return normalizeLocalFilePath(decodedPath)
-  }
-
-  const parentDir = currentFilePath.includes('/')
-    ? currentFilePath.substring(0, currentFilePath.lastIndexOf('/'))
-    : ''
-  return normalizeLocalFilePath(parentDir ? `${parentDir}/${decodedPath}` : decodedPath)
-}
-
-function isInternalFilePath(path: string): boolean {
-  return INTERNAL_TEXT_FILE_PATH_RE.test(path) || INTERNAL_IMAGE_FILE_PATH_RE.test(path)
-}
-
-async function getOpenableLocalPath(path: string): Promise<string> {
-  if (isAbsoluteFsPath(path)) {
-    return path
-  }
-
-  const workspace = await getWorkspacePath()
-
-  if (workspace.isCustom) {
-    const pathOptions = await getFilePathOptions(path)
-    return pathOptions.path
-  }
-
-  const appDir = await appDataDir()
-  return await join(appDir, 'article', path)
-}
-
-async function openLocalPathWithDefaultApp(path: string) {
-  await openPath(await getOpenableLocalPath(path))
 }
 
 function parseImageDimension(value: unknown): number | null {
@@ -1563,752 +264,6 @@ function getImageDimensionFromElement(element: HTMLElement, name: 'width' | 'hei
   return (
     parseImageDimension(element.getAttribute(name)) ||
     parseImageDimension(element.style[name])
-  )
-}
-
-function promoteFirstTableRowInMarkdown(node: JSONContent): JSONContent {
-  const [firstRow, ...remainingRows] = node.content ?? []
-  if (!firstRow?.content?.length) return node
-
-  const hasHeader = firstRow.content.some(cell => cell.type === 'tableHeader')
-  if (hasHeader) return node
-
-  return {
-    ...node,
-    content: [
-      {
-        ...firstRow,
-        content: firstRow.content.map(cell => (
-          cell.type === 'tableCell' ? { ...cell, type: 'tableHeader' } : cell
-        )),
-      },
-      ...remainingRows,
-    ],
-  }
-}
-
-const MarkdownTable = Table.extend({
-  parseMarkdown: (token, helpers) => {
-    const tableToken = token as {
-      header?: Array<{ tokens: MarkdownToken[] }>
-      rows?: Array<Array<{ tokens: MarkdownToken[] }>>
-      align?: Array<string | null>
-    }
-    const alignmentForColumn = (index: number) => {
-      const alignment = tableToken.align?.[index]
-      return alignment === 'left' || alignment === 'center' || alignment === 'right' ? alignment : null
-    }
-    const rows: JSONContent[] = []
-
-    if (tableToken.header) {
-      rows.push(helpers.createNode('tableRow', {}, tableToken.header.map((cell, index) => (
-        helpers.createNode('tableHeader', { align: alignmentForColumn(index) }, [
-          { type: 'paragraph', content: helpers.parseInline(cell.tokens) },
-        ])
-      ))))
-    }
-
-    tableToken.rows?.forEach(row => {
-      rows.push(helpers.createNode('tableRow', {}, row.map((cell, index) => (
-        helpers.createNode('tableCell', { align: alignmentForColumn(index) }, [
-          { type: 'paragraph', content: helpers.parseInline(cell.tokens) },
-        ])
-      ))))
-    })
-
-    return helpers.createNode('table', undefined, rows)
-  },
-  renderMarkdown: (node, helpers) => {
-    const promotedNode = promoteFirstTableRowInMarkdown(node)
-    // Preserve cell breaks before the table renderer collapses whitespace.
-    const markdown = renderTableToMarkdown(promotedNode, {
-      ...helpers,
-      renderChildren: (children, separator) => {
-        if (!Array.isArray(children) && children.type === 'paragraph' && !children.content?.length) {
-          return ''
-        }
-        return helpers.renderChildren(children, separator).replace(/ {2}\n|\n/g, '<br>')
-      },
-    }, { cellLineSeparator: '<br>' })
-    const columnCount = Math.max(0, ...(promotedNode.content ?? []).map(row => row.content?.length ?? 0))
-    if (columnCount === 0) return markdown
-
-    const alignments = Array.from({ length: columnCount }, (_, columnIndex) => {
-      for (const row of promotedNode.content ?? []) {
-        const alignment = row.content?.[columnIndex]?.attrs?.align
-        if (alignment === 'left' || alignment === 'center' || alignment === 'right') return alignment
-      }
-      return null
-    })
-    if (alignments.every(alignment => alignment === null)) return markdown
-
-    const lines = markdown.split('\n')
-    lines[2] = `| ${alignments.map(alignment => (
-      alignment === 'left' ? ':---' : alignment === 'center' ? ':---:' : alignment === 'right' ? '---:' : '---'
-    )).join(' | ')} |`
-    return lines.join('\n')
-  },
-})
-
-function addTableCellAlignment() {
-  return {
-    align: {
-      default: null,
-      parseHTML: (element: HTMLElement) => {
-        const value = element.getAttribute('data-align') ?? element.style.textAlign
-        return value === 'left' || value === 'center' || value === 'right' ? value : null
-      },
-      renderHTML: (attributes: { align?: string | null }) => (
-        attributes.align === 'left' || attributes.align === 'center' || attributes.align === 'right'
-          ? { 'data-align': attributes.align }
-          : {}
-      ),
-    },
-  }
-}
-
-const MarkdownTableCell = TableCell.extend({
-  addAttributes() {
-    return { ...this.parent?.(), ...addTableCellAlignment() }
-  },
-})
-
-const MarkdownTableHeader = TableHeader.extend({
-  addAttributes() {
-    return { ...this.parent?.(), ...addTableCellAlignment() }
-  },
-})
-
-function normalizePastedTableNode(
-  node: ProseMirrorNode,
-  tableCellType: NodeType,
-  tableHeaderType: NodeType
-): ProseMirrorNode {
-  if (node.type.name === 'table' && node.childCount > 0) {
-    const firstRow = node.firstChild
-    const isHeaderlessTable = firstRow
-      && firstRow.childCount > 0
-      && Array.from({ length: firstRow.childCount }, (_, index) => firstRow.child(index))
-        .every(cell => cell.type === tableCellType)
-
-    if (firstRow && isHeaderlessTable) {
-      const headerCells = Array.from({ length: firstRow.childCount }, (_, index) => {
-        const cell = firstRow.child(index)
-        return tableHeaderType.create(cell.attrs, cell.content, cell.marks)
-      })
-      const rows = [firstRow.copy(Fragment.fromArray(headerCells))]
-
-      for (let index = 1; index < node.childCount; index += 1) {
-        rows.push(node.child(index))
-      }
-
-      return node.copy(Fragment.fromArray(rows))
-    }
-  }
-
-  if (node.isLeaf) return node
-
-  const content = normalizePastedTableFragment(node.content, tableCellType, tableHeaderType)
-  return content.eq(node.content) ? node : node.copy(content)
-}
-
-function normalizePastedTableFragment(
-  fragment: Fragment,
-  tableCellType: NodeType,
-  tableHeaderType: NodeType
-): Fragment {
-  const nodes: ProseMirrorNode[] = []
-  fragment.forEach(node => {
-    nodes.push(normalizePastedTableNode(node, tableCellType, tableHeaderType))
-  })
-  return Fragment.fromArray(nodes)
-}
-
-// 自定义扩展：处理粘贴 Markdown 文本
-const PasteMarkdown = Extension.create({
-  name: 'pasteMarkdown',
-
-  addProseMirrorPlugins() {
-    const { editor } = this
-    return [
-      new Plugin({
-        props: {
-          transformPasted(slice) {
-            const { tableCell, tableHeader } = editor.schema.nodes
-            if (!tableCell || !tableHeader) return slice
-
-            const content = normalizePastedTableFragment(slice.content, tableCell, tableHeader)
-            return content.eq(slice.content)
-              ? slice
-              : new Slice(content, slice.openStart, slice.openEnd)
-          },
-          handlePaste(_view, event, slice) {
-            const clipboard = event.clipboardData
-            const rawText = clipboard?.getData('text/plain')
-
-            if (!rawText) {
-              return false
-            }
-
-            const text = stripUnsupportedMarkdownControlCharacters(rawText)
-
-            const { selection, schema } = _view.state
-            const codeBlockType = schema.nodes.codeBlock
-            const isPastingInsideCodeBlock =
-              codeBlockType != null &&
-              selection.$from.parent.type === codeBlockType &&
-              selection.$to.parent.type === codeBlockType
-
-            if (isPastingInsideCodeBlock) {
-              _view.dispatch(_view.state.tr.insertText(text, selection.from, selection.to))
-              return true
-            }
-
-            const table = parseStandaloneMarkdownTable(text)
-            if (table) {
-              editor.commands.insertContent(table)
-              return true
-            }
-
-            // Leave the parsed ProseMirror slice intact. Markdown treats a
-            // deliberate empty paragraph and a block separator identically.
-            if (hasEmptyParagraph(slice) && clipboard?.getData('text/html').includes('data-pm-slice=')) {
-              return false
-            }
-
-            // 检查文本是否看起来像 Markdown
-            if (looksLikeMarkdown(text)) {
-              // 使用 editor.commands.insertContent 插入 Markdown 内容
-              editor.commands.insertContent(text, { contentType: 'markdown' })
-              return true
-            }
-
-            return false
-          },
-        },
-      }),
-    ]
-  },
-})
-
-interface BlurSelectionState {
-  focused: boolean
-  from: number
-  to: number
-}
-
-interface SelfHostedRemoteCursor {
-  deviceId: string
-  label: string
-  anchor: number
-  head: number
-  coordinateSpace: 'markdown' | 'prosemirror'
-}
-
-const selfHostedRemoteCursorPluginKey = new PluginKey<SelfHostedRemoteCursor[]>('selfHostedRemoteCursors')
-const REMOTE_CURSOR_COLORS = ['#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2']
-
-function remoteCursorColor(deviceId: string) {
-  let hash = 0
-  for (const character of deviceId) hash = (Math.imul(hash, 31) + character.charCodeAt(0)) | 0
-  return REMOTE_CURSOR_COLORS[Math.abs(hash) % REMOTE_CURSOR_COLORS.length]!
-}
-
-function createRemoteCursorDecorations(
-  doc: ProseMirrorNode,
-  cursors: SelfHostedRemoteCursor[],
-) {
-  const decorations: Decoration[] = []
-  const maxPosition = doc.content.size
-  for (const cursor of cursors) {
-    const anchor = Math.max(0, Math.min(cursor.anchor, maxPosition))
-    const head = Math.max(0, Math.min(cursor.head, maxPosition))
-    const color = remoteCursorColor(cursor.deviceId)
-    if (anchor !== head) {
-      decorations.push(Decoration.inline(Math.min(anchor, head), Math.max(anchor, head), {
-        style: `background-color: color-mix(in srgb, ${color} 22%, transparent);`,
-        class: 'self-hosted-remote-selection',
-      }))
-    }
-    decorations.push(Decoration.widget(head, () => {
-      const cursorElement = document.createElement('span')
-      cursorElement.className = 'self-hosted-remote-cursor'
-      cursorElement.style.borderColor = color
-      cursorElement.setAttribute('aria-label', `${cursor.label} 的光标`)
-      const label = document.createElement('span')
-      label.className = 'self-hosted-remote-cursor-label'
-      label.style.backgroundColor = color
-      label.textContent = cursor.label
-      cursorElement.append(label)
-      return cursorElement
-    }, { key: cursor.deviceId, side: 1 }))
-  }
-  return DecorationSet.create(doc, decorations)
-}
-
-const SelfHostedRemoteCursors = Extension.create({
-  name: 'selfHostedRemoteCursors',
-
-  addProseMirrorPlugins() {
-    return [new Plugin<SelfHostedRemoteCursor[]>({
-      key: selfHostedRemoteCursorPluginKey,
-      state: {
-        init: () => [],
-        apply(transaction, current) {
-          const next = transaction.getMeta(selfHostedRemoteCursorPluginKey) as SelfHostedRemoteCursor[] | undefined
-          if (next) return next
-          return current.map(cursor => ({
-            ...cursor,
-            anchor: transaction.mapping.map(cursor.anchor),
-            head: transaction.mapping.map(cursor.head),
-          }))
-        },
-      },
-      props: {
-        decorations(state) {
-          return createRemoteCursorDecorations(
-            state.doc,
-            selfHostedRemoteCursorPluginKey.getState(state) ?? [],
-          )
-        },
-      },
-    })]
-  },
-})
-
-function updateSelfHostedRemoteCursors(
-  editor: TipTapReactEditor,
-  cursors: SelfHostedRemoteCursor[],
-) {
-  editor.view.dispatch(editor.state.tr.setMeta(selfHostedRemoteCursorPluginKey, cursors))
-}
-
-function projectRemoteCursorPosition(position: number, fromLength: number, toLength: number) {
-  const safePosition = Math.max(0, Math.min(position, fromLength))
-  if (fromLength <= 0 || toLength <= 0) return 0
-  return Math.round((safePosition / fromLength) * toLength)
-}
-
-function projectRemoteCursor(
-  cursor: SelfHostedRemoteCursor,
-  coordinateSpace: SelfHostedRemoteCursor['coordinateSpace'],
-  markdownLength: number,
-  proseMirrorLength: number,
-): SelfHostedRemoteCursor {
-  if (cursor.coordinateSpace === coordinateSpace) return cursor
-  const [fromLength, toLength] = coordinateSpace === 'markdown'
-    ? [proseMirrorLength, markdownLength]
-    : [markdownLength, proseMirrorLength]
-  return {
-    ...cursor,
-    anchor: projectRemoteCursorPosition(cursor.anchor, fromLength, toLength),
-    head: projectRemoteCursorPosition(cursor.head, fromLength, toLength),
-    coordinateSpace,
-  }
-}
-
-function getEditorPresenceSelection(editor: TipTapReactEditor) {
-  const selection = editor.state.selection
-  if (isFullDocumentSelection(selection, editor.state.doc.content.size)) {
-    return { anchor: selection.head, head: selection.head }
-  }
-  return { anchor: selection.anchor, head: selection.head }
-}
-
-interface TextReplacement {
-  from: number
-  to: number
-  insert: string
-}
-
-function singleTextReplacement(base: string, next: string): TextReplacement {
-  const prefixLimit = Math.min(base.length, next.length)
-  let from = 0
-  while (from < prefixLimit && base[from] === next[from]) from++
-
-  const suffixLimit = Math.min(base.length, next.length) - from
-  let suffix = 0
-  while (suffix < suffixLimit
-    && base[base.length - 1 - suffix] === next[next.length - 1 - suffix]) {
-    suffix++
-  }
-  return {
-    from,
-    to: base.length - suffix,
-    insert: next.slice(from, next.length - suffix),
-  }
-}
-
-function mergeCollaborationSetupMarkdown(base: string, local: string, remote: string) {
-  if (local === base) return remote
-  if (remote === base || local === remote) return local
-
-  const localChange = singleTextReplacement(base, local)
-  const remoteChange = singleTextReplacement(base, remote)
-  if (localChange.from === remoteChange.from
-    && localChange.to === remoteChange.to
-    && localChange.insert === remoteChange.insert) {
-    return remote
-  }
-
-  if (localChange.to <= remoteChange.from) {
-    return remote.slice(0, localChange.from)
-      + localChange.insert
-      + remote.slice(localChange.to)
-  }
-  if (remoteChange.to <= localChange.from) {
-    const remoteOffset = remoteChange.insert.length - (remoteChange.to - remoteChange.from)
-    const from = localChange.from + remoteOffset
-    const to = localChange.to + remoteOffset
-    return remote.slice(0, from) + localChange.insert + remote.slice(to)
-  }
-  return null
-}
-
-const blurSelectionPluginKey = new PluginKey<BlurSelectionState>('blurSelectionHighlight')
-
-function isFullDocumentRange(from: number, to: number, docSize: number): boolean {
-  const start = Math.min(from, to)
-  const end = Math.max(from, to)
-
-  if (start === end || docSize <= 0) {
-    return false
-  }
-
-  if (start <= 0 && end >= docSize) {
-    return true
-  }
-
-  return docSize > 2 && start <= 1 && end >= docSize - 1
-}
-
-function isFullDocumentSelection(selection: Selection, docSize: number): boolean {
-  if (selection.empty) {
-    return false
-  }
-
-  return selection instanceof AllSelection || isFullDocumentRange(selection.from, selection.to, docSize)
-}
-
-function isFocusWithinEditor(view: EditorView): boolean {
-  const activeElement = view.dom.ownerDocument.activeElement
-
-  return view.hasFocus() || Boolean(activeElement && view.dom.contains(activeElement))
-}
-
-const BlurSelectionHighlight = Extension.create({
-  name: 'blurSelectionHighlight',
-
-  addProseMirrorPlugins() {
-    const { editor } = this
-    let pendingBlurFrame: number | null = null
-    let pendingBlurWindow: Window | null = null
-    let pendingFocusFrame: number | null = null
-    let pendingFocusWindow: Window | null = null
-    let pointerSelecting = false
-
-    const cancelPendingBlur = () => {
-      if (pendingBlurFrame === null) {
-        return
-      }
-
-      pendingBlurWindow?.cancelAnimationFrame(pendingBlurFrame)
-      pendingBlurFrame = null
-      pendingBlurWindow = null
-    }
-
-    const cancelPendingFocus = () => {
-      if (pendingFocusFrame === null) return
-      pendingFocusWindow?.cancelAnimationFrame(pendingFocusFrame)
-      pendingFocusFrame = null
-      pendingFocusWindow = null
-    }
-
-    const scheduleFocusedSelection = (view: EditorView) => {
-      if (view.isDestroyed || pointerSelecting || !isFocusWithinEditor(view)) return
-      cancelPendingBlur()
-      if (pendingFocusFrame !== null) return
-      pendingFocusWindow = view.dom.ownerDocument.defaultView
-      if (!pendingFocusWindow) return
-
-      pendingFocusFrame = pendingFocusWindow.requestAnimationFrame(() => {
-        pendingFocusFrame = null
-        pendingFocusWindow = null
-        if (view.isDestroyed || view.composing || pointerSelecting || !isFocusWithinEditor(view)) return
-        const current = blurSelectionPluginKey.getState(view.state)
-        if (!current || (current.focused && current.from === current.to)) return
-
-        const tr = view.state.tr
-        // Removing decoration spans can write the model selection back to the
-        // DOM. Read the completed pointer selection first so an old range
-        // cannot replace the caret or range the browser has just placed.
-        if (view.hasFocus() && tr.selection instanceof TextSelection) {
-          const nativeSelection = view.dom.ownerDocument.getSelection()
-          const anchorNode = nativeSelection?.anchorNode
-          const focusNode = nativeSelection?.focusNode
-          if (!nativeSelection || !anchorNode || !focusNode
-            || !view.dom.contains(anchorNode) || !view.dom.contains(focusNode)) return
-
-          try {
-            const anchor = view.posAtDOM(anchorNode, nativeSelection.anchorOffset)
-            const head = view.posAtDOM(focusNode, nativeSelection.focusOffset)
-            if (anchor !== tr.selection.anchor || head !== tr.selection.head) {
-              tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)))
-            }
-          } catch {
-            return
-          }
-        }
-
-        view.dispatch(tr.setMeta(blurSelectionPluginKey, {
-          focused: true,
-          from: 0,
-          to: 0,
-        }).setMeta('addToHistory', false))
-      })
-    }
-
-    const setBlurredIfFocusLeftEditor = (view: EditorView) => {
-      if (view.isDestroyed) return
-      if (isFocusWithinEditor(view)) {
-        return
-      }
-
-      const { selection } = view.state
-      const { from, to } = selection
-      const shouldKeepSelection = from !== to && !isFullDocumentSelection(selection, view.state.doc.content.size)
-      view.dispatch(view.state.tr.setMeta(blurSelectionPluginKey, {
-        focused: false,
-        from: shouldKeepSelection ? from : 0,
-        to: shouldKeepSelection ? to : 0,
-      }))
-    }
-
-    return [
-      new Plugin<BlurSelectionState>({
-        key: blurSelectionPluginKey,
-        view: view => {
-          const ownerDocument = view.dom.ownerDocument
-          const ownerWindow = ownerDocument.defaultView
-          const finishPointerSelection = () => {
-            if (!pointerSelecting) return
-            pointerSelecting = false
-            scheduleFocusedSelection(view)
-          }
-          const cancelPointerSelection = () => {
-            pointerSelecting = false
-            cancelPendingFocus()
-          }
-          ownerDocument.addEventListener('pointerup', finishPointerSelection, true)
-          ownerDocument.addEventListener('pointercancel', finishPointerSelection, true)
-          ownerWindow?.addEventListener('blur', cancelPointerSelection)
-
-          return {
-            destroy() {
-              ownerDocument.removeEventListener('pointerup', finishPointerSelection, true)
-              ownerDocument.removeEventListener('pointercancel', finishPointerSelection, true)
-              ownerWindow?.removeEventListener('blur', cancelPointerSelection)
-              cancelPendingBlur()
-              cancelPendingFocus()
-            },
-          }
-        },
-        state: {
-          init: () => ({
-            focused: false,
-            from: 0,
-            to: 0,
-          }),
-          apply(tr, value) {
-            const meta = tr.getMeta(blurSelectionPluginKey) as BlurSelectionState | undefined
-            if (meta) return meta
-
-            const focused = tr.selectionSet && editor.isFocused ? true : value.focused
-            const keepRange = !focused && !tr.selection.empty
-              && !isFullDocumentSelection(tr.selection, tr.doc.content.size)
-            return {
-              focused,
-              from: keepRange ? tr.selection.from : 0,
-              to: keepRange ? tr.selection.to : 0,
-            }
-          },
-        },
-        props: {
-          decorations(state) {
-            const pluginState = blurSelectionPluginKey.getState(state)
-            if (!pluginState || pluginState.focused || pluginState.from === pluginState.to) {
-              return DecorationSet.empty
-            }
-
-            const from = Math.max(0, Math.min(pluginState.from, state.doc.content.size))
-            const to = Math.max(0, Math.min(pluginState.to, state.doc.content.size))
-            if (from === to || isFullDocumentRange(from, to, state.doc.content.size)) {
-              return DecorationSet.empty
-            }
-
-            return DecorationSet.create(state.doc, [
-              Decoration.inline(Math.min(from, to), Math.max(from, to), {
-                class: 'tiptap-blur-selection',
-              }),
-            ])
-          },
-          handleDOMEvents: {
-            focus(view) {
-              cancelPendingBlur()
-              scheduleFocusedSelection(view)
-              return false
-            },
-            pointerdown(_view, event) {
-              if (event.button !== 0 || !event.isPrimary) return false
-              pointerSelecting = true
-              cancelPendingBlur()
-              cancelPendingFocus()
-              return false
-            },
-            blur(view) {
-              cancelPendingFocus()
-              cancelPendingBlur()
-              pendingBlurWindow = view.dom.ownerDocument.defaultView
-
-              if (!pendingBlurWindow) {
-                setBlurredIfFocusLeftEditor(view)
-                return false
-              }
-
-              pendingBlurFrame = pendingBlurWindow.requestAnimationFrame(() => {
-                pendingBlurFrame = null
-                pendingBlurWindow = null
-                setBlurredIfFocusLeftEditor(view)
-              })
-
-              return false
-            },
-          },
-        },
-      }),
-    ]
-  },
-})
-
-const MARKDOWN_TABLE_SEPARATOR_CELL_RE = /^:?-+:?$/
-const EMPTY_MARKDOWN_PLACEHOLDER_LINES = new Set(['&nbsp;', '&#x20;', '&#32;'])
-
-function isEmptyMarkdownPlaceholderLine(line: string): boolean {
-  const trimmed = line.trim()
-  return trimmed === '' || EMPTY_MARKDOWN_PLACEHOLDER_LINES.has(trimmed)
-}
-
-function splitMarkdownTableRow(line: string): string[] | null {
-  const trimmed = line.trim()
-  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return null
-
-  return trimmed
-    .slice(1, -1)
-    .split('|')
-    .map(cell => cell.trim())
-}
-
-function parseStandaloneMarkdownTable(markdown: string): JSONContent | null {
-  const allLines = markdown.split(/\r?\n/)
-  let firstContentLine = 0
-  let lastContentLine = allLines.length
-
-  while (firstContentLine < lastContentLine && isEmptyMarkdownPlaceholderLine(allLines[firstContentLine] ?? '')) {
-    firstContentLine += 1
-  }
-  while (lastContentLine > firstContentLine && isEmptyMarkdownPlaceholderLine(allLines[lastContentLine - 1] ?? '')) {
-    lastContentLine -= 1
-  }
-
-  const lines = allLines.slice(firstContentLine, lastContentLine)
-  if (lines.length < 2) return null
-
-  const header = splitMarkdownTableRow(lines[0] ?? '')
-  const separator = splitMarkdownTableRow(lines[1] ?? '')
-  if (
-    !header
-    || !separator
-    || header.length === 0
-    || header.length !== separator.length
-    || !separator.every(cell => MARKDOWN_TABLE_SEPARATOR_CELL_RE.test(cell))
-  ) {
-    return null
-  }
-
-  const rows = lines.slice(2).map(splitMarkdownTableRow)
-  if (rows.some(row => !row || row.length !== header.length)) return null
-
-  const createCell = (type: 'tableHeader' | 'tableCell', text: string): JSONContent => ({
-    type,
-    content: [{
-      type: 'paragraph',
-      content: text ? [{ type: 'text', text }] : [],
-    }],
-  })
-
-  return {
-    type: 'table',
-    content: [
-      {
-        type: 'tableRow',
-        content: header.map(cell => createCell('tableHeader', cell)),
-      },
-      ...rows.map(row => ({
-        type: 'tableRow',
-        content: row!.map(cell => createCell('tableCell', cell)),
-      })),
-    ],
-  }
-}
-
-function getPlainTextTableClipboardContent(slice: Slice): string | null {
-  let isPlainText = true
-  slice.content.descendants(node => {
-    if (
-      node.marks.length > 0
-      || (node.type.name !== 'paragraph' && node.type.name !== 'text' && node.type.name !== 'hardBreak')
-    ) {
-      isPlainText = false
-    }
-    return isPlainText
-  })
-  if (!isPlainText) return null
-
-  // Paragraph serialization adds blank lines between rows. Preserve the literal
-  // line structure only when the complete plain-text selection forms a table.
-  const text = slice.content.textBetween(0, slice.content.size, '\n', '\n')
-  return parseStandaloneMarkdownTable(text) ? text : null
-}
-
-function containsMarkdownTable(text: string): boolean {
-  const lines = text.split(/\r?\n/)
-
-  return lines.some((line, index) => {
-    // A table needs a header followed by a delimiter row. A pipe in prose
-    // alone should not switch the paste to Markdown parsing.
-    if (index === 0 || !lines[index - 1].includes('|') || !line.includes('|')) return false
-
-    const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|')
-    return cells.every(cell => MARKDOWN_TABLE_SEPARATOR_CELL_RE.test(cell.trim()))
-  })
-}
-
-// 简单的启发式函数：检查文本是否看起来像 Markdown
-function looksLikeMarkdown(text: string): boolean {
-  return (
-    containsMarkdownTable(text) || // 表格，包括前后带正文的 Markdown
-    /^#{1,6}\s/.test(text) || // 标题
-    /\*\*[^*]+\*\*/.test(text) || // 粗体
-    /\*[^*]+\*/.test(text) || // 斜体
-    /\[.+\]\(.+\)/.test(text) || // 链接
-    /^[-*+]\s/.test(text) || // 无序列表
-    /^\d+\.\s/.test(text) || // 有序列表
-    /^>\s/.test(text) || // 引用
-    /^```[\s\S]*```$/.test(text) || // 代码块
-    /`[^`]+`/.test(text) || // 行内代码
-    text.includes('\\$') || // 转义的美元符号
-    /\$\$[\s\S]+?\$\$/.test(text) || // 块级公式
-    /(^|[^\$])\$[^\$\n]+\$(?!\$)/.test(text) // 行内公式
   )
 }
 
@@ -2397,16 +352,6 @@ type MobileSheetMode =
   | 'table-align'
   | 'table-more'
   | null
-
-function blurActiveEditableElement() {
-  const activeElement = document.activeElement
-  if (
-    activeElement instanceof HTMLElement
-    && activeElement.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
-  ) {
-    activeElement.blur()
-  }
-}
 
 function clampSelectionPosition(value: number, docSize: number): number {
   return Math.max(0, Math.min(value, docSize))
@@ -2538,6 +483,16 @@ export function TipTapEditor({
     to: initialEditorViewState?.sourceSelectionTo ?? 0,
   })
   const sourceEditorControllerRef = useRef<SourceMarkdownEditorController | null>(null)
+  const [sourceRange, setSourceRange] = useState<{ from: number; to: number } | null>(null)
+  const sourceHistory = useRef<SourceHistory | null>(null)
+  const sourceProgress = useRef<number | undefined>(undefined)
+  const visualProgress = useRef<number | undefined>(undefined)
+  const modeBookmark = useRef<{
+    doc: CoreEditor['state']['doc']
+    visual: CoreEditor['state']['selection']
+    source: { from: number; to: number }
+  } | null>(null)
+  const localSourceEdit = useRef(false)
   const pendingSourceSearchRef = useRef(false)
   const [markdownParseError, setMarkdownParseError] = useState<string | null>(null)
   const [isLargeDocument, setIsLargeDocument] = useState(
@@ -2567,6 +522,7 @@ export function TipTapEditor({
   }, [])
   const activeFilePathRef = useRef(activeFilePath)
   activeFilePathRef.current = activeFilePath
+  const uploadPreviewsRef = useRef(new Map<string, Array<() => UploadPreview>>())
   const imageSourceContextSubscribersRef = useRef(new Set<() => void>())
 
   useEffect(() => {
@@ -2611,7 +567,8 @@ export function TipTapEditor({
       void setEditorViewMode(mode)
     }
   }, [activeFilePath, applyLayoutPreferences, hasRecordTools, setEditorViewMode, setEditorViewState])
-  const useLargeDocumentSourceFallback = ENABLE_LARGE_DOCUMENT_SOURCE_FALLBACK && isLargeDocument
+  const [deferLargeFile, setDeferLargeFile] = useState(isLargeDocument)
+  const useLargeDocumentSourceFallback = enableLargeDocumentMode && deferLargeFile
   const shouldDeferVisualParsing = useLargeDocumentSourceFallback && !largeDocumentVisualOverride
   const shouldDeferVisualParsingRef = useRef(shouldDeferVisualParsing)
   shouldDeferVisualParsingRef.current = shouldDeferVisualParsing
@@ -2642,10 +599,6 @@ export function TipTapEditor({
   useEffect(() => {
     sourceMarkdownRef.current = sourceMarkdown
   }, [sourceMarkdown])
-
-  // Math dialog state
-  const [mathDialogOpen, setMathDialogOpen] = useState(false)
-  const [mathType, setMathType] = useState<'inline' | 'block'>('inline')
 
   // Search and replace panel state
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
@@ -2691,7 +644,6 @@ export function TipTapEditor({
   const selfHostedCollaborationRef = useRef<MarkdownCollaborationController | null>(null)
   const canonicalExternalUpdateSequenceRef = useRef(0)
   const restoredViewPathRef = useRef<string | null>(null)
-  const restoreEditorViewStateRef = useRef<(path: string, attempt?: number) => void>(() => {})
   const lastViewStateRef = useRef<{
     path: string
     selectionFrom: number
@@ -2714,14 +666,6 @@ export function TipTapEditor({
     }
   }, [isSourceView])
   const sourceSelectionQuoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const markdownChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const collaborationChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingCollaborationEditorRef = useRef<TipTapReactEditor | null>(null)
-  const hasPendingMarkdownChangeRef = useRef(false)
-  const visualMarkdownSnapshotRef = useRef<{
-    doc: ProseMirrorNode
-    markdown: string
-  } | null>(null)
   const needsVisualMarkdownStateRef = useRef(false)
   needsVisualMarkdownStateRef.current = selfHostedCollaborators.length > 0
     || Boolean(developerMode && developerPerformanceInfo)
@@ -2730,9 +674,7 @@ export function TipTapEditor({
   const viewStatePersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorDragHandleTargetRef = useRef<EditorBlockTarget | null>(null)
   const editorBlockMenuTargetRef = useRef<EditorBlockTarget | null>(null)
-  const editorBlockPointerDragStateRef = useRef<EditorBlockPointerDragState | null>(null)
-  const editorBlockMenuOpenRef = useRef(false)
-  const editorDragHandleElementRef = useRef<HTMLElement | null>(null)
+  const blockHandleRef = useRef<ReturnType<typeof registerBlockHandle> | null>(null)
   const [editorDragHandleElement, setEditorDragHandleElement] = useState<HTMLElement | null>(null)
   const editorShortcuts = useEditorShortcutStore((state) => state.shortcuts)
   const editorShortcutsRef = useRef(editorShortcuts)
@@ -2754,77 +696,13 @@ export function TipTapEditor({
     onContentDirtyRef.current = onContentDirty
   }, [onContentDirty])
 
-  const getVisualMarkdownSnapshot = useCallback((targetEditor: TipTapReactEditor) => {
-    // ProseMirror documents are immutable; selection and metadata transactions
-    // can share the canonical snapshot without walking the entire document.
-    const doc = targetEditor.state.doc
-    const cached = visualMarkdownSnapshotRef.current
-    if (cached?.doc === doc) return cached.markdown
-
-    const markdown = normalizeMarkdownPlaceholders(targetEditor.getMarkdown())
-    visualMarkdownSnapshotRef.current = { doc, markdown }
-    return markdown
-  }, [])
-
-  const flushMarkdownChange = useCallback((targetEditor: TipTapReactEditor) => {
-    if (markdownChangeTimerRef.current) {
-      clearTimeout(markdownChangeTimerRef.current)
-      markdownChangeTimerRef.current = null
-    }
-
-    if (
-      !hasPendingMarkdownChangeRef.current
-      || targetEditor.isDestroyed
-    ) {
-      return
-    }
-
-    const markdown = getVisualMarkdownSnapshot(targetEditor)
-    hasPendingMarkdownChangeRef.current = false
-    sourceMarkdownRef.current = markdown
-    const wasLargeDocument = isLargeDocumentRef.current
-    const nextIsLargeDocument = classifyCanonicalMarkdownRef.current(markdown)
-    // Visual mode reads the latest text from the canonical ref. Keep the full
-    // string out of React updates unless a visible consumer actually needs it.
-    if ((nextIsLargeDocument || wasLargeDocument !== nextIsLargeDocument)
-      && (isSourceViewRef.current || ENABLE_LARGE_DOCUMENT_SOURCE_FALLBACK || needsVisualMarkdownStateRef.current)) {
-      setSourceMarkdown(markdown)
-    }
-    onChangeRef.current?.(markdown)
-    selfHostedCollaborationRef.current?.applyLocal(markdown)
-  }, [getVisualMarkdownSnapshot])
-
-  const scheduleMarkdownChange = useCallback((targetEditor: TipTapReactEditor) => {
-    hasPendingMarkdownChangeRef.current = true
-    if (markdownChangeTimerRef.current) {
-      clearTimeout(markdownChangeTimerRef.current)
-    }
-
-    markdownChangeTimerRef.current = setTimeout(() => {
-      markdownChangeTimerRef.current = null
-      flushMarkdownChange(targetEditor)
-    }, 500)
-  }, [flushMarkdownChange])
-
-  const flushCollaborationChange = useCallback(() => {
-    if (collaborationChangeTimerRef.current) {
-      clearTimeout(collaborationChangeTimerRef.current)
-      collaborationChangeTimerRef.current = null
-    }
-    const targetEditor = pendingCollaborationEditorRef.current
-    pendingCollaborationEditorRef.current = null
-    if (!targetEditor || targetEditor.isDestroyed || externalUpdateCounterRef.current > 0) return
-    selfHostedCollaborationRef.current?.applyLocal(getVisualMarkdownSnapshot(targetEditor))
-  }, [getVisualMarkdownSnapshot])
-
-  const scheduleCollaborationChange = useCallback((targetEditor: TipTapReactEditor) => {
-    pendingCollaborationEditorRef.current = targetEditor
-    if (collaborationChangeTimerRef.current) return
-    collaborationChangeTimerRef.current = setTimeout(() => {
-      collaborationChangeTimerRef.current = null
-      flushCollaborationChange()
-    }, 120)
-  }, [flushCollaborationChange])
+  const {
+    hasPendingMarkdownChangeRef, visualMarkdownSnapshotRef, getVisualMarkdownSnapshot,
+    flushMarkdownChange, scheduleMarkdownChange, flushCollaborationChange, scheduleCollaborationChange,
+  } = useEditorPersistence({
+    sourceMarkdownRef, setSourceMarkdown, isLargeDocumentRef, classifyCanonicalMarkdownRef,
+    isSourceViewRef, needsVisualMarkdownStateRef, onChangeRef, selfHostedCollaborationRef, externalUpdateCounterRef,
+  })
 
   const runEditorShortcutCommand = useCallback((id: EditorShortcutCommandId, targetEditor: CoreEditor) => {
     return editorShortcutHandlersRef.current[id]?.(targetEditor) ?? false
@@ -2842,6 +720,10 @@ export function TipTapEditor({
       pendingSyncUpdateRef.current = null
       restoredViewPathRef.current = null
       sourceMarkdownRef.current = initialContent
+      sourceProgress.current = undefined
+      visualProgress.current = undefined
+      localSourceEdit.current = false
+      modeBookmark.current = null
       const savedViewState = getEditorViewState(activeFilePath)
       sourceSelectionRef.current = {
         from: savedViewState?.sourceSelectionFrom ?? 0,
@@ -2852,6 +734,7 @@ export function TipTapEditor({
         && isLargeMarkdownDocument(initialContent)
       isLargeDocumentRef.current = nextIsLargeDocument
       setIsLargeDocument(nextIsLargeDocument)
+      setDeferLargeFile(nextIsLargeDocument)
       setHasUnparsedSourceChanges(false)
       setLargeDocumentVisualOverride(Boolean(savedViewState?.largeDocumentVisualOverride))
       setIsPreparingLargeDocumentVisual(false)
@@ -2859,6 +742,8 @@ export function TipTapEditor({
     }
   }, [activeFilePath, enableLargeDocumentMode, getEditorViewState, initialContent, isMobile])
 
+  const writingExtensions = useMemo(() =>
+    editorExtensions(placeholderText, () => !isSourceViewRef.current), [placeholderText])
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -2869,64 +754,7 @@ export function TipTapEditor({
       HeadingFolding.configure({
         label: (collapsed) => t(collapsed ? 'headingFolding.expand' : 'headingFolding.collapse'),
       }),
-      GitHubAlertBlockquoteEditor,
-      StarterKit.configure({
-        blockquote: false,
-        listItem: false,
-        orderedList: false,
-        heading: {
-          levels: [1, 2, 3, 4, 5, 6],
-        },
-        codeBlock: false,
-        link: false,
-        paragraph: false,
-        underline: false,
-        dropcursor: false,
-      }),
-      MarkdownParagraph,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      PendingEditorUploads,
-      CurrentNodePlaceholder.configure({
-        placeholder: placeholderText,
-        showOnlyCurrent: true,
-      }),
-      Link.configure({
-        openOnClick: false,
-        protocols: ['file'],
-      }),
-      MarkdownTaskList,
-      MarkdownTaskItem.configure({
-        nested: true,
-      }),
-      StableCodeBlockLowlight.configure({
-        shouldHighlight: () => !isSourceViewRef.current,
-      }),
-      CharacterCount,
-      ColorHighlight.configure({
-        multicolor: true,
-      }),
-      TextColor,
-      Underline,
-      TextAlign.configure({
-        types: ['heading', 'paragraph'],
-      }),
-      Typography,
-      SearchAndReplace,
-      Dropcursor,
-      MarkdownTable.configure({
-        resizable: true,
-        renderWrapper: true,
-      }),
-      TableRow,
-      MarkdownTableHeader,
-      MarkdownTableCell,
-      SchemaMarkdown.configure({
-        indentation: {
-          style: 'space',
-          size: 2,
-        },
-      }),
+      ...writingExtensions,
       SlashCommand.configure({
         suggestion: suggestionOptions,
       }),
@@ -2950,6 +778,7 @@ export function TipTapEditor({
           imageDescription: tAgentDiff('imageDescription'), title: tAgentDiff('title'),
         },
       }),
+      MathEditing,
       EscapedDollar,
       InlineMath,
       BlockMath,
@@ -3081,6 +910,7 @@ export function TipTapEditor({
             minWidth,
             minHeight,
             alwaysPreserveAspectRatio,
+            takeUploadPreview: src => uploadPreviewsRef.current.get(src)?.shift()?.(),
             getSourceContextKey: () => activeFilePathRef.current || '',
             subscribeSourceContextChange: (callback) => {
               imageSourceContextSubscribersRef.current.add(callback)
@@ -3156,6 +986,17 @@ export function TipTapEditor({
     content: '',
     contentType: 'markdown',
     editable: editable && !isInitializingVisualContent,
+    onTransaction: ({ editor, transaction }) => {
+      if (!transaction.docChanged || !isHistoryTransaction(transaction) || !restoreMarkdownSnapshot(editor)) return
+      // An edit such as replacing **bold** with __bold__ does not trigger
+      // Tiptap's update event. Undo and redo still change the Markdown file.
+      if (transaction.before.eq(editor.state.doc) && isReadyRef.current && !externalUpdateCounterRef.current) {
+        markEditorPathMutation(activeFilePathRef.current)
+        onContentDirtyRef.current?.()
+        contentVersionRef.current++
+        scheduleMarkdownChange(editor)
+      }
+    },
     onUpdate: ({ editor }) => {
       // Bug fix: Only trigger onChange if editor is ready (not during initialization)
       // Using counter to handle rapid successive updates
@@ -3176,6 +1017,9 @@ export function TipTapEditor({
       }
     },
   })
+
+  useWritingModes(editor, scrollContainerRef, isActive && editable && !isSourceView
+    && scrollable && applyLayoutPreferences && !isInitializingVisualContent)
 
   const editorOperationEpochRef = useRef(0)
   const editorRequestsRef = useRef(new Set<AbortController>())
@@ -3263,21 +1107,19 @@ export function TipTapEditor({
         agentReviewActiveRef.current = false
         setAgentReviewActive(false)
       }
-      const parsedContent = options.preparedTokens?.source === content
-        ? parsePreparedMarkdown(targetEditor, options.preparedTokens)
-        : null
-      const editorContent = parsedContent ?? content
+      const { json: editorContent, blocks } = parseEditorMarkdown(targetEditor, content, options.preparedTokens)
       const chain = targetEditor.chain()
       let contentTransaction: Transaction | undefined
-      if (options.resetHistory) {
+      if (options.resetHistory || localSourceEdit.current) {
         chain.command(({ tr }) => {
           closeHistory(tr)
           return true
-        }).setMeta('addToHistory', false)
+        })
+        if (options.resetHistory) chain.setMeta('addToHistory', false)
       }
       chain
         .setContent(editorContent, {
-          contentType: typeof editorContent === 'string' ? 'markdown' : 'json',
+          contentType: 'json',
           emitUpdate: options.emitUpdate,
         })
         .command(({ tr }) => {
@@ -3321,6 +1163,7 @@ export function TipTapEditor({
       }
       // An unchanged visual document must retain its original source, including
       // syntax that the visual schema can only partially represent.
+      rememberMarkdown(targetEditor, content, blocks)
       visualMarkdownSnapshotRef.current = { doc: targetEditor.state.doc, markdown: content }
       setMarkdownParseError(null)
       setHasUnparsedSourceChanges(false)
@@ -3351,19 +1194,9 @@ export function TipTapEditor({
 
     isLargeDocumentRef.current = nextIsLargeDocument
     setIsLargeDocument(nextIsLargeDocument)
-    if (!ENABLE_LARGE_DOCUMENT_SOURCE_FALLBACK) return nextIsLargeDocument
-
-    // Classification can run from an external update before React commits the
-    // new mode. Keep the synchronous guards aligned with that transition.
-    shouldDeferVisualParsingRef.current = nextIsLargeDocument
-    isSourceViewRef.current = true
-    setLargeDocumentVisualOverride(false)
-    setHasUnparsedSourceChanges(true)
-    if (activeFilePath) {
-      setEditorViewState(activeFilePath, { largeDocumentVisualOverride: false })
-    }
+    // Never change modes underneath a writer who just crossed a threshold.
     return nextIsLargeDocument
-  }, [activeFilePath, enableLargeDocumentMode, setEditorViewState])
+  }, [enableLargeDocumentMode])
   classifyCanonicalMarkdownRef.current = classifyCanonicalMarkdown
 
   const handleSourceMarkdownChange = useCallback((value: string) => {
@@ -3371,6 +1204,7 @@ export function TipTapEditor({
     const normalizedValue = stripUnsupportedMarkdownControlCharacters(value)
     markEditorPathMutation(activeFilePathRef.current)
     selfHostedCollaborationRef.current?.markLocalActivity()
+    localSourceEdit.current = true
     sourceMarkdownRef.current = normalizedValue
     setSourceMarkdown(normalizedValue)
     setHasUnparsedSourceChanges(true)
@@ -3459,7 +1293,7 @@ export function TipTapEditor({
               const remoteMarkdown = setupAuthoritativeMarkdown
               const setupLocalMarkdown = isSourceViewRef.current
                 ? sourceMarkdownRef.current
-                : normalizeMarkdownPlaceholders(editor.getMarkdown())
+                : getVisualMarkdownSnapshot(editor)
               const mergedMarkdown = mergeCollaborationSetupMarkdown(
                 setupMergeBaseMarkdown,
                 setupLocalMarkdown,
@@ -3708,6 +1542,7 @@ export function TipTapEditor({
       if (event.path !== activeFilePath || event.workspacePath !== readingWorkspacePath) return
       if (event.phase === 'prepare') {
         if (event.readOnly && (!editingAllowed || hasPendingSuggestion || editor?.view.composing
+          || (editor && (isEditingMath(editor) || hasPendingEditorUploads(editor)))
           || sourceEditorControllerRef.current?.isComposing())) {
           event.resolve(false)
           return
@@ -3727,7 +1562,7 @@ export function TipTapEditor({
       if (event.readOnly) {
         editor?.commands.blur()
         setMobileSheetMode(null)
-        setMathDialogOpen(false)
+        if (editor) closeMathEditor(editor)
       }
     }
     emitter.on('editor-reading-mode', handleReadingMode)
@@ -3737,6 +1572,7 @@ export function TipTapEditor({
 
   const handleSourceSelectionChange = useCallback((selection: { from: number; to: number }) => {
     sourceSelectionRef.current = selection
+    setSourceRange(selection.from === selection.to ? null : selection)
     if (!isActive) return
     if (!sourceEditorControllerRef.current?.isFocused()) return
 
@@ -3875,7 +1711,7 @@ export function TipTapEditor({
   ])
 
   const handleEnterVisualMode = useCallback(() => {
-    if (!editor || !isActive || isPreparingLargeDocumentVisual) return
+    if (!editor || !isActive || isPreparingLargeDocumentVisual || sourceEditorControllerRef.current?.isComposing()) return
 
     setIsPreparingLargeDocumentVisual(true)
   }, [editor, isActive, isPreparingLargeDocumentVisual])
@@ -3888,7 +1724,8 @@ export function TipTapEditor({
     }
 
     const currentPath = activeFilePath
-    const parseTimer = window.setTimeout(() => {
+    const controller = new AbortController()
+    const parseTimer = window.setTimeout(async () => {
       if (
         activeFilePathRef.current !== currentPath
         || editor.isDestroyed
@@ -3898,13 +1735,24 @@ export function TipTapEditor({
         return
       }
 
-      classifyCanonicalMarkdown(sourceMarkdownRef.current)
+      const source = sourceMarkdownRef.current
+      const snapshot = visualMarkdownSnapshotRef.current
+      const reuse = isReadyRef.current && snapshot?.doc === editor.state.doc && snapshot.markdown === source
+      const prepared = reuse ? null : await prepareMarkdownTokens(currentPath, source, controller.signal).catch(() => null)
+      if (controller.signal.aborted || editor.isDestroyed || currentPath !== activeFilePathRef.current) return
+      if (source !== sourceMarkdownRef.current || sourceEditorControllerRef.current?.isComposing()) {
+        setIsPreparingLargeDocumentVisual(false)
+        return
+      }
+      classifyCanonicalMarkdown(source)
+      const keepHistory = isReadyRef.current && localSourceEdit.current
+      if (keepHistory && !reuse && snapshot?.doc === editor.state.doc) {
+        rememberMarkdown(editor, snapshot.markdown)
+      }
       isReadyRef.current = false
-      const didLoadVisualContent = trySetMarkdownContent(
-        editor,
-        sourceMarkdownRef.current,
-        { resetHistory: true }
-      )
+      const didLoadVisualContent = reuse || trySetMarkdownContent(editor, source, {
+        resetHistory: !keepHistory, preparedTokens: prepared, emitUpdate: false,
+      })
       setIsPreparingLargeDocumentVisual(false)
       if (!didLoadVisualContent) {
         setIsRestoringMobileView(false)
@@ -3917,21 +1765,39 @@ export function TipTapEditor({
       setIsInitializingVisualContent(false)
       onReady?.()
       onEditorReady?.(editor)
-      restoreEditorViewStateRef.current(currentPath)
-      setLargeDocumentVisualOverride(true)
-      setEditorViewState(currentPath, { largeDocumentVisualOverride: true })
+      localSourceEdit.current = false
+      setHasUnparsedSourceChanges(false)
+      setMarkdownParseError(null)
+      restoredViewPathRef.current = currentPath
+      const { doc, tr } = editor.state
+      const bookmark = modeBookmark.current
+      const range = sourceSelectionRef.current
+      if (reuse && bookmark?.doc === doc && bookmark.source.from === range.from && bookmark.source.to === range.to) {
+        editor.view.dispatch(tr.setSelection(bookmark.visual))
+      } else {
+        const mapped = mapViewSelection(doc, source, range, false)
+        editor.view.dispatch(tr.setSelection(TextSelection.between(doc.resolve(mapped.from), doc.resolve(mapped.to))))
+      }
+      modeBookmark.current = null
+      if (keepHistory && !reuse) editor.view.dispatch(closeHistory(editor.state.tr))
+      visualProgress.current = sourceEditorControllerRef.current?.progress()
+      setIsRestoringMobileView(false)
+      if (useLargeDocumentSourceFallback) {
+        setLargeDocumentVisualOverride(true)
+        setEditorViewState(currentPath, { largeDocumentVisualOverride: true })
+      }
       previousViewModeRef.current = 'visual'
       changeViewMode('visual')
     }, 0)
 
-    return () => window.clearTimeout(parseTimer)
+    return () => { controller.abort(); window.clearTimeout(parseTimer) }
   }, [
     activeFilePath,
     changeViewMode,
     classifyCanonicalMarkdown,
     editor,
     isActive,
-    isLargeDocument,
+    useLargeDocumentSourceFallback,
     isPreparingLargeDocumentVisual,
     onEditorReady,
     onReady,
@@ -3943,7 +1809,7 @@ export function TipTapEditor({
     if (!editor || previousViewModeRef.current === documentViewMode) return
 
     if (documentViewMode === 'source' && !markdownParseError
-      && !hasUnparsedSourceChanges && isInitializedRef.current) {
+      && !hasUnparsedSourceChanges && isInitializedRef.current && isReadyRef.current) {
       flushMarkdownChange(editor)
       const nextSourceMarkdown = getVisualMarkdownSnapshot(editor)
       sourceMarkdownRef.current = nextSourceMarkdown
@@ -3976,8 +1842,20 @@ export function TipTapEditor({
       return
     }
 
-    if (!editor) return
+    if (!editor || editor.view.composing) return
+    if (isEditingMath(editor)) {
+      editor.view.dom.querySelector<HTMLTextAreaElement>('[data-editing-math] textarea')?.focus()
+      toast({ title: t('controls.finishMath') })
+      return
+    }
+    if (hasPendingEditorUploads(editor)) {
+      toast({ title: tImage('waitForUpload') })
+      return
+    }
     const nextSourceMarkdown = getCurrentMarkdownSnapshot()
+    sourceSelectionRef.current = mapViewSelection(editor.state.doc, nextSourceMarkdown, editor.state.selection, true)
+    modeBookmark.current = { doc: editor.state.doc, visual: editor.state.selection, source: sourceSelectionRef.current }
+    sourceProgress.current = scrollFraction(scrollContainerRef.current)
     sourceMarkdownRef.current = nextSourceMarkdown
     setSourceMarkdown(nextSourceMarkdown)
     setHasUnparsedSourceChanges(false)
@@ -4000,6 +1878,8 @@ export function TipTapEditor({
     isSourceView,
     changeViewMode,
     setEditorViewState,
+    t,
+    tImage,
   ])
 
   useEffect(() => {
@@ -4017,352 +1897,18 @@ export function TipTapEditor({
   }, [editor, flushMarkdownChange, markdownParseError])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || isSourceView || isMobile || readOnly) return
-    const element = createDragHandleElement()
-    Object.assign(element.style, { position: 'fixed', visibility: 'hidden' })
-    // The ProseMirror DOM can be detached while switching source/visual views.
-    // Mount controls on the React-owned container, not its temporary parent.
-    const root = editorContainerRef.current
-    root?.appendChild(element)
-    editorDragHandleElementRef.current = element
-    setEditorDragHandleElement(element)
+    if (!editor || editor.isDestroyed || !isActive || isSourceView || isMobile || readOnly) return
+    const handle = registerBlockHandle(editor, target => { editorDragHandleTargetRef.current = target })
+    blockHandleRef.current = handle
+    setEditorDragHandleElement(handle.element)
     return () => {
-      element.remove()
-      if (editorDragHandleElementRef.current === element) {
-        editorDragHandleElementRef.current = null
-        editorDragHandleTargetRef.current = null
-      }
+      blockHandleRef.current = null
+      editorDragHandleTargetRef.current = null
+      editorBlockMenuTargetRef.current = null
+      handle.destroy()
+      setEditorDragHandleElement(null)
     }
-  }, [editor, isSourceView, isMobile, readOnly])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed || isSourceView || isMobile || readOnly) {
-      return
-    }
-
-    let dragFrame: number | null = null
-    let gutterFrame: number | null = null
-    let pendingGutterEvent: MouseEvent | null = null
-    const cancelGutterUpdate = () => {
-      if (gutterFrame !== null) cancelAnimationFrame(gutterFrame)
-      gutterFrame = null
-      pendingGutterEvent = null
-    }
-    const hideControls = () => {
-      const controls = editorDragHandleElementRef.current
-      if (controls) {
-        controls.style.visibility = 'hidden'
-        controls.dataset.gutterHover = 'false'
-      }
-    }
-
-    const updateGutterPosition = (event: MouseEvent) => {
-      if (editor.isDestroyed) return
-      if (!editor.isEditable) {
-        hideControls()
-        return
-      }
-      const controls = editorDragHandleElementRef.current
-      if (!controls || editorBlockMenuOpenRef.current || editorBlockPointerDragStateRef.current) return
-
-      const viewport = scrollContainerRef.current
-      const viewportBounds = viewport?.getBoundingClientRect()
-      const editorBounds = editor.view.dom.getBoundingClientRect()
-      // The document can extend behind the footer; only its visible viewport
-      // may activate the fixed-position block controls.
-      if (!viewport || !viewportBounds || viewportBounds.width <= 0 || viewportBounds.height <= 0
-        || editorBounds.width <= 0 || editorBounds.height <= 0
-        || event.clientX < Math.max(editorBounds.left - 64, viewportBounds.left)
-        || event.clientX >= Math.min(editorBounds.right, viewportBounds.right)
-        || event.clientY < Math.max(editorBounds.top, viewportBounds.top)
-        || event.clientY >= Math.min(editorBounds.bottom, viewportBounds.bottom)) {
-        hideControls()
-        return
-      }
-      if (event.target instanceof Node && controls.contains(event.target)) return
-      if (!(event.target instanceof Node) || !viewport.contains(event.target)) {
-        hideControls()
-        return
-      }
-
-      const current = resolveEditorBlockTarget(editorDragHandleTargetRef.current)
-      const currentDom = current ? editor.view.nodeDOM(current.from) : null
-      if (current && currentDom instanceof HTMLElement) {
-        const bounds = getEditorBlockHandleGeometry(editor, current.from, currentDom)
-        // Keep the target only inside its own row while crossing to its handle.
-        if (controls.style.visibility !== 'hidden'
-          && event.clientY >= bounds.top && event.clientY < bounds.bottom
-          && event.clientX >= bounds.left - 57 && event.clientX < bounds.left) return
-      }
-
-      const target = getEditorBlockTargetAtPoint(editor, event.clientX, event.clientY)
-      const dom = target ? editor.view.nodeDOM(target.from) : null
-      if (!target || !(dom instanceof HTMLElement)) {
-        hideControls()
-        return
-      }
-      const bounds = getEditorBlockHandleGeometry(editor, target.from, dom)
-      if (bounds.handleTop < viewportBounds.top
-        || bounds.handleTop + controls.offsetHeight > viewportBounds.bottom) {
-        hideControls()
-        return
-      }
-      editorDragHandleTargetRef.current = target
-      controls.dataset.gutterHover = 'true'
-      Object.assign(controls.style, {
-        position: 'fixed', left: `${bounds.left - 53}px`, top: `${bounds.handleTop}px`, visibility: 'visible',
-      })
-    }
-
-    const handleGutterMouseMove = (event: MouseEvent) => {
-      if (editor.isDestroyed || !event.isTrusted) return
-      pendingGutterEvent = event
-      if (gutterFrame !== null) return
-      gutterFrame = requestAnimationFrame(() => {
-        gutterFrame = null
-        const latestEvent = pendingGutterEvent
-        pendingGutterEvent = null
-        if (latestEvent) updateGutterPosition(latestEvent)
-      })
-    }
-
-    const finishPointerDrag = (event: PointerEvent, shouldMove: boolean) => {
-      const dragState = editorBlockPointerDragStateRef.current
-      if (!dragState || dragState.pointerId !== event.pointerId) {
-        return
-      }
-      // WebKit can coalesce pointer moves during a busy frame. A displaced
-      // release is still a drag even when no intermediate move was delivered.
-      if (shouldMove && Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY) >= 4) {
-        dragState.moved = true
-      }
-      const hadPendingFrame = dragFrame !== null
-      if (dragFrame !== null) {
-        cancelAnimationFrame(dragFrame)
-        dragFrame = null
-      }
-      // Flush only a pending frame. Otherwise commit the last visible preview;
-      // a new hit test on release could select a different side of the boundary.
-      if (shouldMove && dragState.moved && !editor.isDestroyed && editor.state.doc === dragState.startDoc
-        && (hadPendingFrame || dragState.pointerX !== event.clientX || dragState.pointerY !== event.clientY || dragState.indicatorPos === null)) {
-        updateEditorBlockDragPreview(dragState, event.clientX, event.clientY)
-      }
-
-      editorBlockPointerDragStateRef.current = null
-      dragState.controls.dataset.dragging = 'false'
-      Object.assign(dragState.controls.style, {
-        position: dragState.controlsPosition,
-        left: dragState.controlsLeft,
-        top: dragState.controlsTop,
-      })
-
-      if (dragState.handle.hasPointerCapture(event.pointerId)) {
-        dragState.handle.releasePointerCapture(event.pointerId)
-      }
-      editor.view.dom.style.opacity = dragState.originalOpacity
-      dragState.preview.remove()
-      dragState.indicator.remove()
-      document.documentElement.classList.remove('editor-block-dragging')
-
-      if (shouldMove && dragState.moved) {
-        moveEditorBlock(dragState)
-      }
-
-      if (dragState.moved) {
-        dragState.controls.dataset.gutterHover = 'false'
-        hideControls()
-        dragState.handle.dataset.editorBlockDragFinished = 'true'
-        event.preventDefault()
-        event.stopPropagation()
-      }
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (editor.isDestroyed || !editor.isEditable) return
-      if (event.button !== 0 || editorBlockMenuOpenRef.current) {
-        return
-      }
-
-      const eventTarget = event.target
-      const handle = eventTarget instanceof Element
-        ? eventTarget.closest<HTMLElement>('[data-editor-block-drag-trigger]')
-        : null
-      const target = editorDragHandleTargetRef.current
-      const controls = handle?.closest<HTMLElement>('.tiptap-drag-handle')
-
-      if (
-        !handle
-        || !controls
-        || controls !== editorDragHandleElementRef.current
-        || !target
-        || target.editor !== editor
-      ) {
-        return
-      }
-
-      delete handle.dataset.editorBlockDragFinished
-      const dragTarget = getEditorBlockDragTarget(target)
-      if (!dragTarget) {
-        return
-      }
-      const resolvedDragTarget = resolveEditorBlockTarget(target)
-      if (!resolvedDragTarget) {
-        return
-      }
-      // Pointerdown is prevented to preserve the selection while dragging, so
-      // explicitly focus the editor when starting from the gutter.
-      editor.view.focus()
-      const controlsRect = controls.getBoundingClientRect()
-      const indicator = document.createElement('div')
-      indicator.className = 'tiptap-block-drop-indicator'
-      indicator.setAttribute('aria-hidden', 'true')
-      const $dragFrom = editor.state.doc.resolve(dragTarget.from)
-      const $dragTo = editor.state.doc.resolve(dragTarget.to)
-      const tableFrom = $dragFrom.parent.type.name === 'table' && $dragFrom.parent === $dragTo.parent
-        ? getEditorTablePositionForRow(editor, dragTarget.from)
-        : null
-
-      editorBlockPointerDragStateRef.current = {
-        ...dragTarget,
-        startDoc: editor.state.doc,
-        targetPos: null,
-        dropTransaction: null,
-        originalOpacity: editor.view.dom.style.opacity,
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        pointerX: event.clientX,
-        pointerY: event.clientY,
-        moved: false,
-        indicatorPos: null,
-        preview: createEditorBlockDragPreviewDom(),
-        indicator,
-        handle,
-        controls,
-        controlsOffsetY: event.clientY - controlsRect.top,
-        controlsFixedLeft: controlsRect.left,
-        controlsPosition: controls.style.position,
-        controlsLeft: controls.style.left,
-        controlsTop: controls.style.top,
-        tableFrom,
-      }
-
-      controls.dataset.dragging = 'true'
-      handle.setPointerCapture(event.pointerId)
-
-      event.preventDefault()
-      event.stopPropagation()
-    }
-
-    const handlePointerMove = (event: PointerEvent) => {
-      if (editor.isDestroyed) return
-      const dragState = editorBlockPointerDragStateRef.current
-      if (!dragState || dragState.pointerId !== event.pointerId) return
-      if (editor.state.doc !== dragState.startDoc) {
-        finishPointerDrag(event, false)
-        return
-      }
-      dragState.pointerX = event.clientX
-      dragState.pointerY = event.clientY
-      if (!dragState.moved && Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY) >= 4) {
-        dragState.moved = true
-        document.documentElement.classList.add('editor-block-dragging')
-      }
-      if (dragState.moved) {
-        if (dragFrame === null) {
-          dragFrame = requestAnimationFrame(() => {
-            dragFrame = null
-            if (editor.isDestroyed || editorBlockPointerDragStateRef.current !== dragState || editor.state.doc !== dragState.startDoc) return
-            Object.assign(dragState.controls.style, {
-              position: 'fixed', left: `${dragState.controlsFixedLeft}px`,
-              top: `${dragState.pointerY - dragState.controlsOffsetY}px`,
-            })
-            updateEditorBlockDragPreview(dragState, dragState.pointerX, dragState.pointerY)
-          })
-        }
-        event.preventDefault()
-        event.stopPropagation()
-      }
-    }
-
-    const handlePointerUp = (event: PointerEvent) => finishPointerDrag(event, true)
-    const handlePointerCancel = (event: PointerEvent) => finishPointerDrag(event, false)
-    const cancelDrag = () => {
-      const state = editorBlockPointerDragStateRef.current
-      if (state?.editor === editor) finishPointerDrag(new PointerEvent('pointercancel', { pointerId: state.pointerId }), false)
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && editorBlockPointerDragStateRef.current?.editor === editor) {
-        event.preventDefault()
-        cancelDrag()
-      }
-    }
-    const handleScroll = () => {
-      cancelGutterUpdate()
-      const state = editorBlockPointerDragStateRef.current
-      if (state?.editor === editor && state.moved && !editor.isDestroyed && editor.state.doc === state.startDoc) {
-        state.indicatorPos = null
-        if (dragFrame === null) {
-          dragFrame = requestAnimationFrame(() => {
-            dragFrame = null
-            if (editor.isDestroyed || editorBlockPointerDragStateRef.current !== state || editor.state.doc !== state.startDoc) return
-            updateEditorBlockDragPreview(state, state.pointerX, state.pointerY)
-          })
-        }
-      } else if (!editorBlockMenuOpenRef.current) {
-        hideControls()
-      }
-    }
-    const handleDocumentUpdate = () => {
-      const state = editorBlockPointerDragStateRef.current
-      if (state?.editor === editor && editor.state.doc !== state.startDoc) cancelDrag()
-    }
-
-    document.addEventListener('mousemove', handleGutterMouseMove, true)
-    document.addEventListener('pointerdown', handlePointerDown, true)
-    document.addEventListener('pointermove', handlePointerMove, true)
-    document.addEventListener('pointerup', handlePointerUp, true)
-    document.addEventListener('pointercancel', handlePointerCancel, true)
-    document.addEventListener('lostpointercapture', handlePointerCancel, true)
-    document.addEventListener('keydown', handleKeyDown, true)
-    document.addEventListener('scroll', handleScroll, true)
-    window.addEventListener('blur', cancelDrag)
-    editor.on('update', handleDocumentUpdate)
-
-    return () => {
-      document.removeEventListener('mousemove', handleGutterMouseMove, true)
-      document.removeEventListener('pointerdown', handlePointerDown, true)
-      document.removeEventListener('pointermove', handlePointerMove, true)
-      document.removeEventListener('pointerup', handlePointerUp, true)
-      document.removeEventListener('pointercancel', handlePointerCancel, true)
-      document.removeEventListener('lostpointercapture', handlePointerCancel, true)
-      document.removeEventListener('keydown', handleKeyDown, true)
-      document.removeEventListener('scroll', handleScroll, true)
-      window.removeEventListener('blur', cancelDrag)
-      editor.off('update', handleDocumentUpdate)
-      cancelGutterUpdate()
-      if (dragFrame !== null) cancelAnimationFrame(dragFrame)
-
-      const dragState = editorBlockPointerDragStateRef.current
-      if (dragState?.editor === editor) {
-        editorBlockPointerDragStateRef.current = null
-        dragState.controls.dataset.dragging = 'false'
-        Object.assign(dragState.controls.style, {
-          position: dragState.controlsPosition,
-          left: dragState.controlsLeft,
-          top: dragState.controlsTop,
-        })
-        editor.view.dom.style.opacity = dragState.originalOpacity
-        dragState.preview.remove()
-        dragState.indicator.remove()
-        document.documentElement.classList.remove('editor-block-dragging')
-        if (dragState.handle.hasPointerCapture(dragState.pointerId)) {
-          dragState.handle.releasePointerCapture(dragState.pointerId)
-        }
-      }
-      delete editorDragHandleElementRef.current?.dataset.gutterHover
-    }
-  }, [editor, isSourceView, isMobile, readOnly])
+  }, [editor, isActive, isSourceView, isMobile, readOnly])
 
   const persistEditorViewState = useCallback(() => {
     if (!editor || !activeFilePath || !scrollContainerRef.current) {
@@ -4618,12 +2164,20 @@ export function TipTapEditor({
       })
     })
   }, [captureEditorOperation, editor, getEditorViewState, isMobile, setEditorViewState])
-  restoreEditorViewStateRef.current = restoreEditorViewState
 
   useEffect(() => {
     if (!isActive || isSourceView || !isReadyRef.current || !activeFilePath) return
-    restoreEditorViewState(activeFilePath)
-  }, [activeFilePath, isActive, isSourceView, restoreEditorViewState])
+    const progress = visualProgress.current
+    if (progress === undefined) return restoreEditorViewState(activeFilePath)
+    const frame = requestAnimationFrame(() => {
+      const scroller = scrollContainerRef.current
+      if (!scroller || !editor || editor.isDestroyed) return
+      visualProgress.current = undefined
+      scroller.scrollTop = progress * (scroller.scrollHeight - scroller.clientHeight)
+      if (!editor.state.selection.empty) editor.commands.scrollIntoView()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeFilePath, editor, isActive, isSourceView, restoreEditorViewState])
 
   const followMobileCaret = useMobileCaret(useCallback(() => {
     const scroller = scrollContainerRef.current
@@ -4955,7 +2509,7 @@ export function TipTapEditor({
         return
       case 'insert-image':
         closeSheet()
-        document.dispatchEvent(new CustomEvent('tiptap-insert-image'))
+        document.dispatchEvent(new CustomEvent('tiptap-insert-image', { detail: { editor } }))
         return
       case 'format-bold':
         runCommand(() => editor.chain().focus().toggleBold().run())
@@ -4993,14 +2547,9 @@ export function TipTapEditor({
         setMobileOutlineOpen((prev) => !prev)
         return
       case 'insert-inline-math':
-        closeSheet()
-        setMathType('inline')
-        setMathDialogOpen(true)
-        return
       case 'insert-block-math':
         closeSheet()
-        setMathType('block')
-        setMathDialogOpen(true)
+        openMathEditor(editor, action === 'insert-inline-math' ? 'inline' : 'block')
         return
       case 'insert-mermaid':
       case 'insert-mermaid-flowchart':
@@ -5371,21 +2920,96 @@ export function TipTapEditor({
     }
   }, [activeFilePath, captureEditorOperation, editor, isActive])
 
+  const uploadEditorImages = useCallback(async (
+    placeholder: ReturnType<typeof createUploadPlaceholder>,
+    files: File[],
+    isCurrent: () => boolean,
+    options?: { localOnly?: boolean; alt?: string; replace?: boolean },
+  ) => {
+    if (!isCurrent() || !editor?.isEditable || placeholder.position() === undefined) return
+    const path = activeFilePathRef.current
+    const uploads = await Promise.allSettled(files.map(async file => {
+      const preview = placeholder.preview(file, tImage('preparing'))
+      const report = (stage: ImageUploadStage) => preview.update(tImage(stage))
+      while (true) {
+        try {
+          const result = options?.localOnly && path
+            ? await saveImageToEditor(file, path, report)
+            : await handleImageUpload(file, path, report)
+          preview.update(tImage('done'), 'done')
+          return { result, take: preview.take, alt: options?.alt ?? file.name }
+        } catch (error) {
+          preview.update(tImage('failed'), 'failed')
+          if (files.length !== 1 || !isCurrent() || !editor.isEditable
+            || !await preview.offerRetry(tImage('retry'), tImage('dismiss'))
+            || !isCurrent() || !editor.isEditable || placeholder.position() === undefined) throw error
+          preview.update(tImage('preparing'))
+        }
+      }
+    }))
+
+    const completed = uploads.flatMap(upload => upload.status === 'fulfilled' ? [upload.value] : [])
+    // Inserting mid-composition splits the IME's history and makes undo
+    // restore provisional text. Keep the mapped preview until the IME settles.
+    while (completed.length && isCurrent() && editor.view.composing) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    }
+    if (!isCurrent() || !editor.isEditable) return
+    const position = placeholder.position()
+    if (position === undefined) return
+    const replacement = placeholder.replacement()
+    if (options?.replace && !replacement) return
+    const previousImage = options?.replace && replacement ? editor.state.doc.nodeAt(replacement.from) : null
+    if (options?.replace && previousImage?.type.name !== 'image') return
+    if (completed.length) {
+      // Hand previews to the node views during this dispatch only.
+      // The document and its undo history only receive permanent URLs.
+      try {
+        for (const { result, take } of completed) {
+          const queue = uploadPreviewsRef.current.get(result.src) ?? []
+          queue.push(take)
+          uploadPreviewsRef.current.set(result.src, queue)
+        }
+        const inserted = editor.chain()
+          .command(placeholder.removeOnInsert)
+          .insertContentAt(replacement ?? position, completed.map(({ result, alt }) => ({
+            type: 'image',
+            attrs: {
+              src: result.src,
+              relativeSrc: result.relativePath,
+              alt: previousImage?.attrs.alt || alt,
+              ...(previousImage ? { width: previousImage.attrs.width, title: previousImage.attrs.title } : {}),
+            },
+          })), { updateSelection: false })
+          .run()
+        if (!inserted) throw new Error(tImage('uploadFailed'))
+        editor.view.dispatch(closeHistory(editor.state.tr))
+      } finally {
+        uploadPreviewsRef.current.clear()
+      }
+    }
+    const failure = uploads.find(upload => upload.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
+    return completed[0]?.result
+  }, [editor, tImage])
+
   // Handle image paste and file drop
   useEffect(() => {
     // Check if editor is fully initialized
     if (!editor || editor.isDestroyed) return
 
     const handlePaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !editor.isEditable) return
+      if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="false"]')) return
       const isCurrentOperation = captureEditorOperation()
       if (!isCurrentOperation()) return
-      const targetFilePath = activeFilePathRef.current
       const clipboardData = event.clipboardData
       if (!clipboardData) return
 
       // Spreadsheet apps commonly attach a bitmap preview alongside the HTML table.
       // Prefer the editable table instead of treating that preview as an image paste.
       if (/<table(?:\s|>)/i.test(clipboardData.getData('text/html'))) return
+      if (editor.state.selection.$from.parent.type.spec.code && clipboardData.getData('text/plain')) return
 
       const files = clipboardData.files
       if (files.length === 0) return
@@ -5393,32 +3017,14 @@ export function TipTapEditor({
       const imageFiles = Array.from(files).filter(file => file.type.startsWith('image/'))
       if (imageFiles.length === 0) return
 
-      const imageFile = imageFiles[0]
-
-      // Prevent default to avoid base64 image being inserted
+      // Handle file data before ProseMirror can also insert the HTML image.
       event.preventDefault()
-
-      const placeholder = createUploadPlaceholder(editor, editor.state.selection.from)
+      event.stopImmediatePropagation()
+      const { from, to } = editor.state.selection
+      const placeholder = createUploadPlaceholder(editor, from, to)
       editorOperationCleanupsRef.current.add(placeholder.remove)
 
-      handleImageUpload(imageFile, targetFilePath)
-        .then(result => {
-          if (!isCurrentOperation()) return
-          const position = placeholder.position()
-          if (position === undefined) return
-          placeholder.remove()
-          // Insert the actual image
-          editor.chain()
-            .insertContentAt(position, {
-              type: 'image',
-              attrs: {
-                src: result.src,
-                alt: imageFile.name,
-                relativeSrc: result.relativePath,
-              },
-            })
-            .run()
-        })
+      void uploadEditorImages(placeholder, imageFiles, isCurrentOperation)
         .catch(error => {
           if (!isCurrentOperation()) return
           toast({
@@ -5477,21 +3083,11 @@ export function TipTapEditor({
           const safeTitle = project.title.replace(/[\\/:*?"<>|]/g, '-').trim() || 'NoteGen-Canvas'
           const imageFile = await canvasDocumentToPngFile(project.document, `${safeTitle}.png`)
           if (!isCurrentOperation()) return
-          const result = await saveImageToEditor(imageFile, activeFilePath)
-          if (!isCurrentOperation()) return
-          const position = placeholder.position()
-          if (position === undefined) return
-          placeholder.remove()
-          editor.chain()
-            .insertContentAt(position, {
-              type: 'image',
-              attrs: {
-                src: result.src,
-                alt: project.title,
-                relativeSrc: result.relativePath,
-              },
-            })
-            .run()
+          setIsCanvasDropPending(false)
+          const result = await uploadEditorImages(placeholder, [imageFile], isCurrentOperation, {
+            localOnly: true, alt: project.title,
+          })
+          if (!result || !isCurrentOperation()) return
           toast({
             title: t('canvasDrop.success'),
             description: t('canvasDrop.successDescription', { path: result.relativePath }),
@@ -5500,30 +3096,7 @@ export function TipTapEditor({
         }
 
         if (droppedImageFiles.length > 0 && droppedImageFiles.length === droppedFiles.length) {
-          const uploadedImages = await Promise.all(
-            droppedImageFiles.map(async file => ({
-              file,
-              result: await handleImageUpload(file, targetFilePath),
-            }))
-          )
-
-          if (!isCurrentOperation()) return
-          const position = placeholder.position()
-          if (position === undefined) return
-          placeholder.remove()
-          editor.chain()
-            .insertContentAt(
-              position,
-              uploadedImages.map(({ file, result }) => ({
-                type: 'image',
-                attrs: {
-                  src: result.src,
-                  alt: file.name,
-                  relativeSrc: result.relativePath,
-                },
-              }))
-            )
-            .run()
+          await uploadEditorImages(placeholder, droppedImageFiles, isCurrentOperation)
           return
         }
 
@@ -5585,14 +3158,14 @@ export function TipTapEditor({
     // Check if editor is fully initialized first
     if (editor.isDestroyed) return
     const dom = editor.view.dom
-    dom.addEventListener('paste', handlePaste as EventListener)
+    dom.addEventListener('paste', handlePaste as EventListener, true)
     dom.addEventListener('drop', handleDrop as EventListener, true)
 
     return () => {
-      dom.removeEventListener('paste', handlePaste as EventListener)
+      dom.removeEventListener('paste', handlePaste as EventListener, true)
       dom.removeEventListener('drop', handleDrop as EventListener, true)
     }
-  }, [captureEditorOperation, editor, t, tImage])
+  }, [captureEditorOperation, editor, t, tImage, uploadEditorImages])
 
   // Use the same Markdown clipboard content for copy and cut.
   useEffect(() => {
@@ -5600,6 +3173,7 @@ export function TipTapEditor({
     if (!editor || editor.isDestroyed) return
 
     const handleCopyOrCut = (event: ClipboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-editing-math]')) return
       if (editor.isDestroyed) return
       const isCut = event.type === 'cut'
       if (isCut) {
@@ -5660,18 +3234,21 @@ export function TipTapEditor({
 
   // Leave the original selection intact until a complete result can replace it
   // in one transaction. Cancelling or leaving the note never needs a late write.
-  const selectionAiRequestRef = useRef<AbortController | null>(null)
+  const suggestionRequestRef = useRef<AbortController | null>(null)
   const runSelectionAiAction = useCallback(async (
     type: 'polish' | 'concise' | 'expand' | 'translate',
     request: (text: string, onChunk: (chunk: string) => void, signal: AbortSignal, onThinking: (text: string) => void) => Promise<void>,
   ) => {
-    if (!editor || editor.isDestroyed || !isActiveRef.current) return
+    if (!editor || editor.isDestroyed || editor.view.composing || !editor.isEditable || !isActiveRef.current) return
     const { from, to } = editor.state.selection
     const selectedText = editor.state.doc.textBetween(from, to)
     if (!selectedText.trim()) return
-    selectionAiRequestRef.current?.abort()
+    suggestionRequestRef.current?.abort()
     const controller = new AbortController()
-    selectionAiRequestRef.current = controller
+    suggestionRequestRef.current = controller
+    const dom = editor.view.dom
+    const cancel = () => controller.abort()
+    dom.addEventListener('compositionstart', cancel)
     const isCurrentOperation = captureEditorOperation(controller)
     const target = trackEditorRange(editor, from, to, () => controller.abort())
     editorOperationCleanupsRef.current.add(target.dispose)
@@ -5695,32 +3272,35 @@ export function TipTapEditor({
           emitter.emit('update-ai-thinking-content', { thinkingText, position: initialCoords })
         }
       })
-      if (controller.signal.aborted || !isCurrentOperation()) return
+      if (controller.signal.aborted || !isCurrentOperation() || editor.view.composing) return
       const range = target.range()
       if (!range || !accumulatedResult.trim()) return
       target.dispose()
-      const sizeWithoutSelection = editor.state.doc.content.size - (range.to - range.from)
+      const before = editor.state.doc
+      const sizeWithoutSelection = before.content.size - (range.to - range.from)
       const replaced = editor.chain()
         .command(({ tr }) => { closeHistory(tr); return true })
         .insertContentAt(range, accumulatedResult, { contentType: 'markdown' })
         .run()
       if (!replaced) return
+      editor.view.dispatch(closeHistory(editor.state.tr))
       const generatedRange = getInsertedContentRange(editor, range.from, sizeWithoutSelection)
       completed = true
       emitter.emit('ai-streaming-complete', {
-        originalText: selectedText, suggestedText: accumulatedResult, type,
+        before, originalText: selectedText, suggestedText: accumulatedResult, type,
         position: getEditorPositionRect(editor, generatedRange.to), generatedRange,
       })
     } catch (error) {
       if (isCurrentOperation() && !controller.signal.aborted) console.error('Selection AI request failed:', error)
     } finally {
+      dom.removeEventListener('compositionstart', cancel)
       target.dispose()
       editorOperationCleanupsRef.current.delete(target.dispose)
       editorRequestsRef.current.delete(controller)
       // An empty/failed/cancelled response closes the streaming UI without
       // touching the preserved original. Successful suggestions keep their UI.
-      if (selectionAiRequestRef.current === controller) {
-        selectionAiRequestRef.current = null
+      if (suggestionRequestRef.current === controller) {
+        suggestionRequestRef.current = null
         if (!completed && isCurrentOperation()) emitter.emit('ai-streaming-complete')
       }
     }
@@ -5741,13 +3321,13 @@ export function TipTapEditor({
     }
   }, [handleAIPolish, handleAIConcise, handleAIExpand, handleAITranslate])
 
-  const insertImageAtSelection = useCallback(async () => {
+  const insertImageAtSelection = useCallback(async (replace = false) => {
     if (!editor || editor.isDestroyed) return
     const isCurrentOperation = captureEditorOperation()
     if (!isCurrentOperation()) return
-    const targetFilePath = activeFilePathRef.current
 
-    const placeholder = createUploadPlaceholder(editor, editor.state.selection.from)
+    const { from, to } = editor.state.selection
+    const placeholder = createUploadPlaceholder(editor, from, replace ? to : from)
     editorOperationCleanupsRef.current.add(placeholder.remove)
 
     try {
@@ -5770,29 +3350,14 @@ export function TipTapEditor({
         if (typeof file === 'string') {
           const fileData = await readFile(file)
           const ext = file.split('.').pop() || 'png'
-          const fileName = file.split('/').pop() || `image.${ext}`
+          const fileName = file.split(/[\\/]/).pop() || `image.${ext}`
           const arrayBuffer = new Uint8Array(fileData).buffer
-          fileObject = new File([arrayBuffer], fileName, { type: `image/${ext}` })
+          fileObject = new File([arrayBuffer], fileName, { type: getEditorImageMimeType(fileName) })
         }
       }
 
       if (!isCurrentOperation()) return
-      if (!fileObject || placeholder.position() === undefined) return
-
-      const result = await handleImageUpload(fileObject, targetFilePath)
-
-      if (!isCurrentOperation()) return
-      const position = placeholder.position()
-      if (position === undefined) return
-      placeholder.remove()
-      editor.chain().insertContentAt(position, {
-        type: 'image',
-        attrs: {
-          src: result.src,
-          alt: fileObject.name,
-          relativeSrc: result.relativePath,
-        },
-      }).run()
+      if (fileObject) await uploadEditorImages(placeholder, [fileObject], isCurrentOperation, { replace })
     } catch (error) {
       if (!isCurrentOperation()) return
       toast({
@@ -5804,12 +3369,14 @@ export function TipTapEditor({
       placeholder.remove()
       editorOperationCleanupsRef.current.delete(placeholder.remove)
     }
-  }, [captureEditorOperation, editor, isMobile, tImage])
+  }, [captureEditorOperation, editor, isMobile, tImage, uploadEditorImages])
 
   useEffect(() => {
     if (!isActive) return
 
-    const handleInsertImage = () => {
+    const handleInsertImage = (event: Event) => {
+      const target = (event as CustomEvent<{ editor?: CoreEditor }>).detail?.editor
+      if (target && target !== editor) return
       void insertImageAtSelection()
     }
 
@@ -5817,12 +3384,15 @@ export function TipTapEditor({
     return () => {
       document.removeEventListener('tiptap-insert-image', handleInsertImage)
     }
-  }, [insertImageAtSelection, isActive])
+  }, [editor, insertImageAtSelection, isActive])
 
   useEffect(() => {
     editorShortcutHandlersRef.current = {
       undo: (targetEditor) => targetEditor.chain().focus().undo().run(),
       redo: (targetEditor) => targetEditor.chain().focus().redo().run(),
+      moveBlockUp: targetEditor => moveBlock(targetEditor, -1),
+      moveBlockDown: targetEditor => moveBlock(targetEditor, 1),
+      formatCjk,
       setParagraph: (targetEditor) => targetEditor.chain().focus().setParagraph().run(),
       toggleHeading1: (targetEditor) => targetEditor.chain().focus().toggleHeading({ level: 1 }).run(),
       toggleHeading2: (targetEditor) => targetEditor.chain().focus().toggleHeading({ level: 2 }).run(),
@@ -5936,16 +3506,8 @@ export function TipTapEditor({
         void insertImageAtSelection()
         return true
       },
-      insertInlineMath: () => {
-        setMathType('inline')
-        setMathDialogOpen(true)
-        return true
-      },
-      insertBlockMath: () => {
-        setMathType('block')
-        setMathDialogOpen(true)
-        return true
-      },
+      insertInlineMath: targetEditor => openMathEditor(targetEditor, 'inline'),
+      insertBlockMath: targetEditor => openMathEditor(targetEditor, 'block'),
       insertMermaid: () => {
         document.dispatchEvent(new CustomEvent('tiptap-insert-mermaid', { detail: { type: 'flowchart' } }))
         return true
@@ -6012,6 +3574,16 @@ export function TipTapEditor({
           || contentVersionRef.current !== version
           || canonicalExternalUpdateSequenceRef.current !== externalSequence) continue
 
+        if (enableLargeDocumentMode && !largeDocumentVisualOverride
+          && preparedTokens && preparedTokens.durationMs > SLOW_MARKDOWN_LEX_MS) {
+          setDeferLargeFile(true)
+          setSourceMarkdown(nextContent)
+          isInitializedRef.current = true
+          finishLoading()
+          setIsRestoringMobileView(false)
+          onReady?.()
+          return
+        }
         const didLoadVisualContent = trySetMarkdownContent(editor, nextContent, {
           resetHistory: true,
           preparedTokens,
@@ -6047,6 +3619,8 @@ export function TipTapEditor({
     onEditorReady,
     onReady,
     restoreEditorViewState,
+    enableLargeDocumentMode,
+    largeDocumentVisualOverride,
     shouldDeferVisualParsing,
     trySetMarkdownContent,
     viewMode,
@@ -6176,7 +3750,7 @@ export function TipTapEditor({
         return
       }
 
-      const storage = (editor.storage as any).searchAndReplace
+      const storage = editor.storage.searchAndReplace
       if (!storage) {
         setPendingSearchKeyword('')
         return
@@ -6264,11 +3838,11 @@ export function TipTapEditor({
         classifyCanonicalMarkdown(newContent)
         if (isInitializingVisualContentRef.current) return
         if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
-          if (sourceChanged) setHasUnparsedSourceChanges(true)
+          if (sourceChanged) { localSourceEdit.current = false; setHasUnparsedSourceChanges(true) }
           return
         }
 
-        const currentContent = editor.getMarkdown()
+        const currentContent = getVisualMarkdownSnapshot(editor)
         if (newContent !== currentContent) {
           isReadyRef.current = false
           externalUpdateCounterRef.current++
@@ -6318,11 +3892,11 @@ export function TipTapEditor({
     classifyCanonicalMarkdown(event.content)
     if (isInitializingVisualContentRef.current) return true
     if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
-      if (sourceChanged) setHasUnparsedSourceChanges(true)
+      if (sourceChanged) { localSourceEdit.current = false; setHasUnparsedSourceChanges(true) }
       return true
     }
 
-    if (!fromDisk && editor.getMarkdown() === event.content) return true
+    if (!fromDisk && getVisualMarkdownSnapshot(editor) === event.content) return true
     pendingSyncUpdateRef.current = event
     isReadyRef.current = false
     externalUpdateCounterRef.current++
@@ -6413,11 +3987,11 @@ export function TipTapEditor({
         classifyCanonicalMarkdown(newContent)
         if (isInitializingVisualContentRef.current) return
         if (shouldDeferVisualParsingRef.current || isSourceViewRef.current) {
-          if (sourceChanged) setHasUnparsedSourceChanges(true)
+          if (sourceChanged) { localSourceEdit.current = false; setHasUnparsedSourceChanges(true) }
           return
         }
 
-        const currentContent = editor.getMarkdown()
+        const currentContent = getVisualMarkdownSnapshot(editor)
         if (currentContent === newContent) return
         isReadyRef.current = false
         externalUpdateCounterRef.current++
@@ -6461,318 +4035,11 @@ export function TipTapEditor({
     publishUndoRedoState(historyState)
   }, [editable, editor, isActive, isInitializingVisualContent, isSourceView, publishUndoRedoState])
 
-  // Handle AI continue writing
-  useEffect(() => {
-    // These writing actions insert temporary text while streaming. Record
-    // detail saves body transactions automatically, so only finished AI
-    // changes from selection actions go there.
-    if (!isActive || hasMobileRecordFormat) return
-
-    let abortController: AbortController | null = null
-
-    const handleAIContinue = async (event: Event) => {
-      if (!editor || editor.isDestroyed || abortController) return
-
-      const shouldSuppressKeyboard = isMobile && (event as CustomEvent<{ suppressKeyboard?: boolean }>).detail?.suppressKeyboard === true
-      const editorChain = () => shouldSuppressKeyboard ? editor.chain() : editor.chain().focus()
-      const blurEditor = () => {
-        if (shouldSuppressKeyboard) {
-          blurActiveEditableElement()
-        }
-      }
-
-      // Get content before cursor as context
-      const { from } = editor.state.selection
-      const textBefore = editor.state.doc.textBetween(0, from, '\n')
-
-      // Get last 500 characters as context
-      const context = textBefore.slice(-500)
-
-      if (!context.trim()) {
-        toast({
-          title: '续写失败',
-          description: '请先输入一些内容',
-          variant: 'destructive',
-        })
-        return
-      }
-
-      const currentController = new AbortController()
-      const isCurrentOperation = captureEditorOperation(currentController)
-      abortController = currentController
-
-      const startPosition = from
-      let accumulatedResult = ''
-      let loadingVisible = true
-
-      const removeLoadingIndicator = () => {
-        if (!loadingVisible || !isCurrentOperation()) {
-          return
-        }
-        editorChain()
-          .deleteRange({
-            from: startPosition,
-            to: startPosition + AI_GENERATION_LOADING_TEXT.length,
-          })
-          .run()
-        loadingVisible = false
-      }
-
-      editorChain()
-        .insertContentAt(startPosition, { type: 'text', text: AI_GENERATION_LOADING_TEXT })
-        .run()
-      blurEditor()
-
-      try {
-        await fetchCompletionStream(
-          context,
-          (chunk, isFirst) => {
-            if (currentController.signal.aborted || !isCurrentOperation()) return
-            if (isFirst) {
-              removeLoadingIndicator()
-            }
-            editorChain()
-              .insertContentAt(startPosition + accumulatedResult.length, { type: 'text', text: chunk })
-              .run()
-            blurEditor()
-            accumulatedResult += chunk
-          },
-          currentController.signal
-        )
-
-        if (currentController.signal.aborted || !isCurrentOperation()) return
-
-        const sanitizedResult = sanitizeCompletionOutput(accumulatedResult)
-        if (!sanitizedResult.trim()) {
-          editorChain()
-            .deleteRange({ from: startPosition, to: startPosition + accumulatedResult.length })
-            .run()
-          throw new Error('模型未返回续写内容，请检查模型配置后重试')
-        }
-
-        editorChain()
-          .insertContentAt(
-            { from: startPosition, to: startPosition + accumulatedResult.length },
-            { type: 'text', text: sanitizedResult }
-          )
-          .run()
-        blurEditor()
-
-        const insertedSize = sanitizedResult.length
-        const generatedRange = {
-          from: startPosition,
-          to: startPosition + insertedSize,
-        }
-
-        emitter.emit('show-ai-suggestion', {
-          editor,
-          originalText: '',
-          suggestedText: sanitizedResult,
-          type: 'continue',
-          position: getEditorPositionRect(editor, generatedRange.to),
-          generatedRange,
-        })
-      } catch (error) {
-        if (!isCurrentOperation()) return
-        removeLoadingIndicator()
-        blurEditor()
-
-        // Show error toast (but not for aborted requests)
-        if (!currentController.signal.aborted) {
-          toast({
-            title: '续写失败',
-            description: error instanceof Error ? error.message : String(error),
-            variant: 'destructive',
-          })
-        }
-      } finally {
-        editorRequestsRef.current.delete(currentController)
-        removeLoadingIndicator()
-        if (abortController === currentController) abortController = null
-      }
-    }
-
-    document.addEventListener('tiptap-ai-continue', handleAIContinue)
-    return () => {
-      document.removeEventListener('tiptap-ai-continue', handleAIContinue)
-      abortController?.abort()
-    }
-  }, [captureEditorOperation, editor, hasMobileRecordFormat, isActive, isMobile])
-
-  // Handle slash-command AI generation actions that operate without selected text.
-  useEffect(() => {
-    if (!isActive || hasMobileRecordFormat) return
-
-    let abortController: AbortController | null = null
-
-    const actionTitle: Record<EditorAiGenerationAction, string> = {
-      section: '生成章节',
-      summary: '总结',
-      custom: '自定义指令',
-    }
-
-    const handleAIGenerate = async (event: Event) => {
-      if (!editor || editor.isDestroyed) return
-
-      const detail = (event as CustomEvent<{
-        action?: unknown
-        instruction?: string
-        suppressKeyboard?: boolean
-      }>).detail
-
-      if (!isEditorAiGenerationAction(detail?.action)) {
-        return
-      }
-
-      const action = detail.action
-      const instruction = detail.instruction?.trim()
-      const shouldSuppressKeyboard = isMobile && detail.suppressKeyboard === true
-      const editorChain = () => shouldSuppressKeyboard ? editor.chain() : editor.chain().focus()
-      const blurEditor = () => {
-        if (shouldSuppressKeyboard) {
-          blurActiveEditableElement()
-        }
-      }
-
-      if (action === 'custom' && !instruction) {
-        toast({
-          title: '自定义指令失败',
-          description: '请输入指令',
-          variant: 'destructive',
-        })
-        return
-      }
-
-      const { from } = editor.state.selection
-      const localMarkdown = normalizeMarkdownPlaceholders(editor.getMarkdown())
-      const fullText = localMarkdown
-      const plainText = editor.getText()
-      const textBeforeCursor = editor.state.doc.textBetween(0, from, '\n')
-      const textAfterCursor = editor.state.doc.textBetween(from, editor.state.doc.content.size, '\n')
-
-      if (action !== 'custom' && !plainText.trim()) {
-        toast({
-          title: `${actionTitle[action]}失败`,
-          description: '请先输入一些内容',
-          variant: 'destructive',
-        })
-        return
-      }
-
-      abortController?.abort()
-      const currentController = new AbortController()
-      const isCurrentOperation = captureEditorOperation(currentController)
-      abortController = currentController
-
-      const startPosition = from
-      let accumulatedResult = ''
-      let loadingVisible = true
-
-      const removeLoadingIndicator = () => {
-        if (!loadingVisible || !isCurrentOperation()) {
-          return
-        }
-        editorChain()
-          .deleteRange({
-            from: startPosition,
-            to: startPosition + AI_GENERATION_LOADING_TEXT.length,
-          })
-          .run()
-        loadingVisible = false
-      }
-
-      editorChain().insertContentAt(startPosition, { type: 'text', text: AI_GENERATION_LOADING_TEXT }).run()
-      blurEditor()
-
-      try {
-        await fetchEditorAiGenerationStream(
-          {
-            action,
-            fullText,
-            textBeforeCursor,
-            textAfterCursor,
-            instruction,
-          },
-          (chunk, isFirst) => {
-            if (currentController.signal.aborted || !isCurrentOperation()) return
-            if (isFirst) {
-              removeLoadingIndicator()
-            }
-            editorChain()
-              .insertContentAt(startPosition + accumulatedResult.length, { type: 'text', text: chunk })
-              .run()
-            blurEditor()
-            accumulatedResult += chunk
-          },
-          currentController.signal
-        )
-
-        if (currentController.signal.aborted || !isCurrentOperation()) return
-
-        if (!accumulatedResult) {
-          removeLoadingIndicator()
-          return
-        }
-
-        const sanitizedResult = sanitizeEditorAiGenerationOutput(accumulatedResult)
-        editorChain()
-          .deleteRange({
-            from: startPosition,
-            to: startPosition + accumulatedResult.length,
-          })
-          .run()
-
-        if (!sanitizedResult) {
-          return
-        }
-
-        const docSizeBeforeInsert = editor.state.doc.content.size
-        editorChain()
-          .insertContentAt(startPosition, sanitizedResult, { contentType: 'markdown' })
-          .run()
-        blurEditor()
-
-        const insertedSize = Math.max(0, editor.state.doc.content.size - docSizeBeforeInsert)
-        const generatedRange = {
-          from: startPosition,
-          to: startPosition + insertedSize,
-        }
-
-        // insertContentAt uses Selection.near at the actual insertion end.
-        // A document size delta can point between list nodes, where creating a
-        // TextSelection breaks the list item's subsequent Enter command.
-
-        emitter.emit('show-ai-suggestion', {
-          editor,
-          originalText: '',
-          suggestedText: sanitizedResult,
-          type: action,
-          position: getEditorPositionRect(editor, generatedRange.to),
-          generatedRange,
-        })
-      } catch (error) {
-        if (!isCurrentOperation()) return
-        removeLoadingIndicator()
-        blurEditor()
-
-        if (error instanceof Error && error.message !== 'Request was aborted.') {
-          toast({
-            title: `${actionTitle[action]}失败`,
-            description: error.message || '网络错误',
-            variant: 'destructive',
-          })
-        }
-      } finally {
-        editorRequestsRef.current.delete(currentController)
-      }
-    }
-
-    document.addEventListener('tiptap-ai-generate', handleAIGenerate)
-    return () => {
-      document.removeEventListener('tiptap-ai-generate', handleAIGenerate)
-      abortController?.abort()
-    }
-  }, [captureEditorOperation, editor, hasMobileRecordFormat, isActive, isMobile])
+  useEditorAi({
+    editor, mobile: isMobile, requests: editorRequestsRef, suggestion: suggestionRequestRef,
+    enabled: isActive && editable && !isSourceView && !hasMobileRecordFormat,
+    capture: captureEditorOperation, getMarkdown: getVisualMarkdownSnapshot,
+  })
 
   // Handle drag and drop from marks
   const handleEditorDrop = useCallback((e: React.DragEvent) => {
@@ -6780,7 +4047,6 @@ export function TipTapEditor({
     const sequence = canonicalExternalUpdateSequenceRef.current
     const isCurrentOperation = () => stillActive() && canonicalExternalUpdateSequenceRef.current === sequence
     if (!editor || !isCurrentOperation()) return
-    const targetFilePath = activeFilePathRef.current
     if (hasCanvasDragData(e.dataTransfer)) {
       setIsCanvasDragOver(false)
     }
@@ -6803,42 +4069,30 @@ export function TipTapEditor({
         if (mark && mark.id !== undefined) {
           if ((mark.type === 'image' || mark.type === 'scan') && mark.url) {
             void (async () => {
-              let src = mark.url
-              let relativeSrc = mark.url
-
-              if (!/^https?:\/\//i.test(mark.url)) {
-                const localAssetPath = getMarkLocalAssetPath(mark)
-                if (!localAssetPath) {
-                  throw new Error('无法获取图片记录的本地文件路径')
-                }
-
-                const bytes = await readFile(localAssetPath, { baseDir: BaseDirectory.AppData })
-                if (!isCurrentOperation()) return
-                const fileName = localAssetPath.split('/').pop() || mark.url
-                const imageFile = new File([bytes], fileName, {
-                  type: getDroppedMarkImageMimeType(fileName),
-                })
-                const result = await handleImageUpload(imageFile, targetFilePath)
-                src = result.src
-                relativeSrc = result.relativePath
-              }
-
-              const insertPos = dropPos ?? editor?.state.selection.from
-              if (insertPos === undefined || !isCurrentOperation()) {
-                return
-              }
-
-              editor?.chain()
-                .focus()
-                .insertContentAt(insertPos, {
+              const position = dropPos ?? editor.state.selection.from
+              const alt = mark.desc || 'image'
+              if (/^https?:\/\//i.test(mark.url)) {
+                editor.chain().focus().insertContentAt(position, {
                   type: 'image',
-                  attrs: {
-                    src,
-                    alt: mark.desc || 'image',
-                    relativeSrc,
-                  },
-                })
-                .run()
+                  attrs: { src: mark.url, alt, relativeSrc: mark.url },
+                }).run()
+              } else {
+                const localAssetPath = getMarkLocalAssetPath(mark)
+                if (!localAssetPath) throw new Error('无法获取图片记录的本地文件路径')
+                const placeholder = createUploadPlaceholder(editor, position)
+                editorOperationCleanupsRef.current.add(placeholder.remove)
+                try {
+                  const bytes = await readFile(localAssetPath, { baseDir: BaseDirectory.AppData })
+                  if (!isCurrentOperation()) return
+                  const fileName = localAssetPath.split('/').pop() || mark.url
+                  const file = new File([bytes], fileName, { type: getEditorImageMimeType(fileName) })
+                  const result = await uploadEditorImages(placeholder, [file], isCurrentOperation, { alt })
+                  if (!result || !isCurrentOperation()) return
+                } finally {
+                  placeholder.remove()
+                  editorOperationCleanupsRef.current.delete(placeholder.remove)
+                }
+              }
 
               toast({
                 title: '已插入记录',
@@ -6875,30 +4129,11 @@ export function TipTapEditor({
         console.error('Failed to parse dropped mark:', error)
       }
     }
-  }, [captureEditorOperation, editor, tImage])
+  }, [captureEditorOperation, editor, tImage, uploadEditorImages])
 
-  // Handle math formula insertion from slash menu
   useEffect(() => {
-    if (!editor || !isActive) return
-
-    const handleInsertInlineMath = () => {
-      setMathType('inline')
-      setMathDialogOpen(true)
-    }
-
-    const handleInsertBlockMath = () => {
-      setMathType('block')
-      setMathDialogOpen(true)
-    }
-
-    document.addEventListener('tiptap-insert-inline-math', handleInsertInlineMath)
-    document.addEventListener('tiptap-insert-block-math', handleInsertBlockMath)
-
-    return () => {
-      document.removeEventListener('tiptap-insert-inline-math', handleInsertInlineMath)
-      document.removeEventListener('tiptap-insert-block-math', handleInsertBlockMath)
-    }
-  }, [editor, isActive])
+    if (editor && (!editable || !isActive || isSourceView)) closeMathEditor(editor)
+  }, [editable, editor, isActive, isSourceView])
 
   const handleEditorDragOver = useCallback((event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -6912,23 +4147,6 @@ export function TipTapEditor({
     if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return
     setIsCanvasDragOver(false)
   }, [])
-
-  // Handle math dialog insert
-  const handleMathInsert = useCallback((latex: string, type: 'inline' | 'block') => {
-    if (!editor) return
-
-    if (type === 'inline') {
-      editor.chain().focus().insertContent({
-        type: 'inlineMath',
-        attrs: { latex },
-      }).run()
-    } else {
-      editor.chain().focus().insertContent({
-        type: 'blockMath',
-        attrs: { latex },
-      }).run()
-    }
-  }, [editor])
 
   // Editor tools event handlers for Agent integration
   useEffect(() => {
@@ -7272,6 +4490,7 @@ export function TipTapEditor({
           const updatedMarkdown = buildAgentRangeMarkdown(editor, currentMarkdown, transaction.doc)
           editor.view.dispatch(transaction)
           if (!editor.state.doc.eq(transaction.doc)) throw new EditorEditSkipped('改动未应用。')
+          rememberMarkdown(editor, updatedMarkdown)
           visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
           if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
           flushMarkdownChange(editor)
@@ -7542,6 +4761,7 @@ export function TipTapEditor({
             const updatedDoc = buildAgentMarkdownEdit(editor, currentMarkdown, updatedMarkdown)
             const documentChanged = !editor.state.doc.eq(updatedDoc)
             applyAgentDocumentEdit(editor, updatedDoc)
+            rememberMarkdown(editor, updatedMarkdown)
             visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
             if (!documentChanged) {
               // Equivalent Markdown (including EOF whitespace) still changes
@@ -7556,6 +4776,7 @@ export function TipTapEditor({
             const updatedMarkdown = buildAgentRangeMarkdown(editor, currentMarkdown, transaction.doc)
             editor.view.dispatch(transaction)
             if (!editor.state.doc.eq(transaction.doc)) throw new EditorEditSkipped('改动未应用。')
+            rememberMarkdown(editor, updatedMarkdown)
             visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
             if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
             flushMarkdownChange(editor)
@@ -7761,6 +4982,7 @@ export function TipTapEditor({
           controller.applyEdits(buildTextEdits(expectedContent, content))
         } else {
           applyAgentSnapshotRestore(editor, content)
+          rememberMarkdown(editor, content)
           visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: content }
           flushMarkdownChange(editor)
           sourceMarkdownRef.current = content
@@ -7944,6 +5166,7 @@ export function TipTapEditor({
   const outlineContentPadding = `${getOutlineContentPadding(outlineWidth)}px`
   const contentColumnClassName = getEditorContentContainerClass({
     contentWidth: applyLayoutPreferences ? editorContentWidth : DEFAULT_EDITOR_CONTENT_WIDTH,
+    blockControls: editable && !isSourceView,
     isMobile,
   })
   const handleOutlineToggle = () => {
@@ -8110,13 +5333,13 @@ export function TipTapEditor({
               || agentReviewActiveRef.current || agentFileMutationActive || hasPendingSuggestion
               || editorRequestsRef.current.size || editorOperationCleanupsRef.current.size
               || isPreparingLargeDocumentVisual || isInitializingVisualContentRef.current
-              || mathDialogOpen || mobileSheetMode || isCanvasDropPending || selfHostedCollaborationRef.current
-              || editorBlockPointerDragStateRef.current || editorBlockMenuOpenRef.current) return false
+              || mobileSheetMode || isCanvasDropPending || selfHostedCollaborationRef.current
+              || blockHandleRef.current?.active) return false
             if (isSourceViewRef.current) return sourceEditorControllerRef.current?.isComposing() === false
             // Node views can still have uncommitted drafts after the editor loses focus.
             return isReadyRef.current && !editor.view.composing
               && !editorContainerRef.current?.querySelector('[data-editor-image-menu], [data-editor-bubble-menu] form')
-              && !editor.view.dom.querySelector('.mermaid-editor, .inline-math-input, .block-math-input, .markdown-alert-title-input:focus')
+              && !editor.view.dom.querySelector('.mermaid-editor, [data-editing-math], .markdown-alert-title-input:focus')
           }}
           replace={content => applySnapshot({ path: activeFilePath, content }, true)}
         />
@@ -8246,6 +5469,9 @@ export function TipTapEditor({
             ) : null}
             <SourceMarkdownEditor
               key={activeFilePath}
+              documentPath={activeFilePath}
+              historyRef={sourceHistory}
+              initialProgress={sourceProgress.current}
               mobileActive={isMobile && isActive}
               value={sourceMarkdown}
               editable={editable}
@@ -8278,12 +5504,14 @@ export function TipTapEditor({
                 canConvert={() => Boolean(getEditorBlockTextSelection(
                   editorBlockMenuTargetRef.current ?? editorDragHandleTargetRef.current,
                 ))}
+                getBlockCount={() => editorBlockMenuTargetRef.current?.blockCount ?? 1}
                 canMoveUp={() => canMoveEditorBlock(editorBlockMenuTargetRef.current, -1)}
                 canMoveDown={() => canMoveEditorBlock(editorBlockMenuTargetRef.current, 1)}
-                onAddBelow={(anchor) => openEditorBlockInsertMenu(
-                  editorDragHandleTargetRef.current,
-                  anchor,
-                )}
+                prepareInsertBelow={() => {
+                  const target = editorBlockMenuTargetRef.current
+                  const anchor = editorDragHandleElement.getBoundingClientRect()
+                  return () => openEditorBlockInsertMenu(target, anchor)
+                }}
                 onCopyContent={() => copyEditorBlockContent(editorBlockMenuTargetRef.current)}
                 onCopyMarkdown={() => copyEditorBlockMarkdown(editorBlockMenuTargetRef.current)}
                 onDuplicate={() => duplicateEditorBlock(editorBlockMenuTargetRef.current)}
@@ -8293,19 +5521,10 @@ export function TipTapEditor({
                 onDelete={() => deleteEditorBlock(editorBlockMenuTargetRef.current)}
                 onConvert={(type) => convertEditorBlock(editorBlockMenuTargetRef.current, type)}
                 onMenuOpenChange={(open) => {
-                  editorBlockMenuOpenRef.current = open
-                  editorDragHandleElement.dataset.menuOpen = String(open)
-
-                  if (open) {
-                    const target = editorDragHandleTargetRef.current
-                    editorBlockMenuTargetRef.current = target
-                      ? { ...target, expectedDoc: target.editor.state.doc }
-                      : null
-                  }
-
-                  if (!open) {
-                    editorBlockMenuTargetRef.current = null
-                  }
+                  const target = blockHandleRef.current?.lock(open)
+                  editorBlockMenuTargetRef.current = open && target
+                    ? { ...target, expectedDoc: target.editor.state.doc }
+                    : null
                 }}
               />,
               editorDragHandleElement,
@@ -8316,10 +5535,10 @@ export function TipTapEditor({
             )}>
               <SmartFileLink editor={editor} activeFilePath={activeFilePath} />
 
-              {editable && !isMobile && <ImageBubbleMenu editor={editor} pluginsEnabled={exposeToPluginHost} />}
+              {editable && isActive && !isMobile && <ImageBubbleMenu key={`image-menu:${activeFilePath}`} editor={editor} onReplace={() => void insertImageAtSelection(true)} pluginsEnabled={exposeToPluginHost} />}
 
               {editable && isActive && <AISuggestionFloating
-                key={activeFilePath}
+                key={`ai-suggestion:${activeFilePath}`}
                 editor={editor}
                 onPendingChange={handleAiSuggestionPendingChange}
               />}
@@ -8462,12 +5681,14 @@ export function TipTapEditor({
       {showFooterBar && (!hasRecordTools || !isMobile) ? (
         <MainStatusBarPortal active={isActive} inline={isMobile || standalone}>
           <FooterBar
+            documentPath={standalone ? undefined : activeFilePath}
             editor={editor}
             readOnly={!editable}
             outlineOpen={effectiveOutlineOpen}
-            onToggleOutline={isRecordDocument && isSourceView ? undefined : handleOutlineToggle}
+            onToggleOutline={(isRecordDocument || standalone) && isSourceView ? undefined : handleOutlineToggle}
             viewMode={effectiveViewMode}
             onToggleViewMode={applyLayoutPreferences ? handleToggleViewMode : undefined}
+            sourceRange={isSourceView ? sourceRange : null}
             sourceMarkdown={isSourceView ? sourceMarkdown : undefined}
             getMarkdown={getCurrentMarkdownSnapshot}
             onMarkdownChange={isSourceView ? handleSourceMarkdownChange : undefined}
@@ -8479,15 +5700,7 @@ export function TipTapEditor({
 
       {editable && isActive ? <SlashCommandPortal editor={editor} /> : null}
 
-      {mathDialogOpen ? (
-        <MathEditorDialog
-          open={mathDialogOpen}
-          onOpenChange={setMathDialogOpen}
-          onInsert={handleMathInsert}
-          type={mathType}
-          title={mathType === 'inline' ? '插入行内公式' : '插入块级公式'}
-        />
-      ) : null}
+      {editable && isActive && !isSourceView ? <MathDraftContent editor={editor} /> : null}
       </div>
     </PluginEditorContextMenu>
   )

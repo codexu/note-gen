@@ -96,6 +96,8 @@ export function TableScrollbar({
         const visibleHeight = bounds.bottom - bounds.top
         for (const table of tables) {
           const maxScrollLeft = table.scrollWidth - table.clientWidth
+          table.toggleAttribute('data-fade-left', table.scrollLeft > 1)
+          table.toggleAttribute('data-fade-right', maxScrollLeft - table.scrollLeft > 1)
           if (maxScrollLeft <= 1) continue
 
           const rect = table.getBoundingClientRect()

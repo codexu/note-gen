@@ -38,7 +38,10 @@ export function PluginEditorContextMenu({
         onContextMenuCapture={(event) => {
           // Keep the platform's copy, paste and spelling menu on a normal right-click.
           // Holding Alt/Option opens the plugin-contributed editor menu instead.
-          if (!event.altKey) event.stopPropagation()
+          if (event.altKey) return
+          if (editor?.isEditable && event.target instanceof Element
+            && event.target.closest('[data-resize-container][data-node="image"]')) return
+          event.stopPropagation()
         }}
       >
         {children}

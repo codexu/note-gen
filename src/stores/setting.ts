@@ -400,7 +400,10 @@ interface SettingState {
   recordCompletionBehavior: RecordCompletionBehavior
   setRecordCompletionBehavior: (behavior: RecordCompletionBehavior) => Promise<void>
 
-  // 移动端保留原生统计；桌面端由官方插件提供。
+  typewriterMode: boolean
+  writingFocusMode: boolean
+  setWritingMode: (key: 'typewriterMode' | 'writingFocusMode', enabled: boolean) => Promise<void>
+  // 统计插件已显示全文字数时，原生状态栏只显示选区字数。
   showEditorStats: boolean
   setShowEditorStats: (show: boolean) => Promise<void>
 
@@ -1950,6 +1953,15 @@ const useSettingStore = create<SettingState>((set, get) => ({
     const store = await Store.load('store.json')
     await store.set('recordCompletionBehavior', recordCompletionBehavior)
     await store.save()
+  },
+
+  typewriterMode: false,
+  writingFocusMode: false,
+  setWritingMode: async (key, enabled) => {
+    const store = await Store.load('store.json')
+    await store.set(key, enabled)
+    await store.save()
+    set({ [key]: enabled })
   },
 
   // 保留旧偏好键，移动端默认显示统计。

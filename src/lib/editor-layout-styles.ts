@@ -40,10 +40,20 @@ export function normalizeEditorViewMode(value: unknown): EditorViewMode {
 export function getEditorContentContainerClass(options: {
   contentWidth: EditorContentWidth
   isMobile: boolean
+  blockControls?: boolean
 }) {
   if (options.isMobile) {
     return ''
   }
 
+  if (options.blockControls) {
+    // Preserve the same maximum text width, reserving 40px + 16px of
+    // ProseMirror padding for the two block controls on smaller panels.
+    switch (options.contentWidth) {
+      case 'narrow': return 'max-w-[45rem] mx-auto px-10'
+      case 'standard': return 'max-w-[51rem] mx-auto px-10'
+      case 'wide': return 'max-w-[67rem] mx-auto px-10'
+    }
+  }
   return EDITOR_CONTENT_WIDTH_CLASSES[options.contentWidth]
 }

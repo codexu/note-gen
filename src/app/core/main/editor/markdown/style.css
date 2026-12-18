@@ -1,5 +1,133 @@
 /* Markdown Editor Styles */
 
+/* Also used by floating controls portalled outside the editor root. */
+.editor-panel {
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+  color: hsl(var(--popover-foreground));
+  background: hsl(var(--popover));
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.05), 0 10px 28px rgb(0 0 0 / 0.10);
+}
+
+.editor-panel button:focus-visible,
+.tiptap-editor .tiptap-mathematics-render:focus-visible,
+.tiptap-editor .code-block-toolbar button:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+/* KaTeX can replace its descendants between mousedown and mouseup when
+   the node becomes selected. Keep both events on the stable edit button. */
+.tiptap-editor .tiptap-mathematics-render > span {
+  pointer-events: none;
+}
+
+.editor-tools button {
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.editor-tools button:is([aria-pressed="true"], [data-state="open"]) {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+}
+
+.editor-panel :is(button, input, form) {
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .editor-panel button, .tiptap-editor .code-block-toolbar button {
+    transition: color 120ms, background-color 120ms, transform 100ms;
+  }
+
+  .editor-panel button:active, .tiptap-editor .code-block-toolbar button:active {
+    transform: translateY(1px);
+  }
+}
+
+.tiptap-editor .ProseMirror .math-draft-original {
+  display: none;
+}
+
+.tiptap-editor .ProseMirror [data-editing-math] {
+  white-space: normal;
+  cursor: auto;
+}
+
+.tiptap-editor .math-draft {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 100%;
+  vertical-align: middle;
+  overflow: hidden;
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--background));
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: start;
+}
+
+.tiptap-editor .math-draft:focus-within {
+  border-color: hsl(var(--ring) / 0.5);
+}
+
+.tiptap-editor .math-draft-inline {
+  width: 19rem;
+  margin-block: 0.15em;
+}
+
+.tiptap-editor .math-draft-block {
+  display: grid;
+  width: 100%;
+  margin-block: 0.75em;
+}
+
+.tiptap-editor .math-draft textarea {
+  width: 100%;
+  min-height: calc(1lh + 1rem);
+  max-height: min(12lh, 36dvh);
+  scroll-margin-block: 4rem;
+}
+
+.tiptap-editor .math-draft-block textarea {
+  min-height: calc(3lh + 1rem);
+}
+
+.tiptap-editor .math-draft button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.875rem;
+  min-height: 1.875rem;
+  flex-shrink: 0;
+  border-radius: 5px;
+  color: hsl(var(--muted-foreground));
+}
+
+.tiptap-editor .math-draft button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: hsl(var(--foreground));
+  background: hsl(var(--accent));
+}
+
+.tiptap-editor .math-draft button:disabled {
+  opacity: 0.4;
+}
+
+@media (pointer: coarse) {
+  .tiptap-editor .math-draft button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .tiptap-editor .math-draft textarea {
+    font-size: 16px;
+  }
+}
+
 .tiptap-editor .heading-fold-control {
   /* Keep the end-of-heading anchor in the text flow without a layout box.
      Only the absolutely positioned button has dimensions. */
@@ -52,6 +180,20 @@
 .tiptap-editor .heading-fold-toggle:focus-visible {
   outline: 2px solid hsl(var(--ring));
   border-radius: 3px;
+}
+
+.tiptap-editor .heading-fold-toggle[data-hidden-blocks] {
+  width: auto;
+  min-width: 20px;
+  padding-inline: 2px 5px;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.tiptap-editor .heading-fold-toggle[data-hidden-blocks]::after {
+  content: attr(data-hidden-blocks);
+  font: 500 11px/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
 .tiptap-editor .heading-fold-hidden {
@@ -305,7 +447,7 @@
   overscroll-behavior-y: auto;
 }
 
-.tiptap-editor .ProseMirror p.is-empty::before {
+.tiptap-editor .ProseMirror p.is-empty:is(.is-editor-empty, .ProseMirror-focused p):not(:has([data-editing-math], .editor-upload-preview))::before {
   content: attr(data-placeholder);
   float: left;
   color: hsl(var(--muted-foreground) / 0.5);
@@ -322,8 +464,8 @@
   min-height: 1lh;
 }
 
-.tiptap-editor .tiptap.ProseMirror > p:not(:empty):not(:has(> br.ProseMirror-trailingBreak:only-child))
-  + p:not(:empty):not(:has(> br.ProseMirror-trailingBreak:only-child)) {
+/* Keep the caret on the same baseline when the first character replaces the placeholder. */
+.tiptap-editor .tiptap.ProseMirror > p + p {
   margin-top: 0.85em;
 }
 
@@ -372,18 +514,31 @@
 
 /* 代码样式 */
 .tiptap-editor .ProseMirror code {
-  background-color: hsl(var(--muted) / 0.5);
   color: hsl(var(--foreground));
-  padding: 0.2em 0.4em;
-  border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-  font-size: 0.9em;
+}
+
+.tiptap-editor .ProseMirror :not(pre) > code {
+  background-color: hsl(var(--foreground) / 0.09);
+  box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.07);
+  border-radius: 4px;
+  padding: 0.15em 0.35em;
+  font-size: 0.95em;
+  font-weight: 500;
 }
 
 /* 代码块 */
 .tiptap-editor .ProseMirror .code-block-wrapper {
   position: relative;
   margin: 1em 0;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.34);
+}
+
+.tiptap-editor .ProseMirror .code-block-wrapper:focus-within {
+  border-color: hsl(var(--ring) / 0.5);
 }
 
 .tiptap-editor .ProseMirror pre {
@@ -396,7 +551,16 @@
 
 .tiptap-editor .ProseMirror .code-block-wrapper pre {
   margin: 0;
-  padding-top: 42px;
+  padding: 12px 16px;
+  background: transparent;
+  white-space: pre;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.tiptap-editor .ProseMirror .code-block-wrapper:has(.code-block-wrap-button[aria-pressed="true"]) pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tiptap-editor .ProseMirror pre code {
@@ -406,88 +570,111 @@
 }
 
 .tiptap-editor .ProseMirror .code-block-toolbar {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
+  padding: 4px 6px;
+  border-bottom: 1px solid hsl(var(--border) / 0.7);
   color: hsl(var(--muted-foreground));
+  font: 500 12px/1.3 var(--font-sans, system-ui);
 }
 
-.tiptap-editor .ProseMirror .code-block-copy-button {
+.tiptap-editor .ProseMirror .code-block-toolbar > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  gap: 6px;
+  min-width: 30px;
+  height: 30px;
   border-radius: 6px;
-  color: hsl(var(--muted-foreground));
-  background-color: hsl(var(--background) / 0.78);
-  border: 1px solid hsl(var(--border) / 0.7);
-  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.tiptap-editor .ProseMirror .code-block-copy-button:hover {
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--background));
-  border-color: hsl(var(--border));
-}
-
-.tiptap-editor .ProseMirror .code-block-copy-button:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 2px;
+.tiptap-editor .ProseMirror .code-block-toolbar > button:is(:hover, [aria-pressed="true"], [data-state="open"]) {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
 }
 
 .tiptap-editor .ProseMirror .code-block-language-trigger {
-  width: 144px;
-  flex-shrink: 0;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 6px;
-  gap: 4px;
-  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-  font-size: 11px;
-  line-height: 1;
-  color: hsl(var(--muted-foreground));
-  background-color: hsl(var(--background) / 0.78);
-  border-color: hsl(var(--border) / 0.7);
-  box-shadow: none;
+  max-width: min(60%, 16rem);
+  padding-inline: 8px;
+  margin-inline-end: auto;
 }
 
-.tiptap-editor .ProseMirror .code-block-language-trigger:hover {
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--background));
-  border-color: hsl(var(--border));
+.tiptap-editor .ProseMirror[contenteditable="false"] :is(.mermaid-edit-button, .code-block-language-trigger .lucide-chevron-down) {
+  display: none;
+}
+
+.tiptap-editor .ProseMirror[contenteditable="false"] :is(.code-block-language-trigger, .tiptap-mathematics-render, .mermaid-preview) {
+  pointer-events: none;
 }
 
 .tiptap-editor .ProseMirror .code-block-language-trigger svg {
-  width: 12px;
-  height: 12px;
+  flex-shrink: 0;
 }
 
-.code-block-language-trigger-label {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+@media (pointer: coarse) {
+  .tiptap-editor .ProseMirror .code-block-toolbar > button {
+    min-width: 44px;
+    height: 44px;
+  }
 }
 
-.code-block-language-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+
+.tiptap-editor .ProseMirror .code-block-wrapper.code-collapsed pre {
+  display: none;
 }
 
-.code-block-language-option-code {
-  width: 42px;
-  flex: 0 0 42px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-  font-size: 11px;
+.tiptap-editor .ProseMirror .code-collapsed .code-block-toolbar {
+  border-bottom: 0;
+}
+
+.tiptap-editor .ProseMirror .code-block-wrapper.code-expanded {
+  position: fixed;
+  inset: 40px 8px 8px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  background: hsl(var(--background));
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.22);
+}
+
+.tiptap-editor .ProseMirror .code-expanded pre {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tiptap-editor .ProseMirror .code-block-wrapper:not(.code-collapsed) pre[data-line-numbers]:not([hidden]) {
+  display: flex;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.tiptap-editor .ProseMirror pre[data-line-numbers]::before {
+  content: attr(data-line-numbers);
+  flex: none;
+  white-space: pre;
+  text-align: right;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid hsl(var(--border));
   color: hsl(var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tiptap-editor .ProseMirror pre[data-line-numbers] > code {
+  flex: 1 0 max-content;
+  line-height: inherit;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tiptap-editor .ProseMirror .code-block-wrapper:not(:hover, :focus-within, .code-expanded, .code-collapsed)
+    .code-block-toolbar > button:not(.code-block-language-trigger, .code-block-copy-button, [aria-pressed="true"]) {
+    opacity: 0;
+  }
 }
 
 /* 代码高亮 */
@@ -577,13 +764,17 @@
 
 .tiptap-editor .ProseMirror .markdown-alert-title-input {
   min-width: 4ch;
-  max-width: calc(100% - 3rem);
+  max-width: calc(100% - 4rem);
   border: 0;
   outline: 0;
   background: transparent;
   padding: 0;
   color: inherit;
   font: inherit;
+}
+
+.tiptap-editor .ProseMirror .markdown-alert-title-input:is(:hover, :focus-visible) {
+  box-shadow: 0 1px currentColor;
 }
 
 .tiptap-editor .ProseMirror .markdown-alert-type-picker {
@@ -659,6 +850,7 @@
 }
 
 .tiptap-editor .ProseMirror .image-resize-container {
+  position: relative;
   display: inline-flex !important;
   max-width: 100%;
   vertical-align: middle;
@@ -666,8 +858,21 @@
   line-height: 0;
 }
 
-.tiptap-editor .ProseMirror .image-resize-container.ProseMirror-selectednode {
-  outline: none;
+.tiptap-editor .ProseMirror .image-resize-active[data-resize-dimensions]::after {
+  content: attr(data-resize-dimensions);
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  background: rgb(0 0 0 / 0.74);
+  color: white;
+  border-radius: 6px;
+  font: 500 12px/1.4 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .tiptap-editor .ProseMirror .image-resize-wrapper {
@@ -693,12 +898,6 @@
   transition: opacity 0.12s ease;
 }
 
-.tiptap-editor .ProseMirror .image-resize-container:hover .image-resize-wrapper::after,
-.tiptap-editor .ProseMirror .image-resize-container.ProseMirror-selectednode .image-resize-wrapper::after,
-.tiptap-editor .ProseMirror .image-resize-container[data-resize-state="true"] .image-resize-wrapper::after {
-  opacity: 1;
-}
-
 .tiptap-editor .ProseMirror .image-resize-handle {
   z-index: 2;
   opacity: 0;
@@ -706,14 +905,12 @@
   transition: opacity 0.12s ease;
 }
 
-.tiptap-editor .ProseMirror .image-resize-container:hover .image-resize-handle,
-.tiptap-editor .ProseMirror .image-resize-container.ProseMirror-selectednode .image-resize-handle,
-.tiptap-editor .ProseMirror .image-resize-container[data-resize-state="true"] .image-resize-handle {
-  opacity: 1;
-}
-
-.tiptap-editor .ProseMirror .image-resize-handle:hover {
-  opacity: 1;
+/* 图片缩放控件只在编辑图片时显示，不参与块拖动。 */
+.tiptap-editor:not(:has(.drag-handle[data-dragging="true"])) .ProseMirror {
+  & .image-resize-container:is(:hover, [data-resize-state="true"]) .image-resize-wrapper::after,
+  & .image-resize-container:is(:hover, .ProseMirror-selectednode, [data-resize-state="true"]) .image-resize-handle {
+    opacity: 1;
+  }
 }
 
 .tiptap-editor .ProseMirror .image-resize-handle::after {
@@ -826,35 +1023,187 @@
   opacity: 0.8;
 }
 
-/* 上传占位符 */
-.tiptap-editor .ProseMirror .image-upload-placeholder {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 24px;
-  background-color: hsl(var(--muted) / 0.5);
-  border: 2px dashed hsl(var(--border));
+/* Keep the mapped insertion point invisible until a file has been chosen. */
+.tiptap-editor .ProseMirror .editor-upload {
+  pointer-events: none;
+  user-select: none;
+  white-space: normal;
+}
+
+.tiptap-editor .ProseMirror .editor-upload:empty {
+  display: none;
+}
+
+.tiptap-editor .ProseMirror .editor-upload-preview {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  /* Clip the corners without creating a scroll container for the status. */
+  overflow: clip;
+  vertical-align: middle;
+  margin: 1em 0;
+  max-width: 100%;
   border-radius: 8px;
-  color: hsl(var(--muted-foreground));
-  font-size: 14px;
-  min-width: 120px;
-  justify-content: center;
+  line-height: 0;
 }
 
-.tiptap-editor .ProseMirror .image-upload-placeholder::before {
+.tiptap-editor .ProseMirror .editor-upload-preview:not([data-ready]) {
+  min-width: min(9rem, 100%);
+  min-height: 3.5rem;
+  background: hsl(var(--muted));
+}
+
+.tiptap-editor .ProseMirror .editor-upload-preview > img {
+  grid-area: 1 / 1;
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  border-radius: 0;
+}
+
+/* The final image stays interactive but takes no extra space during decode. */
+.tiptap-editor .ProseMirror .image-resize-wrapper:has(> .editor-upload-preview) > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+.tiptap-editor .ProseMirror .image-resize-wrapper > .editor-upload-preview {
+  display: grid;
+  margin: 0;
+  pointer-events: none;
+}
+
+.tiptap-editor .image-resize-wrapper .editor-upload-status {
+  opacity: 0;
+}
+
+.tiptap-editor .editor-upload-status {
+  /* Pin the status to the visible top edge, within this image only. */
+  grid-area: 1 / 1;
+  place-self: start stretch;
+  position: sticky;
+  top: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem 1.5rem;
+  background: linear-gradient(rgb(0 0 0 / 0.72) 25%, transparent);
+  color: white;
+  font: 500 12px/1.5 system-ui, sans-serif;
+}
+
+.tiptap-editor .editor-upload-status::before {
+  content: attr(data-label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tiptap-editor .editor-upload-status::after {
   content: '';
-  width: 20px;
-  height: 20px;
-  border: 2px solid hsl(var(--muted-foreground) / 0.5);
-  border-top-color: hsl(var(--primary));
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
+  flex: 1 0 2rem;
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, white 30% 70%, transparent)
+    center / 55% 100% no-repeat rgb(255 255 255 / 0.3);
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+.tiptap-editor .editor-upload-preview[data-compact] .editor-upload-status {
+  padding: 3px 4px 6px;
+}
+
+.tiptap-editor .editor-upload-preview[data-compact] .editor-upload-status::before {
+  display: none;
+}
+
+.tiptap-editor .ProseMirror .editor-upload-preview[data-state="failed"] {
+  min-width: min(13rem, 100%);
+  min-height: 44px;
+}
+
+.tiptap-editor .editor-upload-preview[data-state="failed"] .editor-upload-status {
+  gap: 6px;
+  padding: 6px;
+  background: rgb(0 0 0 / 0.75);
+}
+
+.tiptap-editor .editor-upload-preview[data-state="failed"] .editor-upload-status::after {
+  display: none;
+}
+
+.tiptap-editor .editor-upload-status button {
+  pointer-events: auto;
+  flex: none;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.16);
+}
+
+.tiptap-editor .editor-upload-status button:is(:first-child, :hover) {
+  background: white;
+  color: #171717;
+}
+
+@keyframes editor-upload-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Fast local writes should never flash the status overlay. */
+  .tiptap-editor .editor-upload .editor-upload-status {
+    animation: editor-upload-appear 100ms ease-out 140ms backwards;
   }
+
+  .tiptap-editor .editor-upload-status {
+    transition: opacity 120ms ease-out;
+  }
+
+  /* Sweep across the full height without resizing or fading the preview. */
+  .tiptap-editor .editor-upload-preview::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 50%;
+    background: linear-gradient(90deg, transparent, rgb(0 0 0 / 0.04) 25%,
+      rgb(255 255 255 / 0.18) 55%, transparent);
+    opacity: 0;
+    transition: opacity 140ms ease-out;
+    animation: editor-upload-sweep 1.5s ease-in-out 140ms infinite alternate backwards paused;
+  }
+
+  .tiptap-editor .editor-upload-preview[data-state="pending"]::before {
+    opacity: 1;
+    animation-play-state: running;
+  }
+
+  .tiptap-editor .editor-upload-preview[data-state="pending"] .editor-upload-status::after {
+    animation: editor-upload-progress 1.5s ease-in-out 140ms infinite alternate backwards;
+  }
+}
+
+@keyframes editor-upload-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(200%); }
+}
+
+@keyframes editor-upload-progress {
+  from { background-position: -25% center; }
+  to { background-position: 125% center; }
+}
+
+.tiptap-editor .editor-upload-preview[data-state="done"] .editor-upload-status::after {
+  background: white;
+}
+
+.tiptap-editor .editor-upload-preview[data-state="failed"] .editor-upload-status::after {
+  background: #fca5a5;
 }
 
 /* 拖拽上传提示 */
@@ -880,6 +1229,19 @@
   outline-offset: 2px;
 }
 
+.tiptap-editor .ProseMirror .tableWrapper[data-fade-left] {
+  --table-fade-left: 18px;
+}
+
+.tiptap-editor .ProseMirror .tableWrapper[data-fade-right] {
+  --table-fade-right: 18px;
+}
+
+.tiptap-editor .ProseMirror .tableWrapper:is([data-fade-left], [data-fade-right]) {
+  mask-image: linear-gradient(to right, transparent, black var(--table-fade-left, 0px),
+    black calc(100% - var(--table-fade-right, 0px)), transparent);
+}
+
 .tiptap-editor .ProseMirror .tableWrapper {
   margin: 1em 0;
   overflow-x: auto;
@@ -890,7 +1252,7 @@
 
 .tiptap-editor .ProseMirror table {
   border-collapse: collapse;
-  width: max-content;
+  width: 100%;
   min-width: 100%;
   max-width: none;
   margin: 0;
@@ -1208,83 +1570,6 @@
   z-index: 50;
 }
 
-.tiptap-drag-handle {
-  z-index: 40;
-  width: 49px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: hsl(var(--muted-foreground) / 0.6);
-  opacity: 0;
-  pointer-events: none;
-  transition: color 0.15s ease, opacity 0.15s ease;
-}
-
-.tiptap-editor:hover .tiptap-drag-handle {
-  opacity: 0.72;
-  pointer-events: auto;
-}
-
-.tiptap-drag-handle:hover,
-.tiptap-drag-handle:focus-within,
-.tiptap-drag-handle[data-gutter-hover="true"],
-.tiptap-drag-handle[data-menu-open="true"],
-.tiptap-drag-handle[data-dragging="true"] {
-  color: hsl(var(--foreground));
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.tiptap-drag-handle [data-editor-block-add] {
-  cursor: pointer;
-}
-
-.tiptap-drag-handle [data-editor-block-drag-trigger] {
-  cursor: grab;
-  touch-action: none;
-}
-
-.tiptap-drag-handle [data-slot="button"]:focus-visible {
-  /* Keep keyboard focus visible without the full-size toolbar button ring. */
-  outline: none;
-  border-color: transparent;
-  box-shadow: inset 0 0 0 1px hsl(var(--muted-foreground) / 0.45);
-}
-
-.tiptap-drag-handle[data-dragging="true"] [data-editor-block-drag-trigger] {
-  cursor: grabbing;
-}
-
-.tiptap-drag-handle[data-dragging="true"] [data-editor-block-add] {
-  visibility: hidden;
-}
-
-.tiptap-editor .tiptap-block-drag-preview {
-  position: fixed;
-  z-index: 60;
-  margin: 0;
-  padding: 0;
-  min-height: 0;
-  box-sizing: border-box;
-
-  pointer-events: none;
-}
-
-.tiptap-editor .tiptap-block-drop-indicator {
-  position: fixed;
-  z-index: 61;
-  height: 2px;
-  border-radius: 1px;
-  background: hsl(var(--primary));
-  pointer-events: none;
-}
-
-.editor-block-dragging,
-.editor-block-dragging * {
-  cursor: grabbing !important;
-}
-
 /* 搜索高亮 */
 .tiptap-search-highlight {
   background-color: #ffeb3b !important;
@@ -1338,8 +1623,8 @@
 }
 
 /* 暗色模式适配 */
-.dark .tiptap-editor .ProseMirror code {
-  background-color: hsl(var(--muted) / 0.3);
+.dark .tiptap-editor .ProseMirror :not(pre) > code {
+  background-color: hsl(var(--foreground) / 0.14);
 }
 
 .dark .tiptap-editor .ProseMirror pre {
@@ -1613,10 +1898,6 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
 }
 
 @media (max-width: 768px) {
-  .tiptap-drag-handle {
-    display: none;
-  }
-
   #mobile-writing .mobile-writing-toolbar-track {
     animation: mobile-writing-toolbar-menu-in 160ms ease-out;
   }
@@ -1831,11 +2112,28 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
   position: relative;
 }
 
-.mermaid-diagram-wrapper .mermaid-overlay {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 10;
+.mermaid-diagram-wrapper .mermaid-editor {
+  container-type: inline-size;
+}
+
+.mermaid-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mermaid-workspace .mermaid-preview {
+  border-top: 1px solid hsl(var(--border));
+}
+
+@container (min-width: 38rem) {
+  .mermaid-workspace {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mermaid-workspace .mermaid-preview {
+    border-top: 0;
+    border-inline-start: 1px solid hsl(var(--border));
+  }
 }
 
 .mermaid-diagram-wrapper .mermaid-svg {
@@ -1845,10 +2143,6 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
 .mermaid-diagram-wrapper .mermaid-svg svg {
   max-width: 100%;
   height: auto;
-}
-
-.mermaid-diagram-wrapper .mermaid-editor {
-  box-shadow: 0 4px 6px -1px hsl(var(--foreground) / 0.1);
 }
 
 .mermaid-diagram-wrapper textarea {
@@ -1946,21 +2240,6 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
 }
 
 /* The preview is presentation only; the original code content stays mounted. */
-.tiptap-editor .ProseMirror .code-block-wrapper:has(.plugin-code-block-preview) > .code-block-controls > .code-block-toolbar {
-  top: auto;
-  bottom: 8px;
-}
-.tiptap-editor .ProseMirror .code-block-wrapper:has(.plugin-code-block-preview) pre {
-  padding-bottom: 42px;
-  padding-top: 16px;
-}
-.tiptap-editor .ProseMirror .code-block-wrapper:has(.plugin-code-block-discovery) > .code-block-controls > .code-block-toolbar {
-  position: static;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  padding: 8px;
-  gap: 6px;
-}
 .tiptap-editor .ProseMirror .code-block-toolbar .plugin-code-block-discovery {
   padding: 0;
   min-width: 0;
@@ -1970,9 +2249,6 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
   height: auto;
   min-height: 26px;
   white-space: normal;
-}
-.tiptap-editor .ProseMirror .code-block-wrapper:has(.plugin-code-block-discovery) pre {
-  padding-top: 16px;
 }
 .tiptap-editor .ProseMirror .plugin-code-block-preview {
   border: 1px solid hsl(var(--border));
@@ -2044,4 +2320,14 @@ html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-
 .tiptap-editor .agent-diff-navigation-bar [data-slot="button"]:hover {
   color: inherit;
   background: hsl(var(--background) / 0.2);
+}
+
+.tiptap-editor .editor-scroll-container[style*="--writing-inset"] .ProseMirror {
+  padding-block: var(--writing-inset);
+}
+
+@media screen {
+  .tiptap-editor [data-dim-blocks] .ProseMirror:has(> [data-current-block]) > :not([data-current-block], :hover, :focus-within) {
+    opacity: 0.38;
+  }
 }

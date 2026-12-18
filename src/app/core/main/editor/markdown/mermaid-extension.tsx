@@ -5,7 +5,6 @@ import { ReactNodeViewRenderer, NodeViewWrapper, ReactNodeViewProps } from '@tip
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useTranslations } from 'next-intl'
 import { Code, Check } from 'lucide-react'
-import { ResponsiveSelect } from '@/components/responsive-select'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
@@ -25,7 +24,8 @@ async function getMermaid(): Promise<MermaidApi> {
       mermaid.initialize({
         startOnLoad: false,
         theme: 'default',
-        securityLevel: 'loose',
+        securityLevel: 'strict',
+        suppressErrorRendering: true,
         fontFamily: 'inherit',
       })
       return mermaid
@@ -55,28 +55,14 @@ export async function renderMermaid(
   return await result
 }
 
-// Diagram type configuration with icons
-const DIAGRAM_TYPES = [
-  { type: 'flowchart', labelKey: 'flowchart', icon: 'GitBranch' },
-  { type: 'sequence', labelKey: 'sequence', icon: 'GitCommit' },
-  { type: 'classDiagram', labelKey: 'classDiagram', icon: 'Layers' },
-  { type: 'stateDiagram', labelKey: 'stateDiagram', icon: 'Activity' },
-  { type: 'er', labelKey: 'erDiagram', icon: 'Database' },
-  { type: 'gantt', labelKey: 'gantt', icon: 'Calendar' },
-  { type: 'pie', labelKey: 'pie', icon: 'PieChart' },
-  { type: 'journey', labelKey: 'journey', icon: 'Map' },
-]
-
-// Detect diagram type from code
-const detectDiagramType = detectMermaidDiagramType
-
 // Mermaid Diagram View Component
-function MermaidDiagramView({ node, updateAttributes }: ReactNodeViewProps) {
+function MermaidDiagramView({ editor, node, updateAttributes }: ReactNodeViewProps) {
   const t = useTranslations('editor.mermaid')
 
   const [isEditing, setIsEditing] = useState(false)
-  const [code, setCode] = useState(node.attrs.code || '')
-  const [diagramType, setDiagramType] = useState(node.attrs.type || 'flowchart')
+  const controls = useTranslations('editor.controls')
+  const [code, setCode] = useState<string>(node.attrs.code || '')
+  const diagramType = detectMermaidDiagramType(code)
   const [svg, setSvg] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isRendering, setIsRendering] = useState(false)
@@ -115,10 +101,10 @@ function MermaidDiagramView({ node, updateAttributes }: ReactNodeViewProps) {
   }, [code, t])
 
   useEffect(() => {
-    if (!isActive || isEditing) return
-
-    void renderDiagram()
+    if (!isActive) return
+    const timer = window.setTimeout(() => { void renderDiagram() }, isEditing ? 320 : 0)
     return () => {
+      window.clearTimeout(timer)
       renderVersionRef.current++
     }
   }, [isActive, isEditing, renderDiagram])
@@ -127,144 +113,93 @@ function MermaidDiagramView({ node, updateAttributes }: ReactNodeViewProps) {
     if (isEditing) return
 
     setCode(node.attrs.code || '')
-    setDiagramType(node.attrs.type || 'flowchart')
   }, [isEditing, node.attrs.code, node.attrs.type])
 
-  useEffect(() => {
-    const detected = detectDiagramType(code)
-    if (detected !== diagramType) {
-      setDiagramType(detected)
-    }
-  }, [code, diagramType])
-
-  const handleUpdate = () => {
-    updateAttributes({ code, type: diagramType })
+  const edit = () => {
+    if (editor.isDestroyed || !editor.isEditable) return
     activate()
+    setIsEditing(true)
+  }
+
+  const cancel = () => {
+    setCode(node.attrs.code || '')
     setIsEditing(false)
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault()
-      handleUpdate()
-    }
-    if (e.key === 'Escape') {
-      setCode(node.attrs.code || '')
-      setIsEditing(false)
-    }
+  const handleUpdate = () => {
+    if (editor.isDestroyed || !editor.isEditable) return
+    updateAttributes({ code, type: diagramType })
+    setIsEditing(false)
   }
 
-  const getLabel = (key: string) => {
-    return t(`diagramTypes.${key}`)
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault()
+      handleUpdate()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      cancel()
+    }
   }
 
   return (
-    <NodeViewWrapper className="mermaid-diagram-wrapper my-4">
-      <div ref={elementRef}>
-        {!isEditing && !isActive ? (
-          <div
-            className="min-h-40 cursor-pointer rounded-lg border bg-card p-4"
-            onClick={() => {
-              activate()
-              setIsEditing(true)
-            }}
-          >
-            <Skeleton className="h-32 w-full" />
-          </div>
-        ) : null}
-
-        {/* Preview Mode */}
-        {!isEditing && isActive && (
-          <div
-            className="mermaid-preview rounded-lg border border-border bg-card overflow-x-auto cursor-pointer"
-            onClick={() => setIsEditing(true)}
-          >
-            {error ? (
-              <div className="p-4 text-sm text-destructive">
-                <p className="font-medium">{t('renderError')}</p>
-                <p className="mt-1">{error}</p>
-                <p className="mt-2 text-muted-foreground">{t('clickToEdit')}</p>
-              </div>
-            ) : svg ? (
-              <div
-                className="mermaid-svg flex justify-center p-4"
-                dangerouslySetInnerHTML={{ __html: svg }}
-              />
-            ) : isRendering ? (
-              <div className="p-4">
-                <Skeleton className="h-32 w-full" />
-              </div>
-            ) : (
-              <div className="p-8 text-center text-muted-foreground">
-                <span>{t('clickToAdd')}</span>
-              </div>
-            )}
-
-            <div className="mermaid-overlay absolute right-2 top-2 opacity-0 transition-opacity hover:opacity-100">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setIsEditing(true)
-                }}
-              >
-                <Code data-icon="inline-start" />
+    <NodeViewWrapper className="mermaid-diagram-wrapper my-4 border bg-card">
+      <div ref={elementRef} className={isEditing ? 'mermaid-editor' : undefined}>
+        <div className="flex min-h-10 items-center gap-2 border-b bg-muted/40 px-2 py-1">
+          <Code className="ml-1 size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-xs font-medium">
+            Mermaid · {t(`diagramTypes.${diagramType}`)}
+          </span>
+          {isEditing ? (
+            <>
+              <Button type="button" variant="ghost" size="sm" onClick={cancel}>{controls('cancel')}</Button>
+              <Button type="button" size="sm" title={t('done') + ' (⌘ / Ctrl ↵)'} onClick={handleUpdate}>
+                <Check />{t('done')}
               </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Edit Mode */}
-        {isEditing && (
-          <div className="mermaid-editor rounded-lg border border-border bg-card">
-            <div className="flex items-center gap-2 border-b bg-muted/50 p-2">
-              <ResponsiveSelect
-                title={t('title')}
-                value={diagramType}
-                onValueChange={setDiagramType}
-                className="h-8 w-35 text-xs"
-                options={DIAGRAM_TYPES.map(item => ({
-                  value: item.type,
-                  label: getLabel(item.type),
-                }))}
-              />
-
-              <div className="flex-1" />
-
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={handleUpdate}
-                title={t('done')}
-              >
-                <Check data-icon="inline-start" />
-              </Button>
-            </div>
-
+            </>
+          ) : (
+            <Button type="button" className="mermaid-edit-button" size="sm" variant="ghost" aria-label={controls('diagram')} onClick={edit}>
+              {controls('edit')}
+            </Button>
+          )}
+        </div>
+        <div className={isEditing ? 'mermaid-workspace' : undefined}>
+          {isEditing && (
             <Textarea
+              autoFocus
+              aria-label="Mermaid"
               value={code}
-              onChange={(e) => setCode(e.target.value)}
+              onChange={event => setCode(event.target.value)}
               onKeyDown={handleKeyDown}
-              onCopyCapture={(event) => {
-                // Keep the textarea's native selection. The outer editor's copy
-                // handlers serialize its own selection, which can be a different block.
-                event.stopPropagation()
-              }}
+              onCopyCapture={event => event.stopPropagation()}
               rows={8}
               maxRows={20}
-              className="min-h-48 rounded-none border-0 font-mono shadow-none focus-visible:ring-0"
+              className="min-h-48 min-w-0 resize-y rounded-none border-0 bg-muted/20 p-3 font-mono text-sm leading-6 shadow-none focus-visible:ring-0"
               placeholder={t('placeholder')}
               spellCheck={false}
             />
-
-            {error && (
-              <div className="border-t bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                {error}
+          )}
+          <div
+            className={'mermaid-preview min-w-0 overflow-auto' + (isEditing ? ' max-h-96' : ' cursor-pointer')}
+            onClick={isEditing ? undefined : edit}
+            aria-busy={isRendering}
+          >
+            {isEditing && <div className="px-3 pt-2 text-xs text-muted-foreground">{t(isRendering ? 'rendering' : 'preview')}</div>}
+            {error ? (
+              <div role="status" className="break-words p-4 text-sm text-destructive">
+                <div className="font-medium">{t('renderError')}</div>
+                <div className="mt-1 whitespace-pre-wrap font-mono text-xs">{error}</div>
               </div>
+            ) : svg ? (
+              <div className="mermaid-svg flex justify-center p-4" dangerouslySetInnerHTML={{ __html: svg }} />
+            ) : !isActive || isRendering ? (
+              <Skeleton className="m-4 h-32" />
+            ) : (
+              <div className="p-8 text-center text-muted-foreground">{t('clickToAdd')}</div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </NodeViewWrapper>
   )
@@ -314,7 +249,7 @@ export const MermaidDiagram = Node.create({
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   parseMarkdown(token, _helpers) {
     const code = token.content || ''
-    const type = detectDiagramType(code)
+    const type = detectMermaidDiagramType(code)
     return {
       type: 'mermaidDiagram',
       attrs: { code, type },

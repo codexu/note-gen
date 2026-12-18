@@ -31,6 +31,7 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
   }, [items])
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setSelectedIndex(i => Math.min(i + 1, items.length - 1))
@@ -59,7 +60,7 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
   return (
     <div
       ref={listRef}
-      className="ai-completion-dropdown min-w-[280px] bg-[hsl(var(--background))] border border-[hsl(var(--border))] rounded-lg shadow-lg overflow-hidden"
+      className="editor-panel ai-completion-dropdown w-[min(20rem,calc(100vw-1rem))] overflow-hidden"
       tabIndex={-1}
     >
       <div className="flex items-center gap-2 px-3 py-2 bg-[hsl(var(--muted))] border-b border-[hsl(var(--border))]">
@@ -70,6 +71,8 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
         {items.map((item, index) => (
           <button
             key={index}
+            onMouseDown={event => event.preventDefault()}
+            onPointerMove={() => setSelectedIndex(index)}
             onClick={() => onSelect(item)}
             className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-[hsl(var(--muted))] transition-colors
               ${index === selectedIndex ? 'bg-[hsl(var(--muted))]' : ''}

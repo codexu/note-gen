@@ -61,8 +61,7 @@ export function MobileEditorContextBar({
               variant={viewModel.buttonVariant}
               size={viewModel.buttonSize}
               className={cn(
-                'shrink-0 rounded-full text-muted-foreground hover:bg-muted/80 hover:text-foreground',
-                recordHost ? 'size-11 min-h-11 min-w-11' : 'size-9 min-h-9 min-w-9',
+                'size-11 min-h-11 min-w-11 shrink-0 rounded-lg text-muted-foreground hover:bg-muted/80 hover:text-foreground',
                 typedAction === 'delete-image' && 'text-destructive hover:bg-destructive/10 hover:text-destructive',
               )}
               onPointerDown={preventFocusSteal}

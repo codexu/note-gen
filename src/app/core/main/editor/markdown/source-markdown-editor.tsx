@@ -6,6 +6,7 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  historyField,
   indentWithTab,
   invertedEffects,
   isolateHistory,
@@ -48,6 +49,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import { buildTextEdits } from '@/lib/agent/text-diff'
 import { sourceMarkdownLanguage } from './source-markdown-language'
+import { scrollFraction } from './view-position'
 import { useMobileCaret } from './use-mobile-caret'
 
 export interface SourceMarkdownRemoteCursor {
@@ -57,7 +59,16 @@ export interface SourceMarkdownRemoteCursor {
   head: number
 }
 
+export interface SourceHistory {
+  path: string
+  source: string
+  history: unknown
+}
+
 interface SourceMarkdownEditorProps {
+  documentPath?: string
+  historyRef?: { current: SourceHistory | null }
+  initialProgress?: number
   mobileActive?: boolean
   language?: 'markdown' | 'css'
   placeholder?: string
@@ -86,6 +97,7 @@ export interface SourceMarkdownEditorController {
   applyDiskSnapshot: (expected: string, value: string) => boolean
   applyEdits: (edits: readonly { from: number; to: number; text: string }[]) => void
   setSelection: (from: number, to: number) => void
+  progress: () => number
   isFocused: () => boolean
   undo: (focus?: boolean) => boolean
   redo: (focus?: boolean) => boolean
@@ -371,6 +383,9 @@ function createEditorTheme(fontSize: number, lineHeight: number) {
 
 export function SourceMarkdownEditor({
   mobileActive = false,
+  documentPath,
+  historyRef,
+  initialProgress,
   language = 'markdown',
   placeholder,
   value,
@@ -478,6 +493,9 @@ export function SourceMarkdownEditor({
     const container = containerRef.current
     if (!container) return
     const initialSnapshot = createSourceSnapshot(value)
+    const saved = historyRef?.current
+    const resume = saved && saved.path === documentPath && saved.source === value
+    if (historyRef) historyRef.current = null
     const initialSelectionFrom = toEditorPosition(initialSnapshot, selection?.from ?? 0)
     const initialSelectionTo = Math.max(
       initialSelectionFrom,
@@ -498,7 +516,7 @@ export function SourceMarkdownEditor({
           highlightSpecialChars(),
           sourceSnapshotField.init(() => initialSnapshot),
           sourceLineEndingHistory,
-          historyCompartmentRef.current.of(history()),
+          historyCompartmentRef.current.of(resume ? [history(), historyField.init(() => saved.history)] : history()),
           drawSelection(),
           indentOnInput(),
           bracketMatching(),
@@ -556,7 +574,13 @@ export function SourceMarkdownEditor({
     view.contentDOM.addEventListener('blur', handleBlur)
     let restoreScrollFrame = window.requestAnimationFrame(() => {
       restoreScrollFrame = 0
-      if (!mobileActive || !view.hasFocus) view.scrollDOM.scrollTop = initialScrollTop
+      if (!mobileActive || !view.hasFocus) {
+        view.scrollDOM.scrollTop = initialProgress === undefined ? initialScrollTop
+          : initialProgress * (view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight)
+        if (initialProgress !== undefined && !view.state.selection.main.empty) {
+          view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'nearest' }) })
+        }
+      }
     })
     const getUndoRedoState = () => ({
       undo: !view.state.facet(EditorState.readOnly) && undoDepth(view.state) > 0,
@@ -585,6 +609,7 @@ export function SourceMarkdownEditor({
           EditorState.readOnly.of(!nextEditable), EditorView.editable.of(nextEditable),
         ]) })
       },
+      progress: () => scrollFraction(view.scrollDOM),
       isFocused: () => view.hasFocus,
       undo: (focus = true) => {
         if (view.state.facet(EditorState.readOnly)) return false
@@ -678,6 +703,9 @@ export function SourceMarkdownEditor({
       if (restoreScrollFrame) window.cancelAnimationFrame(restoreScrollFrame)
       const finalSelection = view.state.selection.main
       const finalSnapshot = view.state.field(sourceSnapshotField)
+      if (historyRef && documentPath) {
+        historyRef.current = { path: documentPath, source: finalSnapshot.value, history: view.state.field(historyField) }
+      }
       onViewStateChangeRef.current?.({
         selection: {
           from: toSourcePosition(finalSnapshot, finalSelection.from),

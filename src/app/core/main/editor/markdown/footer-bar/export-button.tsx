@@ -32,16 +32,17 @@ interface ExportButtonProps {
 
 export function ExportButton({ editor, markdown, getMarkdown, recordExportName, submenuLabel }: ExportButtonProps) {
   const t = useTranslations('record.mark.detail')
-  const label = recordExportName !== undefined ? t('exportBody') : '导出'
+  const controls = useTranslations('editor.controls')
+  const label = recordExportName !== undefined ? t('exportBody') : controls('exportDocument')
   const [isOpen, setIsOpen] = useState(false)
   const [exporting, setExporting] = useState<MarkdownExportFormat | null>(null)
 
   const showPdfExportStart = useCallback(() => {
     toast({
-      title: '正在准备 PDF',
-      description: '请在系统打印窗口中选择“另存为 PDF”。',
+      title: controls('preparePdf'),
+      description: controls('saveAsPdf'),
     })
-  }, [])
+  }, [controls])
 
   const runExport = useCallback(async (format: MarkdownExportFormat) => {
     try {
@@ -63,12 +64,12 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       )
 
       if (exported) {
-        toast({ title: format === 'pdf' ? '已打开 PDF 打印窗口' : '导出成功' })
+        toast({ title: format === 'pdf' ? controls('printReady') : controls('exportDone') })
       }
     } catch (error) {
       console.error(`${format} export failed:`, error)
       toast({
-        title: '导出失败',
+        title: controls('exportError'),
         description: error instanceof Error ? error.message : String(error),
         variant: 'destructive',
       })
@@ -76,7 +77,7 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       setExporting(null)
       setIsOpen(false)
     }
-  }, [editor, getMarkdown, markdown, recordExportName, showPdfExportStart])
+  }, [controls, editor, getMarkdown, markdown, recordExportName, showPdfExportStart])
 
   const handleExport = (event: Event, format: MarkdownExportFormat) => {
     if (submenuLabel === undefined) event.preventDefault()
@@ -124,11 +125,11 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
         <button
           type="button"
           title={label}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-0"
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           disabled={exporting !== null}
         >
           <Download className="size-3" />
-          <span>{label}</span>
+          <span className="sr-only xl:not-sr-only">{label}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

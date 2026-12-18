@@ -1387,7 +1387,16 @@
           "source": "Markdown 源码"
         }
       },
+      "typewriterMode": {
+        "title": "打字机模式",
+        "desc": "在所见即所得模式下，让正在输入的行保持在视窗中部。"
+      },
+      "writingFocusMode": {
+        "title": "专注写作",
+        "desc": "在所见即所得模式下，输入时淡化当前内容块以外的正文。"
+      },
       "stats": {
+        "selected": "已选 {count} 字符",
         "title": "写作统计",
         "desc": "在移动端编辑器状态栏显示字符数",
         "characters": "{count} 字符",
@@ -3925,6 +3934,18 @@
           "collapseAllHeadings": {
             "title": "折叠全部标题",
             "desc": "在完整文档的可视编辑模式下折叠所有标题内容。"
+          },
+          "moveBlockUp": {
+            "title": "上移段落",
+            "desc": "向上移动当前段落或选中的内容块。"
+          },
+          "moveBlockDown": {
+            "title": "下移段落",
+            "desc": "向下移动当前段落或选中的内容块。"
+          },
+          "formatCjk": {
+            "title": "智能排版",
+            "desc": "整理选区或当前段落的中英文间距和中文标点。"
           },
           "expandAllHeadings": {
             "title": "展开全部标题",
@@ -6963,6 +6984,18 @@
       "openVisual": "进入可视化编辑",
       "preparing": "正在准备可视化编辑…"
     },
+    "writingAi": {
+      "instruction": "请输入写作指令",
+      "empty": "请先输入一些内容",
+      "noResult": "模型没有返回可插入的内容。",
+      "failed": "生成失败"
+    },
+    "backlinks": {
+      "title": "反向链接",
+      "loading": "正在查找笔记",
+      "empty": "本地暂无笔记链接到此文档。",
+      "partial": "部分笔记无法读取，结果可能不完整。"
+    },
     "smartFileLink": {
       "fileMatches": "文件匹配",
       "pathMatches": "路径匹配",
@@ -7004,8 +7037,8 @@
     },
     "blockHandle": {
       "controls": "块操作",
-      "addBelow": "在下方新增一行",
-      "dragOrOpen": "拖动块，或点击打开操作菜单",
+      "addBelow": "在下方插入",
+      "dragOrOpen": "拖动块，或点击打开操作菜单。按住 Shift 拖动标题可移动整节",
       "copyContent": "复制内容",
       "copyMarkdown": "复制 Markdown",
       "duplicate": "创建副本",
@@ -7020,7 +7053,96 @@
       "titleLabel": "提示块标题",
       "normalQuote": "普通引用"
     },
+    "controls": {
+      "moreActions": "更多操作",
+      "backToList": "返回命令列表",
+      "tableSize": "{rows} 行 × {cols} 列",
+      "moveEarlier": "向前移动",
+      "moveLater": "向后移动",
+      "pinItem": "固定到常用顶部",
+      "unpinItem": "取消固定，按使用频率排序",
+      "expandCode": "展开代码",
+      "foldCode": "折叠代码",
+      "lineNumbers": "显示行号",
+      "restoreCode": "退出全屏（Esc）",
+      "expandEditor": "全屏编辑代码",
+      "exitCode": "跳到代码块下方",
+      "locateError": "定位错误",
+      "selectRow": "选中整行",
+      "selectColumn": "选中整列",
+      "enterWriting": "沉浸写作",
+      "leaveWriting": "退出沉浸写作（Esc）",
+      "readingProgress": "滚动进度",
+      "saved": "已保存",
+      "saving": "正在保存",
+      "selectedBlocks": "已选中 {count} 个块",
+      "copyDocument": "复制",
+      "exportDocument": "导出",
+      "copyDone": "复制成功",
+      "copiedFormat": "已复制为 {format} 格式",
+      "copyError": "复制失败",
+      "copyErrorDetail": "无法复制到剪贴板",
+      "plainText": "纯文本",
+      "preparePdf": "正在准备 PDF",
+      "saveAsPdf": "请在系统打印窗口中选择“另存为 PDF”。",
+      "printReady": "已打开 PDF 打印窗口",
+      "exportDone": "导出成功",
+      "exportError": "导出失败",
+      "finishMath": "请先保存或取消当前公式，再切换到源码模式",
+      "common": "常用",
+      "filter": "输入关键词筛选",
+      "none": "没有匹配的命令",
+      "insert": "插入",
+      "edit": "编辑",
+      "save": "保存",
+      "cancel": "取消",
+      "preview": "预览",
+      "inline": "行内公式",
+      "block": "块级公式",
+      "empty": "输入 LaTeX 或选择上方模板",
+      "invalid": "公式暂时无法预览",
+      "fraction": "分数",
+      "power": "上标",
+      "subscript": "下标",
+      "root": "根号",
+      "sum": "求和",
+      "integral": "积分",
+      "limit": "极限",
+      "matrix": "矩阵",
+      "greek": "希腊字母",
+      "wrap": "自动换行",
+      "language": "选择代码语言",
+      "findLanguage": "搜索语言或缩写",
+      "copy": "复制代码块",
+      "copied": "已复制代码块",
+      "copyFailed": "无法复制代码块",
+      "auto": "自动检测",
+      "plain": "纯文本",
+      "selection": "选区工具栏",
+      "clear": "清除格式",
+      "copySelection": "复制选中代码",
+      "selectCode": "选中整段代码",
+      "copiedSelection": "已复制选中代码",
+      "search": "查找",
+      "replacement": "替换为",
+      "replace": "替换",
+      "all": "全部",
+      "replaceAll": "替换全部",
+      "replaceOne": "替换当前",
+      "matchCase": "区分大小写",
+      "previous": "上一个",
+      "next": "下一个",
+      "close": "关闭",
+      "findReplace": "查找和替换",
+      "noResult": "无匹配",
+      "noLanguage": "没有匹配的语言",
+      "deleteTable": "删除整张表格？",
+      "remove": "删除",
+      "diagram": "编辑图表",
+      "multi": "多行公式请使用块级公式"
+    },
     "bubbleMenu": {
+      "formatCjk": "智能排版",
       "colors": {
         "text": "字体颜色",
         "highlight": "高亮颜色",
@@ -7102,7 +7224,21 @@
     },
     "image": {
       "insert": "插入图片",
-      "uploading": "上传中...",
+      "actionFailed": "图片操作失败",
+      "previewImage": "预览图片",
+      "actions": "更多图片操作",
+      "copyPicture": "复制图片",
+      "copyAddress": "复制图片地址",
+      "replacePicture": "替换图片",
+      "savePng": "另存为 PNG",
+      "retry": "重试",
+      "dismiss": "取消",
+      "waitForUpload": "图片正在处理中，请完成后再切换到源码模式",
+      "preparing": "正在准备",
+      "saving": "正在保存",
+      "syncing": "正在同步",
+      "uploading": "正在上传",
+      "done": "已完成",
       "uploadSuccess": "图片已上传到图床",
       "saveSuccess": "图片已保存到本地",
       "uploadFailed": "插入图片失败",
@@ -7118,6 +7254,7 @@
       "editSrc": "编辑地址",
       "editSize": "设置尺寸",
       "resetSize": "重置尺寸",
+      "aspectRatio": "锁定宽高比",
       "widthPlaceholder": "宽",
       "heightPlaceholder": "高",
       "altPlaceholder": "输入替代文本...",
@@ -7159,6 +7296,8 @@
       }
     },
     "slashCommand": {
+      "categories": "分类",
+      "commands": "命令",
       "groups": {
         "ai": "AI",
         "heading": "标题",

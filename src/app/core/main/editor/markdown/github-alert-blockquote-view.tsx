@@ -92,7 +92,7 @@ function GitHubAlertBlockquoteView({ node, updateAttributes }: ReactNodeViewProp
           appearance="inline"
           className="markdown-alert-type-picker"
           triggerContent={<GitHubAlertIcon alertType={alertType} />}
-          showChevron={false}
+          showChevron
           options={[
             { value: NORMAL_BLOCKQUOTE_VALUE, label: t('normalQuote') },
             ...GITHUB_ALERT_TYPES.map(type => ({
@@ -120,6 +120,7 @@ function GitHubAlertBlockquoteView({ node, updateAttributes }: ReactNodeViewProp
           onFocus={(event) => event.currentTarget.select()}
           onBlur={commitTitle}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
             if (event.key === 'Enter') {
               event.preventDefault()
               event.currentTarget.blur()

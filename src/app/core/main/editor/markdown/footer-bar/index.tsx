@@ -2,7 +2,10 @@
 
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 import { Editor } from '@tiptap/react'
-import { Code2, Eye, Search } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useSidebarStore } from '@/stores/sidebar'
+import { currentSection } from '../heading-folding'
+import { Check, Code2, Eye, Maximize2, Minimize2, Search } from 'lucide-react'
 import { CopyButton } from './copy-button'
 import { ExportButton } from './export-button'
 import { SyncTools } from '../sync/sync-tools'
@@ -17,9 +20,109 @@ import { useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
 import { PluginStatusBarItems } from '@/components/plugins/plugin-status-bar-items'
 import { usePluginStore } from '@/stores/plugins'
+import { Backlinks } from './backlinks'
 import { WordCount } from './word-count'
 import { StatusBarItem } from '@/app/core/main/status-bar-order'
 import emitter from '@/lib/emitter'
+
+function WritingStatus({ editor, path, visual }: { editor: Editor; path: string; visual: boolean }) {
+  const t = useTranslations('editor.controls')
+  const [immersive, setImmersive] = useState(false)
+  const [section, setSection] = useState('')
+  const [progress, setProgress] = useState<number | null>(null)
+  const [status, setStatus] = useState<'saving' | 'saved' | 'idle'>('idle')
+
+  useEffect(() => {
+    let timer: number | undefined
+    const update = (event: { path: string; status: 'saving' | 'saved' | 'idle' }) => {
+      if (event.path !== path) return
+      clearTimeout(timer)
+      setStatus(event.status)
+      if (event.status === 'saved') timer = window.setTimeout(() => setStatus('idle'), 2000)
+    }
+    const failed = (event: { path: string }) => update({ ...event, status: 'idle' })
+    emitter.on('editor-save-progress', update)
+    emitter.on('editor-save-failed', failed)
+    return () => {
+      clearTimeout(timer)
+      emitter.off('editor-save-progress', update)
+      emitter.off('editor-save-failed', failed)
+    }
+  }, [path])
+
+  useEffect(() => {
+    if (!visual || editor.isDestroyed) return
+    const root = editor.view.dom.closest('.editor-scroll-container')
+    if (!root) return
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const range = root.scrollHeight - root.clientHeight
+      setProgress(range > 1 ? Math.min(100, Math.max(0, Math.round(root.scrollTop / range * 100))) : null)
+      if (!editor.isDestroyed) setSection(currentSection(editor))
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(root)
+    observer.observe(editor.view.dom)
+    root.addEventListener('scroll', schedule, { passive: true })
+    editor.on('selectionUpdate', schedule)
+    editor.on('update', schedule)
+    schedule()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      root.removeEventListener('scroll', schedule)
+      editor.off('selectionUpdate', schedule)
+      editor.off('update', schedule)
+    }
+  }, [editor, visual])
+
+  useEffect(() => {
+    if (!immersive || editor.isDestroyed) return
+    const { leftSidebarVisible, rightSidebarVisible } = useSidebarStore.getState()
+    // Keep the user's saved layout unchanged during an immersive session.
+    useSidebarStore.setState({ leftSidebarVisible: false, rightSidebarVisible: false })
+    const unsubscribe = useSidebarStore.subscribe(state => {
+      if (state.leftSidebarVisible || state.rightSidebarVisible || !state.centerPanelVisible) setImmersive(false)
+    })
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || editor.isDestroyed
+        || editor.view.composing || event.keyCode === 229) return
+      if (document.querySelector('[role="dialog"], [role="menu"], .notegen-photo-preview')) return
+      if (editor.view.dom.querySelector('[data-editing-math], .code-expanded')) return
+      setImmersive(false)
+    }
+    window.addEventListener('keydown', escape)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('keydown', escape)
+      const current = useSidebarStore.getState()
+      if (current.centerPanelVisible && !current.leftSidebarVisible && !current.rightSidebarVisible) {
+        useSidebarStore.setState({ leftSidebarVisible, rightSidebarVisible })
+      }
+    }
+  }, [editor, immersive])
+
+  const label = t(immersive ? 'leaveWriting' : 'enterWriting')
+  return (
+    <div className="flex items-center gap-1.5">
+      <Button type="button" variant="ghost" size="icon-xs" title={label} aria-label={label}
+        aria-pressed={immersive} onMouseDown={event => event.preventDefault()}
+        onClick={() => setImmersive(value => !value)}>
+        {immersive ? <Minimize2 /> : <Maximize2 />}
+      </Button>
+      {visual && section && <span className="hidden max-w-32 truncate xl:inline" title={section}>{section}</span>}
+      {visual && progress !== null && <span className="tabular-nums" title={t('readingProgress')}>{progress}%</span>}
+      <span className="flex size-4 items-center justify-center" role="status"
+        title={status === 'idle' ? undefined : t(status)}>
+        {status !== 'idle' && <span className="sr-only">{t(status)}</span>}
+        {status === 'saving' && <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
+        {status === 'saved' && <Check className="size-3.5" />}
+      </span>
+    </div>
+  )
+}
 
 interface FooterBarProps {
   editor: Editor
@@ -28,7 +131,9 @@ interface FooterBarProps {
   onToggleOutline?: () => void
   viewMode?: 'visual' | 'source'
   onToggleViewMode?: () => void
+  documentPath?: string
   sourceMarkdown?: string
+  sourceRange?: { from: number; to: number } | null
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   onMarkdownChange?: (markdown: string) => void
@@ -43,7 +148,9 @@ export function FooterBar({
   onToggleOutline,
   viewMode = 'visual',
   onToggleViewMode,
+  documentPath,
   sourceMarkdown,
+  sourceRange,
   getMarkdown,
   prepareExternalAction,
   onMarkdownChange,
@@ -59,13 +166,15 @@ export function FooterBar({
   ))
   const tSourceMode = useTranslations('settings.editor.sourceMode')
   const tReading = useTranslations('editor.readingMode')
-  const wordCount = showEditorStats && (isRecord || !pluginStatisticsVisible)
-    ? <WordCount editor={editor} sourceMarkdown={sourceMarkdown} compact />
+  const wordCount = showEditorStats
+    ? <WordCount editor={editor} sourceMarkdown={sourceMarkdown} sourceRange={sourceRange} compact
+        selectionOnly={!isRecord && pluginStatisticsVisible} />
     : null
   const statistics = wordCount && (embedded
     ? <StatusBarItem id="editor:word-count" rank={60}>{wordCount}</StatusBarItem>
     : wordCount)
 
+  const backlinks = !isRecord && documentPath ? <Backlinks path={documentPath} /> : null
   const prepareWriteAction = () => !readOnly && (prepareExternalAction?.() ?? true)
   const copyButton = <CopyButton editor={editor} markdown={sourceMarkdown} getMarkdown={getMarkdown} kind={isRecord ? 'record' : undefined} />
   const exportButton = <ExportButton editor={editor} markdown={sourceMarkdown} getMarkdown={getMarkdown} recordExportName={recordExportName} />
@@ -74,7 +183,7 @@ export function FooterBar({
       <div className="mobile-editor-footer flex h-7 select-none items-center justify-between gap-3 border-t border-border bg-background px-3 text-xs text-muted-foreground">
         {!readOnly || isRecord ? (
           <div className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-hidden">
-            {showEditorStats ? <WordCount editor={editor} sourceMarkdown={sourceMarkdown} compact /> : null}
+            {showEditorStats ? <WordCount editor={editor} sourceMarkdown={sourceMarkdown} sourceRange={sourceRange} compact /> : null}
           </div>
         ) : null}
         <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
@@ -91,6 +200,7 @@ export function FooterBar({
               <span>{tSourceMode(viewMode)}</span>
             </Button>
           ) : null}
+          {backlinks}
           {readOnly || isRecord ? (
             <>
               {!isRecord ? (
@@ -149,7 +259,7 @@ export function FooterBar({
             onClick={onToggleViewMode}
           >
             {viewMode === 'source' ? <Code2 /> : <Eye />}
-            <span>{tSourceMode(viewMode)}</span>
+            <span className="sr-only xl:not-sr-only">{tSourceMode(viewMode)}</span>
           </Button>
         </StatusBarItem> : (
           <Button
@@ -164,6 +274,7 @@ export function FooterBar({
             <span>{tSourceMode(viewMode)}</span>
           </Button>
         )) : null}
+        {embedded && backlinks ? <StatusBarItem id="editor:backlinks" rank={24}>{backlinks}</StatusBarItem> : backlinks}
         {embedded ? <StatusBarItem id="editor:copy" rank={21}>{copyButton}</StatusBarItem> : copyButton}
         {embedded ? <StatusBarItem id="editor:export" rank={22}>{exportButton}</StatusBarItem> : exportButton}
         {onToggleOutline ? (
@@ -177,6 +288,11 @@ export function FooterBar({
 
       {/* Right side: Sync tools */}
       <div className={embedded ? 'contents' : 'flex min-w-0 items-center gap-1'}>
+        {embedded && documentPath && !readOnly && !isRecord && (
+          <StatusBarItem id="editor:writing" rank={59}>
+            <WritingStatus key={documentPath} editor={editor} path={documentPath} visual={viewMode === 'visual'} />
+          </StatusBarItem>
+        )}
         {statistics}
         {!isRecord && !embedded ? <PluginStatusBarItems alignment="right" /> : null}
         {!isRecord && !readOnly && <SyncTools

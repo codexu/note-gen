@@ -17,6 +17,9 @@ export interface EditorShortcutDefinition {
 export const editorShortcutDefinitions = [
   { id: 'undo', group: 'basic', defaultShortcut: 'Mod+Z' },
   { id: 'redo', group: 'basic', defaultShortcut: 'Shift+Mod+Z', alternateDefaultShortcuts: ['Mod+Y'] },
+  { id: 'moveBlockUp', group: 'basic', defaultShortcut: 'Alt+ArrowUp' },
+  { id: 'moveBlockDown', group: 'basic', defaultShortcut: 'Alt+ArrowDown' },
+  { id: 'formatCjk', group: 'format', defaultShortcut: 'Shift+Mod+Alt+P' },
   { id: 'setParagraph', group: 'basic', defaultShortcut: 'Mod+Alt+0' },
   { id: 'toggleHeading1', group: 'basic', defaultShortcut: 'Mod+Alt+1' },
   { id: 'toggleHeading2', group: 'basic', defaultShortcut: 'Mod+Alt+2' },

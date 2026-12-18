@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { useTranslations } from 'next-intl'
 import { TEXT_COLORS, HIGHLIGHT_COLORS } from './color-marks'
@@ -66,7 +67,7 @@ function ActionButton({
     <button
       type="button"
       disabled={disabled}
-      className={`w-full rounded-xl border px-3 py-3 text-left ${destructive ? 'border-destructive/30 text-destructive' : 'border-border text-foreground'}`}
+      className={`min-h-11 w-full rounded-lg border px-3 py-3 text-left active:bg-muted ${destructive ? 'border-destructive/30 text-destructive' : 'border-border text-foreground'}`}
       onClick={onClick}
     >
       <span className="flex items-center gap-2 text-sm font-medium">{icon ? <PluginIcon name={icon} className="size-4" /> : null}{label}</span>
@@ -92,6 +93,9 @@ export function MobileEditorMoreSheet({
   onSubmitCustomAiInstruction,
   onAction,
 }: MobileEditorMoreSheetProps) {
+  const controls = useTranslations('editor.controls')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  useEffect(() => { setConfirmDelete(false) }, [open, mode, editor])
   const colorLabel = useTranslations('editor.bubbleMenu.colors')
   const contributions = usePluginEditorCommands('mobile/writing/overflow', editor)
   const pluginCommands = pluginsEnabled ? contributions : []
@@ -129,21 +133,21 @@ export function MobileEditorMoreSheet({
 
         <div className="flex flex-col gap-3 overflow-y-auto px-4 pb-6">
           {mode === 'insert' && (
-            <>
-              <ActionButton label="标题" description="插入或切换为二级标题" onClick={() => onAction('insert-heading-2')} />
+            <div className="grid grid-cols-2 gap-2">
+              <ActionButton label="二级标题" onClick={() => onAction('insert-heading-2')} />
               <ActionButton label="无序列表" onClick={() => onAction('insert-bullet-list')} />
               <ActionButton label="有序列表" onClick={() => onAction('insert-ordered-list')} />
               <ActionButton label="待办列表" onClick={() => onAction('insert-task-list')} />
               <ActionButton label="引用" onClick={() => onAction('insert-blockquote')} />
               <ActionButton label="代码块" onClick={() => onAction('insert-code-block')} />
               <ActionButton label="分割线" onClick={() => onAction('insert-horizontal-rule')} />
-              <ActionButton label="图片" description="从本地选择图片插入当前光标位置" onClick={() => onAction('insert-image')} />
+              <ActionButton label="图片" onClick={() => onAction('insert-image')} />
               <ActionButton label="表格" onClick={() => onAction('insert-table')} />
-            </>
+            </div>
           )}
 
           {mode === 'format' && (
-            <>
+            <div className="grid grid-cols-2 gap-2">
               <ActionButton label="正文" onClick={() => onAction('format-paragraph')} />
               <ActionButton label="一级标题" onClick={() => onAction('format-heading-1')} />
               <ActionButton label="二级标题" onClick={() => onAction('format-heading-2')} />
@@ -152,7 +156,7 @@ export function MobileEditorMoreSheet({
               <ActionButton label="斜体" onClick={() => onAction('format-italic')} />
               <ActionButton label="高亮" onClick={() => onAction('format-highlight')} />
               {(['text-color', 'highlight-color'] as const).map(kind => (
-                <FieldSet key={kind} className="gap-2">
+                <FieldSet key={kind} className="col-span-2 gap-2">
                   <FieldLegend>{colorLabel(kind === 'text-color' ? 'text' : 'highlight')}</FieldLegend>
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={() => onAction(`${kind}:clear`)}>{colorLabel('clear')}</Button>
@@ -165,7 +169,7 @@ export function MobileEditorMoreSheet({
                   </div>
                 </FieldSet>
               ))}
-            </>
+            </div>
           )}
 
           {mode === 'ai' && (
@@ -206,7 +210,7 @@ export function MobileEditorMoreSheet({
           )}
 
           {mode === 'mobile-more' && (
-            <>
+            <div className="grid grid-cols-2 gap-2">
               <ActionButton label="文本格式" onClick={() => onAction('open-format-sheet')} />
               <ActionButton label="搜索替换" onClick={() => onAction('open-search-replace')} />
               <ActionButton label="大纲" onClick={() => onAction('toggle-outline')} />
@@ -223,7 +227,7 @@ export function MobileEditorMoreSheet({
                   onClick={() => runPluginCommand(command)}
                 />
               ))}
-            </>
+            </div>
           )}
 
           {mode === 'image-src' && (
@@ -241,23 +245,33 @@ export function MobileEditorMoreSheet({
           )}
 
           {mode === 'table-align' && (
-            <>
+            <div className="grid grid-cols-3 gap-2">
               <ActionButton label="左对齐" onClick={() => onAction('align-left')} />
               <ActionButton label="居中对齐" onClick={() => onAction('align-center')} />
               <ActionButton label="右对齐" onClick={() => onAction('align-right')} />
-            </>
+            </div>
           )}
 
           {mode === 'table-more' && (
-            <>
+            <div className="grid grid-cols-2 gap-2">
               <ActionButton label="在上方插入行" onClick={() => onAction('add-row-before')} />
               <ActionButton label="在下方插入行" onClick={() => onAction('add-row-after')} />
               <ActionButton label="在左侧插入列" onClick={() => onAction('add-column-before')} />
               <ActionButton label="在右侧插入列" onClick={() => onAction('add-column-after')} />
               <ActionButton label="删除当前行" onClick={() => onAction('delete-row')} destructive />
               <ActionButton label="删除当前列" onClick={() => onAction('delete-column')} destructive />
-              <ActionButton label="删除整个表格" onClick={() => onAction('delete-table')} destructive />
-            </>
+              <div className="col-span-2">
+                {confirmDelete ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/5 p-2">
+                    <span className="flex-1 text-sm">{controls('deleteTable')}</span>
+                    <Button variant="outline" onClick={() => setConfirmDelete(false)}>{controls('cancel')}</Button>
+                    <Button variant="destructive" onClick={() => onAction('delete-table')}>{controls('remove')}</Button>
+                  </div>
+                ) : (
+                  <ActionButton label="删除整个表格" onClick={() => setConfirmDelete(true)} destructive />
+                )}
+              </div>
+            </div>
           )}
         </div>
       </DrawerContent>

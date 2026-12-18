@@ -14,7 +14,8 @@ workerScope.onmessage = ({ data }) => {
     if (data.version !== MARKDOWN_LEXER_VERSION) throw new Error('Markdown lexer version mismatch')
     // List helpers retain reference definitions. Keep those scoped to this
     // document even though the background thread itself is shared.
-    const tokens = createMarkdownLexer().lexer(data.source)
+    const lexer = createMarkdownLexer()
+    const tokens = new lexer.Lexer(lexer.defaults).lex(data.source)
     workerScope.postMessage({
       type: 'tokens',
       version: MARKDOWN_LEXER_VERSION,

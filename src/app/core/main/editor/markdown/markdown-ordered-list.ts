@@ -92,6 +92,7 @@ const orderedListTokenizer: MarkdownTokenizer = {
   level: 'block',
   start: source => source.match(/^( *)(\d+)\.\s+/)?.index ?? -1,
   tokenize: (source, _tokens, lexer) => {
+    if (!/^\d+\.\s/.test(source)) return undefined
     const lines = source.split('\n')
     const { items, consumed } = collectItems(lines)
     if (!items.length) return undefined

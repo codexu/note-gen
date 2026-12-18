@@ -1,12 +1,13 @@
 import { Extension, type Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state'
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 
 interface HeadingRange {
   pos: number
   from: number
   to: number
+  count: number
   level: number
 }
 
@@ -27,21 +28,70 @@ const foldingKey = new PluginKey<FoldingState>('headingFolding')
 function getRanges(doc: ProseMirrorNode): HeadingRange[] {
   const ranges: HeadingRange[] = []
   const stack: HeadingRange[] = []
-  doc.forEach((node, pos) => {
+  doc.forEach((node, pos, index) => {
     if (node.type.name !== 'heading') return
     const level = Number(node.attrs.level)
     while (stack.length && stack[stack.length - 1].level >= level) {
-      stack.pop()!.to = pos
+      const previous = stack.pop()!
+      previous.to = pos
+      previous.count -= doc.childCount - index
     }
-    const range = { pos, from: pos + node.nodeSize, to: doc.content.size, level }
+    const range = { pos, from: pos + node.nodeSize, to: doc.content.size, level, count: doc.childCount - index - 1 }
     ranges.push(range)
     stack.push(range)
   })
   return ranges.filter(range => range.from < range.to)
 }
 
+export function currentSection(editor: Editor) {
+  const { selection: { $head }, doc } = editor.state
+  if ($head.depth && $head.node(1).type.name === 'heading') return $head.node(1).textContent
+  const ranges = foldingKey.getState(editor.state)?.ranges
+  if (!ranges) return ''
+  let start = 0
+  let end = ranges.length
+  while (start < end) {
+    const mid = (start + end) >>> 1
+    if (ranges[mid].pos <= $head.pos) start = mid + 1
+    else end = mid
+  }
+  const section = ranges[start - 1]
+  return section && $head.pos < section.to ? doc.nodeAt(section.pos)?.textContent ?? '' : ''
+}
+
+export function headingSectionEnd(editor: Editor, pos: number, includeExpanded: boolean) {
+  const state = foldingKey.getState(editor.state)
+  if (!state || (!includeExpanded && !state.collapsed.has(pos))) return
+  return state.ranges.find(range => range.pos === pos)?.to
+}
+
+export function previousSectionStart(editor: Editor, pos: number, includeExpanded: boolean) {
+  const state = foldingKey.getState(editor.state)
+  if (!state || (!includeExpanded && !state.collapsed.size)) return
+  const level = includeExpanded ? Number(editor.state.doc.nodeAt(pos)?.attrs.level) : undefined
+  return state.ranges.find(range => range.to === pos
+    && (state.collapsed.has(range.pos) || range.level === level))?.pos
+}
+
+// A drag is a delete followed by an insert. Map the moved headings explicitly
+// because ProseMirror's standard mapping only sees the deletion.
+export function retainMovedFolds(editor: Editor, tr: Transaction, from: number, to: number, dest: number) {
+  const folded = foldingKey.getState(editor.state)?.collapsed
+  if (!folded?.size) return
+  const mapped = new Set<number>()
+  for (const pos of folded) {
+    if (pos >= from && pos < to) {
+      if (tr.doc.resolve(dest).depth === 0) mapped.add(dest + pos - from)
+    } else {
+      const result = tr.mapping.mapResult(pos, 1)
+      if (!result.deleted) mapped.add(result.pos)
+    }
+  }
+  tr.setMeta(foldingKey, mapped)
+}
+
 function intersectsSelection(state: EditorState, range: HeadingRange): boolean {
-  return state.selection.from < range.to && state.selection.to >= range.from
+  return state.selection.from < range.to && state.selection.to > range.from
 }
 
 function dispatchFold(view: EditorView, collapsed: Set<number>) {
@@ -83,6 +133,7 @@ function decorate(doc: ProseMirrorNode, ranges: HeadingRange[], collapsed: Set<n
       button.contentEditable = 'false'
       button.setAttribute('aria-expanded', String(!folded))
       button.setAttribute('aria-label', options.label(folded))
+      if (folded) button.dataset.hiddenBlocks = String(range.count)
       button.title = options.label(folded)
       const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       icon.setAttribute('viewBox', '0 0 24 24')
@@ -115,7 +166,7 @@ function decorate(doc: ProseMirrorNode, ranges: HeadingRange[], collapsed: Set<n
       return wrapper
     }, {
       side: 1,
-      key: `heading-fold-${range.pos}-${range.from}-${folded}-${headingContent}`,
+      key: `heading-fold-${range.pos}-${range.from}-${folded}-${folded ? range.count : 0}-${headingContent}`,
       stopEvent: () => true,
     }))
   }
@@ -148,6 +199,32 @@ export const HeadingFolding = Extension.create<FoldingOptions>({
         apply: (tr, previous, _oldState, state) => {
           const action = tr.getMeta(foldingKey) as Set<number> | undefined
           if (!tr.docChanged && !tr.selectionSet && !action) return previous
+          // Ordinary typing changes neither the heading hierarchy nor fold
+          // controls. Map existing positions through the edit instead of
+          // rebuilding decorations and serializing every heading on each key.
+          if (tr.docChanged && !action && !previous.collapsed.size
+            && tr.before.childCount === tr.doc.childCount && tr.steps.length === 1) {
+            let inline = false
+            tr.mapping.maps[0].forEach((from, to, nextFrom, nextTo) => {
+              const a = tr.before.resolve(from)
+              const b = tr.doc.resolve(nextFrom)
+              inline = a.depth === 1 && b.depth === 1 && a.parent.isTextblock
+                && a.parent.type.name !== 'heading' && a.parent.sameMarkup(b.parent)
+                && a.sameParent(tr.before.resolve(to)) && b.sameParent(tr.doc.resolve(nextTo))
+            })
+            if (inline) {
+              if (tr.before.content.size === tr.doc.content.size) return previous
+              return {
+                collapsed: previous.collapsed,
+                ranges: previous.ranges.map(range => ({
+                  ...range, pos: tr.mapping.map(range.pos), from: tr.mapping.map(range.from),
+                  to: tr.mapping.map(range.to),
+                })),
+                decorations: previous.decorations.map(tr.mapping, tr.doc),
+              }
+            }
+          }
+          if (!tr.docChanged && !action && !previous.collapsed.size) return previous
           const ranges = tr.docChanged ? getRanges(tr.doc) : previous.ranges
           let collapsed = new Set(previous.collapsed)
           if (tr.docChanged) {

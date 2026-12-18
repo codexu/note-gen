@@ -1,14 +1,19 @@
 'use client'
 
-import { ReadAloudButton } from '@/components/read-aloud-button'
+import { useReadAloud } from '@/components/read-aloud-button'
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import { Editor } from '@tiptap/react'
+import { CellSelection } from '@tiptap/pm/tables'
+import { writeClipboardText } from './editor-clipboard'
+import { formatCjk } from './writing-actions'
 import { ColorMenu } from './color-menu'
+import { isEditingMath } from './math-extension'
 import {
-  Bold,
+  Bold, Ellipsis, Volume2, VolumeX,
   Italic,
   Strikethrough,
+  LetterText,
   Underline,
   Code,
   Link,
@@ -23,6 +28,12 @@ import {
   Maximize2,
   Languages,
   ChevronRight,
+  ChevronDown,
+  ChevronLeft,
+  Eraser,
+  SquareCode,
+  Copy,
+  TextSelect,
   Workflow,
   BrainCircuit,
   Timer,
@@ -36,8 +47,9 @@ import {
   Heading6,
 } from 'lucide-react'
 import { useState, useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react'
-import { TextSelection } from '@tiptap/pm/state'
-import { cn } from '@/lib/utils'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { isNodeRangeSelection } from '@tiptap/extension-node-range'
+import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -48,6 +60,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -84,13 +98,13 @@ const POPULAR_LANGUAGES = [
 ]
 
 function ToolbarButton({
-  active = false,
+  active,
   title,
   ...props
 }: React.ComponentProps<typeof Button> & { active?: boolean; title: string }) {
   return (
     <ButtonTooltip label={title}>
-      <Button type="button" variant={active ? "secondary" : "ghost"} size="icon-sm" {...props} />
+      <Button type="button" aria-pressed={active} onMouseDown={event => event.preventDefault()} variant={active ? "secondary" : "ghost"} size="icon-sm" {...props} />
     </ButtonTooltip>
   )
 }
@@ -199,6 +213,8 @@ export function BubbleMenu({
   openLinkInputSignal = 0,
 }: BubbleMenuProps) {
   const t = useTranslations('editor')
+  const speech = useReadAloud(editor, () => getSelectedText(editor), true)
+  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
   const pluginMenuOwner = useId()
   const linkTextInputId = useId()
   const linkUrlInputId = useId()
@@ -211,17 +227,14 @@ export function BubbleMenu({
   const [customTranslateLang, setCustomTranslateLang] = useState('')
   const [linkEditor, setLinkEditor] = useState<LinkEditorState | null>(null)
   const isLinkEditorOpen = linkEditor !== null
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [isInteractingWithMenu, setIsInteractingWithMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const linkUrlInputRef = useRef<HTMLInputElement>(null)
-  const aiSubmenuRef = useRef<HTMLDivElement>(null)
-  const translateSubmenuRef = useRef<HTMLDivElement>(null)
   const hasUserSelectionIntentRef = useRef(false)
   const isPointerSelectingRef = useRef(false)
   const isComposingRef = useRef(false)
   const positionFrameRef = useRef<number | null>(null)
   const focusEditorOnBlockMenuCloseRef = useRef(false)
+  const moreOutsideRef = useRef(false)
 
   const hideMenu = useCallback(() => {
     setShow(false)
@@ -271,13 +284,13 @@ export function BubbleMenu({
 
     // 恢复的选区不主动显示菜单，但菜单显示逻辑不能修改编辑器选区。
     // 原生全选等操作可能不经过这里的 keydown 意图检测。
-    if (!hasUserSelectionIntentRef.current) {
+    if (!hasUserSelectionIntentRef.current || isEditingMath(editor)) {
       hideMenu()
       return false
     }
 
     // 检查选区是否有效（空选区、光标位置、无实际文本内容都不显示）
-    if (!hasTextSelection(editor)) {
+    if (selection instanceof CellSelection || selection instanceof NodeSelection || isNodeRangeSelection(selection) || !hasTextSelection(editor)) {
       hideMenu()
       return false
     }
@@ -314,18 +327,23 @@ export function BubbleMenu({
       const endCoords = editor.view.coordsAtPos(to)
       const scrollBounds = scrollContainer.getBoundingClientRect()
 
-      const anchorTop = Math.min(startCoords.top, endCoords.top)
-      const anchorBottom = Math.max(startCoords.bottom, endCoords.bottom)
+      const multiline = endCoords.top >= startCoords.bottom
+      const head = selection.head === from ? startCoords : endCoords
+      const anchorTop = multiline ? head.top : Math.min(startCoords.top, endCoords.top)
+      const anchorBottom = multiline ? head.bottom : Math.max(startCoords.bottom, endCoords.bottom)
       const menuHeight = menuRef.current?.offsetHeight || 40
+      if (menuRef.current) menuRef.current.style.maxWidth = Math.max(0, scrollBounds.width - 16) + 'px'
       const currentMenuWidth = menuRef.current?.offsetWidth || 360
       const gap = 8
 
       const minimumLeft = scrollBounds.left + 8
       const maximumLeft = scrollBounds.right - currentMenuWidth - 8
-      const left = Math.max(minimumLeft, Math.min(startCoords.left, Math.max(minimumLeft, maximumLeft)))
+      const anchorX = multiline ? head.left : (startCoords.left + endCoords.right) / 2
+      const left = Math.max(minimumLeft, Math.min(anchorX - currentMenuWidth / 2, maximumLeft))
 
       const spaceAbove = anchorTop - scrollBounds.top
-      const preferredTop = spaceAbove >= menuHeight + gap
+      const preferBelow = multiline && selection.head === to && scrollBounds.bottom - anchorBottom >= menuHeight + gap
+      const preferredTop = !preferBelow && spaceAbove >= menuHeight + gap
         ? anchorTop - menuHeight - gap
         : anchorBottom + gap
       const visibleTop = scrollBounds.top + 8
@@ -409,6 +427,13 @@ export function BubbleMenu({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !editor.view.composing && menuRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        hasUserSelectionIntentRef.current = false
+        hideMenu()
+        return
+      }
       if (!isKeyboardSelectionIntent(event)) {
         return
       }
@@ -417,6 +442,13 @@ export function BubbleMenu({
       schedulePositionUpdate()
     }
 
+    const handleBlockPress = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-editor-block-drag-trigger]')) return
+      isPointerSelectingRef.current = false
+      hasUserSelectionIntentRef.current = false
+      hideMenu()
+    }
+    ownerDocument.addEventListener('mousedown', handleBlockPress, true)
     editorElement.addEventListener('mousedown', handlePointerStart, true)
     editorElement.addEventListener('touchstart', handlePointerStart, { passive: true })
     editorElement.addEventListener('keydown', handleKeyDown, true)
@@ -427,6 +459,7 @@ export function BubbleMenu({
     ownerDocument.addEventListener('touchcancel', finishPointerSelection)
 
     return () => {
+      ownerDocument.removeEventListener('mousedown', handleBlockPress, true)
       editorElement.removeEventListener('mousedown', handlePointerStart, true)
       editorElement.removeEventListener('touchstart', handlePointerStart)
       editorElement.removeEventListener('keydown', handleKeyDown, true)
@@ -515,9 +548,14 @@ export function BubbleMenu({
   }, [editor])
 
   useLayoutEffect(() => {
-    if (!show) return
+    if (!show || editor.isDestroyed) return
     updatePosition()
-  }, [linkEditor, show, updatePosition])
+    const observer = new ResizeObserver(schedulePositionUpdate)
+    const container = editor.view.dom.closest('.editor-scroll-container')
+    if (container) observer.observe(container)
+    if (menuRef.current) observer.observe(menuRef.current)
+    return () => observer.disconnect()
+  }, [editor, isLinkEditorOpen, show, updatePosition, schedulePositionUpdate])
 
   useLayoutEffect(() => {
     if (!editor.isDestroyed) editor.view.dom.dispatchEvent(new Event('notegen-selection-menu-position'))
@@ -527,65 +565,6 @@ export function BubbleMenu({
     if (!show || !isLinkEditorOpen) return
     linkUrlInputRef.current?.focus({ preventScroll: true })
   }, [isLinkEditorOpen, show])
-
-  // AI子菜单边界检测
-  useEffect(() => {
-    if (!showAISubmenu || !aiSubmenuRef.current) return
-
-    const checkSubmenuBounds = () => {
-      const rect = aiSubmenuRef.current!.getBoundingClientRect()
-
-      // 直接获取最新编辑器边界
-      const editorElement = document.querySelector('.ProseMirror')
-      if (!editorElement) return
-
-      const editorBounds = editorElement.getBoundingClientRect()
-      const padding = 8
-
-      // 检测右边界 - 基于编辑器边缘
-      if (rect.right > editorBounds.right - padding) {
-        aiSubmenuRef.current!.setAttribute('data-right-edge', 'true')
-      } else {
-        aiSubmenuRef.current!.removeAttribute('data-right-edge')
-      }
-
-      // 检测下边界 - 基于编辑器边缘
-      if (rect.bottom > editorBounds.bottom - padding) {
-        aiSubmenuRef.current!.setAttribute('data-bottom-edge', 'true')
-      } else {
-        aiSubmenuRef.current!.removeAttribute('data-bottom-edge')
-      }
-    }
-
-    const raf = requestAnimationFrame(checkSubmenuBounds)
-    return () => cancelAnimationFrame(raf)
-  }, [showAISubmenu, show])
-
-  // 翻译子菜单边界检测
-  useEffect(() => {
-    if (!showTranslateSubmenu || !translateSubmenuRef.current) return
-
-    const checkTranslateBounds = () => {
-      const rect = translateSubmenuRef.current!.getBoundingClientRect()
-
-      // 直接获取最新编辑器边界
-      const editorElement = document.querySelector('.ProseMirror')
-      if (!editorElement) return
-
-      const editorBounds = editorElement.getBoundingClientRect()
-      const padding = 8
-
-      // 检测右边界 - 基于编辑器边缘
-      if (rect.right > editorBounds.right - padding) {
-        translateSubmenuRef.current!.setAttribute('data-translate-submenu-right', 'true')
-      } else {
-        translateSubmenuRef.current!.removeAttribute('data-translate-submenu-right')
-      }
-    }
-
-    const raf = requestAnimationFrame(checkTranslateBounds)
-    return () => cancelAnimationFrame(raf)
-  }, [showTranslateSubmenu, show])
 
   useEffect(() => {
     if (hasTextSelection(editor)) {
@@ -616,7 +595,6 @@ export function BubbleMenu({
           isPointerSelectingRef.current = false
         }
         hideMenu()
-        setIsInteractingWithMenu(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -715,23 +693,29 @@ export function BubbleMenu({
 
   if (!show) return null
 
+  const { $from, $to } = editor.state.selection
+  const inCode = $from.sameParent($to) && $from.parent.type.name === 'codeBlock'
   const showBlockTypeConversion = canConvertTextSelection(editor)
   const activeHeading = HEADING_OPTIONS.find(({ level }) => isActive('heading', { level }))
   const activeBlockType = activeHeading ? String(activeHeading.level) : isActive('paragraph') ? 'paragraph' : undefined
-  const BlockTypeIcon = activeHeading?.icon ?? Type
+  const BlockTypeIcon = activeHeading?.icon ?? (isActive('taskList') ? CheckSquare
+    : isActive('bulletList') ? List
+    : isActive('orderedList') ? ListOrdered
+    : isActive('blockquote') ? Quote
+    : Type)
 
   return (
     <div
       ref={menuRef}
       data-editor-bubble-menu
-      className="fixed left-0 top-0 z-50 max-w-[calc(100%_-_1rem)] transition-transform duration-150 ease-out"
+      className="fixed left-0 top-0 z-50 max-w-[calc(100%_-_1rem)]"
       style={{
         transform: `translate3d(${position.left}px, ${position.top}px, 0)`,
       }}
     >
       {linkEditor ? (
         <form
-          className="w-96 max-w-full rounded-lg bg-popover p-3 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+          className="editor-panel w-80 max-w-full p-3"
           onSubmit={(event) => {
             event.preventDefault()
             applyLink()
@@ -780,7 +764,7 @@ export function BubbleMenu({
             </Field>
           </FieldGroup>
 
-          <div className="mt-3 flex items-center justify-between gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               {linkEditor.existing && (
                 <Button type="button" variant="ghost" size="xs" onClick={removeLink}>
@@ -800,96 +784,107 @@ export function BubbleMenu({
           </div>
         </form>
       ) : (
-      <div
-        className="flex items-center gap-1 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
-      >
-        {/* AI 操作 */}
-        <div className="relative">
-          <ToolbarButton
-            active={showAISubmenu}
-            className="text-primary"
-            onClick={() => setShowAISubmenu(!showAISubmenu)}
-            title={t('bubbleMenu.ai')}
+      <div role="toolbar" aria-label={t('controls.selection')} className="editor-panel editor-tools flex flex-wrap items-center gap-0.5 p-1">
+        <Popover open={showAISubmenu} onOpenChange={open => {
+          setShowAISubmenu(open)
+          setShowTranslateSubmenu(false)
+        }}>
+          <PopoverTrigger asChild>
+            <ToolbarButton active={showAISubmenu} title={t('bubbleMenu.ai')} className="w-auto gap-1 px-2 text-xs font-medium">
+              <Sparkles />AI
+            </ToolbarButton>
+          </PopoverTrigger>
+          <PopoverContent
+            data-editor-bubble-menu-owner={pluginMenuOwner}
+            align="start"
+            collisionPadding={10}
+            className="editor-panel max-h-[var(--radix-popover-content-available-height)] w-52 gap-0.5 overflow-y-auto p-1"
+            onCloseAutoFocus={event => event.preventDefault()}
           >
-            <Sparkles />
-          </ToolbarButton>
-
-          {showAISubmenu && (
-            <div
-              ref={aiSubmenuRef}
-              className="absolute top-full mt-1 min-w-36 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 data-right-edge:right-0 data-right-edge:left-auto data-right-edge:translate-x-0 data-bottom-edge:top-full data-bottom-edge:mt-1 data-bottom-edge:translate-y-0"
-            >
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIPolish?.() }}>
-                <Sparkles data-icon="inline-start" /><span>{t('bubbleMenu.polish')}</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIConcise?.() }}>
-                <Minimize2 data-icon="inline-start" /><span>{t('bubbleMenu.concise')}</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIExpand?.() }}>
-                <Maximize2 data-icon="inline-start" /><span>{t('bubbleMenu.expand')}</span>
-              </Button>
-
-              <Separator className="my-1" />
-              <p className="px-2 py-1 text-xs font-medium text-muted-foreground">{t('bubbleMenu.generateCanvas')}</p>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('flowchart') }}>
-                <Workflow data-icon="inline-start" /><span>{t('bubbleMenu.canvasFlowchart')}</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('mindmap') }}>
-                <BrainCircuit data-icon="inline-start" /><span>{t('bubbleMenu.canvasMindmap')}</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('timeline') }}>
-                <Timer data-icon="inline-start" /><span>{t('bubbleMenu.canvasTimeline')}</span>
-              </Button>
-              <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('tasks') }}>
-                <ListTodo data-icon="inline-start" /><span>{t('bubbleMenu.canvasTasks')}</span>
-              </Button>
-
-              <Separator className="my-1" />
-
-              <div
-                className="relative"
-                onMouseEnter={() => setShowTranslateSubmenu(true)}
-                onMouseLeave={() => setShowTranslateSubmenu(false)}
-              >
-                <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
-                  onClick={() => setShowTranslateSubmenu(!showTranslateSubmenu)}
-                >
-                  <Languages data-icon="inline-start" /><span>{t('bubbleMenu.translate')}</span><ChevronRight data-icon="inline-end" className={cn('ml-auto transition-transform', showTranslateSubmenu && 'rotate-90')} />
+            {showTranslateSubmenu ? (
+              <>
+                <Button type="button" variant="ghost" size="sm" className="justify-start" onClick={() => setShowTranslateSubmenu(false)}>
+                  <ChevronLeft />{t('bubbleMenu.translateSubtitle')}
+                </Button>
+                <Input className="text-xs" placeholder={t('bubbleMenu.customLanguagePlaceholder')} value={customTranslateLang}
+                  onChange={event => setCustomTranslateLang(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.key !== 'Enter' || !customTranslateLang.trim()) return
+                    event.preventDefault()
+                    void handleCustomTranslate()
+                    setShowAISubmenu(false)
+                  }}
+                />
+                {POPULAR_LANGUAGES.map(lang => (
+                  <Button key={lang.code} type="button" variant="ghost" size="sm" className="justify-start"
+                    onClick={() => { setShowAISubmenu(false); void handleTranslate(lang.code) }}>
+                    {t(`bubbleMenu.${lang.i18nKey}`)}
+                  </Button>
+                ))}
+              </>
+            ) : (
+              <>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIPolish?.() }}>
+                  <Sparkles data-icon="inline-start" /><span>{t('bubbleMenu.polish')}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIConcise?.() }}>
+                  <Minimize2 data-icon="inline-start" /><span>{t('bubbleMenu.concise')}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setShowAISubmenu(false); onAIExpand?.() }}>
+                  <Maximize2 data-icon="inline-start" /><span>{t('bubbleMenu.expand')}</span>
                 </Button>
 
-                {showTranslateSubmenu && (
-                  <div
-                    ref={translateSubmenuRef}
-                    className="absolute top-0 left-full ml-1 max-h-60 min-w-40 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 data-translate-submenu-right:right-full data-translate-submenu-right:left-auto data-translate-submenu-right:mr-1 data-translate-submenu-right:ml-0"
-                    data-submenu="translate"
-                  >
-                    {POPULAR_LANGUAGES.map((lang) => (
-                      <Button type="button" variant="ghost" size="sm" key={lang.code} className="w-full justify-start" onClick={() => { setShowAISubmenu(false); setShowTranslateSubmenu(false); handleTranslate(lang.code) }}>
-                        <span>{t(`bubbleMenu.${lang.i18nKey}`)}</span>
-                      </Button>
-                    ))}
-                    <Separator className="my-1" />
-                    <div className="flex items-center px-1 py-1">
-                      <Input type="text" placeholder={t('bubbleMenu.customLanguagePlaceholder')} value={customTranslateLang} onChange={(e) => setCustomTranslateLang(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { handleCustomTranslate() } else if (e.key === 'Escape') { setShowTranslateSubmenu(false); setCustomTranslateLang('') } }} />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-            </div>
-          )}
-        </div>
-
+                <Button type="button" variant="ghost" size="sm" className="justify-start" onClick={() => setShowTranslateSubmenu(true)}>
+                  <Languages />{t('bubbleMenu.translate')}<ChevronRight className="ml-auto" />
+                </Button>
+                <Separator className="my-1" />
+                <p className="px-2 py-1 text-xs font-medium text-muted-foreground">{t('bubbleMenu.generateCanvas')}</p>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('flowchart') }}>
+                  <Workflow data-icon="inline-start" /><span>{t('bubbleMenu.canvasFlowchart')}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('mindmap') }}>
+                  <BrainCircuit data-icon="inline-start" /><span>{t('bubbleMenu.canvasMindmap')}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('timeline') }}>
+                  <Timer data-icon="inline-start" /><span>{t('bubbleMenu.canvasTimeline')}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="w-full justify-start" onClick={() => { hideMenu(); onCreateCanvas?.('tasks') }}>
+                  <ListTodo data-icon="inline-start" /><span>{t('bubbleMenu.canvasTasks')}</span>
+                </Button>
+              </>
+            )}
+          </PopoverContent>
+        </Popover>
         <ToolbarSeparator />
-
         {pluginsEnabled ? <PluginEditorToolbar editor={editor} location="editor/selection" owner={pluginMenuOwner} /> : null}
         {pluginsEnabled && editor.isActive('link') ? <PluginEditorToolbar editor={editor} location="editor/node-actions" target={{ nodeKind: 'link' }} owner={pluginMenuOwner} /> : null}
         {pluginsEnabled && editor.isActive('codeBlock') ? <PluginEditorToolbar editor={editor} location="editor/node-actions" target={{ nodeKind: 'codeBlock' }} owner={pluginMenuOwner} /> : null}
         {pluginsEnabled && (editor.isActive('inlineMath') || editor.isActive('blockMath')) ? <PluginEditorToolbar editor={editor} location="editor/node-actions" target={{ nodeKind: 'math' }} owner={pluginMenuOwner} /> : null}
         {pluginsEnabled ? <PluginEmbeddedViews location="editor/selection-panel" contextKey={String(selectionRevision)} target={EDITOR_SELECTION_TARGET} compact /> : null}
-        {/* 文本格式化 */}
-        <div className="flex gap-0.5">
-          {showBlockTypeConversion && (
+
+        {inCode ? (
+          <>
+            <ToolbarButton title={t('controls.copySelection')} onClick={async () => {
+              try {
+                await writeClipboardText(getSelectedText(editor))
+                toast({ title: t('controls.copiedSelection') })
+              } catch {
+                toast({ title: t('controls.copyFailed'), variant: 'destructive' })
+              }
+            }}>
+              <Copy />
+            </ToolbarButton>
+            <ToolbarButton title={t('controls.selectCode')} onClick={() => {
+              editor.chain().focus().setTextSelection({ from: $from.start(), to: $from.end() }).run()
+            }}>
+              <TextSelect />
+            </ToolbarButton>
+            <ToolbarButton title={t('blockHandle.paragraph')} onClick={toggleCodeBlock}>
+              <Type />
+            </ToolbarButton>
+          </>
+        ) : (
+          <>
             <DropdownMenu
               modal={false}
               onOpenChange={(open) => {
@@ -901,17 +896,19 @@ export function BubbleMenu({
             >
               <DropdownMenuTrigger asChild>
                 <ToolbarButton
+                  className="w-auto gap-0.5 px-1.5"
                   aria-label={t('blockHandle.turnInto')}
                   title={t('blockHandle.turnInto')}
                 >
                   <BlockTypeIcon />
+                  <ChevronDown className="size-3" />
                 </ToolbarButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 data-editor-bubble-menu-owner={pluginMenuOwner}
                 align="start"
                 collisionPadding={8}
-                className="min-w-40"
+                className="editor-panel min-w-44"
                 onEscapeKeyDown={() => { focusEditorOnBlockMenuCloseRef.current = true }}
                 onCloseAutoFocus={(event) => {
                   event.preventDefault()
@@ -921,7 +918,7 @@ export function BubbleMenu({
                   }
                 }}
               >
-                <DropdownMenuGroup>
+                {showBlockTypeConversion && <DropdownMenuGroup>
                   <DropdownMenuRadioGroup value={activeBlockType}>
                     <DropdownMenuRadioItem
                       value="paragraph"
@@ -951,39 +948,54 @@ export function BubbleMenu({
                       </DropdownMenuRadioItem>
                     ))}
                   </DropdownMenuRadioGroup>
-                </DropdownMenuGroup>
+                </DropdownMenuGroup>}
+                {showBlockTypeConversion && <DropdownMenuSeparator />}
+                {[
+                  { name: 'blockquote', icon: Quote, run: toggleBlockquote },
+                  { name: 'bulletList', icon: List, run: toggleBulletList },
+                  { name: 'orderedList', icon: ListOrdered, run: toggleOrderedList },
+                  { name: 'taskList', icon: CheckSquare, run: toggleTaskList },
+                  { name: 'codeBlock', icon: SquareCode, run: toggleCodeBlock },
+                ].map(({ name, icon: Icon, run }) => (
+                  <DropdownMenuItem key={name} className={isActive(name) ? 'bg-accent' : undefined}
+                    onSelect={() => { focusEditorOnBlockMenuCloseRef.current = true; run() }}>
+                    <Icon />{t(`bubbleMenu.${name}`)}
+                  </DropdownMenuItem>
+                ))}
               </DropdownMenuContent>
             </DropdownMenu>
-          )}
-          <ToolbarButton active={isActive('bold')} onClick={toggleBold} title={t('bubbleMenu.bold')}><Bold /></ToolbarButton>
-          <ToolbarButton active={isActive('italic')} onClick={toggleItalic} title={t('bubbleMenu.italic')}><Italic /></ToolbarButton>
-          <ToolbarButton active={isActive('strike')} onClick={toggleStrike} title={t('bubbleMenu.strike')}><Strikethrough /></ToolbarButton>
-          <ToolbarButton active={isActive('underline')} onClick={toggleUnderline} title={t('bubbleMenu.underline')}><Underline /></ToolbarButton>
-          <ToolbarButton active={isActive('code')} onClick={toggleCode} title={t('bubbleMenu.inlineCode')}><Code /></ToolbarButton>
-          <ColorMenu editor={editor} owner={pluginMenuOwner} />
-          <ColorMenu editor={editor} owner={pluginMenuOwner} highlight />
-        </div>
-
-        <ToolbarSeparator />
-
-        <ToolbarButton active={isActive('link')} onClick={openLinkEditorForSelection} title={t('bubbleMenu.link')}><Link /></ToolbarButton>
-
-        <ToolbarSeparator />
-
-        {/* 块级元素 */}
-        <div className="flex gap-0.5">
-          <ToolbarButton active={isActive('blockquote')} onClick={toggleBlockquote} title={t('bubbleMenu.blockquote')}><Quote /></ToolbarButton>
-          <ToolbarButton active={isActive('bulletList')} onClick={toggleBulletList} title={t('bubbleMenu.bulletList')}><List /></ToolbarButton>
-          <ToolbarButton active={isActive('orderedList')} onClick={toggleOrderedList} title={t('bubbleMenu.orderedList')}><ListOrdered /></ToolbarButton>
-          <ToolbarButton active={isActive('taskList')} onClick={toggleTaskList} title={t('bubbleMenu.taskList')}><CheckSquare /></ToolbarButton>
-          <ToolbarButton active={isActive('codeBlock')} onClick={toggleCodeBlock} title={t('bubbleMenu.codeBlock')}><Code /></ToolbarButton>
-        </div>
-
-        <ToolbarSeparator />
-
-        <span onMouseDown={event => event.preventDefault()} className="inline-flex">
-          <ReadAloudButton source={editor} getText={() => getSelectedText(editor)} selection size="icon-sm" />
-        </span>
+            <ToolbarSeparator />
+            <ToolbarButton active={isActive('bold')} onClick={toggleBold} aria-label={t('bubbleMenu.bold')} title={t('bubbleMenu.bold') + '  ' + mod + 'B'}><Bold /></ToolbarButton>
+            <ToolbarButton active={isActive('italic')} onClick={toggleItalic} aria-label={t('bubbleMenu.italic')} title={t('bubbleMenu.italic') + '  ' + mod + 'I'}><Italic /></ToolbarButton>
+            <ToolbarButton active={isActive('strike')} onClick={toggleStrike} title={t('bubbleMenu.strike')}><Strikethrough /></ToolbarButton>
+            <ToolbarButton active={isActive('code')} onClick={toggleCode} aria-label={t('bubbleMenu.inlineCode')} title={t('bubbleMenu.inlineCode') + '  ' + mod + 'E'}><Code /></ToolbarButton>
+            <ToolbarButton className={isActive('link') ? '-order-1' : undefined} active={isActive('link')} onClick={openLinkEditorForSelection} aria-label={t('bubbleMenu.link')} title={t('bubbleMenu.link') + '  ' + mod + 'K'}><Link /></ToolbarButton>
+            <ColorMenu editor={editor} owner={pluginMenuOwner} />
+          </>
+        )}
+        <DropdownMenu modal={false} onOpenChange={open => { if (open) moreOutsideRef.current = false }}>
+          <DropdownMenuTrigger asChild>
+            <ToolbarButton title={t('controls.moreActions')} active={speech.active || isActive('underline')}><Ellipsis /></ToolbarButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" collisionPadding={8} data-editor-bubble-menu-owner={pluginMenuOwner}
+            className="editor-panel min-w-44" onInteractOutside={() => { moreOutsideRef.current = true }}
+            onCloseAutoFocus={event => {
+              event.preventDefault()
+              if (!moreOutsideRef.current && !editor.isDestroyed) editor.view.focus()
+            }}>
+            {!inCode && <>
+              <DropdownMenuItem onSelect={toggleUnderline} className={isActive('underline') ? 'bg-accent' : undefined}>
+                <Underline />{t('bubbleMenu.underline')}<kbd className="ml-auto text-xs text-muted-foreground">{mod}U</kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => { formatCjk(editor) }}><LetterText />{t('bubbleMenu.formatCjk')}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => { editor.chain().focus().unsetAllMarks().run() }}><Eraser />{t('controls.clear')}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>}
+            <DropdownMenuItem onSelect={() => { void speech.toggle() }}>
+              {speech.active ? <VolumeX /> : <Volume2 />}{speech.label}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       )}
     </div>

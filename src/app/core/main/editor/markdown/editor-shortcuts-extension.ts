@@ -41,8 +41,10 @@ export const EditorShortcutsExtension = Extension.create<EditorShortcutsOptions>
       new Plugin({
         props: {
           handleKeyDown: (_view, event) => {
+            if (_view.composing || event.isComposing || event.keyCode === 229) return false
             if (
               event.key === 'Tab'
+              && !_view.state.selection.$from.parent.type.spec.code
               && !event.altKey
               && !event.ctrlKey
               && !event.metaKey

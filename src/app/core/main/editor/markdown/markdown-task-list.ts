@@ -25,6 +25,7 @@ export const MarkdownTaskList = TaskList.extend({
     level: 'block',
     start: source => source.match(/^\s*[-+*][ \t]+\[[ xX]\][ \t]+/)?.index ?? -1,
     tokenize: (source, _tokens, lexer) => {
+      if (!/^[ \t]*[-+*][ \t]+\[[ xX]\][ \t]+/.test(source)) return undefined
       // Let the lexer consume the whole nested body, including sibling blocks
       // after a child task list.
       const result = parseIndentedBlocks(source, {

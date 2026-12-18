@@ -44,10 +44,15 @@ function renderListItem(node: JSONContent, helpers: MarkdownRendererHelpers, mar
 }
 
 export const MarkdownListItem = ListItem.extend({
-  parseMarkdown: (token, helpers) => {
+  parseMarkdown(token, helpers) {
     const firstBlock = token.tokens?.[0]
-    if (firstBlock?.tokens) firstBlock.tokens = preserveEscapedTaskMarker(firstBlock.tokens)
-    return ListItem.config.parseMarkdown?.(token, helpers) ?? []
+    if (!firstBlock?.tokens) return this.parent?.(token, helpers) ?? []
+    const tokens = preserveEscapedTaskMarker(firstBlock.tokens)
+    if (tokens === firstBlock.tokens) return this.parent?.(token, helpers) ?? []
+    // A prepared token tree may be reused when the same file is reopened.
+    return this.parent?.({
+      ...token, tokens: [{ ...firstBlock, tokens }, ...(token.tokens?.slice(1) ?? [])],
+    }, helpers) ?? []
   },
 
   renderMarkdown: (node, helpers, context) => {

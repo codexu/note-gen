@@ -2,6 +2,7 @@
 
 import { Editor } from '@tiptap/react'
 import { Selection, TextSelection } from '@tiptap/pm/state'
+import { undo } from '@tiptap/pm/history'
 import { Brain, Check, ChevronRight, CircleX, Loader2, Sparkles, X } from 'lucide-react'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslations } from 'next-intl'
@@ -15,6 +16,8 @@ interface AISuggestionFloatingProps {
 }
 
 interface SuggestionData {
+  before?: Editor['state']['doc']
+  after?: Editor['state']['doc']
   originalText: string
   suggestedText: string
   type: string
@@ -233,6 +236,8 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
           suggestedText: data.suggestedText,
           type: data.type,
           generatedRange: data.generatedRange,
+          before: data.before,
+          after: editor.state.doc,
         })
         setIsVisible(true)
       } else {
@@ -301,6 +306,24 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
     }
   }, [editor, abortController])
 
+  // Once the document changes again the highlighted range no longer owns
+  // the most recent undo entry. Never remove a writer's subsequent edits.
+  useEffect(() => {
+    const after = suggestion?.after
+    if (!after || editor.isDestroyed) return
+    const dismissStale = () => {
+      if (editor.state.doc === after) return
+      latestSuggestionRef.current = null
+      anchorPositionRef.current = null
+      setIsVisible(false)
+      setSuggestion(null)
+      clearAiSuggestionHighlight(editor)
+    }
+    dismissStale()
+    editor.on('update', dismissStale)
+    return () => { editor.off('update', dismissStale) }
+  }, [editor, suggestion?.after])
+
   const handleAccept = useCallback(() => {
     if (editor.isDestroyed || !latestSuggestionRef.current || latestSuggestionRef.current.originalPreserved) return
     const { selection, tr } = editor.state
@@ -320,7 +343,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
 
   const handleReject = useCallback(() => {
     const current = latestSuggestionRef.current
-    if (!current) return
+    if (!current || editor.isDestroyed) return
     if (current.originalPreserved) {
       abortController?.abort()
       anchorPositionRef.current = null
@@ -333,7 +356,17 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
 
     clearAiSuggestionHighlight(editor)
 
-    if (current.generatedRange) {
+    const before = current.before
+    if (before) {
+      // Undo the isolated generation transaction, including marks and nested
+      // blocks. Verify the result before dispatching any history operation.
+      if (editor.isEditable && editor.state.doc === current.after) {
+        undo(editor.state, tr => {
+          if (tr.doc.eq(before)) editor.view.dispatch(tr.scrollIntoView())
+        })
+        editor.commands.focus(undefined, { scrollIntoView: false })
+      }
+    } else if (current.generatedRange) {
       const command = editor.chain()
         .focus()
         .deleteRange(current.generatedRange)
@@ -371,7 +404,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || editor.view.composing) {
         return
       }
 
@@ -391,7 +424,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
 
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [handleAccept, handleReject, isStreaming, isVisible])
+  }, [editor, handleAccept, handleReject, isStreaming, isVisible])
 
   useEffect(() => {
     emitter.on('accept-ai-suggestion', handleAccept)
@@ -423,7 +456,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
   return (
     <div
       ref={panelRef}
-      className="absolute z-50 w-[320px] max-w-[calc(100%-24px)] rounded-xl border border-border/60 bg-background/96 text-foreground shadow-2xl backdrop-blur-sm animate-in fade-in slide-in-from-bottom-2 duration-150"
+      className="absolute z-50 w-[320px] max-w-[calc(100%-24px)] editor-panel motion-safe:animate-in motion-safe:fade-in duration-150"
       style={{
         top: position.top,
         left: position.left,
@@ -437,9 +470,9 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
             className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/40"
           >
             {isStreaming ? (
-              <Loader2 className="size-4 animate-spin text-blue-500" />
+              <Loader2 className="size-4 animate-spin text-primary" />
             ) : (
-              <Brain className="size-4 text-blue-500" />
+              <Brain className="size-4 text-primary" />
             )}
             <span className="flex-1 text-sm text-muted-foreground">
               {tCommon('ai.thinking')}
@@ -475,7 +508,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
         {isStreaming ? (
           <button
             onClick={handleAbort}
-            className="rounded-md p-1 transition-colors hover:bg-muted"
+            className="rounded-md p-2 transition-colors hover:bg-muted"
             title={t('aiSuggestion.abort')}
             type="button"
           >
@@ -485,7 +518,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
           <div className="flex items-center gap-1">
             <button
               onClick={handleAccept}
-              className="rounded-md p-1 transition-colors hover:bg-muted"
+              className="rounded-md p-2 transition-colors hover:bg-muted"
               title={t('aiSuggestion.accept')}
               type="button"
             >
@@ -493,7 +526,7 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
             </button>
             <button
               onClick={handleReject}
-              className="rounded-md p-1 transition-colors hover:bg-muted"
+              className="rounded-md p-2 transition-colors hover:bg-muted"
               title={rejectLabel}
               type="button"
             >

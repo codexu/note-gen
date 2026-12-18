@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor-images",
+  "description": "Copy editor images to the system clipboard",
+  "platforms": ["macOS", "windows", "linux"],
+  "webviews": ["main", "editor-*"],
+  "permissions": ["clipboard-manager:allow-write-image"]
+}

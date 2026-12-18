@@ -9,7 +9,7 @@ import { GiteaInstanceType } from '@/lib/sync/gitea.types'
 import { getGiteaConnection, giteaLegacyConnectionKeys, setGiteaEndpoint, setGiteaToken, type GiteaConnection } from '@/lib/sync/gitea-connection'
 import { SyncStateEnum } from '@/lib/sync/github.types'
 import useSyncStore from './sync'
-import { availableAiProviders, isNoteGenModelSelection, noteGenDefaultModels, noteGenModelKeys, supportsNoteGenModels } from '@/app/model-config'
+import { availableAiProviders, isHiddenIosProvider, isNoteGenModelSelection, noteGenDefaultModels, noteGenModelKeys, saveAiProviders, supportsNoteGenModels } from '@/app/model-config'
 import { CustomThemeColors } from '@/types/theme'
 import { applyThemeColors, removeThemeColors } from '@/lib/theme-utils'
 import { getNormalizedImageHosting } from '@/lib/image-hosting-config'
@@ -594,6 +594,14 @@ export async function flushChangedSyncableSettingsPersist() {
   await settingPersistQueue
 }
 
+// A debounce timer may already have moved the last edit into the write queue.
+// Wait for both before reading the full provider list for an iOS update.
+export async function flushIosModelEdits() {
+  if (supportsNoteGenModels()) return
+  if (pendingSettingPersistKeys.has('aiModelList')) await flushChangedSyncableSettingsPersist()
+  await settingPersistQueue
+}
+
 async function persistChangedSettings(
   state: SettingState,
   changedKeys: string[],
@@ -604,6 +612,10 @@ async function persistChangedSettings(
 
   for (const key of changedKeys) {
     if (key === 'primaryBackupMethod' || key === 'platformSwitchRecovery') continue
+    if (key === 'aiModelList') {
+      await saveAiProviders(store, state.aiModelList)
+      continue
+    }
     await store.set(key, stateRecord[key])
   }
 
@@ -617,10 +629,22 @@ async function persistChangedSettings(
 // does not clear the model choices on the user's other devices.
 function applyDeviceModelPolicy(settings: Record<string, unknown>) {
   if (supportsNoteGenModels()) return
-  if (Array.isArray(settings.aiModelList)) settings.aiModelList = availableAiProviders(settings.aiModelList)
+  const hiddenIds = new Set<string>()
+  if (Array.isArray(settings.aiModelList)) {
+    const configs: AiConfig[] = settings.aiModelList
+    for (const config of configs.filter(isHiddenIosProvider)) {
+      hiddenIds.add(config.key)
+      for (const model of config.models ?? []) {
+        hiddenIds.add(model.id)
+        hiddenIds.add(`${config.key}-${model.id}`)
+      }
+    }
+    settings.aiModelList = availableAiProviders(configs)
+  }
   for (const field of ['currentAi', 'primaryModel', 'editorModel', 'placeholderModel', 'completionModel', 'markDescModel',
     'commitModel', 'embeddingModel', 'rerankingModel', 'imageMethodModel', 'audioModel', 'sttModel', 'wikiModel']) {
-    if (isNoteGenModelSelection(settings[field])) settings[field] = ''
+    const selected = settings[field]
+    if (isNoteGenModelSelection(selected) || (typeof selected === 'string' && hiddenIds.has(selected))) settings[field] = ''
   }
 }
 
@@ -638,6 +662,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
     }
     await restoreInterruptedPrimaryPlatform(store)
     if (options?.hydrateOnly) {
+      if (!supportsNoteGenModels()) await isMainlandChinaAppStore()
       // Platform switching has already normalized and persisted its snapshot.
       // Do not refill defaults or migrate unrelated preferences during verify.
       const current = get() as unknown as Record<string, unknown>
@@ -833,6 +858,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
     }
 
     // 初始化默认的NoteGen模型配置
+    if (!supportsNoteGenModels()) await flushIosModelEdits()
     const storedAiModelList = (await store.get('aiModelList') as AiConfig[]) || []
     const existingAiModelList = await isMainlandChinaAppStore()
       ? excludeBuiltInOpenAIProviders(storedAiModelList)
@@ -958,7 +984,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
       if (typeof value === 'function') return
       if (res !== undefined && key !== 'version') {
         if (key === 'aiModelList' && (!allowBuiltins || hasNoteGenModels)) {
-          hydratedSettings[key] = allowBuiltins ? res : existingAiModelList
+          hydratedSettings[key] = res
         } else if (key === 'recordToolbarConfig') {
           // 确保包含所有工具，如果缺少新工具则自动添加
           const storedConfig = res as RecordToolbarItem[]

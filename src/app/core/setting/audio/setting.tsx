@@ -1,3 +1,4 @@
+import { supportsNoteGenModels } from "@/app/model-config";
 import { Item, ItemGroup, ItemMedia, ItemContent, ItemTitle, ItemDescription, ItemActions } from '@/components/ui/item';
 import { useTranslations } from 'next-intl';
 import { ModelSelect } from "../components/model-select";
@@ -11,6 +12,7 @@ import type { SpeechMode } from '@/lib/speech/types';
 import { SettingSection } from '../components/setting-base'
 
 export function Setting() {
+  const consent = useTranslations('settings.ai.consent');
   const t = useTranslations('settings.audio');
   const { aiModelList, audioModel, speed, handleSpeedChange, textToSpeechMode, setTextToSpeechMode } = useTtsSettings();
   const sttModel = useSettingStore(state => resolveSttModel(state)?.model.id ?? '')
@@ -62,7 +64,7 @@ export function Setting() {
           <ItemMedia variant="icon"><Volume2 className="size-4" /></ItemMedia>
           <ItemContent>
             <ItemTitle>{t('tts.model.title')}</ItemTitle>
-            <ItemDescription>{t('tts.model.desc')}</ItemDescription>
+            <ItemDescription>{supportsNoteGenModels() ? t('tts.model.desc') : consent('tts')}</ItemDescription>
           </ItemContent>
           <ItemActions>
             <ModelSelect modelKey="tts" configs={aiModelList} value={audioModel} />
@@ -100,7 +102,7 @@ export function Setting() {
           <ItemMedia variant="icon"><Mic className="size-4" /></ItemMedia>
           <ItemContent>
             <ItemTitle>{t('stt.model.title')}</ItemTitle>
-            <ItemDescription>{t('stt.model.desc')}</ItemDescription>
+            <ItemDescription>{supportsNoteGenModels() ? t('stt.model.desc') : consent('stt')}</ItemDescription>
           </ItemContent>
           <ItemActions>
             <ModelSelect modelKey="stt" configs={aiModelList} value={sttModel} />

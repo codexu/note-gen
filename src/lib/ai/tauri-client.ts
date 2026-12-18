@@ -1,3 +1,4 @@
+import { requireProviderConsent } from './provider-consent'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { fetch as httpFetch } from '@tauri-apps/plugin-http'
 import type OpenAI from 'openai'
@@ -361,6 +362,7 @@ export async function invokeAiJson<T = JsonValue>(
   payload: Omit<JsonRequestPayload, 'requestId'>,
   signal?: AbortSignal
 ): Promise<T> {
+  await requireProviderConsent(payload.config.baseUrl, signal)
   if ((payload.method || 'POST') === 'POST' && ['/chat/completions', '/completions', '/responses', '/messages'].includes(payload.path)) {
     payload = { ...payload, body: await reserveSponsoredRequest(payload.config, payload.body, signal) }
   }
@@ -426,6 +428,7 @@ export async function invokeSpeechStream(
   signal: AbortSignal,
   onPcm: (bytes: Uint8Array) => void,
 ): Promise<ArrayBuffer | null> {
+  await requireProviderConsent(config.baseUrl, signal)
   const requestId = createRequestId()
   const detach = attachAbort(signal, requestId)
   let received = false
@@ -495,6 +498,7 @@ export async function invokeAiBinary(
   payload: Omit<JsonRequestPayload, 'requestId'>,
   signal?: AbortSignal
 ): Promise<ArrayBuffer> {
+  await requireProviderConsent(payload.config.baseUrl, signal)
   const requestId = signal ? createRequestId() : undefined
   const detachAbort = requestId ? attachAbort(signal, requestId) : () => {}
   try {
@@ -518,6 +522,7 @@ export async function invokeAiMultipart<T = JsonValue>(
   payload: Omit<MultipartRequestPayload, 'requestId'>,
   signal?: AbortSignal
 ): Promise<T> {
+  await requireProviderConsent(payload.config.baseUrl, signal)
   const requestId = signal ? createRequestId() : undefined
   const detachAbort = requestId ? attachAbort(signal, requestId) : () => {}
   try {
@@ -542,6 +547,7 @@ async function createStreamingIterable<T>(
   },
   signal?: AbortSignal
 ) {
+  await requireProviderConsent(request.config.baseUrl, signal)
   request = { ...request, body: await reserveSponsoredRequest(request.config, request.body, signal) }
   const recordUsage = createSponsoredUsageRecorder(request.config, request.body)
   const queue = new AsyncQueue<T>()
@@ -677,7 +683,8 @@ export function openRealtimeTranscription(
       preview(partial)
     }
   })
-  const result = resolveAiRequestConfig(config).then(requestConfig => {
+  const result = resolveAiRequestConfig(config).then(async requestConfig => {
+    await requireProviderConsent(requestConfig.baseUrl, signal)
     if (signal.aborted || closed) return null
     return invoke<string>('ai_transcribe_stream', { config: requestConfig, transcription, queryMode, requestId, onEvent })
   }).catch(error => {

@@ -127,6 +127,20 @@ fn client_builder(config: &AiConfigPayload, app: &AppHandle) -> Result<reqwest::
         std::env::consts::ARCH,
     );
     let mut builder = Client::builder().user_agent(user_agent);
+    // Consent on iOS covers one origin. A 307/308 must not replay note or audio
+    // content to another host, port, or protocol without explicit permission.
+    #[cfg(target_os = "ios")]
+    {
+        builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("Too many model service redirects");
+            }
+            if attempt.previous().first().is_some_and(|first| first.origin() != attempt.url().origin()) {
+                return attempt.error("Model service redirected to another origin. Configure the final API address directly.");
+            }
+            attempt.follow()
+        }));
+    }
 
     match &config.proxy {
         Some(AiProxyConfig::Direct) => {

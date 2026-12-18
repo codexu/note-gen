@@ -9,6 +9,11 @@ const OPENAI_TEMPLATE_KEYS = new Set(['chatgpt', 'openai'])
 let cachedStorefrontCountryCode: string | null = null
 let storefrontCountryCodePromise: Promise<string | null> | null = null
 
+// Synchronous iOS consumers follow the same fallback as the async StoreKit lookup.
+export function shouldHideOpenAIOnIos(): boolean {
+  return !cachedStorefrontCountryCode || cachedStorefrontCountryCode === CHINA_MAINLAND_STOREFRONT
+}
+
 export function isBuiltInOpenAIProvider(config: AiConfig): boolean {
   if (config.templateSource === 'custom') {
     return false

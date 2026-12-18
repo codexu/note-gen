@@ -1,3 +1,4 @@
+import { supportsNoteGenModels } from "@/app/model-config";
 import { Item, ItemGroup, ItemMedia, ItemContent, ItemTitle, ItemDescription, ItemActions } from '@/components/ui/item';
 import { useTranslations } from 'next-intl';
 import { ModelSelect } from "../components/model-select";
@@ -8,6 +9,7 @@ import { ResponsiveSelect } from "@/components/responsive-select";
 import type { SpeechMode } from '@/lib/speech/types';
 
 export function Setting() {
+  const consent = useTranslations('settings.ai.consent');
   const t = useTranslations('settings.readAloud');
   const { aiModelList, audioModel, speed, handleSpeedChange, textToSpeechMode, setTextToSpeechMode } = useTtsSettings();
   const modeOptions: Array<{ value: SpeechMode; label: string }> = [
@@ -39,7 +41,7 @@ export function Setting() {
         <ItemMedia variant="icon"><Volume2 className="size-4" /></ItemMedia>
         <ItemContent>
           <ItemTitle>{t('options.audioModel.title')}</ItemTitle>
-          <ItemDescription>{t('options.audioModel.desc')}</ItemDescription>
+          <ItemDescription>{supportsNoteGenModels() ? t('options.audioModel.desc') : consent('tts')}</ItemDescription>
         </ItemContent>
         <ItemActions>
           <ModelSelect modelKey="tts" configs={aiModelList} value={audioModel} />

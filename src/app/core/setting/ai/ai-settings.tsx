@@ -1,5 +1,6 @@
 'use client'
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { consentStatus, providerOrigin, resetConsent, subscribeConsent } from "@/lib/ai/provider-consent";
 import { useTranslations } from 'next-intl';
 import { useLocalStorage } from 'react-use';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -10,8 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { ResponsiveSelect } from "@/components/responsive-select"
 import { AiConfig, ModelConfig, ProxyMode, builtinProviderTemplates } from "../config";
-import useSettingStore from "@/stores/setting";
-import { noteGenModelKeys, supportsNoteGenModels } from "@/app/model-config";
+import useSettingStore, { flushIosModelEdits } from "@/stores/setting";
+import { availableAiProviders, isHiddenIosProvider, noteGenModelKeys, saveAiProviders, supportsNoteGenModels } from "@/app/model-config";
 import { BotMessageSquare, Copy, Eye, EyeOff, KeyRound, LoaderCircle, Network, Plus, Server, Settings2, Trash2, X } from "lucide-react";
 import { OpenBroswer } from "@/components/open-broswer";
 import DefaultModelsSection from "./default-models";
@@ -128,6 +129,28 @@ function ProviderPromotionText({ promotion }: { promotion: string }) {
   )
 }
 
+const hiddenIosPresets = new Map([
+  ['huaweicloud', 'https://api.modelarts-maas.com/openai/v1'],
+  ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
+  ['qiniu', 'https://openai.qiniu.com/v1'],
+])
+
+function visibleProviders(configs: AiConfig[], hideOpenAI: boolean, templates = false) {
+  const providers = hideOpenAI ? excludeBuiltInOpenAIProviders(configs) : configs
+  if (supportsNoteGenModels()) return providers
+
+  return providers.filter(config => {
+    const presetUrl = hiddenIosPresets.get(config.templateKey || config.key)
+    if (!presetUrl || config.templateSource === 'custom') return true
+    if (templates) return false
+
+    // 旧版本会自动保存空预设。保留用户配置过的平台和副本。
+    return !config.templateKey || config.baseURL !== presetUrl || config.title?.endsWith(' (Copy)')
+      || Boolean(config.apiKey || config.model || config.models?.length || config.proxyMode
+        || config.proxyURL || Object.keys(config.customHeaders ?? {}).length)
+  })
+}
+
 export function AiSettings({ mobile = false, embedded = false }: { mobile?: boolean; embedded?: boolean }) {
   const t = useTranslations('settings.ai');
   const {
@@ -137,9 +160,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
   const [hideBuiltInOpenAI, setHideBuiltInOpenAI] = useState<boolean | null>(null)
 
   // 过滤掉默认模型，只显示用户自定义模型
-  const visibleAiModelList = hideBuiltInOpenAI !== false
-    ? excludeBuiltInOpenAIProviders(aiModelList)
-    : aiModelList
+  const visibleAiModelList = visibleProviders(aiModelList, hideBuiltInOpenAI !== false)
   const userCustomModels = visibleAiModelList.filter(model => !noteGenModelKeys.includes(model.key) && model.title !== 'NoteGen Limited')
   const [apiKeyVisible, setApiKeyVisible] = useState<boolean>(false)
   const [headerPairs, setHeaderPairs] = useState<Array<{key: string, value: string, id: string}>>([])
@@ -163,6 +184,8 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
   
   // 当前选中的AI配置
   const currentConfig = userCustomModels.find(model => model.key === selectedAiConfig)
+  const origin = supportsNoteGenModels() ? '' : providerOrigin(currentConfig?.baseURL ?? '')
+  const consent = useSyncExternalStore(subscribeConsent, () => consentStatus(origin), () => 'ask')
   const currentProviderTemplate = currentConfig?.templateSource === 'custom'
     ? null
     : getProviderTemplateMatch(currentConfig, providerTemplates)
@@ -308,7 +331,8 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
       const updatedList = [newProvider, ...aiModelListRef.current]
       const store = await Store.load('store.json')
 
-      await store.set('aiModelList', updatedList)
+      await flushIosModelEdits()
+      await saveAiProviders(store, updatedList)
       await store.save()
       aiModelListRef.current = updatedList
       setAiModelList(updatedList)
@@ -336,6 +360,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     }
 
     const store = await Store.load('store.json')
+    await flushIosModelEdits()
     const aiModelList = await store.get<AiConfig[]>('aiModelList') || []
     const updatedList = [...aiModelList, newConfig]
     
@@ -357,6 +382,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     if (!confirmed) return
 
     const store = await Store.load('store.json')
+    await flushIosModelEdits()
     const aiModelList = await store.get<AiConfig[]>('aiModelList') || []
     const updatedList = aiModelList.filter(item => item.key !== currentConfig.key)
     
@@ -364,7 +390,8 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     setAiModelList(updatedList)
 
     // 删除后选择下一个用户自定义模型
-    const remainingUserModels = updatedList.filter(model => !noteGenModelKeys.includes(model.key))
+    const remaining = supportsNoteGenModels() ? updatedList : visibleProviders(updatedList, hideBuiltInOpenAI !== false)
+    const remainingUserModels = remaining.filter(model => !noteGenModelKeys.includes(model.key))
     if (remainingUserModels.length > 0) {
       setSelectedAiConfig(remainingUserModels[0].key)
     } else {
@@ -428,16 +455,11 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
       try {
         const cachedTemplates = await getCachedProviderTemplates()
         if (active && cachedTemplates.length > 0) {
-          setProviderTemplates(shouldHideBuiltInOpenAI
-            ? excludeBuiltInOpenAIProviders(cachedTemplates)
-            : cachedTemplates)
+          setProviderTemplates(visibleProviders(cachedTemplates, shouldHideBuiltInOpenAI, true))
           setLoadingTemplates(false)
         }
 
-        templates = await loadProviderTemplates(builtinProviderTemplates)
-        if (shouldHideBuiltInOpenAI) {
-          templates = excludeBuiltInOpenAIProviders(templates)
-        }
+        templates = visibleProviders(await loadProviderTemplates(builtinProviderTemplates), shouldHideBuiltInOpenAI, true)
         if (active) setProviderTemplates(templates)
       } finally {
         if (active) setLoadingTemplates(false)
@@ -447,9 +469,11 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
 
       // 模板平台是默认平台：只补齐缺失项，不修改任何已有用户配置。
       // 再次读取 Store，避免模板加载期间用户新建的平台被旧快照覆盖。
+      await flushIosModelEdits()
       const storedAiModelList = await store.get<AiConfig[]>('aiModelList') || []
       if (!active) return
-      const migratedList = storedAiModelList.map(migrateOldConfig)
+      const migratedList = storedAiModelList.map(config =>
+        isHiddenIosProvider(config) ? config : migrateOldConfig(config))
       const existingPlatforms = migratedList.filter(model => (
         !noteGenModelKeys.includes(model.key) && model.title !== 'NoteGen Limited'
       ))
@@ -477,10 +501,12 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
         await store.set('aiModelList', nextAiModelList)
         await store.save()
       }
-      aiModelListRef.current = nextAiModelList
-      setAiModelList(nextAiModelList)
+      const available = availableAiProviders(nextAiModelList)
+      aiModelListRef.current = available
+      setAiModelList(available)
 
-      const userModels = nextAiModelList.filter(model => (
+      const selectable = supportsNoteGenModels() ? available : visibleProviders(available, shouldHideBuiltInOpenAI)
+      const userModels = selectable.filter(model => (
         !noteGenModelKeys.includes(model.key) && model.title !== 'NoteGen Limited'
       ))
       
@@ -720,6 +746,21 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                             />
                             <FieldDescription>{t('modelBaseUrlDesc')}</FieldDescription>
                           </Field>
+                          {origin && (
+                            <Field>
+                              <FieldLabel>{t('consent.label')}</FieldLabel>
+                              <FieldDescription className="break-all">
+                                {consent === 'ask' ? t('consent.ask') : consent === 'allow'
+                                  ? t('consent.allowed', { origin }) : t('consent.denied', { origin })}
+                              </FieldDescription>
+                              {consent !== 'ask' && (
+                                <Button type="button" variant="outline" size="sm" className="self-start"
+                                  onClick={() => resetConsent(origin)}>
+                                  {consent === 'allow' ? t('consent.revoke') : t('consent.retry')}
+                                </Button>
+                              )}
+                            </Field>
+                          )}
 
                           <Field>
                             <FieldLabel htmlFor={`provider-key-${currentConfig.key}`}>API Key</FieldLabel>

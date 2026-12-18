@@ -5,7 +5,7 @@ import { Store } from "@tauri-apps/plugin-store"
 import { v4 } from "uuid"
 
 import { Button } from "@/components/ui/button"
-import useSettingStore from "@/stores/setting"
+import useSettingStore, { flushIosModelEdits } from "@/stores/setting"
 import type { AiConfig } from "../config"
 
 interface CreateConfigProps {
@@ -23,6 +23,7 @@ export default function CreateConfig({ onConfigCreated }: CreateConfigProps) {
     setCreating(true)
     try {
       const store = await Store.load('store.json')
+      await flushIosModelEdits()
       const aiModelList = await store.get<AiConfig[]>('aiModelList') || []
       const id = v4()
       const newProvider: AiConfig = {

@@ -18,6 +18,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { AiConfig } from "../config";
+import { availableAiProviders } from "@/app/model-config";
 import { Store } from "@tauri-apps/plugin-store";
 import emitter from "@/lib/emitter";
 import { useTranslations } from "next-intl";
@@ -52,8 +53,8 @@ export default function ModelSelect(
       model = aiConfig
     } else {
       // 否则从store中获取当前AI配置
-      const aiModelList = await store.get<AiConfig[]>('aiModelList')
-      model = aiModelList?.find(item => item.key === currentAi)
+      const aiModelList = availableAiProviders(await store.get<AiConfig[]>('aiModelList') ?? [])
+      model = aiModelList.find(item => item.key === currentAi)
     }
     
     if (!model || requestId !== currentRequestIdRef.current) return
@@ -69,8 +70,8 @@ export default function ModelSelect(
     // 如果没有传入aiConfig，则从store中设置model值
     if (!aiConfig && setModel) {
       const store = await Store.load('store.json')
-      const aiModelList = await store.get<AiConfig[]>('aiModelList')
-      const modelConfig = aiModelList?.find((item: AiConfig) => item.key === currentAi)
+      const aiModelList = availableAiProviders(await store.get<AiConfig[]>('aiModelList') ?? [])
+      const modelConfig = aiModelList.find((item: AiConfig) => item.key === currentAi)
       if (modelConfig) {
         setModel(modelConfig.model || '')
       }

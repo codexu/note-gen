@@ -3,28 +3,18 @@
 import { exists, lstat, readFile } from '@tauri-apps/plugin-fs'
 
 import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
-import { getCurrentFolder } from '@/lib/path'
+import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
 import { getFilePathOptions } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
-import { getFileSyncProofKey } from './file-sync-proof'
-import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
+import { fileSyncContentHash, getFileSyncProof, getFileSyncProofKey } from './file-sync-proof'
+import { uploadWorkspaceAsset } from './guarded-workspace-upload'
 import { isSyncConfigured } from './sync-manager'
 import { prepareWorkspacePathUpload } from './workspace-path-moves'
-import {
-  downloadRemoteBytes,
-  getRemoteContentType,
-  uploadLocalLibraryFile,
-  uploadRemoteBytes,
-} from './remote-library'
-import {
-  createStaticAssetSyncMarker,
-  matchesRememberedStaticAssetContent,
-  rememberStaticAssetSyncMarker,
-  withStaticAssetSyncLock,
-} from './static-asset-sync-origin'
+import { uploadLocalLibraryFile } from './remote-library'
+import { withStaticAssetSyncLock } from './static-asset-sync-origin'
 
 const STATIC_IMAGE_PATH_PATTERN = /\.(?:jpe?g|png|gif|bmp|webp|svg)$/i
 const MAX_UPLOAD_ATTEMPTS = 3
@@ -115,14 +105,6 @@ function isEligibleStaticImagePath(path: string): boolean {
     && !path.split('/').some(part => part.startsWith('.'))
 }
 
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false
-  for (let index = 0; index < left.byteLength; index += 1) {
-    if (left[index] !== right[index]) return false
-  }
-  return true
-}
-
 export async function isSafeWorkspaceFile(path: string): Promise<boolean> {
   const segments = path.split('/').filter(Boolean)
 
@@ -152,14 +134,6 @@ async function readLocalBytes(path: string): Promise<Uint8Array | null> {
   return pathOptions.baseDir
     ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
     : await readFile(pathOptions.path)
-}
-
-function markTaskRemote(path: string): void {
-  const state = useArticleStore.getState()
-  const current = getCurrentFolder(path, state.fileTree)
-  if (current?.isFile && current.sha) {
-    state.markFileRemote(path, current.sha)
-  }
 }
 
 function clearFlushTimer(): void {
@@ -219,73 +193,13 @@ async function uploadChangedStaticAsset(task: StaticAssetTask, scope: string): P
     }
   }
 
-  return withStaticAssetSyncLock(task.path, async operationKey => {
+  return withStaticAssetSyncLock(task.path, async () => {
     await prepareWorkspacePathUpload(task.path)
     const localBytes = await readLocalBytes(task.path)
     if (!localBytes) throw new Error('Attachment unavailable')
     if (!isTaskCurrent()) return false
-    if (await matchesRememberedStaticAssetContent(task.path, localBytes, operationKey)) {
-      markTaskRemote(task.path)
-      return true
-    }
-
-    let remoteBytes: Uint8Array | null = null
-    try {
-      remoteBytes = await downloadRemoteBytes(task.path)
-      if (!isTaskCurrent()) return false
-    } catch {
-      // A missing or temporarily unreadable remote file still needs an upload attempt.
-    }
-    if (remoteBytes && bytesEqual(localBytes, remoteBytes)) {
-      rememberStaticAssetSyncMarker(
-        await createStaticAssetSyncMarker(task.path, localBytes, operationKey),
-      )
-      markTaskRemote(task.path)
-      return true
-    }
-
+    const sha = await uploadWorkspaceAsset(task.path, localBytes, provider, isTaskCurrent)
     if (!isTaskCurrent()) return false
-
-    const latestLocalBytes = await readLocalBytes(task.path)
-    if (!latestLocalBytes) throw new Error('Attachment unavailable')
-    if (!isTaskCurrent()) return false
-    if (!bytesEqual(localBytes, latestLocalBytes)) {
-      if (await matchesRememberedStaticAssetContent(
-        task.path,
-        latestLocalBytes,
-        operationKey,
-      )) {
-        markTaskRemote(task.path)
-        return true
-      }
-      if (remoteBytes && bytesEqual(latestLocalBytes, remoteBytes)) {
-        rememberStaticAssetSyncMarker(
-          await createStaticAssetSyncMarker(task.path, latestLocalBytes, operationKey),
-        )
-        markTaskRemote(task.path)
-        return true
-      }
-    }
-
-    const marker = await createStaticAssetSyncMarker(
-      task.path,
-      latestLocalBytes,
-      operationKey,
-    )
-    if (!isTaskCurrent()) return false
-    const guard = await captureWorkspaceRemoteWriteGuard(task.path, provider, true, latestLocalBytes)
-    const assertCurrent = async () => {
-      await guard?.()
-      if (!isTaskCurrent() || await getFileSyncProofKey('', provider) !== scope) throw new Error('SYNC_SWITCH_STALE')
-    }
-    await assertCurrent()
-    const sha = await uploadRemoteBytes(
-      task.path,
-      latestLocalBytes,
-      `Upload file: ${task.path}`,
-      getRemoteContentType(task.path), 'workspace', undefined, provider, assertCurrent,
-    )
-    rememberStaticAssetSyncMarker(marker)
     if (isTaskCurrent()) {
       useArticleStore.getState().markFileRemote(task.path, sha)
     }
@@ -387,6 +301,27 @@ async function drainPendingTasks(force: boolean, paths?: ReadonlySet<string>): P
   }
 }
 
+// A filesystem notification can arrive after a manual retry has already
+// accepted these bytes. Only coalesce watcher echoes. Explicit retries still
+// contact the provider even if local bytes match a previous transfer.
+export async function enqueueWatchedStaticAsset(path: string) {
+  if (!isEligibleStaticImagePath(path) || !useArticleStore.getState().syncStaticAssets) return
+  const source = captureStaticAssetSyncSource()
+  const { files, scope } = useSyncActivity.getState()
+  const item = files.get(path)
+  if (scope && item?.action === 'asset' && item.phase === 'synced') {
+    try {
+      const platform = useSettingStore.getState().primaryBackupMethod
+      const key = await getFileSyncProofKey(path, platform)
+      const proof = key && await getFileSyncProof(key)
+      const bytes = proof && await readLocalBytes(path)
+      if (proof && bytes && proof.hash === await fileSyncContentHash(bytes)) return
+    } catch { /* Queue the usual guarded read if the local receipt is unavailable. */ }
+    if (useSyncActivity.getState().scope !== scope || useSyncActivity.getState().files.get(path) !== item) return
+  }
+  enqueueStaticAssetSync(path, source)
+}
+
 export function enqueueStaticAssetSync(
   path: string,
   source = captureStaticAssetSyncSource(),
@@ -447,8 +382,17 @@ export async function uploadStaticAssetNow(
   }
 }
 
+export async function syncReferencedAssets(path: string, content: string | undefined) {
+  if (content === undefined || !useArticleStore.getState().syncStaticAssets) return 0
+  const paths = collectLocalMarkdownImagePaths(content, path)
+  if (!paths.length) return 0
+  for (const asset of paths) enqueueStaticAssetSync(asset)
+  await flushPendingStaticAssetSync({ force: true, requireSuccess: true, paths })
+  return paths.length
+}
+
 export async function flushPendingStaticAssetSync(
-  options: { force?: boolean; paths?: string[] } = {},
+  options: { force?: boolean; paths?: string[]; requireSuccess?: boolean } = {},
 ): Promise<void> {
   clearFlushTimer()
 
@@ -457,15 +401,33 @@ export async function flushPendingStaticAssetSync(
     if (!options.force) return
   }
 
-  const flush = drainPendingTasks(options.force === true, options.paths && new Set(options.paths))
+  const selected = options.paths && new Set(options.paths.map(normalizeRelativePath))
+  const flush = (async () => {
+    await drainPendingTasks(options.force === true, selected)
+    // A delayed watcher event can supersede the transfer during readback.
+    // Recheck once, without spinning while an attachment is being edited.
+    if (options.requireSuccess && selected && [...selected].some(path =>
+      pendingTasks.has(getTaskKey(getCurrentWorkspaceKey(), path)))) {
+      await drainPendingTasks(true, selected)
+    }
+  })()
   activeFlush = flush
   try {
     await flush
   } catch (error) {
+    if (options.requireSuccess) throw error
     console.error('[StaticAssetSyncQueue] Failed to flush pending images:', error)
   } finally {
     if (activeFlush === flush) activeFlush = null
     scheduleNextFlush()
+  }
+  if (options.requireSuccess && useArticleStore.getState().syncStaticAssets && !useSyncActivity.getState().managedFolder) {
+    for (const path of options.paths ?? []) {
+      const normalized = normalizeRelativePath(path)
+      if (!isEligibleStaticImagePath(normalized)) continue
+      const item = useSyncActivity.getState().files.get(normalized)
+      if (item?.action !== 'asset' || item.phase !== 'synced') throw new Error('Attachment unavailable: ' + normalized)
+    }
   }
 }
 

@@ -1,4 +1,5 @@
-import { conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
+import { lockedWebDAVMutation } from './webdav-locked-write'
+import { requireConditionalSupport, conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { type Proxy } from '@tauri-apps/plugin-http'
 import { fetch } from './encode-fetch'
 import { WebDAVConfig } from '@/types/sync'
@@ -512,6 +513,22 @@ export async function webdavUpload(
   })
 }
 
+async function webdavNeedsLock(config: WebDAVConfig, key: string, proxy: Proxy | undefined, operation: 'create' | 'replace' | 'delete') {
+  const parent = key.slice(0, key.lastIndexOf('/') + 1)
+  const identity = JSON.stringify(['WebDAV', buildWebDAVUrl(config, parent), config.username, Boolean(proxy)])
+  return requireConditionalSupport(identity, operation, async (probe, method, headers) => {
+    const url = buildWebDAVUrl(config, parent + probe)
+    return fetch(url, {
+      method, proxy, maxRedirections: 0, connectTimeout: 15_000,
+      headers: { ...headers, Authorization: buildAuthHeader(config.username, config.password) },
+      body: method === 'PUT' ? new Uint8Array([1]) : undefined,
+    })
+  }).then(() => false, error => {
+    if (error instanceof Error && error.message === 'SYNC_SWITCH_CONDITIONAL_UNSUPPORTED') return true
+    throw error
+  })
+}
+
 function verifyWebDAVCondition(
   config: WebDAVConfig, key: string, proxy: Proxy | undefined, headers: Record<string, string>,
 ) {
@@ -563,34 +580,36 @@ async function webdavUploadRaw(
 
     let frozenCondition = condition ? { ...condition } : undefined
     if (!frozenCondition) {
-      try {
-        const previous = await webdavHeadObject(config, key, proxy)
-        if (!previous || hasStrongWebDAVEtag(previous.etag)) frozenCondition = { version: previous?.etag ?? null }
-      } catch { /* Keep the first ordinary write available when HEAD is unsupported. */ }
+      const previous = await webdavHeadObject(config, key, proxy)
+      if (previous && !hasStrongWebDAVEtag(previous.etag)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+      frozenCondition = { version: previous?.etag ?? null }
     }
-    const originalVersion = frozenCondition?.version
-    const canReplay = Boolean(frozenCondition)
+    const originalVersion = frozenCondition.version
+    const needsLock = await webdavNeedsLock(config, key, proxy, originalVersion === null ? 'create' : 'replace')
     const conditions = conditionalHeaders(frozenCondition)
+    const verify = async () => {
+      await verifyWebDAVCondition(config, key, proxy, conditions)
+      await beforeWrite?.()
+    }
     const response = await recoverRemoteMutation<Response>({
-      beforeWrite: async () => {
-        if (condition) await verifyWebDAVCondition(config, key, proxy, conditions)
-        await beforeWrite?.()
-      },
-      send: () => fetch(url, {
+      beforeWrite: verify,
+      send: () => needsLock ? lockedWebDAVMutation(
+        url, buildAuthHeader(config.username, config.password), proxy, verify, originalVersion === null, contentBytes, contentType,
+      ) : fetch(url, {
         method: 'PUT',
         headers: {
           ...conditions, Authorization: buildAuthHeader(config.username, config.password),
           'Content-Type': contentType, 'Content-Length': contentBytes.byteLength.toString(),
         },
-        body: contentBytes, proxy,
+        body: contentBytes, proxy, maxRedirections: 0,
       }),
       reconcile: async () => {
         const remote = await recoverRemoteRead(() => webdavDownloadBytesInternal(config, key, proxy))
         if (remote && sameWebDAVBytes(remote.content, contentBytes)) {
           return { state: 'applied', value: new Response(null, { status: 200, headers: { ETag: remote.etag } }) }
         }
-        if (canReplay && ((!remote && originalVersion === null)
-          || (remote && conditions['If-Match'] === remote.etag))) return { state: 'unchanged' }
+        if ((!remote && originalVersion === null)
+          || (remote && conditions['If-Match'] === remote.etag)) return { state: 'unchanged' }
         throw new Error('SYNC_SWITCH_STALE')
       },
     })
@@ -766,28 +785,31 @@ async function webdavDeleteRaw(
 
     let frozenCondition = condition ? { ...condition } : undefined
     if (!frozenCondition) {
-      try {
-        const previous = await webdavHeadObject(config, key, proxy)
-        if (!previous) return true
-        if (hasStrongWebDAVEtag(previous.etag)) frozenCondition = { version: previous.etag }
-      } catch { /* HEAD support is not required for the original first delete. */ }
+      const previous = await webdavHeadObject(config, key, proxy)
+      if (!previous) return true
+      if (previous && !hasStrongWebDAVEtag(previous.etag)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+      frozenCondition = { version: previous?.etag ?? null }
     }
-    const canReplay = Boolean(frozenCondition)
+    if (frozenCondition.version === null) throw new Error('SYNC_SWITCH_STALE')
+    const needsLock = await webdavNeedsLock(config, key, proxy, 'delete')
     const conditions = conditionalHeaders(frozenCondition)
+    const verify = async () => {
+      await verifyWebDAVCondition(config, key, proxy, conditions)
+      await beforeWrite?.()
+    }
     const response = await recoverRemoteMutation<Response>({
-      beforeWrite: async () => {
-        if (condition) await verifyWebDAVCondition(config, key, proxy, conditions)
-        await beforeWrite?.()
-      },
-      send: () => fetch(url, {
+      beforeWrite: verify,
+      send: () => needsLock ? lockedWebDAVMutation(
+        url, buildAuthHeader(config.username, config.password), proxy, verify, false,
+      ) : fetch(url, {
         method: 'DELETE',
         headers: { ...conditions, Authorization: buildAuthHeader(config.username, config.password) },
-        proxy,
+        proxy, maxRedirections: 0,
       }),
       reconcile: async () => {
         const remote = await recoverRemoteRead(() => webdavHeadObject(config, key, proxy))
         if (!remote) return { state: 'applied', value: new Response(null, { status: 204 }) }
-        if (canReplay && conditions['If-Match'] === remote.etag) return { state: 'unchanged' }
+        if (conditions['If-Match'] === remote.etag) return { state: 'unchanged' }
         throw new Error('SYNC_SWITCH_STALE')
       },
     })

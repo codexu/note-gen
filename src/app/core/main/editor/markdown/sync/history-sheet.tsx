@@ -20,8 +20,9 @@ import {
 } from '@/lib/sync/gitea'
 import { decodeSyncText } from '@/lib/sync/file-content'
 import { buildRepoContentPath, decodeBase64ToBytes } from '@/lib/sync/remote-file'
-import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { readTextFile } from '@tauri-apps/plugin-fs'
 import { getFilePathOptions } from '@/lib/workspace'
+import { replaceSyncSnapshot } from '@/lib/sync/guarded-local-write'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { getFileSyncProofKey } from '@/lib/sync/file-sync-proof'
 import { getCurrentEditorWorkspaceRoot, prepareActiveEditorDeactivationDurably, runEditorPathWriteTransaction, markEditorPathMutation } from '@/lib/editor-deactivation'
@@ -325,14 +326,9 @@ export function HistorySheet({ editor, getMarkdown, prepareExternalAction, onMar
           await assertStable()
           if (await readTextFile(options.path, fs) !== preview.local || !stable() || hasQueuedSave()) return false
           markEditorPathMutation(path)
-          try {
-            await writeTextFile(options.path, preview.content, fs)
-          } catch (error) {
-            await writeTextFile(options.path, preview.local, fs)
-            throw error
-          }
+          await replaceSyncSnapshot(root, path, preview.local, preview.content, () => stable() && !hasQueuedSave())
           if (!stable() || hasQueuedSave()) {
-            await writeTextFile(options.path, preview.local, fs)
+            await replaceSyncSnapshot(root, path, preview.content, preview.local, () => true)
             return false
           }
           if (onMarkdownChange) onMarkdownChange(preview.content)

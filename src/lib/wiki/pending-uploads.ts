@@ -129,7 +129,9 @@ async function uploadAndroidFile(
 ) {
   // SAF has no HTTP-style conditional write. Check the bytes again inside the same lock used by other NoteGen writes.
   await prepareWorkspacePathUpload(path)
-  await androidCloudFolderWorkspaceUpload(config, path, bytes, undefined, async () => {
+  await androidCloudFolderWorkspaceUpload(config, path, bytes, {
+    version: baseline ? await fileSyncContentHash(baseline) : null,
+  }, async () => {
     await assertCurrent()
     const current = await androidCloudFolderWorkspaceDownloadBytes(config, path)
     if (baseline === null ? current !== null : !current || !sameFileBytes(current.content, baseline)) {

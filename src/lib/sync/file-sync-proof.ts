@@ -53,12 +53,51 @@ export async function recordFileSyncProof(
   key: string | null, content: string | Uint8Array, version?: string, isCurrent: () => boolean = () => true,
 ): Promise<void> {
   if (!key || !isCurrent()) return
-  const hash = await fileSyncContentHash(content)
   const operation = writes.then(async () => {
     if (!isCurrent()) return
     const store = await Store.load('sync_file_proofs.json')
     if (!isCurrent()) return
-    await store.set(key, { hash, version, updatedAt: Date.now() } satisfies FileSyncProof)
+    const digest = await fileSyncContentHash(content)
+    if (!isCurrent()) return
+    await store.set(key, { hash: digest, version, updatedAt: Date.now() } satisfies FileSyncProof)
+    await store.save()
+  })
+  writes = operation.catch(() => undefined)
+  return operation
+}
+
+// A deleted file's path may be reused before its remote deletion is processed.
+// Keep the old SHA for the pending DELETE, but never authorize a PUT with it.
+// A tombstone also masks proofs in the old 'entries' store.
+export async function fileSyncProofInvalidated(key: string) {
+  return (await (await Store.load('sync_file_proofs.json')).get(key)) === false
+}
+
+export async function invalidateFileSyncProofs(
+  path: string, platform: SyncPlatform, expectedScope?: string | null, knownPaths: Iterable<string> = [],
+) {
+  const operation = writes.then(async () => {
+    const target = await getPathMoveConfiguration()
+    if (!target || target.provider !== platform) return
+    const context = await getSyncMetadataKey('', platform)
+    const keyFor = (key: string) => fileSyncContentHash(JSON.stringify([key, target.identity]))
+    if (expectedScope && await keyFor(context) !== expectedScope) return
+    const [workspace, provider, repo] = JSON.parse(context) as string[]
+    const paths = new Set([path])
+    const shas = await (await Store.load('store.json')).get<Record<string, string>>('syncedFileShas') ?? {}
+    for (const candidate of knownPaths) if (candidate.startsWith(path + '/')) paths.add(candidate)
+    for (const key of Object.keys(shas)) {
+      if (!key.startsWith('[')) continue
+      let parts: unknown
+      try { parts = JSON.parse(key) } catch { continue }
+      if (Array.isArray(parts) && parts[0] === workspace && parts[1] === provider && parts[2] === repo
+        && typeof parts[3] === 'string' && parts[3].startsWith(path + '/')) paths.add(parts[3])
+    }
+    const store = await Store.load('sync_file_proofs.json')
+    for (const child of paths) {
+      const key = await keyFor(JSON.stringify([workspace, provider, repo, child]))
+      await store.set(key, false)
+    }
     await store.save()
   })
   writes = operation.catch(() => undefined)

@@ -1,4 +1,4 @@
-import { conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
+import { requireConditionalSupport, conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { S3Config } from '@/types/sync'
 import { buildRepoContentPath, debugSyncPath, debugSyncPerf } from './remote-file'
@@ -447,6 +447,23 @@ export async function s3Upload(
   })
 }
 
+function requireS3Support(config: S3Config, key: string, proxy: Proxy | undefined, operation: 'create' | 'replace' | 'delete') {
+  const parent = key.slice(0, key.lastIndexOf('/') + 1)
+  const identity = JSON.stringify(['S3', buildS3Url(config, parent), config.accessKeyId, Boolean(proxy)])
+  return requireConditionalSupport(identity, operation, async (probe, method, headers) => {
+    const url = buildS3Url(config, parent + probe)
+    const payload = method === 'PUT' ? new Uint8Array([1]).buffer : new ArrayBuffer(0)
+    const { authorization, amzDate, payloadHashHex } = await generateSignature(
+      method, url, { ...headers, Host: new URL(url).host }, payload, config,
+    )
+    return fetch(url, {
+      method, proxy, maxRedirections: 0, connectTimeout: 15_000,
+      headers: { ...headers, Authorization: authorization, 'X-Amz-Date': amzDate, 'X-Amz-Content-Sha256': payloadHashHex },
+      body: method === 'PUT' ? payload : undefined,
+    })
+  })
+}
+
 function verifyS3Condition(
   config: S3Config, key: string, proxy: Proxy | undefined, headers: Record<string, string>,
 ) {
@@ -490,18 +507,17 @@ async function s3UploadRaw(
 
     let frozenCondition = condition ? { ...condition } : undefined
     if (!frozenCondition) {
-      try {
-        const previous = await s3HeadObject(config, key, proxy)
-        if (!previous || hasStrongS3Etag(previous.etag)) frozenCondition = { version: previous?.etag ?? null }
-      } catch { /* A write-only endpoint must still receive the original first write. */ }
+      const previous = await s3HeadObject(config, key, proxy)
+      if (previous && !hasStrongS3Etag(previous.etag)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+      frozenCondition = { version: previous?.etag ?? null }
     }
-    const originalVersion = frozenCondition?.version
-    const canReplay = Boolean(frozenCondition)
+    const originalVersion = frozenCondition.version
+    await requireS3Support(config, key, proxy, originalVersion === null ? 'create' : 'replace')
     const conditions = conditionalHeaders(frozenCondition)
     let requestHeaders = new Headers()
     const response = await recoverRemoteMutation<Response>({
       beforeWrite: async () => {
-        if (condition) await verifyS3Condition(config, key, proxy, conditions)
+        await verifyS3Condition(config, key, proxy, conditions)
         await beforeWrite?.()
         const signingHeaders = {
           ...conditions, Host: new URL(url).host,
@@ -516,15 +532,15 @@ async function s3UploadRaw(
           'Content-Type': contentType, 'X-Amz-Content-Sha256': payloadHashHex,
         })
       },
-      send: () => fetch(url, { method: 'PUT', headers: requestHeaders, body: contentBytes, proxy }),
+      send: () => fetch(url, { method: 'PUT', headers: requestHeaders, body: contentBytes, proxy, maxRedirections: 0 }),
       reconcile: async () => {
         // ETags are version validators, never hashes of the uploaded bytes.
         const remote = await recoverRemoteRead(() => s3DownloadBytesInternal(config, key, proxy))
         if (remote && sameS3Bytes(remote.content, contentBytes)) {
           return { state: 'applied', value: new Response(null, { status: 200, headers: { ETag: remote.etag } }) }
         }
-        if (canReplay && ((!remote && originalVersion === null)
-          || (remote && conditions['If-Match'] === remote.etag))) return { state: 'unchanged' }
+        if ((!remote && originalVersion === null)
+          || (remote && conditions['If-Match'] === remote.etag)) return { state: 'unchanged' }
         throw new Error('SYNC_SWITCH_STALE')
       },
     })
@@ -696,18 +712,18 @@ async function s3DeleteRaw(
 
     let frozenCondition = condition ? { ...condition } : undefined
     if (!frozenCondition) {
-      try {
-        const previous = await s3HeadObject(config, key, proxy)
-        if (!previous) return true
-        if (hasStrongS3Etag(previous.etag)) frozenCondition = { version: previous.etag }
-      } catch { /* Preserve the first unconditional delete on write-only endpoints. */ }
+      const previous = await s3HeadObject(config, key, proxy)
+      if (!previous) return true
+      if (previous && !hasStrongS3Etag(previous.etag)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+      frozenCondition = { version: previous?.etag ?? null }
     }
-    const canReplay = Boolean(frozenCondition)
+    if (frozenCondition.version === null) throw new Error('SYNC_SWITCH_STALE')
+    await requireS3Support(config, key, proxy, 'delete')
     const conditions = conditionalHeaders(frozenCondition)
     let requestHeaders = new Headers()
     const response = await recoverRemoteMutation<Response>({
       beforeWrite: async () => {
-        if (condition) await verifyS3Condition(config, key, proxy, conditions)
+        await verifyS3Condition(config, key, proxy, conditions)
         await beforeWrite?.()
         const headers = { ...conditions, Host: new URL(url).host, 'X-Amz-Content-Sha256': payloadHashHex }
         const { authorization, amzDate } = await generateSignature('DELETE', url, headers, emptyPayload, config)
@@ -716,11 +732,11 @@ async function s3DeleteRaw(
           'X-Amz-Content-Sha256': payloadHashHex,
         })
       },
-      send: () => fetch(url, { method: 'DELETE', headers: requestHeaders, proxy }),
+      send: () => fetch(url, { method: 'DELETE', headers: requestHeaders, proxy, maxRedirections: 0 }),
       reconcile: async () => {
         const remote = await recoverRemoteRead(() => s3HeadObject(config, key, proxy))
         if (!remote) return { state: 'applied', value: new Response(null, { status: 204 }) }
-        if (canReplay && conditions['If-Match'] === remote.etag) return { state: 'unchanged' }
+        if (conditions['If-Match'] === remote.etag) return { state: 'unchanged' }
         throw new Error('SYNC_SWITCH_STALE')
       },
     })

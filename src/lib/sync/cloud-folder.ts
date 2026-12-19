@@ -333,10 +333,10 @@ export async function androidCloudFolderWorkspaceUpload(
   beforeWrite?: () => Promise<void>,
 ): Promise<CloudFolderObject> {
   if (isOneDriveConfig(config)) return oneDriveUpload(config, key, content, condition, beforeWrite)
-  if (condition) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
   return withRemotePathWriteLock(getAndroidCloudFolderWorkspaceWriteIdentity(config), [key], async () => {
     await beforeWrite?.()
     return invoke<CloudFolderObject>('write_android_cloud_folder_file', {
+      expectedSha: condition?.version ?? '',
       rootUri: requirePath(config), key, contentBase64: encodeContent(content), scope: 'workspace',
     })
   })
@@ -391,10 +391,11 @@ export async function androidCloudFolderWorkspaceDelete(
   beforeWrite?: () => Promise<void>,
 ): Promise<boolean> {
   if (isOneDriveConfig(config)) return oneDriveDelete(config, key, condition, beforeWrite)
-  if (condition) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+  if (!condition?.version) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
   return withRemotePathWriteLock(getAndroidCloudFolderWorkspaceWriteIdentity(config), [key], async () => {
     await beforeWrite?.()
     return invoke<boolean>('delete_android_cloud_folder_file', {
+      expectedSha: condition?.version,
       rootUri: requirePath(config), key, scope: 'workspace',
     })
   })

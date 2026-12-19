@@ -17,7 +17,7 @@ import { debugSyncPerf } from './remote-file'
 import { buildSyncCommitMessage, generateGitSyncCommitMessage } from './commit-message'
 import { decodeSyncText, sameFileBytes } from './file-content'
 import { getSyncMetadataKey } from './sync-context'
-import { captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { invalidateFileSyncProofs, fileSyncProofInvalidated, captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
 import { prepareWorkspacePathUpload, resumeWorkspacePathMoves } from './workspace-path-moves'
 import { supportsCloudFolderWorkspace } from './cloud-folder'
 import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
@@ -26,12 +26,11 @@ import { getRemoteFileMetadata } from './remote-library'
 import { normalizeRemoteVersion } from './remote-content-cache'
 import { isSyncStaleError, readSyncStaleDetails } from './sync-stale-error'
 import { hasStrongWebDAVEtag } from './webdav'
-import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
 import {
   enqueueStaticAssetSync,
   isSafeWorkspaceFile,
   finishStaticAssetSyncWorkspaceSwitch,
-  flushPendingStaticAssetSync,
+  syncReferencedAssets,
   prepareStaticAssetSyncForWorkspaceSwitch,
 } from './static-asset-sync-queue'
 
@@ -149,7 +148,13 @@ class SyncPushQueue {
       this.queue = this.queue.filter(task => task.path !== path)
       updateTransfer(path, 'pull', 'synced')
     })
+    const invalidate = (path: string) => {
+      const { scope } = useSyncActivity.getState()
+      if (scope) void invalidateFileSyncProofs(path, useSettingStore.getState().primaryBackupMethod, scope)
+        .catch(error => console.warn('Failed to invalidate removed file receipt', error))
+    }
     listen('editor-navigation-path-moved', ({ oldPath, newPath }) => {
+      invalidate(oldPath)
       if (!validSyncPath(newPath)) {
         this.queue = this.queue.filter(task => task.path !== oldPath && !task.path.startsWith(oldPath + '/'))
         clearTransfers(oldPath)
@@ -174,6 +179,7 @@ class SyncPushQueue {
       const clear = () => {
         if (generation !== this.generation) return
         this.queue = this.queue.filter(task => task.path !== path && !task.path.startsWith(path + '/'))
+        invalidate(path)
         clearTransfers(path)
       }
       if (!workspaceRoot) clear()
@@ -525,15 +531,11 @@ class SyncPushQueue {
           contentLength: content.length,
         })
 
-        const referencedImagePaths = textContent === undefined ? [] : collectLocalMarkdownImagePaths(textContent, path)
-        for (const imagePath of referencedImagePaths) {
-          enqueueStaticAssetSync(imagePath)
-        }
-        await flushPendingStaticAssetSync({ force: true, paths: referencedImagePaths })
+        const referencedImages = await syncReferencedAssets(path, textContent)
         if (!this.isTaskCurrent(task)) return { success: false }
         logPerf('flushReferencedStaticAssets', {
           attempt,
-          referencedImages: referencedImagePaths.length,
+          referencedImages,
         })
 
         // Version-recording failures must not fall through to another upload.
@@ -589,6 +591,7 @@ class SyncPushQueue {
         let success = false
         let uploadedSha: string | undefined
 
+        if (proofKey && await fileSyncProofInvalidated(proofKey)) acceptedVersion = null
         const cloudConfig = provider === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
         if (provider === 'cloudFolder' && cloudConfig?.provider !== 'oneDrive') {
           if (!cloudConfig) throw new Error('Cloud folder is not configured')
@@ -600,13 +603,10 @@ class SyncPushQueue {
             const remote = await getRemoteFileMetadata(path, 'workspace', provider)
             if ((remote?.version ?? null) !== acceptedVersion) throw new Error('Remote version conflict')
           }
-          const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, undefined, beforeWrite)
+          const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, { version: acceptedVersion }, beforeWrite)
           success = true
           uploadedSha = result.etag
         } else {
-          if (provider === 'webdav' && acceptedVersion === null) {
-            acceptedVersion = await getLocalRecordedSha(path, taskSyncMetadataKey)
-          }
           const guard = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
           uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, acceptedVersion, commitMessage, taskSyncMetadataKey, async () => {
             await guard?.()

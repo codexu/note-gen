@@ -47,6 +47,7 @@ struct RootPayload {
 struct FilePayload {
     root_uri: String,
     key: String,
+    expected_sha: Option<String>,
     scope: String,
 }
 
@@ -56,6 +57,7 @@ struct WritePayload {
     root_uri: String,
     key: String,
     content_base64: String,
+    expected_sha: Option<String>,
     scope: String,
 }
 
@@ -262,6 +264,7 @@ pub async fn write_android_cloud_folder_file(
     root_uri: String,
     key: String,
     content_base64: String,
+    expected_sha: Option<String>,
     scope: String,
 ) -> Result<AndroidCloudFolderFile, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -273,6 +276,7 @@ pub async fn write_android_cloud_folder_file(
                     root_uri,
                     key,
                     content_base64,
+                    expected_sha,
                     scope,
                 },
             )
@@ -297,6 +301,7 @@ pub async fn read_android_cloud_folder_file(
                 FilePayload {
                     root_uri,
                     key,
+                    expected_sha: None,
                     scope,
                 },
             )
@@ -311,6 +316,7 @@ pub async fn delete_android_cloud_folder_file(
     app_handle: AppHandle,
     root_uri: String,
     key: String,
+    expected_sha: Option<String>,
     scope: String,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -321,6 +327,7 @@ pub async fn delete_android_cloud_folder_file(
                 FilePayload {
                     root_uri,
                     key,
+                    expected_sha,
                     scope,
                 },
             )

@@ -7664,6 +7664,8 @@
       "mergeDescription": "Edit the content below, then save the merged result.",
       "keepLocal": "Keep local",
       "keepRemote": "Keep remote",
+      "draftChanged": "Versions changed. Review your previous draft against the latest text before saving.",
+      "reviewDraft": "I reviewed the draft",
       "saveMerge": "Save merge",
       "refresh": "Refresh versions",
       "loading": "Loading versions…",

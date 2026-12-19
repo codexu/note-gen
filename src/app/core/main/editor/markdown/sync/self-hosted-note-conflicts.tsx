@@ -18,8 +18,13 @@ import {
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
 import { useSelfHostedConflictStore } from '@/stores/self-hosted-conflicts'
+import { updateMergeDraft } from '@/lib/sync/merge-draft'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { SelfHostedConflictDialog } from './self-hosted-conflict-dialog'
+
+function draftKey(conflict: SelfHostedNoteConflictSummary) {
+  return JSON.stringify([conflict.workspaceId, conflict.localRoot, conflict.id, conflict.relativePath])
+}
 
 interface SelfHostedNoteConflictsProps {
   activeFilePath: string
@@ -183,6 +188,7 @@ export function SelfHostedNoteConflicts({
         }
       }
       await resolveSelfHostedNoteConflict(loaded.preview, content, isCurrent)
+      updateMergeDraft(draftKey(loaded.preview))
       // The accepted scoped update changes getMarkdown itself. After success,
       // only the navigation guard applies to dismissing this preview.
       if (loaded.isScopeCurrent()) {
@@ -225,6 +231,7 @@ export function SelfHostedNoteConflicts({
     <SelfHostedConflictDialog
       open={selected !== null}
       onOpenChange={open => { if (!open && !busyRef.current) resetDialog() }}
+      draftKey={selected ? draftKey(selected) : ''}
       relativePath={selected?.relativePath ?? ''}
       localContent={preview?.localContent ?? ''}
       remoteContent={preview?.remoteContent ?? ''}

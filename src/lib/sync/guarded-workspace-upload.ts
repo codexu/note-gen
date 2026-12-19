@@ -2,6 +2,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import type { CloudFolderConfig, SyncPlatform } from '@/types/sync'
 import { downloadRemoteBytesWithVersion, uploadRemoteBytes, getRemoteContentType, getRemoteFileMetadata } from './remote-library'
 import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
+import { getFileSyncProof, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
 import { getSyncMetadataKey } from './sync-context'
 import { syncStaleError, withSyncStaleContext, type SyncStaleDetails } from './sync-stale-error'
 import { prepareWorkspacePathUpload } from './workspace-path-moves'
@@ -127,4 +128,40 @@ export async function uploadGuardedWorkspaceFile(
   if (await store.get('primaryBackupMethod') !== platform
     || (expectedMetadataKey && await getSyncMetadataKey(path, platform) !== expectedMetadataKey)) throw syncStaleError({ stage: 'verify', path, check: 'configuration' })
   return accepted.version
+}
+
+/** A different remote attachment needs a receipt from an earlier transfer.
+ * A successful HEAD or a remembered local hash alone is never permission. */
+export async function uploadWorkspaceAsset(
+  path: string, bytes: Uint8Array, platform: SyncPlatform, isCurrent: () => boolean = () => true,
+) {
+  if (platform === 'local' || platform === 'selfHosted') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+  const key = await getFileSyncProofKey(path, platform)
+  if (!key) throw new Error('SYNC_SWITCH_STALE')
+  const metadataKey = await getSyncMetadataKey(path, platform)
+  const guard = await captureWorkspaceRemoteWriteGuard(path, platform, true, bytes)
+  const check = async () => {
+    await guard?.()
+    if (key !== await getFileSyncProofKey(path, platform) || !isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  }
+  await check()
+  const { getLocalRecordedSha, setLocalRecordedSha } = await import('./auto-sync')
+  const previous = await getLocalRecordedSha(path, metadataKey)
+  const proof = await getFileSyncProof(key)
+  const metadata = await getRemoteFileMetadata(path, 'workspace', platform)
+  const remote = metadata ? await readVersionedWorkspaceFile(path, platform) : null
+  const identical = remote && sameFileBytes(remote.content, bytes)
+  if (!identical && (remote ? !proof?.version || proof.version !== remote.version : !!proof)) {
+    throw syncStaleError({ stage: 'apply', path, source: 'remote', check: 'version' })
+  }
+  await check()
+  const version = remote && identical ? remote.version : await uploadGuardedWorkspaceFile(
+    path, bytes, platform, remote?.version ?? null, 'Upload file: ' + path, metadataKey, check,
+  )
+  await check()
+  await recordFileSyncProof(key, bytes, version, isCurrent)
+  await check()
+  await setLocalRecordedSha(path, version, metadataKey, previous)
+  if (await getLocalRecordedSha(path, metadataKey) !== version) throw new Error('SYNC_SWITCH_STALE')
+  return version
 }

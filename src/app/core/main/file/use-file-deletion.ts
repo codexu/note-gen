@@ -19,6 +19,7 @@ import {
 import { deleteSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
 import { supportsCloudFolderWorkspace } from '@/lib/sync/cloud-folder'
 import { deleteRemoteFile, getRemoteFileMetadata } from '@/lib/sync/remote-library'
+import { invalidateFileSyncProofs, getFileSyncProofKey, getFileSyncProof } from '@/lib/sync/file-sync-proof'
 import { getCurrentSyncContext } from '@/lib/sync/sync-context'
 import { getWorkspacePathMoveContext } from '@/lib/sync/workspace-path-moves'
 import { waitForPendingFileUploads } from '@/lib/sync/workspace-remote-write-guard'
@@ -186,8 +187,12 @@ export function useFileDeletion() {
                 const metadata = await getRemoteFileMetadata(entry.path, 'workspace', platform)
                 if (metadata) {
                   await assertContext()
-                  const condition = platform === 'cloudFolder' && cloudFolder?.provider !== 'oneDrive'
-                    ? undefined : { version: metadata.version }
+                  const receiptKey = await getFileSyncProofKey(entry.path, platform)
+                  const proof = receiptKey && await getFileSyncProof(receiptKey)
+                  if (!metadata.version || (proof && proof.version && metadata.version !== proof.version)) {
+                    throw new Error('SYNC_SWITCH_STALE')
+                  }
+                  const condition = { version: metadata.version }
                   if (!await deleteRemoteFile(entry.path, 'workspace', condition, platform, assertContext)) {
                     throw new Error('Remote file deletion failed')
                   }
@@ -201,6 +206,9 @@ export function useFileDeletion() {
               useArticleStore.getState().setFileTree(tree)
             }
             await assertContext()
+            if (!nativeCloudFolder && platform !== 'local') {
+              await invalidateFileSyncProofs(entry.path, platform, await getFileSyncProofKey('', platform), affectedPaths)
+            }
             await runEditorPathWriteTransaction(entry.path, async () => {
               await assertContext()
               await moveEntryToSystemTrash(entry.path, workspaceRoot)

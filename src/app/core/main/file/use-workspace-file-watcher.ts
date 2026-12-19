@@ -8,7 +8,7 @@ import useSettingStore from '@/stores/setting'
 import useArticleStore from '@/stores/article'
 import emitter, { type Events } from '@/lib/emitter'
 import { getSelfHostedSyncRuntime } from '@/lib/self-hosted-sync/runtime'
-import { enqueueStaticAssetSync } from '@/lib/sync/static-asset-sync-queue'
+import { enqueueWatchedStaticAsset } from '@/lib/sync/static-asset-sync-queue'
 import {
   capturePluginWorkspaceBindingForWorkspace,
   emitPluginNoteChange,
@@ -91,7 +91,7 @@ export function useWorkspaceFileWatcher() {
 
         const changedPaths = getChangedFilePaths(event, relativePaths)
         for (const relativePath of changedPaths) {
-          enqueueStaticAssetSync(relativePath)
+          void enqueueWatchedStaticAsset(relativePath)
           // Include text formats other than .md without sending them to the Wiki indexer.
           emitter.emit('editor-disk-change', { path: relativePath, workspaceRoot })
         }

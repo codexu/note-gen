@@ -15,11 +15,13 @@ import {
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { useMergeDraft } from '@/lib/sync/merge-draft'
 import { MergeEditor, SyncContentComparison } from '@/components/sync-content-comparison'
 
 interface SelfHostedConflictDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  draftKey: string
   relativePath: string
   localContent: string
   remoteContent: string
@@ -34,6 +36,7 @@ interface SelfHostedConflictDialogProps {
 export function SelfHostedConflictDialog({
   open,
   onOpenChange,
+  draftKey,
   relativePath,
   localContent,
   remoteContent,
@@ -46,7 +49,7 @@ export function SelfHostedConflictDialog({
 }: SelfHostedConflictDialogProps) {
   const t = useTranslations('syncOverview.selfHostedConflict')
   const a = useTranslations('syncOverview.activity')
-  const [mergedContent, setMergedContent] = useState(localContent)
+  const { text: mergedContent, changed, edit } = useMergeDraft(draftKey, localContent, remoteContent)
   const [resolving, setResolving] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
   const initializedPathRef = useRef<string | null>(null)
@@ -66,7 +69,6 @@ export function SelfHostedConflictDialog({
     if (loading || error || initializedPathRef.current === relativePath) return
 
     initializedPathRef.current = relativePath
-    setMergedContent(localContent)
     setResolutionError('')
   }, [error, loading, localContent, open, relativePath])
 
@@ -124,6 +126,9 @@ export function SelfHostedConflictDialog({
             </Alert>
           ) : null}
 
+          {changed && !loading && !copyOnly && <p role="alert" className="text-sm">
+            {t('draftChanged')} <Button size="sm" variant="outline" disabled={disabled} onClick={() => edit(mergedContent)}>{t('reviewDraft')}</Button>
+          </p>}
           <SyncContentComparison
             key={relativePath}
             localContent={localContent}
@@ -132,7 +137,7 @@ export function SelfHostedConflictDialog({
             remoteLabel={t('remote')}
             mergeLabel={t('merged')}
             mergePanel={!loading && !copyOnly && <MergeEditor local={localContent} remote={remoteContent} value={mergedContent}
-              disabled={disabled} onChange={setMergedContent} />}
+              disabled={disabled} onChange={edit} />}
           />
         </div>
 
@@ -158,7 +163,7 @@ export function SelfHostedConflictDialog({
             <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(localContent, true)}>
               {a('both')}
             </Button>
-            <Button type="button" disabled={disabled} aria-busy={working} onClick={() => void resolve(mergedContent)}>
+            <Button type="button" disabled={disabled || changed} aria-busy={working} onClick={() => void resolve(mergedContent)}>
               {working ? <Spinner data-icon="inline-start" aria-hidden="true" /> : null}
               {t('saveMerge')}
             </Button>

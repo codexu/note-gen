@@ -347,7 +347,7 @@ export async function compareFileVersions(path: string): Promise<SyncResult> {
     }
     const sameVersion = !!accepted && normalizeRemoteVersion(accepted) === normalizeRemoteVersion(remote.version)
       && (platform !== 'webdav' || hasStrongWebDAVEtag(remote.version))
-    const clean = proof?.hash === local.localSha && (!before || before.phase === 'synced' || before.action === 'pull')
+    const clean = !!accepted && proof?.version === accepted && proof.hash === local.localSha && (!before || before.phase === 'synced' || before.action === 'pull')
     if (sameVersion && proof && proof.version === accepted) {
       return clean ? { confirmed: true, shouldUpdate: false, action: 'none' } : { shouldUpdate: true, action: 'push' }
     }
@@ -363,7 +363,6 @@ export async function compareFileVersions(path: string): Promise<SyncResult> {
       return { confirmed: true, shouldUpdate: false, action: 'none' }
     }
     if (clean) return { shouldUpdate: true, action: 'pull', localGuard: { expectedHash: local.localSha, proofKey } }
-    if (sameVersion && accepted === snapshot.version) return { shouldUpdate: true, action: 'push' }
     updateTransfer(path, 'pull', 'conflict')
     return { shouldUpdate: true, action: 'conflict' }
   }

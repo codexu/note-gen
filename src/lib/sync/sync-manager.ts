@@ -1,9 +1,10 @@
+import { replaceSyncSnapshot } from './guarded-local-write'
 import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { Store } from '@tauri-apps/plugin-store'
 import { getGiteaConnection, getGiteaEndpoint } from './gitea-connection'
 import { getSyncMetadataKey } from './sync-context'
 import { syncStaleError } from './sync-stale-error'
-import { captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { invalidateFileSyncProofs, fileSyncProofInvalidated, captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
 import { findMatchingWorkspaceVersion, getWorkspaceOverwriteVersion, readVersionedWorkspaceFile, uploadGuardedWorkspaceFile } from './guarded-workspace-upload'
 import { prepareWorkspacePathUpload, retryWorkspacePathMoves, runWorkspacePathPullWrite } from './workspace-path-moves'
 import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
@@ -21,14 +22,15 @@ import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import useSyncStore from '@/stores/sync'
 import { isFileDeletionPending } from '@/stores/file-deletion'
 import { toast } from '@/hooks/use-toast'
-import { BaseDirectory, exists, mkdir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs'
-import { dirname, join } from '@tauri-apps/api/path'
+import { BaseDirectory, exists, readFile } from '@tauri-apps/plugin-fs'
+import { join } from '@tauri-apps/api/path'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { normalizeRelativePath } from '@/lib/path'
 import { decodeSyncText, isBinaryFilePath, sameFileBytes, syncContentBytes } from './file-content'
 import { isBM25CacheFile, shouldExclude } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
 import {
+  getCurrentEditorWorkspaceRoot,
   getEditorPathMutationRevision,
   prepareActiveEditorDeactivation,
   prepareActiveEditorDeactivationDurably,
@@ -236,14 +238,18 @@ export class SyncManager {
         ? await getFileSyncProofKey(path, platform).catch(() => null) : null
       const acceptedVersion = overwrite
         ? await getWorkspaceOverwriteVersion(path, platform)
-        : await getLocalRecordedSha(path, metadataKey)
+        : proofKey && await fileSyncProofInvalidated(proofKey) ? null : await getLocalRecordedSha(path, metadataKey)
+      if (/\.md$/i.test(path)) {
+        const { syncReferencedAssets } = await import('./static-asset-sync-queue')
+        await syncReferencedAssets(path, decodeSyncText(path, bytes))
+      }
       const message = `Sync: ${path} - ${new Date().toLocaleString('zh-CN')}`
       let version: string
       const config = platform === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
       if (platform === 'cloudFolder' && config?.provider !== 'oneDrive') {
         if (!config) return { success: false, action: 'push', error: '网盘文件夹未配置' }
         const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, platform, true, content)
-        const result = await androidCloudFolderWorkspaceUpload(config, path, content, undefined, beforeWrite)
+        const result = await androidCloudFolderWorkspaceUpload(config, path, content, { version: acceptedVersion }, beforeWrite)
         version = result.etag
       } else {
         const matchingVersion = await findMatchingWorkspaceVersion(path, bytes, platform)
@@ -301,15 +307,23 @@ export class SyncManager {
       const platform = await this.getCurrentPlatform() as 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder'
       const workspace = await getWorkspacePath()
       const safePath = hasInvalidFileNameChars(path) ? sanitizeFilePath(path) : path
+      if (safePath !== path) throw new Error('SYNC_SWITCH_STALE')
       const localPathOptions = workspace.isCustom
         ? { path: await join(workspace.path, safePath), baseDir: undefined }
         : { path: `article/${safePath}`, baseDir: BaseDirectory.AppData }
+      // Direct callers without a comparison guard also need a snapshot
+      // captured before waiting on path moves or downloading remote content.
+      const readLocal = () => readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
+      const directSnapshot = localGuard ? undefined
+        : await exists(localPathOptions.path, { baseDir: localPathOptions.baseDir }) ? await readLocal() : null
       const revisionIsCurrent = () => getEditorPathMutationRevision(path) === initialEditorMutationRevision
         && !isFileDeletionPending(path)
       const localPathIsCurrent = () => revisionIsCurrent() && (localGuard?.isCurrent?.() ?? true)
       await retryWorkspacePathMoves()
       const pullMetadataKey = await getSyncMetadataKey(path, platform)
-      const proofKey = /\.md$/i.test(path) ? await getFileSyncProofKey(path, platform).catch(() => null) : null
+      const previousVersion = await getLocalRecordedSha(path, pullMetadataKey)
+      const proofKey = await getFileSyncProofKey(path, platform)
+      if (!proofKey) throw new Error('SYNC_SWITCH_STALE')
       if (localGuard?.proofKey && localGuard.proofKey !== proofKey) throw new Error('SYNC_SWITCH_STALE')
       const targetIsCurrent = async () => {
         const currentWorkspace = await getWorkspacePath()
@@ -344,64 +358,30 @@ export class SyncManager {
         if (!await prepareActiveEditorDeactivationDurably(path)) {
           return { success: false, action: 'none', error: '编辑器正在处理未完成的内容' }
         }
-        const writeCapturedFile = async (content: Uint8Array, createNew = false) => {
-          // Never resolve the workspace again during rollback: it may already
-          // have changed while an older pull was waiting on disk or network.
-          const parent = await dirname(localPathOptions.path)
-          const options = localPathOptions.baseDir ? { baseDir: localPathOptions.baseDir } : {}
-          if (parent && parent !== '.') await mkdir(parent, { ...options, recursive: true })
-          await writeFile(localPathOptions.path, content, { ...options, createNew })
-        }
+        const workspaceRoot = await getCurrentEditorWorkspaceRoot()
         const applyPull = () => runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
           if (!localPathIsCurrent()) return false
           const stableFileExists = localPathOptions.baseDir
             ? await exists(localPathOptions.path, { baseDir: localPathOptions.baseDir })
             : await exists(localPathOptions.path)
-          const stableContent = stableFileExists
-            ? localPathOptions.baseDir
-              ? await readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
-              : await readFile(localPathOptions.path)
-            : null
+          const stableContent = stableFileExists ? await readLocal() : null
+          if (directSnapshot !== undefined && (directSnapshot === null ? stableFileExists
+            : !stableContent || !sameFileBytes(stableContent, directSnapshot))) return false
 
           if ((localGuard?.expectedMissing && stableFileExists)
             || (localGuard?.expectedHash !== undefined
               && (stableContent === null || await calculateFileSha(stableContent) !== localGuard.expectedHash))) return false
-
-          const restoreStableContent = async (verifyWritten = true) => {
-            if (verifyWritten) {
-              const latest = await readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
-              if (!sameFileBytes(latest, remoteFile.content)) return
-            }
-            if (stableContent !== null) {
-              await writeCapturedFile(stableContent)
-              return
-            }
-            const remoteSnapshotExists = localPathOptions.baseDir
-              ? await exists(localPathOptions.path, { baseDir: localPathOptions.baseDir })
-              : await exists(localPathOptions.path)
-            if (!remoteSnapshotExists) return
-            if (localPathOptions.baseDir) {
-              await remove(localPathOptions.path, { baseDir: localPathOptions.baseDir })
-            } else {
-              await remove(localPathOptions.path)
-            }
-          }
 
           if (!await targetIsCurrent() || !localPathIsCurrent()) {
             return false
           }
 
           if (stableContent !== null && localGuard) {
-            const latest = await readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
+            const latest = await readLocal()
             if (!sameFileBytes(latest, stableContent) || !localPathIsCurrent() || hasQueuedSave()) return false
           }
-          try {
-            await writeCapturedFile(remoteFile.content, stableContent === null)
-          } catch (error) {
-            // Exclusive creation may have lost a race to another writer.
-            if (stableContent !== null) await restoreStableContent(false)
-            throw error
-          }
+          await replaceSyncSnapshot(workspaceRoot, safePath, stableContent, remoteFile.content,
+            () => localPathIsCurrent() && !hasQueuedSave())
 
           // This is deliberately the synchronous preflight. A durable flush
           // here would await the transaction gate itself. Any newly flushed
@@ -414,36 +394,29 @@ export class SyncManager {
             || hasQueuedSave()
             || !localPathIsCurrent()
           ) {
-            await restoreStableContent()
+            // Never unlink a newly created path after another program may have
+            // taken ownership of it. An unacknowledged download can be reconciled.
+            if (stableContent !== null) {
+              await replaceSyncSnapshot(workspaceRoot, safePath, remoteFile.content, stableContent, () => true)
+            }
             return false
           }
-          return true
-        })
-        const pullAccepted = await runWorkspacePathPullWrite(applyPull)
-        if (!pullAccepted || !localPathIsCurrent()) {
-          return { success: false, action: 'none', error: '本地内容在拉取期间发生变化' }
-        }
-
-        // Metadata does not participate in the content transaction. Finish it
-        // in the background so there is no extra await window between the
-        // final content verification and handing the snapshot to the editor.
-        void (async () => {
-          const metadataAccepted = await runWorkspacePathPullWrite(async () => {
-            if (!await targetIsCurrent() || !revisionIsCurrent()) return false
-            if (acceptedVersion) await setLocalRecordedSha(path, acceptedVersion, pullMetadataKey)
-            await updateFileSyncTime(path, pullMetadataKey)
-            return true
-          })
-          if (!metadataAccepted) return
-          const proofIsCurrent = () => proofWorkspaceIsCurrent() && revisionIsCurrent()
-          if (proofKey && proofIsCurrent()
-            && proofKey === await getFileSyncProofKey(path, platform).catch(() => null)) {
-            await recordFileSyncProof(proofKey, remoteFile.content, acceptedVersion, proofIsCurrent)
-          }
-          await this.logSync(path, 'pull', true)
-        })().catch(error => {
-          console.error('Failed to finalize pull metadata:', error)
-        })
+          // Keep the transaction until both receipts are durable. A queued
+          // editor save still wins and suppresses delivery of the pulled text.
+          const current = () => proofWorkspaceIsCurrent() && localPathIsCurrent() && !hasQueuedSave()
+          if (proofKey !== await getFileSyncProofKey(path, platform) || !current()) return false
+          await setLocalRecordedSha(path, acceptedVersion ?? '', pullMetadataKey, previousVersion)
+          if (await getLocalRecordedSha(path, pullMetadataKey) !== (acceptedVersion || null)) return false
+          await recordFileSyncProof(proofKey, remoteFile.content, acceptedVersion, current)
+          if (!current()) return false
+          await updateFileSyncTime(path, pullMetadataKey)
+          if (!await targetIsCurrent() || !current()) return false
+          const installed = await readLocal()
+          return sameFileBytes(installed, remoteFile.content) && current()
+        }, workspaceRoot)
+        const accepted = await runWorkspacePathPullWrite(applyPull)
+        if (!accepted || !localPathIsCurrent()) return { success: false, action: 'none', error: 'SYNC_SWITCH_STALE' }
+        void this.logSync(path, 'pull', true).catch(error => console.warn('Failed to log pull', error))
         emitter.emit('sync-pulled', { path })
         return { success: true, action: 'pull', message: '拉取成功', content: decodedContent }
       }
@@ -476,7 +449,15 @@ export class SyncManager {
       }
       const platform = await this.getCurrentPlatform() as 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder'
       const metadataKey = await getSyncMetadataKey(path, platform)
-      const acceptedVersion = await getLocalRecordedSha(path)
+      const acceptedVersion = await getLocalRecordedSha(path, metadataKey)
+      const clearReceipt = async () => {
+        if (await this.getCurrentPlatform() !== platform || await getSyncMetadataKey(path, platform) !== metadataKey
+          || await getLocalRecordedSha(path, metadataKey) !== acceptedVersion) throw new Error('SYNC_SWITCH_STALE')
+        await invalidateFileSyncProofs(path, platform, scope)
+        await setLocalRecordedSha(path, '', metadataKey, acceptedVersion)
+        if (platform === 's3') useSyncStore.getState().removeS3FileEtag(path)
+        if (platform === 'webdav') useSyncStore.getState().removeWebDAVFileEtag(path)
+      }
       const store = await Store.load('store.json')
       if (await store.get('platformSwitchRecovery')) throw new Error('SYNC_SWITCH_STALE')
       const config = platform === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
@@ -484,10 +465,13 @@ export class SyncManager {
       if (platform === 'cloudFolder' && config?.provider !== 'oneDrive') {
         if (!config) return { success: false, action: 'delete', error: '网盘文件夹未配置' }
         const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, platform, false)
-        success = await androidCloudFolderWorkspaceDelete(config, path, undefined, beforeWrite)
+        if (!acceptedVersion) throw new Error('SYNC_SWITCH_STALE')
+        success = await androidCloudFolderWorkspaceDelete(config, path, { version: acceptedVersion }, beforeWrite)
       } else {
         const remote = await import('./remote-library')
         if (!await remote.getRemoteFileMetadata(path, 'workspace', platform)) {
+          await clearReceipt()
+          recordDeletion(true)
           return { success: true, action: 'none', message: '远程文件不存在，无需删除' }
         }
         if (!acceptedVersion || await this.getCurrentPlatform() !== platform
@@ -496,12 +480,7 @@ export class SyncManager {
         success = true
       }
       if (success) {
-        await setLocalRecordedSha(path, '', metadataKey)
-        if (platform === 's3') useSyncStore.getState().removeS3FileEtag(path)
-        if (platform === 'webdav') useSyncStore.getState().removeWebDAVFileEtag(path)
-      }
-
-      if (success) {
+        await clearReceipt()
         recordDeletion(true)
         await this.logSync(path, 'delete', true)
         return { success: true, action: 'delete', message: '删除成功' }

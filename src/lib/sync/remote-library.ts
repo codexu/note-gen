@@ -5,7 +5,8 @@ import { decodeSyncText } from './file-content'
 import { WIKI_ROOT_FOLDER } from '@/types/wiki'
 import type { RemoteWriteCondition } from './write-condition'
 import { mutateFileConditionally as mutateGitlabFileConditionally } from './gitlab'
-import { exists, mkdir, readDir, readFile, writeFile } from '@tauri-apps/plugin-fs'
+import { replaceSyncSnapshot } from './guarded-local-write'
+import { exists, mkdir, readDir, readFile } from '@tauri-apps/plugin-fs'
 import { dirname } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
 import { assertSyncableWorkspaceFile, isBM25CacheFile } from '@/config/sync-exclusions'
@@ -39,11 +40,7 @@ import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard
 import { getCurrentEditorWorkspaceRoot, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
 import { getFileDeletionRevision, isFileDeletionPending } from '@/stores/file-deletion'
 import useSettingStore from '@/stores/setting'
-import {
-  createStaticAssetSyncMarker,
-  rememberStaticAssetSyncMarker,
-  withStaticAssetSyncLock,
-} from './static-asset-sync-origin'
+import { withStaticAssetSyncLock } from './static-asset-sync-origin'
 
 const MARKDOWN_FILE_PATTERN = /\.md$/i
 const ONE_DRIVE_FILE_TRANSFER_CONCURRENCY = 3
@@ -402,14 +399,14 @@ async function pullRemoteLibraryFiles(
     onProgress?.({ phase: 'downloading', current: started, total: files.length, path: file.path })
 
     try {
-      await withStaticAssetSyncLock(file.path, async operationKey => {
+      await withStaticAssetSyncLock(file.path, async () => {
         if (!options.overwriteExisting && await isLocalLibraryFile(file.path)) {
           result.skipped += 1
           return
         }
 
         const written = await downloadLibraryFileToDisk(file.path, target, {
-          operationKey, checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha,
+          checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha,
         })
         if (written) result.downloaded += 1
         else result.skipped += 1
@@ -451,8 +448,8 @@ async function downloadLibraryFile(
   path: string, target: LibraryDownloadTarget, checkDeletion: () => void, onlyIfMissing: boolean,
 ): Promise<void> {
   await retryWorkspacePathMoves()
-  await withStaticAssetSyncLock(path, async operationKey => {
-    await downloadLibraryFileToDisk(path, target, { operationKey, checkDeletion, onlyIfMissing })
+  await withStaticAssetSyncLock(path, async () => {
+    await downloadLibraryFileToDisk(path, target, { checkDeletion, onlyIfMissing })
   })
   await target.assertCurrent()
 }
@@ -475,18 +472,20 @@ async function captureLibraryDownload(requestedPlatform?: SyncPlatform) {
 
 async function downloadLibraryFileToDisk(
   path: string, target: LibraryDownloadTarget,
-  options: { operationKey?: string; checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string },
+  options: { checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string },
 ) {
   options.checkDeletion()
   await target.assertCurrent()
   const resolvedPathOptions = await getFilePathOptions(path)
   if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+  const previous = !options.onlyIfMissing && await exists(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir })
+    ? await readFile(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir }) : null
   const file = await downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
   const markdown = MARKDOWN_FILE_PATTERN.test(path)
   const wiki = markdown && /^notegen-wiki-data:/m.test(decodeSyncText(path, file.content) ?? '')
-  const proofKey = wiki ? await getFileSyncProofKey(path, target.platform).catch(() => null) : null
+  const proofKey = wiki || !markdown ? await getFileSyncProofKey(path, target.platform).catch(() => null) : null
   let version = file.version
-  if (wiki && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
+  if (proofKey && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
     // GitLab's raw response has no blob ID. A listing determines the object
     // format only; the accepted version must always describe these exact bytes.
     const sample = version || options.listedVersion
@@ -500,8 +499,8 @@ async function downloadLibraryFileToDisk(
     }
   }
   const written = await saveLocalBytes(path, file.content, {
-    operationKey: options.operationKey, platform: target.platform, workspaceRoot: target.workspaceRoot,
-    resolvedPathOptions, onlyIfMissing: options.onlyIfMissing,
+    workspaceRoot: target.workspaceRoot,
+    resolvedPathOptions, previous, onlyIfMissing: options.onlyIfMissing,
     beforeWrite: async () => {
       await target.assertCurrent()
       options.checkDeletion()
@@ -512,7 +511,7 @@ async function downloadLibraryFileToDisk(
         if (proofKey === await getFileSyncProofKey(path, target.platform)) {
           await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
         }
-      } catch (error) { console.warn('Unable to record downloaded Wiki file:', error) }
+      } catch (error) { console.warn('Unable to record downloaded file:', error) }
     } : undefined,
   })
   if (written && markdown && target.isCurrent()) {
@@ -547,17 +546,20 @@ export async function uploadLocalLibraryFolder(
 }
 
 export async function uploadLocalLibraryFile(path: string): Promise<string> {
-  return await withStaticAssetSyncLock(path, async operationKey => {
+  return await withStaticAssetSyncLock(path, async () => {
     await prepareWorkspacePathUpload(path)
     const pathOptions = await getFilePathOptions(path)
     const content = pathOptions.baseDir
       ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
       : await readFile(pathOptions.path)
-    const marker = await createStaticAssetSyncMarker(path, content, operationKey)
 
-    const sha = await uploadRemoteBytes(path, content, `Upload file: ${path}`, getRemoteContentType(path))
-    rememberStaticAssetSyncMarker(marker)
-    return sha
+    const platform = await getPlatform(await Store.load('store.json'))
+    if (MARKDOWN_FILE_PATTERN.test(path)) {
+      const { syncReferencedAssets } = await import('./static-asset-sync-queue')
+      await syncReferencedAssets(path, decodeSyncText(path, content))
+    }
+    const { uploadWorkspaceAsset } = await import('./guarded-workspace-upload')
+    return uploadWorkspaceAsset(path, content, platform)
   })
 }
 
@@ -637,24 +639,23 @@ export async function saveLocalBytes(
   path: string,
   content: Uint8Array,
   options: {
-    operationKey?: string
     platform?: SyncPlatform
     workspaceRoot?: string
     resolvedPathOptions?: Awaited<ReturnType<typeof getFilePathOptions>>
     onlyIfMissing?: boolean
+    previous?: Uint8Array | null
     beforeWrite?: () => void | Promise<void>
     afterWrite?: () => Promise<void>
   } = {},
 ): Promise<boolean> {
   const workspaceRoot = options.workspaceRoot ?? await getCurrentEditorWorkspaceRoot()
-  return runEditorPathWriteTransaction(path, async () => {
+  return runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
     if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
-    const { operationKey, resolvedPathOptions } = options
+    const { resolvedPathOptions } = options
     if (!resolvedPathOptions) {
       await ensureDirectoryExists(path)
     }
     const pathOptions = resolvedPathOptions ?? await getFilePathOptions(path)
-    const marker = await createStaticAssetSyncMarker(path, content, operationKey, options.platform)
     if (resolvedPathOptions) {
       const parentPath = await dirname(pathOptions.path)
       if (pathOptions.baseDir) {
@@ -666,12 +667,10 @@ export async function saveLocalBytes(
     if (options.onlyIfMissing && await exists(pathOptions.path, { baseDir: pathOptions.baseDir })) return false
     await options.beforeWrite?.()
     if (isFileDeletionPending(path)) throw new Error('The file is being deleted')
-    if (pathOptions.baseDir) {
-      await writeFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
-    } else {
-      await writeFile(pathOptions.path, content)
-    }
-    rememberStaticAssetSyncMarker(marker)
+    const previous = options.previous !== undefined ? options.previous
+      : !options.onlyIfMissing && await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
+        ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir }) : null
+    await replaceSyncSnapshot(workspaceRoot, path, previous, content, () => !isFileDeletionPending(path) && !hasQueuedSave())
     await options.afterWrite?.()
     return true
   }, workspaceRoot)
@@ -856,7 +855,7 @@ async function uploadRemoteContentRaw(
 
   if (platform === 'cloudFolder') {
     const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-    if (condition && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+    if (condition && scope !== 'workspace' && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
     const result = config?.path
       ? scope === 'workspace' && supportsCloudFolderWorkspace(config)
         ? await androidCloudFolderWorkspaceUpload(config, path, content, condition, beforeWrite)
@@ -1064,7 +1063,7 @@ export async function deleteRemoteFile(
 
   if (platform === 'cloudFolder') {
     const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-    if (condition && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+    if (condition && scope !== 'workspace' && config?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
     if (!config?.path) return false
     if (scope === 'workspace' && supportsCloudFolderWorkspace(config)) {
       return androidCloudFolderWorkspaceDelete(config, path, condition, beforeWrite)

@@ -1,6 +1,7 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
+import { replaceSyncSnapshot } from '@/lib/sync/guarded-local-write'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
 import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
@@ -14,7 +15,7 @@ import { compareFileVersions, setLocalRecordedSha } from '@/lib/sync/auto-sync'
 import { updateFileSyncTime } from '@/lib/sync/conflict-resolution'
 import emitter from '@/lib/emitter'
 import { toast } from '@/hooks/use-toast'
-import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { readTextFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { getFilePathOptions } from '@/lib/workspace'
 import { getCurrentEditorWorkspaceRoot, markEditorPathMutation, prepareActiveEditorDeactivationDurably, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
@@ -183,7 +184,6 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
       toast({ title: a('copied', { path: copy }) })
       await verifyRemote()
     }
-    const restoreDiskSnapshot = () => writeTextFile(absolutePath, diskSnapshot)
     markEditorPathMutation(activeFilePath)
     const didSave = await runEditorPathWriteTransaction(activeFilePath, async ({ hasQueuedSave }) => {
       assertCurrent()
@@ -192,16 +192,12 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
       const currentDisk = await readTextFile(absolutePath)
       if (currentDisk !== diskSnapshot || hasQueuedSave()) return false
       assertCurrent()
-      try {
-        await writeTextFile(absolutePath, remoteFile.content)
-      } catch (error) {
-        await restoreDiskSnapshot()
-        throw error
-      }
+      await replaceSyncSnapshot(workspaceRoot, activeFilePath, diskSnapshot, remoteFile.content,
+        () => isCurrent() && readMarkdown() === localSnapshot && !hasQueuedSave())
       // A switch or new save during the disk write can only restore the old
       // workspace's captured absolute path; it cannot address a new workspace.
       if (!isCurrent() || readMarkdown() !== localSnapshot || hasQueuedSave()) {
-        await restoreDiskSnapshot()
+        await replaceSyncSnapshot(workspaceRoot, activeFilePath, remoteFile.content, diskSnapshot, () => true)
         return false
       }
       markEditorPathMutation(activeFilePath)

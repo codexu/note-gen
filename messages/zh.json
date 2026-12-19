@@ -7664,6 +7664,8 @@
       "mergeDescription": "可编辑下面的内容，再保存合并结果。",
       "keepLocal": "保留本地",
       "keepRemote": "保留远端",
+      "draftChanged": "版本已变化，已保留上次的合并草稿。请对照最新内容检查后再保存。",
+      "reviewDraft": "已核对草稿",
       "saveMerge": "保存合并",
       "refresh": "刷新版本",
       "loading": "正在读取版本…",

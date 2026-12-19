@@ -3787,7 +3787,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
         ) {
           const result = await syncOnOpen(actualPath, syncOpenMutationRevision)
           // 在设置 content 前再次确认路径没有变化
-          if (result?.updated && typeof result.content === 'string' && isCurrentArticleRead()) {
+          if (result?.updated && typeof result.content === 'string' && isCurrentArticleRead()
+            && syncOpenMutationRevision === getEditorPathMutationRevision(actualPath)) {
             // 拉取了新内容，更新 Store 和已经挂载的源码/章节编辑器。
             set({ currentArticle: result.content, justPulledFile: true })
             emitter.emit('editor-content-from-remote', { content: result.content })

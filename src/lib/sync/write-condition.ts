@@ -38,3 +38,47 @@ export function assertConditionalResponse(response: Response, condition?: Remote
   // Never retry a rejected conditional mutation without its condition.
   throw new Error(`Conditional remote write failed: HTTP ${response.status}`)
 }
+
+type Mutation = 'create' | 'replace' | 'delete'
+type ProbeRequest = (key: string, method: 'PUT' | 'DELETE', headers: Record<string, string>) => Promise<Response>
+const capabilityChecks = new Map<string, { until: number; result: Promise<Set<Mutation>> }>()
+
+// A HEAD followed by an unconditional PUT still has a race. Exercise the real
+// transport (including proxies) on a private disposable object. Never probe
+// with the user's object, or accept a generic failure as proof of enforcement.
+async function probeConditions(request: ProbeRequest) {
+  const key = '.notegen-condition-' + crypto.randomUUID() + '.tmp'
+  const create = { 'If-None-Match': '*' }
+  const mismatch = { 'If-Match': '"' + crypto.randomUUID().replaceAll('-', '') + '"' }
+  const supported = new Set<Mutation>()
+  const created = await request(key, 'PUT', create)
+  if (!created.ok) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+  let removed = false
+  try {
+    if ((await request(key, 'PUT', create)).status === 412) supported.add('create')
+    if ((await request(key, 'PUT', mismatch)).status === 412) supported.add('replace')
+    const deletion = await request(key, 'DELETE', mismatch)
+    removed = deletion.ok
+    if (deletion.status === 412) supported.add('delete')
+    return supported
+  } finally {
+    if (!removed) await request(key, 'DELETE', {}).catch(() => undefined)
+  }
+}
+
+export async function requireConditionalSupport(
+  identity: string, operation: Mutation, request: ProbeRequest,
+) {
+  const now = Date.now()
+  for (const [key, entry] of capabilityChecks) if (entry.until <= now) capabilityChecks.delete(key)
+  let entry = capabilityChecks.get(identity)
+  if (!entry) {
+    entry = { until: now + 60_000, result: probeConditions(request) }
+    capabilityChecks.set(identity, entry)
+  }
+  const supported = await entry.result.catch(error => {
+    if (capabilityChecks.get(identity) === entry) capabilityChecks.delete(identity)
+    throw error
+  })
+  if (!supported.has(operation)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+}

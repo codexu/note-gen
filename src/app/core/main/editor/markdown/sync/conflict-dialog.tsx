@@ -16,6 +16,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { X } from 'lucide-react'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import { updateMergeDraft, useMergeDraft } from '@/lib/sync/merge-draft'
 import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
 import { decodeSyncText } from '@/lib/sync/file-content'
 import { isSyncStaleError, syncStaleError } from '@/lib/sync/sync-stale-error'
@@ -33,8 +34,7 @@ import { readNoteSnapshot, uploadGuardedWorkspaceFile, type WorkspaceRemotePlatf
 import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivation'
 import { captureWorkspaceRemoteWriteGuard } from '@/lib/sync/workspace-remote-write-guard'
 import { generateGitSyncCommitMessage } from '@/lib/sync/commit-message'
-import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
-import { enqueueStaticAssetSync, flushPendingStaticAssetSync } from '@/lib/sync/static-asset-sync-queue'
+import { syncReferencedAssets } from '@/lib/sync/static-asset-sync-queue'
 import { updateFileSyncTime } from '@/lib/sync/conflict-resolution'
 import emitter from '@/lib/emitter'
 import useArticleStore from '@/stores/article'
@@ -66,7 +66,6 @@ export function ConflictDialog({
 }: ConflictDialogProps) {
   const t = useTranslations('syncOverview.document')
   const a = useTranslations('syncOverview.activity')
-  const [merged, setMerged] = useState('')
   const [revision, setRevision] = useState(0)
   const c = useTranslations('syncOverview.selfHostedConflict')
   const [preview, setPreview] = useState<{
@@ -129,7 +128,6 @@ export function ConflictDialog({
           ?? editor.getMarkdown()
         const content = remote ? decodeSyncText(activeFilePath, remote.content) : ''
         if (content === undefined) throw new Error(a('unreadable'))
-        setMerged(local)
         setPreview({
           content, version: remote?.version ?? '', missing: !remote,
           writable: remote ? remote.writable : platform !== 'cloudFolder',
@@ -144,6 +142,10 @@ export function ConflictDialog({
     void fetchContents()
     return () => { cancelled = true }
   }, [open, activeFilePath, editor, isCurrent, t, a, c, revision])
+
+  const { text: merged, changed, edit } = useMergeDraft(
+    preview?.proofKey ?? '', preview?.localContent ?? '', preview?.content ?? '',
+  )
 
   const handleKeepLocal = async (choice: 'local' | 'both' | 'merge') => {
     if (!activeFilePath || !preview?.writable || operationRef.current || !isCurrent()) return
@@ -196,9 +198,7 @@ export function ConflictDialog({
         assertCurrent()
       }
       await beforeWrite()
-      const paths = collectLocalMarkdownImagePaths(content, activeFilePath)
-      for (const path of paths) enqueueStaticAssetSync(path)
-      await flushPendingStaticAssetSync({ force: true, paths })
+      await syncReferencedAssets(activeFilePath, content)
       assertCurrent()
       const needsCommit = ['github', 'gitee', 'gitlab', 'gitea'].includes(preview.platform)
       const message = needsCommit ? await generateGitSyncCommitMessage(activeFilePath, content) : ''
@@ -228,6 +228,7 @@ export function ConflictDialog({
       updateTransfer(activeFilePath, 'push', 'synced')
       started = false
       emitter.emit('sync-push-completed', { path: activeFilePath, success: true, sha: uploadedVersion })
+      updateMergeDraft(preview.proofKey)
       onResolved()
       onOpenChange(false)
     } catch (error) {
@@ -255,6 +256,7 @@ export function ConflictDialog({
         { content: preview.content, version: preview.version }, preview.localContent,
       )
       if (!didSave || !isCurrent()) return
+      updateMergeDraft(preview.proofKey)
       onResolved()
       onOpenChange(false)
     } catch (error) {
@@ -300,9 +302,12 @@ export function ConflictDialog({
         <div data-vaul-no-drag className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4">
           {isLoading && !preview ? <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" role="status"><Spinner />{c('loading')}</div> : null}
           {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+          {changed && preview?.writable && !preview.missing && <p role="alert" className="text-sm">
+            {c('draftChanged')} <Button size="sm" variant="outline" disabled={isLoading} onClick={() => edit(merged)}>{c('reviewDraft')}</Button>
+          </p>}
           {preview?.missing ? <pre className="whitespace-pre-wrap text-xs">{localContent}</pre> : preview ? <SyncContentComparison key={activeFilePath} localContent={localContent} remoteContent={remoteContent} localLabel={c('local')} remoteLabel={c('remote')}
             mergeLabel={c('merged')} mergePanel={preview.writable && <MergeEditor local={localContent} remote={remoteContent}
-              value={merged} onChange={setMerged} disabled={isLoading} />} /> : null}
+              value={merged} onChange={edit} disabled={isLoading} />} /> : null}
         </div>
         <DialogFooter className="m-0 grid max-h-[40%] shrink-0 grid-cols-2 gap-2 overflow-y-auto overscroll-contain border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex sm:flex-row sm:flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
           <Button variant="ghost" disabled={isLoading} onClick={() => setRevision(v => v + 1)}>{c('refresh')}</Button>
@@ -321,7 +326,7 @@ export function ConflictDialog({
               ? <Button disabled={isLoading} onClick={() => void saveRemoteCopy()}>{a('remoteCopy')}</Button>
               : <>
                 <Button variant="outline" disabled={isLoading} onClick={() => void handleKeepLocal('local')}>{c('keepLocal')}</Button>
-                <Button variant="outline" disabled={isLoading} onClick={() => void handleKeepLocal('merge')}>{c('saveMerge')}</Button>
+                <Button variant="outline" disabled={isLoading || changed} onClick={() => void handleKeepLocal('merge')}>{c('saveMerge')}</Button>
                 <Button disabled={isLoading} onClick={() => void handleKeepLocal('both')}>{a('both')}</Button>
               </>}
           </>}

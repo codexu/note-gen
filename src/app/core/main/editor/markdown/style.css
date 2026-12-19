@@ -1432,14 +1432,14 @@
   --task-checkbox-hover-bg: hsl(var(--primary) / 0.1);
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   line-height: var(--editor-line-height);
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1452,8 +1452,8 @@
   flex-shrink: 0;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"],
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label > span {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"],
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label > span {
   appearance: none;
   -webkit-appearance: none;
   width: 16px !important;
@@ -1472,25 +1472,25 @@
   padding: 0 !important;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label > span {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label > span {
   display: none !important;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:hover,
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label > span:hover {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]:hover,
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label > span:hover {
   background-color: var(--task-checkbox-hover-bg) !important;
   border-color: hsl(var(--primary)) !important;
   box-shadow: 0 0 0 2px hsl(var(--primary) / 0.12) !important;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked,
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > label > span {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]:checked,
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > label > span {
   background-color: hsl(var(--primary)) !important;
   border-color: hsl(var(--primary)) !important;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]::before,
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label > span::before {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]::before,
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label > span::before {
   content: '';
   display: none;
   width: 10px;
@@ -1499,8 +1499,8 @@
   background-color: transparent;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked::before,
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label > span::before {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]:checked::before,
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > label > span::before {
   display: block;
   /* 绘制勾选标记 */
   width: 6px;
@@ -1513,18 +1513,18 @@
   margin-top: -2px;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div {
   text-decoration: line-through;
   color: hsl(var(--muted-foreground));
 }
 
 /* 任务列表内容区域 */
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > div {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > div {
   flex: 1;
   min-width: 0;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] li > div > p:first-child {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] > li > div > p:first-child {
   margin-top: 0;
 }
 
@@ -1533,7 +1533,7 @@
   margin-left: 0;
 }
 
-.tiptap-editor .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] li {
+.tiptap-editor .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] > li {
   margin-left: 24px;
 }
 

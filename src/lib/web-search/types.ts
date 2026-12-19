@@ -1,6 +1,6 @@
 import type { WebSearchProvider } from '@/app/core/setting/config'
 
-export type WebSearchResultProvider = 'native' | WebSearchProvider | 'bing' | 'duckduckgo' | 'sogou' | 'so' | 'baidu'
+export type WebSearchResultProvider = 'native' | WebSearchProvider | 'you-free' | 'bing' | 'duckduckgo' | 'sogou' | 'so' | 'baidu'
 
 export interface WebSearchSource {
   title: string

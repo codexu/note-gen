@@ -99,6 +99,12 @@ const SEARCH_PROVIDERS: Array<{
     avatar: 'K',
     apiKeyUrl: 'https://keenable.ai/',
   },
+  {
+    id: 'you',
+    name: 'You.com',
+    avatar: 'Y',
+    apiKeyUrl: 'https://you.com/platform/api-keys',
+  },
 ]
 
 type CheckState = 'idle' | 'checking' | 'ok' | 'error'
@@ -345,6 +351,7 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
         nativeEnabled: true,
         thirdPartyEnabled: true,
         basicEnabled: true,
+        youFreeEnabled: false,
         provider: 'auto' as const,
         apiKeys: {},
         providerOrder: SEARCH_PROVIDERS.map(provider => provider.id),
@@ -552,6 +559,18 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
                 checked={settings?.basicEnabled !== false}
                 disabled={!settings}
                 onCheckedChange={(basicEnabled) => updateSettings({ basicEnabled })}
+              />
+            </div>
+            <div className="mt-4 flex min-w-0 items-start justify-between gap-4 border-t pt-4">
+              <div className="min-w-0 flex-1 pl-12">
+                <CardTitle className="text-sm">{t('youFreeTitle')}</CardTitle>
+                <CardDescription>{t('youFreeDesc')}</CardDescription>
+              </div>
+              <Switch
+                aria-label={t('youFreeEnabled')}
+                checked={settings?.youFreeEnabled === true}
+                disabled={!settings || settings.basicEnabled === false}
+                onCheckedChange={(youFreeEnabled) => updateSettings({ youFreeEnabled })}
               />
             </div>
           </div>

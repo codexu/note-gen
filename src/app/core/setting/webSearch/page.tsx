@@ -99,6 +99,12 @@ const SEARCH_PROVIDERS: Array<{
     avatar: 'K',
     apiKeyUrl: 'https://keenable.ai/',
   },
+  {
+    id: 'firecrawl',
+    name: 'Firecrawl',
+    avatar: 'F',
+    apiKeyUrl: 'https://www.firecrawl.dev/app/api-keys?utm_source=note-gen&utm_medium=integration',
+  },
 ]
 
 type CheckState = 'idle' | 'checking' | 'ok' | 'error'

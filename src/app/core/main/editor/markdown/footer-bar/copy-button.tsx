@@ -149,7 +149,7 @@ export function CopyButton({ editor, sourceMode, markdown, getMarkdown, kind, su
           className="flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <Copy className="size-3" />
-          <span className="sr-only xl:not-sr-only">{label}</span>
+          <span className="whitespace-nowrap max-xl:in-[.mobile-editor-footer]:sr-only">{label}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

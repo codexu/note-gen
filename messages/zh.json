@@ -7114,9 +7114,11 @@
       "failed": "生成失败"
     },
     "backlinks": {
-      "title": "反向链接",
+      "title": "被引用",
+      "tooltip": "查看引用当前笔记的其他笔记",
+      "panelTitle": "引用此笔记的文档",
       "loading": "正在查找笔记",
-      "empty": "本地暂无笔记链接到此文档。",
+      "empty": "暂无其他本地笔记引用此笔记。",
       "partial": "部分笔记无法读取，结果可能不完整。"
     },
     "smartFileLink": {
@@ -7193,9 +7195,6 @@
       "locateError": "定位错误",
       "selectRow": "选中整行",
       "selectColumn": "选中整列",
-      "enterWriting": "沉浸写作",
-      "leaveWriting": "退出沉浸写作（Esc）",
-      "readingProgress": "滚动进度",
       "saved": "已保存",
       "saving": "正在保存",
       "selectedBlocks": "已选中 {count} 个块",

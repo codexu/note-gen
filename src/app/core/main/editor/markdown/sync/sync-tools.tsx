@@ -128,7 +128,7 @@ function DesktopSyncTools({ configured, ...props }: SyncToolsProps & { configure
     push.busy, push.configured, register, sync, unregister, upload, working, workspacePath])
 
   return <>
-    {configured && supportsHistory && <StatusBarItem id="editor:sync-history" rank={61}>
+    {configured && supportsHistory && <StatusBarItem id="editor:sync-history" rank={25}>
       <HistorySheet editor={props.editor} getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
     </StatusBarItem>}
     {pull.conflictDialog}

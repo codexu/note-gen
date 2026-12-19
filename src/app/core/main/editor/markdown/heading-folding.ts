@@ -43,22 +43,6 @@ function getRanges(doc: ProseMirrorNode): HeadingRange[] {
   return ranges.filter(range => range.from < range.to)
 }
 
-export function currentSection(editor: Editor) {
-  const { selection: { $head }, doc } = editor.state
-  if ($head.depth && $head.node(1).type.name === 'heading') return $head.node(1).textContent
-  const ranges = foldingKey.getState(editor.state)?.ranges
-  if (!ranges) return ''
-  let start = 0
-  let end = ranges.length
-  while (start < end) {
-    const mid = (start + end) >>> 1
-    if (ranges[mid].pos <= $head.pos) start = mid + 1
-    else end = mid
-  }
-  const section = ranges[start - 1]
-  return section && $head.pos < section.to ? doc.nodeAt(section.pos)?.textContent ?? '' : ''
-}
-
 export function headingSectionEnd(editor: Editor, pos: number, includeExpanded: boolean) {
   const state = foldingKey.getState(editor.state)
   if (!state || (!includeExpanded && !state.collapsed.has(pos))) return

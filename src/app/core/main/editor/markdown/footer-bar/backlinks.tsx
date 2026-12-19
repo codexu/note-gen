@@ -16,6 +16,7 @@ import { getLinkProtocol, normalizePathForCompare, resolveLocalLinkPath } from '
 
 export function Backlinks({ path }: { path: string }) {
   const t = useTranslations('editor.backlinks')
+  const isMobile = isMobileDevice()
   const workspace = useSettingStore(state => state.workspacePath)
   const [open, setOpen] = useState(false)
   const [matches, setMatches] = useState<string[]>([])
@@ -68,10 +69,20 @@ export function Backlinks({ path }: { path: string }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-xs" title={t('title')} aria-label={t('title')}><Link2 /></Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size={isMobile ? 'icon-xs' : 'xs'}
+          className={isMobile ? undefined : 'px-1.5'}
+          title={t('tooltip')}
+          aria-label={t('title')}
+        >
+          <Link2 />
+          {!isMobile && <span>{t('title')}</span>}
+        </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72 max-w-[90vw] gap-2 p-3">
-        <h3 className="text-sm font-medium">{t('title')}</h3>
+        <h3 className="text-sm font-medium">{t('panelTitle')}</h3>
         {loading ? <Loader2 className="size-4 animate-spin" aria-label={t('loading')} /> : (
           <div className="max-h-60 overflow-y-auto text-xs">
             {!matches.length && !incomplete && <p className="text-muted-foreground">{t('empty')}</p>}
@@ -79,7 +90,7 @@ export function Backlinks({ path }: { path: string }) {
               <button type="button" key={relative} className="block w-full truncate rounded px-2 py-1.5 text-left hover:bg-muted"
                 title={relative} onClick={() => {
                   setOpen(false)
-                  void useArticleStore.getState().setActiveFilePath(relative, true, isMobileDevice() ? undefined : { tabOpenMode: 'preview' })
+                  void useArticleStore.getState().setActiveFilePath(relative, true, isMobile ? undefined : { tabOpenMode: 'preview' })
                 }}>{relative}</button>
             ))}
             {incomplete && <p className="text-muted-foreground">{t('partial')}</p>}

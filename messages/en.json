@@ -7114,7 +7114,9 @@
       "failed": "Generation failed"
     },
     "backlinks": {
-      "title": "Backlinks",
+      "title": "Linked from",
+      "tooltip": "View other notes that link to this note",
+      "panelTitle": "Notes that link to this note",
       "loading": "Looking for notes",
       "empty": "No local notes link to this document.",
       "partial": "Some notes could not be read. Results may be incomplete."
@@ -7193,9 +7195,6 @@
       "locateError": "Locate error",
       "selectRow": "Select row",
       "selectColumn": "Select column",
-      "enterWriting": "Immersive writing",
-      "leaveWriting": "Exit immersive writing (Esc)",
-      "readingProgress": "Scroll progress",
       "saved": "Saved",
       "saving": "Saving",
       "selectedBlocks": "{count} blocks selected",

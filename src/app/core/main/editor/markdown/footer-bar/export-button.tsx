@@ -129,7 +129,7 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
           disabled={exporting !== null}
         >
           <Download className="size-3" />
-          <span className="sr-only xl:not-sr-only">{label}</span>
+          <span className="whitespace-nowrap max-xl:in-[.mobile-editor-footer]:sr-only">{label}</span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

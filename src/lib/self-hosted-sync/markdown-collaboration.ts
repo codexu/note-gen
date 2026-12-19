@@ -28,7 +28,7 @@ export async function openMarkdownCollaboration(
   relativePath: string,
   initialMarkdown: string,
   onRemoteMarkdown: (markdown: string) => void,
-): Promise<MarkdownCollaborationController> {
+): Promise<MarkdownCollaborationController | null> {
   const transport = await openCollaborativeDocument(localRoot, relativePath)
   console.info('[self-hosted-sync] markdown.session-opened', {
     relativePath,
@@ -147,7 +147,13 @@ export async function openMarkdownCollaboration(
   try {
     const hasRemoteBaseline = await consumeRemoteUpdates(true)
     if (!hasRemoteBaseline) {
-      await transport.initializeMarkdown(relativePath, initialMarkdown)
+      if (!await transport.initializeMarkdown(relativePath, initialMarkdown)) {
+        // No guarded seed on this server. Leave ordinary file sync in charge.
+        closed = true
+        transport.close()
+        document.destroy()
+        return null
+      }
       const receivedAuthoritativeBaseline = await consumeRemoteUpdates(true)
       if (!receivedAuthoritativeBaseline || !isV3Initialized()) {
         throw new Error('协作文档初始化后未能读取服务端权威基线')

@@ -5,7 +5,7 @@ import { Editor } from '@tiptap/react'
 import { useEffect, useState } from 'react'
 import { useSidebarStore } from '@/stores/sidebar'
 import { currentSection } from '../heading-folding'
-import { Check, Code2, Eye, Maximize2, Minimize2, Search } from 'lucide-react'
+import { Code2, Eye, Maximize2, Minimize2, Search } from 'lucide-react'
 import { CopyButton } from './copy-button'
 import { ExportButton } from './export-button'
 import { SyncTools } from '../sync/sync-tools'
@@ -24,32 +24,53 @@ import { Backlinks } from './backlinks'
 import { WordCount } from './word-count'
 import { StatusBarItem } from '@/app/core/main/status-bar-order'
 import emitter from '@/lib/emitter'
+import { useSyncActivity } from '@/stores/sync-activity'
+import useArticleStore from '@/stores/article'
+import { toast } from '@/hooks/use-toast'
 
-function WritingStatus({ editor, path, visual }: { editor: Editor; path: string; visual: boolean }) {
+function SaveStatus({ path, editor, getMarkdown }: { path: string; editor: Editor; getMarkdown?: () => string }) {
+  const a = useTranslations('syncOverview.activity')
+  const status = useSyncActivity(state => state.saves.get(path))
+  const phase = useSyncActivity(state => state.files.get(path)?.phase)
+  const method = useSettingStore(state => state.primaryBackupMethod)
+  const [retrying, setRetrying] = useState(false)
+  async function retry() {
+    setRetrying(true)
+    try {
+      await useArticleStore.getState().flushPendingArticleSave(path)
+    } catch {
+      toast({ title: a('saveFailed'), variant: 'destructive' })
+    } finally {
+      setRetrying(false)
+    }
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(getMarkdown?.() ?? editor.getMarkdown())
+      toast({ title: a('clipboardDone') })
+    } catch {
+      toast({ title: a('clipboardFailed'), variant: 'destructive' })
+    }
+  }
+  if (status === 'failed') return <span role="alert" className="flex items-center gap-1 whitespace-nowrap text-destructive">
+    {a('saveFailed')}
+    <Button size="xs" variant="outline" disabled={retrying} onClick={retry}>{a('retrySave')}</Button>
+    <Button size="xs" variant="outline" onClick={copy}>{a('copyText')}</Button>
+  </span>
+  const local = status && status !== 'idle' ? a(status) : ''
+  const transfer = phase && status !== 'saving' && method !== 'local' && method !== 'selfHosted'
+    ? a(phase === 'synced' && method === 'cloudFolder' ? 'folderDone' : phase) : ''
+  if (!local && !transfer) return null
+  return <span role="status" className={cn('whitespace-nowrap', phase === 'failed' && 'text-destructive')}>
+    {[local, transfer].filter(Boolean).join(' · ')}
+  </span>
+}
+
+function WritingStatus({ editor, visual }: { editor: Editor; visual: boolean }) {
   const t = useTranslations('editor.controls')
   const [immersive, setImmersive] = useState(false)
   const [section, setSection] = useState('')
   const [progress, setProgress] = useState<number | null>(null)
-  const [status, setStatus] = useState<'saving' | 'saved' | 'idle'>('idle')
-
-  useEffect(() => {
-    let timer: number | undefined
-    const update = (event: { path: string; status: 'saving' | 'saved' | 'idle' }) => {
-      if (event.path !== path) return
-      clearTimeout(timer)
-      setStatus(event.status)
-      if (event.status === 'saved') timer = window.setTimeout(() => setStatus('idle'), 2000)
-    }
-    const failed = (event: { path: string }) => update({ ...event, status: 'idle' })
-    emitter.on('editor-save-progress', update)
-    emitter.on('editor-save-failed', failed)
-    return () => {
-      clearTimeout(timer)
-      emitter.off('editor-save-progress', update)
-      emitter.off('editor-save-failed', failed)
-    }
-  }, [path])
-
   useEffect(() => {
     if (!visual || editor.isDestroyed) return
     const root = editor.view.dom.closest('.editor-scroll-container')
@@ -114,12 +135,6 @@ function WritingStatus({ editor, path, visual }: { editor: Editor; path: string;
       </Button>
       {visual && section && <span className="hidden max-w-32 truncate xl:inline" title={section}>{section}</span>}
       {visual && progress !== null && <span className="tabular-nums" title={t('readingProgress')}>{progress}%</span>}
-      <span className="flex size-4 items-center justify-center" role="status"
-        title={status === 'idle' ? undefined : t(status)}>
-        {status !== 'idle' && <span className="sr-only">{t(status)}</span>}
-        {status === 'saving' && <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />}
-        {status === 'saved' && <Check className="size-3.5" />}
-      </span>
     </div>
   )
 }
@@ -200,6 +215,7 @@ export function FooterBar({
               <span>{tSourceMode(viewMode)}</span>
             </Button>
           ) : null}
+          {!isRecord && !readOnly && documentPath && <SaveStatus path={documentPath} editor={editor} getMarkdown={getMarkdown} />}
           {backlinks}
           {readOnly || isRecord ? (
             <>
@@ -224,7 +240,7 @@ export function FooterBar({
           ) : null}
           {!isRecord && !readOnly && primaryBackupMethod !== 'selfHosted' && primaryBackupMethod !== 'local' ? (
             <>
-              <HistorySheet editor={editor} prepareExternalAction={prepareWriteAction} onMarkdownChange={onMarkdownChange} />
+              <HistorySheet editor={editor} getMarkdown={getMarkdown} prepareExternalAction={prepareWriteAction} onMarkdownChange={onMarkdownChange} />
               <SyncButton getMarkdown={getMarkdown} prepareExternalAction={prepareWriteAction} />
               <PullButton
                 editor={editor}
@@ -290,7 +306,8 @@ export function FooterBar({
       <div className={embedded ? 'contents' : 'flex min-w-0 items-center gap-1'}>
         {embedded && documentPath && !readOnly && !isRecord && (
           <StatusBarItem id="editor:writing" rank={59}>
-            <WritingStatus key={documentPath} editor={editor} path={documentPath} visual={viewMode === 'visual'} />
+            <WritingStatus key={documentPath} editor={editor} visual={viewMode === 'visual'} />
+            <SaveStatus path={documentPath} editor={editor} getMarkdown={getMarkdown} />
           </StatusBarItem>
         )}
         {statistics}

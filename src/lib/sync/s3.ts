@@ -1,4 +1,4 @@
-import { conditionalHeaders, assertConditionalResponse, type RemoteWriteCondition } from './write-condition'
+import { conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { S3Config } from '@/types/sync'
 import { buildRepoContentPath, debugSyncPath, debugSyncPerf } from './remote-file'
@@ -49,6 +49,18 @@ function escapeS3ReservedCharacters(value: string): string {
 
 function encodeS3Component(value: string): string {
   return escapeS3ReservedCharacters(encodeURIComponent(value))
+}
+
+function buildS3ListUrl(baseUrl: string, prefix: string, token?: string): URL {
+  const url = new URL(baseUrl)
+  url.searchParams.set('list-type', '2')
+  url.searchParams.set('prefix', prefix)
+  if (token) url.searchParams.set('continuation-token', token)
+  // URLSearchParams serializes spaces as '+'. S3 treats '+' as a literal
+  // character, so send the same percent encoding used to sign the query.
+  url.search = Array.from(url.searchParams, ([key, value]) =>
+    `${encodeS3Component(key)}=${encodeS3Component(value)}`).join('&')
+  return url
 }
 
 // 生成 AWS 签名 V4 (使用 Web Crypto API)
@@ -435,6 +447,14 @@ export async function s3Upload(
   })
 }
 
+function verifyS3Condition(
+  config: S3Config, key: string, proxy: Proxy | undefined, headers: Record<string, string>,
+) {
+  return verifyRemoteWriteCondition(headers,
+    () => s3HeadObject(config, key, proxy),
+    () => s3DownloadBytesInternal(config, key, proxy))
+}
+
 async function s3UploadRaw(
   config: S3Config,
   key: string,
@@ -481,6 +501,7 @@ async function s3UploadRaw(
     let requestHeaders = new Headers()
     const response = await recoverRemoteMutation<Response>({
       beforeWrite: async () => {
+        if (condition) await verifyS3Condition(config, key, proxy, conditions)
         await beforeWrite?.()
         const signingHeaders = {
           ...conditions, Host: new URL(url).host,
@@ -686,6 +707,7 @@ async function s3DeleteRaw(
     let requestHeaders = new Headers()
     const response = await recoverRemoteMutation<Response>({
       beforeWrite: async () => {
+        if (condition) await verifyS3Condition(config, key, proxy, conditions)
         await beforeWrite?.()
         const headers = { ...conditions, Host: new URL(url).host, 'X-Amz-Content-Sha256': payloadHashHex }
         const { authorization, amzDate } = await generateSignature('DELETE', url, headers, emptyPayload, config)
@@ -736,10 +758,7 @@ export async function s3ListObjects(
       .map(b => b.toString(16).padStart(2, '0')).join('')
 
     do {
-      const listUrl = new URL(baseUrl)
-      listUrl.searchParams.set('list-type', '2')
-      listUrl.searchParams.set('prefix', fullPrefix ? `${fullPrefix}/` : '')
-      if (continuationToken) listUrl.searchParams.set('continuation-token', continuationToken)
+      const listUrl = buildS3ListUrl(baseUrl, fullPrefix ? `${fullPrefix}/` : '', continuationToken)
       const url = listUrl.toString()
       const headers: Record<string, string> = {
         Host: listUrl.host,
@@ -1037,10 +1056,7 @@ async function s3MovePathRaw(
     const tokens = new Set<string>()
     let token: string | undefined
     do {
-      const url = new URL(buildS3BaseUrl(config))
-      url.searchParams.set('list-type', '2')
-      url.searchParams.set('prefix', `${fullPrefix}/`)
-      if (token) url.searchParams.set('continuation-token', token)
+      const url = buildS3ListUrl(buildS3BaseUrl(config), `${fullPrefix}/`, token)
       const response = await request('', 'GET', {}, undefined, url.toString())
       if (response.status !== 200) throw failure('读取目录快照', `请求被拒绝（HTTP ${response.status}）`)
       const page = parseListObjectsResponse(new TextDecoder().decode(response.bytes), configPrefix)

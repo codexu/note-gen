@@ -11,9 +11,14 @@ import {
   ResponsiveDialogFooter as DialogFooter,
 } from '@/components/responsive-dialog'
 import { Button } from '@/components/ui/button'
-import { SyncContentComparison } from '@/components/sync-content-comparison'
+import { MergeEditor, SyncContentComparison } from '@/components/sync-content-comparison'
 import { Spinner } from '@/components/ui/spinner'
 import { X } from 'lucide-react'
+import { saveNoteCopy } from '@/lib/sync/note-copy'
+import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
+import { decodeSyncText } from '@/lib/sync/file-content'
+import { isSyncStaleError, syncStaleError } from '@/lib/sync/sync-stale-error'
 import { setLocalRecordedSha } from '@/lib/sync/auto-sync'
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, join } from '@tauri-apps/api/path'
@@ -22,10 +27,10 @@ import { toast } from '@/hooks/use-toast'
 import useSettingStore from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
 import { getFilePathOptions } from '@/lib/workspace'
+import { getRemoteFileMetadata } from '@/lib/sync/remote-library'
 import { getSyncMetadataKey } from '@/lib/sync/sync-context'
-import { readVersionedWorkspaceFile, uploadGuardedWorkspaceFile, type WorkspaceRemotePlatform } from '@/lib/sync/guarded-workspace-upload'
+import { readNoteSnapshot, uploadGuardedWorkspaceFile, type WorkspaceRemotePlatform } from '@/lib/sync/guarded-workspace-upload'
 import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivation'
-import { syncStaleError } from '@/lib/sync/sync-stale-error'
 import { captureWorkspaceRemoteWriteGuard } from '@/lib/sync/workspace-remote-write-guard'
 import { generateGitSyncCommitMessage } from '@/lib/sync/commit-message'
 import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
@@ -43,7 +48,7 @@ interface ConflictDialogProps {
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   isScopeCurrent: () => boolean
-  onKeepRemote: (remote: { content: string; version: string }, localSnapshot: string) => Promise<boolean>
+  onKeepRemote: (remote: { content: string; version: string }, localSnapshot: string, backedUp?: boolean) => Promise<boolean>
   onResolved: () => void
 }
 
@@ -60,16 +65,23 @@ export function ConflictDialog({
   onResolved,
 }: ConflictDialogProps) {
   const t = useTranslations('syncOverview.document')
+  const a = useTranslations('syncOverview.activity')
+  const [merged, setMerged] = useState('')
+  const [revision, setRevision] = useState(0)
   const c = useTranslations('syncOverview.selfHostedConflict')
   const [preview, setPreview] = useState<{
     content: string
     version: string
     localContent: string
+    writable: boolean
+    missing: boolean
     platform: WorkspaceRemotePlatform
     workspacePath: string
+    proofKey: string
     metadataKey: string
     absolutePath: string
   } | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const mountedRef = useRef(false)
   const operationRef = useRef(false)
@@ -93,6 +105,7 @@ export function ConflictDialog({
     if (!open || !activeFilePath) return
     let cancelled = false
     setPreview(null)
+    setLoadError('')
     setIsLoading(true)
     const current = () => !cancelled && isCurrent()
     const fetchContents = async () => {
@@ -104,36 +117,46 @@ export function ConflictDialog({
           ? pathOptions.path : await join(await appDataDir(), pathOptions.path)
         if (!current()) return
         const metadataKey = await getSyncMetadataKey(activeFilePath, platform)
+        const proofKey = await getFileSyncProofKey(activeFilePath, platform)
+        if (!proofKey) throw new Error(a('changed'))
         if (!current()) return
-        const remote = await readVersionedWorkspaceFile(activeFilePath, platform)
+        const metadata = await getRemoteFileMetadata(activeFilePath, 'workspace', platform)
+        if (!current()) return
+        const remote = metadata ? await readNoteSnapshot(activeFilePath, platform) : null
         if (!current()) return
         const local = callbacksRef.current.getMarkdown?.()
           ?? callbacksRef.current.localMarkdown
           ?? editor.getMarkdown()
+        const content = remote ? decodeSyncText(activeFilePath, remote.content) : ''
+        if (content === undefined) throw new Error(a('unreadable'))
+        setMerged(local)
         setPreview({
-          content: new TextDecoder().decode(remote.content), version: remote.version,
-          localContent: local, platform, workspacePath, metadataKey, absolutePath,
+          content, version: remote?.version ?? '', missing: !remote,
+          writable: remote ? remote.writable : platform !== 'cloudFolder',
+          localContent: local, platform, workspacePath, proofKey, metadataKey, absolutePath,
         })
       } catch (error) {
-        if (current()) toast({ title: t('failed'), description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        if (current()) setLoadError(isSyncStaleError(error) ? c('stale') : a('retryHint'))
       } finally {
         if (current()) setIsLoading(false)
       }
     }
     void fetchContents()
     return () => { cancelled = true }
-  }, [open, activeFilePath, editor, isCurrent, t])
+  }, [open, activeFilePath, editor, isCurrent, t, a, c, revision])
 
-  const handleKeepLocal = async () => {
-    if (!activeFilePath || !preview || operationRef.current || !isCurrent()) return
+  const handleKeepLocal = async (choice: 'local' | 'both' | 'merge') => {
+    if (!activeFilePath || !preview?.writable || operationRef.current || !isCurrent()) return
     if (prepareExternalAction && !prepareExternalAction()) return
     operationRef.current = true
     setIsLoading(true)
+    let installed = false
+    let started = false
     const assertCurrent = () => {
       if (!isCurrent() || useSettingStore.getState().workspacePath !== preview.workspacePath) {
         throw syncStaleError({ stage: 'apply', path: activeFilePath, check: 'configuration' })
       }
-      if (readMarkdown() !== preview.localContent) {
+      if (readMarkdown() !== preview.localContent && !(installed && readMarkdown() === merged)) {
         throw syncStaleError({ stage: 'apply', path: activeFilePath, source: 'local', check: 'content' })
       }
     }
@@ -143,57 +166,91 @@ export function ConflictDialog({
       assertCurrent()
       await useArticleStore.getState().flushPendingArticleSave(activeFilePath)
       assertCurrent()
-      const content = readMarkdown()
-      if (await readTextFile(preview.absolutePath) !== content) {
+      const content = choice === 'merge' ? merged : preview.localContent
+      if (await readTextFile(preview.absolutePath) !== preview.localContent) {
         throw syncStaleError({ stage: 'apply', path: activeFilePath, source: 'local', check: 'content' })
       }
       assertCurrent()
-      const localWriteGuard = await captureWorkspaceRemoteWriteGuard(activeFilePath, preview.platform, true, content)
+      if (preview.proofKey !== await getFileSyncProofKey(activeFilePath, preview.platform)) throw new Error(a('changed'))
+      const localWriteGuard = await captureWorkspaceRemoteWriteGuard(activeFilePath, preview.platform, true, preview.localContent)
+      if (preview.missing) {
+        if (choice !== 'local' || await getRemoteFileMetadata(activeFilePath, 'workspace', preview.platform)) {
+          throw new Error(c('stale'))
+        }
+      } else {
+        const latest = await readNoteSnapshot(activeFilePath, preview.platform)
+        if (!latest.writable || latest.version !== preview.version || decodeSyncText(activeFilePath, latest.content) !== preview.content) {
+          throw new Error(c('stale'))
+        }
+        assertCurrent()
+        const copy = await saveNoteCopy(activeFilePath, preview.content, choice === 'both' ? a('remote') : a('backup'), isCurrent)
+        if (choice === 'both') emitter.emit('article-saved', { path: copy, content: preview.content })
+        toast({ title: a('copied', { path: copy }) })
+      }
+      if (choice === 'merge' && content !== preview.localContent) {
+        await saveNoteCopy(activeFilePath, preview.localContent, a('local'), isCurrent)
+      }
       const beforeWrite = async () => {
         assertCurrent()
         await localWriteGuard?.()
         assertCurrent()
       }
       await beforeWrite()
-      for (const path of collectLocalMarkdownImagePaths(content, activeFilePath)) enqueueStaticAssetSync(path)
-      await flushPendingStaticAssetSync({ force: true })
+      const paths = collectLocalMarkdownImagePaths(content, activeFilePath)
+      for (const path of paths) enqueueStaticAssetSync(path)
+      await flushPendingStaticAssetSync({ force: true, paths })
       assertCurrent()
       const needsCommit = ['github', 'gitee', 'gitlab', 'gitea'].includes(preview.platform)
       const message = needsCommit ? await generateGitSyncCommitMessage(activeFilePath, content) : ''
       assertCurrent()
+      started = true
       emitter.emit('sync-push-started', { path: activeFilePath })
       // The user's choice authorizes this preview's remote version only. A
       // newer remote version must fail the existing conditional-write guard.
       const uploadedVersion = await uploadGuardedWorkspaceFile(
-        activeFilePath, content, preview.platform, preview.version, message, preview.metadataKey, beforeWrite,
+        activeFilePath, content, preview.platform, preview.missing ? null : preview.version, message, preview.metadataKey, beforeWrite,
       )
       assertCurrent()
-      await setLocalRecordedSha(activeFilePath, uploadedVersion, preview.metadataKey)
+      if (choice === 'merge' && content !== preview.localContent) {
+        if (!await callbacksRef.current.onKeepRemote({ content, version: uploadedVersion }, preview.localContent, true)) {
+          throw new Error(c('stale'))
+        }
+        installed = true
+      } else {
+        await setLocalRecordedSha(activeFilePath, uploadedVersion, preview.metadataKey)
+        await recordFileSyncProof(preview.proofKey, content, uploadedVersion, isCurrent)
+      }
       assertCurrent()
       await updateFileSyncTime(activeFilePath, preview.metadataKey)
       assertCurrent()
       if (preview.platform === 's3') useSyncStore.getState().updateS3FileEtag(activeFilePath, uploadedVersion)
       if (preview.platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(activeFilePath, uploadedVersion)
+      updateTransfer(activeFilePath, 'push', 'synced')
+      started = false
       emitter.emit('sync-push-completed', { path: activeFilePath, success: true, sha: uploadedVersion })
       onResolved()
       onOpenChange(false)
     } catch (error) {
       if (isCurrent()) {
-        emitter.emit('sync-push-completed', { path: activeFilePath, success: false })
-        toast({ title: t('failed'), description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        updateTransfer(activeFilePath, 'push', 'conflict', error)
+        toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : error instanceof Error ? error.message : String(error), variant: 'destructive' })
       }
     } finally {
+      if (started && useSettingStore.getState().workspacePath === preview.workspacePath) {
+        emitter.emit('sync-push-completed', { path: activeFilePath, success: false, conflict: true, superseded: !isCurrent() })
+      }
       operationRef.current = false
       if (mountedRef.current) setIsLoading(false)
     }
   }
 
   const handleKeepRemote = async () => {
-    if (!activeFilePath || !preview || operationRef.current || !isCurrent()) return
+    if (!activeFilePath || !preview || preview.missing || operationRef.current || !isCurrent()) return
     if (prepareExternalAction && !prepareExternalAction()) return
     operationRef.current = true
     setIsLoading(true)
     try {
+      if (preview.proofKey !== await getFileSyncProofKey(activeFilePath, preview.platform)) throw new Error(a('changed'))
       const didSave = await callbacksRef.current.onKeepRemote(
         { content: preview.content, version: preview.version }, preview.localContent,
       )
@@ -201,7 +258,22 @@ export function ConflictDialog({
       onResolved()
       onOpenChange(false)
     } catch (error) {
-      if (isCurrent()) toast({ title: t('failed'), description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+      if (isCurrent()) toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : error instanceof Error ? error.message : String(error), variant: 'destructive' })
+    } finally {
+      operationRef.current = false
+      if (mountedRef.current) setIsLoading(false)
+    }
+  }
+
+  async function saveRemoteCopy() {
+    if (!activeFilePath || !preview || preview.missing || operationRef.current || !isCurrent()) return
+    operationRef.current = true
+    setIsLoading(true)
+    try {
+      const copy = await saveNoteCopy(activeFilePath, preview.content, a('remote'), isCurrent)
+      toast({ title: a('copied', { path: copy }) })
+    } catch (error) {
+      if (isCurrent()) toast({ title: t('failed'), description: String(error), variant: 'destructive' })
     } finally {
       operationRef.current = false
       if (mountedRef.current) setIsLoading(false)
@@ -222,27 +294,37 @@ export function ConflictDialog({
             <DialogTitle>{c('title')}</DialogTitle>
             <Button type="button" variant="ghost" size="icon-sm" disabled={operationRef.current} aria-label={c('close')} onClick={() => onOpenChange(false)}><X /></Button>
           </div>
-          <DialogDescription>{c('versionDescription')}</DialogDescription>
+          <DialogDescription>{preview?.missing ? a(preview.writable ? 'remoteGone' : 'noRemote') : a(preview && !preview.writable ? 'unsupported' : 'copyHint')}</DialogDescription>
           <p className="line-clamp-2 break-words text-sm text-muted-foreground [overflow-wrap:anywhere]" title={activeFilePath ?? undefined}>{activeFilePath}</p>
         </DialogHeader>
         <div data-vaul-no-drag className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4">
           {isLoading && !preview ? <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" role="status"><Spinner />{c('loading')}</div> : null}
-          {preview ? <SyncContentComparison key={activeFilePath} localContent={localContent} remoteContent={remoteContent} localLabel={c('local')} remoteLabel={c('remote')} /> : null}
+          {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+          {preview?.missing ? <pre className="whitespace-pre-wrap text-xs">{localContent}</pre> : preview ? <SyncContentComparison key={activeFilePath} localContent={localContent} remoteContent={remoteContent} localLabel={c('local')} remoteLabel={c('remote')}
+            mergeLabel={c('merged')} mergePanel={preview.writable && <MergeEditor local={localContent} remote={remoteContent}
+              value={merged} onChange={setMerged} disabled={isLoading} />} /> : null}
         </div>
         <DialogFooter className="m-0 grid max-h-[40%] shrink-0 grid-cols-2 gap-2 overflow-y-auto overscroll-contain border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex sm:flex-row sm:flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
-          <Button
-            variant="outline"
-            onClick={handleKeepLocal}
-            disabled={isLoading || !preview}
-          >
-            {c('keepLocal')}
-          </Button>
-          <Button
-            onClick={handleKeepRemote}
-            disabled={isLoading || !preview}
-          >
-            {c('keepRemote')}
-          </Button>
+          <Button variant="ghost" disabled={isLoading} onClick={() => setRevision(v => v + 1)}>{c('refresh')}</Button>
+          {preview?.missing ? <>
+            <Button variant="outline" disabled={isLoading} onClick={() => {
+              if (!activeFilePath || !isCurrent()) return
+              const item = useSyncActivity.getState().files.get(activeFilePath)
+              if (item?.phase === 'conflict') dismissTransfer(item)
+              onResolved()
+              onOpenChange(false)
+            }}>{a('dismiss')}</Button>
+            {preview.writable && <Button disabled={isLoading} onClick={() => void handleKeepLocal('local')}>{a('recreate')}</Button>}
+          </> : preview && <>
+            <Button variant="outline" disabled={isLoading} onClick={handleKeepRemote}>{c('keepRemote')}</Button>
+            {!preview.writable
+              ? <Button disabled={isLoading} onClick={() => void saveRemoteCopy()}>{a('remoteCopy')}</Button>
+              : <>
+                <Button variant="outline" disabled={isLoading} onClick={() => void handleKeepLocal('local')}>{c('keepLocal')}</Button>
+                <Button variant="outline" disabled={isLoading} onClick={() => void handleKeepLocal('merge')}>{c('saveMerge')}</Button>
+                <Button disabled={isLoading} onClick={() => void handleKeepLocal('both')}>{a('both')}</Button>
+              </>}
+          </>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

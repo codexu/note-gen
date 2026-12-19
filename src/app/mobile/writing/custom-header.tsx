@@ -1,5 +1,6 @@
 'use client'
 
+import { useSyncActivity } from '@/stores/sync-activity'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BaseDirectory, copyFile, exists, mkdir, readDir, rename as fsRename, stat, writeTextFile } from '@tauri-apps/plugin-fs'
 import { platform as getRuntimePlatform } from '@tauri-apps/plugin-os'
@@ -200,9 +201,10 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
       })
   }, [displayTree, currentDir, sortDirection, sortType, syncStaticAssets])
 
+  const transfers = useSyncActivity(state => state.files)
   const syncStatusByPath = useMemo(
-    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus),
-    [fileTree, officialFileStatus],
+    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus, transfers),
+    [fileTree, officialFileStatus, transfers],
   )
 
   const visibleEntries = useMemo(() => {

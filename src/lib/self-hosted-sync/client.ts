@@ -22,6 +22,10 @@ interface SyncObjectVersion {
   ciphertext: string
 }
 
+// Clients are recreated on token refresh. Cache only the missing route, never
+// a version or a permission decision. Retry after an in-place server upgrade.
+const missingCurrentRoute = new Map<string, number>()
+
 export class SelfHostedApiError extends Error {
   constructor(readonly body: ApiErrorBody, readonly status: number) {
     super(formatApiErrorMessage(body))
@@ -351,12 +355,25 @@ export class SelfHostedClient {
   }
 
   async currentObjectVersion(workspaceId: string, objectId: string, expectedSyncEpoch: string) {
-    const query = new URLSearchParams({ expectedSyncEpoch })
-    const response = await this.request<{ object: SyncObjectVersion | null; syncEpoch: string }>(
-      `/v1/workspaces/${workspaceId}/sync/objects/${encodeURIComponent(objectId)}/current?${query}`,
-    )
-    if (response.syncEpoch !== expectedSyncEpoch) throw new Error('SELF_HOSTED_SYNC_EPOCH_REVIEW_REQUIRED')
-    return response.object
+    const target = JSON.stringify([this.baseUrl, expectedSyncEpoch])
+    if ((missingCurrentRoute.get(target) ?? 0) <= Date.now()) {
+      try {
+        const query = new URLSearchParams({ expectedSyncEpoch })
+        const response = await this.request<{ object: SyncObjectVersion | null; syncEpoch: string }>(
+          `/v1/workspaces/${workspaceId}/sync/objects/${encodeURIComponent(objectId)}/current?${query}`,
+        )
+        if (response.syncEpoch !== expectedSyncEpoch) throw new Error('SELF_HOSTED_SYNC_EPOCH_REVIEW_REQUIRED')
+        missingCurrentRoute.delete(target)
+        return response.object ? { ...response.object, guardedInitialization: true } : null
+      } catch (error) {
+        if (!(error instanceof SelfHostedApiError) || error.status !== 404 || error.body.code !== 'route_not_found') throw error
+        missingCurrentRoute.set(target, Date.now() + 5 * 60_000)
+      }
+    }
+    // Older servers can read the latest snapshot, but do not enforce
+    // expectedObjectRevision when seeding a collaborative document.
+    const latest = await this.latestObjectVersion(workspaceId, objectId, expectedSyncEpoch)
+    return latest && !latest.deleted ? { ...latest, guardedInitialization: false } : null
   }
 
   acknowledge(workspaceId: string, through: string, expectedSyncEpoch: string) {

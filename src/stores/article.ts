@@ -9,7 +9,8 @@ import { s3ListObjects } from '@/lib/sync/s3'
 import { webdavListObjects } from '@/lib/sync/webdav'
 import { androidCloudFolderWorkspaceList, supportsCloudFolderWorkspace, type CloudFolderObject } from '@/lib/sync/cloud-folder'
 import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
-import { hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-sync'
+import { updateTransfer, useSyncActivity } from './sync-activity'
+import { calculateFileSha, hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-sync'
 import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-manager'
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
@@ -1299,7 +1300,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         sha,
         hasSha: Boolean(sha),
       })
-      if (success && sha) {
+      if (success && sha && !event.superseded) {
         get().updateFileSha(path, sha)
       }
     }
@@ -3627,7 +3628,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       return null
     }
 
-    const pullMissingRemoteArticle = async () => {
+    const pullMissingRemoteArticle = async (placeholder?: string) => {
       if (!isCurrentArticleRead()) return
 
       set({
@@ -3642,14 +3643,19 @@ const useArticleStore = create<NoteState>((set, get) => ({
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
       if (!isCurrentArticleRead()) return
 
+      const before = useSyncActivity.getState().files.get(actualPath)
+      const entry = before?.phase === 'conflict' || (before?.action === 'push' && before.phase !== 'synced')
+        ? null : updateTransfer(actualPath, 'pull', 'syncing')
+      const revision = getEditorPathMutationRevision(actualPath)
       try {
-        // Use the same byte-preserving guarded pull and accepted version
-        // receipt as ordinary sync; do not save a second decoded snapshot.
-        const result = await getSyncManager().pullFile(actualPath, getEditorPathMutationRevision(actualPath))
-        if (!isCurrentArticleRead()) return
+        if (!entry) return
+        const guard = placeholder === undefined ? { expectedMissing: true } : { expectedHash: await calculateFileSha(placeholder) }
+        if (useSyncActivity.getState().files.get(actualPath) !== entry) return
+        const result = await getSyncManager().pullFile(actualPath, revision, guard)
         if (!result.success || result.action !== 'pull' || result.content === undefined) {
           throw new Error(result.error || '无法获取远程文件内容')
         }
+        if (!isCurrentArticleRead() || revision !== getEditorPathMutationRevision(actualPath)) return
         const remoteContent = result.content
 
         if (isCurrentArticleRead()) {
@@ -3664,9 +3670,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
           fileNode.isLocale = true
           set({ fileTree: cacheTree })
         }
-      } catch {
-        if (isCurrentArticleRead()) {
-          set({ currentArticle: '' })
+      } catch (error) {
+        if (entry && useSyncActivity.getState().files.get(actualPath) === entry) updateTransfer(actualPath, 'pull', 'failed', error)
+        if (isCurrentArticleRead() && revision === getEditorPathMutationRevision(actualPath)) {
+          set({ currentArticle: placeholder ?? '' })
         }
       } finally {
         if (isCurrentArticleRead()) {
@@ -3696,8 +3703,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
       const isRemoteFile = fileInfo && !fileInfo.isLocale
 
       // 如果是远程文件且本地内容为空，先显示编辑器（禁用），再异步拉取
-      if (isRemoteFile && (!localContent || localContent.trim() === '')) {
-        await pullMissingRemoteArticle()
+      const transfer = useSyncActivity.getState().files.get(actualPath)
+      if (isRemoteFile && localContent === '' && (!transfer || transfer.action === 'pull' && transfer.phase !== 'conflict')) {
+        await pullMissingRemoteArticle(localContent)
         return
       }
 
@@ -3779,7 +3787,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
         ) {
           const result = await syncOnOpen(actualPath, syncOpenMutationRevision)
           // 在设置 content 前再次确认路径没有变化
-          if (result?.updated && result.content && isCurrentArticleRead()) {
+          if (result?.updated && typeof result.content === 'string' && isCurrentArticleRead()) {
             // 拉取了新内容，更新 Store 和已经挂载的源码/章节编辑器。
             set({ currentArticle: result.content, justPulledFile: true })
             emitter.emit('editor-content-from-remote', { content: result.content })

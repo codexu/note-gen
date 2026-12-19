@@ -1,5 +1,5 @@
 import { Store } from '@tauri-apps/plugin-store'
-import type { SyncPlatform } from '@/types/sync'
+import type { CloudFolderConfig, SyncPlatform } from '@/types/sync'
 import { downloadRemoteBytesWithVersion, uploadRemoteBytes, getRemoteContentType, getRemoteFileMetadata } from './remote-library'
 import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
 import { getSyncMetadataKey } from './sync-context'
@@ -45,6 +45,21 @@ export async function readVersionedWorkspaceFile(path: string, platform: Workspa
     throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
   }
   return { content: file.content, version: file.version! }
+}
+
+// A preview can be read even when the backend cannot guarantee an
+// If-Match write. Never use a weak or absent validator for an overwrite.
+export async function readNoteSnapshot(path: string, platform: WorkspaceRemotePlatform) {
+  try {
+    const file = await readVersionedWorkspaceFile(path, platform)
+    const writable = platform !== 'cloudFolder'
+      || (await (await Store.load('store.json')).get<CloudFolderConfig>('cloudFolderSyncConfig'))?.provider === 'oneDrive'
+    return { ...file, writable }
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'SYNC_SWITCH_CONDITIONAL_UNSUPPORTED') throw error
+    const file = await downloadRemoteBytesWithVersion(path, 'workspace', platform)
+    return { content: file.content, version: file.version ?? '', writable: false }
+  }
 }
 
 export async function findMatchingWorkspaceVersion(path: string, content: Uint8Array, platform: WorkspaceRemotePlatform) {

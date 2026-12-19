@@ -11,6 +11,7 @@ import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivatio
 import { compareFileVersions } from '@/lib/sync/auto-sync'
 import { getSyncPushQueue } from '@/lib/sync/sync-push-queue'
 import useArticleStore from '@/stores/article'
+import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { useDocumentSyncStore, type DocumentSyncPhase } from '@/stores/document-sync'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
@@ -84,18 +85,28 @@ function DesktopSyncTools({ configured, ...props }: SyncToolsProps & { configure
     if (!await prepareActiveEditorDeactivationDurably(path)) return
     await useArticleStore.getState().flushPendingArticleSave(path)
     if (!isCurrent()) return
-    const comparison = await compareFileVersions(path)
+    const comparison = await compareFileVersions(path).catch(error => {
+      const item = useSyncActivity.getState().files.get(path)
+      if (isCurrent() && (!item || item.phase === 'synced')) updateTransfer(path, 'pull', 'failed', error)
+      throw error
+    })
     if (!isCurrent()) return
     if (props.prepareExternalAction && !props.prepareExternalAction()) return
     const latestContent = props.getMarkdown?.() ?? props.markdown ?? props.editor.getMarkdown()
-    if (content !== latestContent || comparison.action === 'pull' || comparison.action === 'conflict') {
+    if (content !== latestContent) return
+    if (comparison.action === 'pull') {
+      await pull.pull()
+      return
+    }
+    if (comparison.action === 'conflict') {
       pull.openConflict()
       return
     }
+    if (comparison.action === 'none' && !comparison.confirmed) return
     // Matching remote metadata alone does not mean local edits are uploaded.
     // The queue compares actual content and performs conditional remote writes.
     await getSyncPushQueue().retry([path])
-  }), [isCurrent, path, props.editor, props.getMarkdown, props.markdown, props.prepareExternalAction, pull.openConflict, run])
+  }), [isCurrent, path, props.editor, props.getMarkdown, props.markdown, props.prepareExternalAction, pull.openConflict, pull.pull, run])
   const upload = useCallback(() => run(push.push), [push.push, run])
   const download = useCallback(() => run(pull.pull), [pull.pull, run])
 
@@ -118,7 +129,7 @@ function DesktopSyncTools({ configured, ...props }: SyncToolsProps & { configure
 
   return <>
     {configured && supportsHistory && <StatusBarItem id="editor:sync-history" rank={61}>
-      <HistorySheet editor={props.editor} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
+      <HistorySheet editor={props.editor} getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
     </StatusBarItem>}
     {pull.conflictDialog}
   </>
@@ -144,7 +155,7 @@ export function SyncTools(props: SyncToolsProps) {
   }
 
   return <div className="flex items-center gap-1">
-    <HistorySheet editor={props.editor} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
+    <HistorySheet editor={props.editor} getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
     <SyncButton getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} />
     <PullButton editor={props.editor} markdown={props.markdown} getMarkdown={props.getMarkdown}
       prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />

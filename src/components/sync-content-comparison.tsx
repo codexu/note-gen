@@ -1,8 +1,9 @@
 'use client'
 
-import { useMemo, useRef, type ReactNode, type UIEvent } from 'react'
+import { useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { useTranslations } from 'next-intl'
 
+import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -65,6 +66,63 @@ function compareLines(localContent: string, remoteContent: string): DifferenceLi
   }))
 }
 
+function useComparison(localContent: string, remoteContent: string) {
+  return useMemo(() => {
+    if (localContent.length + remoteContent.length > 500_000) return null
+    let lineCount = 2
+    for (const content of [localContent, remoteContent]) {
+      for (let index = 0; index < content.length; index++) {
+        if (content.charCodeAt(index) === 10 && ++lineCount > 4_000) return null
+      }
+    }
+    return compareLines(localContent, remoteContent)
+  }, [localContent, remoteContent])
+}
+
+export function MergeEditor({ local, remote, value, onChange, disabled }: {
+  local: string; remote: string; value: string; onChange: (text: string) => void; disabled: boolean
+}) {
+  const t = useTranslations('syncOverview.activity')
+  const lines = useComparison(local, remote)
+  const [choices, setChoices] = useState(new Set<number>())
+  const blocks = useMemo(() => {
+    const result: { equal: boolean; local: string[]; remote: string[] }[] = []
+    for (const line of lines ?? []) {
+      const equal = line.type === 'equal'
+      if (result.at(-1)?.equal !== equal) result.push({ equal, local: [], remote: [] })
+      const block = result[result.length - 1]
+      if (line.type !== 'add') block.local.push(line.text)
+      if (line.type !== 'remove') block.remote.push(line.text)
+    }
+    return result
+  }, [lines])
+  const combine = (selected: Set<number>) => blocks.flatMap((block, index) =>
+    selected.has(index) ? block.remote : block.local).join('\n')
+  const edited = value !== combine(choices)
+  return <div className="min-w-0 space-y-2">
+    <p className="text-xs text-muted-foreground">{t(edited || !lines ? 'manualMerge' : 'chooseBlocks')}</p>
+    {lines && !edited && <div className="max-h-52 space-y-2 overflow-auto">
+      {blocks.map((block, index) => !block.equal && <div key={index} className="grid grid-cols-2 gap-2">
+        {(['local', 'remote'] as const).map(side => <Button key={side} type="button" variant="outline"
+          aria-pressed={choices.has(index) === (side === 'remote')} disabled={disabled}
+          className="h-auto min-w-0 flex-col items-start whitespace-pre-wrap break-all p-2 text-left text-xs aria-pressed:border-primary aria-pressed:bg-accent"
+          onClick={() => {
+            const next = new Set(choices)
+            if (side === 'remote') next.add(index)
+            else next.delete(index)
+            setChoices(next)
+            onChange(combine(next))
+          }}>
+          <span className="font-semibold">{t(side)}</span>
+          <span className="max-h-24 w-full overflow-auto font-mono">{block[side].join('\n') || t('omit')}</span>
+        </Button>)}
+      </div>)}
+    </div>}
+    <Textarea value={value} disabled={disabled} aria-label={t('mergeResult')} onChange={e => onChange(e.target.value)}
+      className="min-h-40 resize-y font-mono text-xs [field-sizing:fixed]" />
+  </div>
+}
+
 export function SyncContentComparison({
   localContent, remoteContent, localLabel, remoteLabel, mergePanel, mergeLabel,
 }: {
@@ -76,16 +134,7 @@ export function SyncContentComparison({
   mergeLabel?: string
 }) {
   const t = useTranslations('syncOverview.selfHostedConflict')
-  const lines = useMemo(() => {
-    if (localContent.length + remoteContent.length > 500_000) return null
-    let lineCount = 2
-    for (const content of [localContent, remoteContent]) {
-      for (let index = 0; index < content.length; index++) {
-        if (content.charCodeAt(index) === 10 && ++lineCount > 4_000) return null
-      }
-    }
-    return compareLines(localContent, remoteContent)
-  }, [localContent, remoteContent])
+  const lines = useComparison(localContent, remoteContent)
   const localRef = useRef<HTMLDivElement>(null)
   const remoteRef = useRef<HTMLDivElement>(null)
   const added = lines?.filter(line => line.type === 'add').length ?? 0

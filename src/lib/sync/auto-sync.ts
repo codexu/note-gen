@@ -1,5 +1,9 @@
 import { getWorkspacePathMoveContext, retryWorkspacePathMoves, runWorkspacePathPullWrite } from './workspace-path-moves'
-import { readVersionedWorkspaceFile } from './guarded-workspace-upload'
+import { getRemoteFileMetadata } from './remote-library'
+import { getFileSyncProof, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import type { SyncPlatform } from '@/types/sync'
+import { readNoteSnapshot, readVersionedWorkspaceFile } from './guarded-workspace-upload'
 import { normalizeRemoteVersion } from './remote-content-cache'
 import { Store } from '@tauri-apps/plugin-store'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
@@ -117,6 +121,9 @@ export interface FileMetadata {
 
 export interface SyncResult {
   shouldUpdate: boolean
+  confirmed?: boolean
+  remoteMissing?: boolean
+  localGuard?: { expectedHash?: string; expectedMissing?: boolean; proofKey: string }
   action: 'none' | 'pull' | 'push' | 'conflict'
   localContent?: string
   remoteContent?: string
@@ -314,8 +321,52 @@ export async function compareFileVersions(path: string): Promise<SyncResult> {
   if (isBM25CacheFile(path)) return { shouldUpdate: false, action: 'none' }
   // 检查当前平台是否是 S3
   const store = await getStore()
-  const platform = await store.get<string>('primaryBackupMethod')
+  const platform = await store.get<SyncPlatform>('primaryBackupMethod') || 'github'
   await retryWorkspacePathMoves()
+
+  // For notes a remote revision alone never proves which bytes are on disk.
+  // Legacy baselines can be upgraded only from matching bytes.
+  if (/\.md$/i.test(path) && platform !== 'local' && platform !== 'selfHosted') {
+    const proofKey = await getFileSyncProofKey(path, platform)
+    if (!proofKey) return { shouldUpdate: false, action: 'none' }
+    const before = useSyncActivity.getState().files.get(path)
+    if (before?.phase === 'conflict') return { shouldUpdate: true, action: 'conflict' }
+    const metadataKey = await getSyncMetadataKey(path, platform)
+    const [local, remote, proof, accepted] = await Promise.all([
+      getLocalFileMetadata(path), getRemoteFileMetadata(path, 'workspace', platform),
+      getFileSyncProof(proofKey), getLocalRecordedSha(path, metadataKey),
+    ])
+    const current = async () => await getFileSyncProofKey(path, platform) === proofKey
+      && !isFileDeletionPending(path) && !await store.get('platformSwitchRecovery')
+      && useSyncActivity.getState().files.get(path) === before
+    if (!await current()) return { shouldUpdate: false, action: 'none' }
+    if (!remote) return { remoteMissing: true, shouldUpdate: !!local.localSha, action: local.localSha ? 'push' : 'none' }
+    if (!local.localSha) {
+      if (before?.action === 'push' && before.phase !== 'synced') return { shouldUpdate: false, action: 'none' }
+      return { shouldUpdate: true, action: 'pull', localGuard: { expectedMissing: true, proofKey } }
+    }
+    const sameVersion = !!accepted && normalizeRemoteVersion(accepted) === normalizeRemoteVersion(remote.version)
+      && (platform !== 'webdav' || hasStrongWebDAVEtag(remote.version))
+    const clean = proof?.hash === local.localSha && (!before || before.phase === 'synced' || before.action === 'pull')
+    if (sameVersion && proof && proof.version === accepted) {
+      return clean ? { confirmed: true, shouldUpdate: false, action: 'none' } : { shouldUpdate: true, action: 'push' }
+    }
+    if (clean && !sameVersion && (platform !== 'webdav' || hasStrongWebDAVEtag(remote.version))) {
+      return { shouldUpdate: true, action: 'pull', localGuard: { expectedHash: local.localSha, proofKey } }
+    }
+    const snapshot = await readNoteSnapshot(path, platform)
+    const matches = await calculateFileSha(snapshot.content) === local.localSha
+    if (!await current()) return { shouldUpdate: false, action: 'none' }
+    if (matches) {
+      await setLocalRecordedSha(path, snapshot.version, metadataKey, accepted)
+      if (await current()) await recordFileSyncProof(proofKey, snapshot.content, snapshot.version)
+      return { confirmed: true, shouldUpdate: false, action: 'none' }
+    }
+    if (clean) return { shouldUpdate: true, action: 'pull', localGuard: { expectedHash: local.localSha, proofKey } }
+    if (sameVersion && accepted === snapshot.version) return { shouldUpdate: true, action: 'push' }
+    updateTransfer(path, 'pull', 'conflict')
+    return { shouldUpdate: true, action: 'conflict' }
+  }
 
   if (platform === 's3') {
     return compareS3FileVersions(path)

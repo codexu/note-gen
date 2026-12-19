@@ -11,6 +11,27 @@ export function conditionalHeaders(condition?: RemoteWriteCondition): Record<str
   return { 'If-Match': version.startsWith('"') ? version : `"${version}"` }
 }
 
+// Some WebDAV and S3-compatible servers silently ignore conditional headers.
+// Reject visible conflicts before every send. Keep the headers on the mutation
+// itself so servers supporting atomic checks can also catch a concurrent edit.
+export async function verifyRemoteWriteCondition(
+  headers: Record<string, string>,
+  head: () => Promise<{ etag: string } | null>,
+  download: () => Promise<{ etag: string } | null>,
+) {
+  const metadata = await head().catch(error => {
+    if (!(error instanceof Error) || !/HTTP (405|501)$/.test(error.message)) throw error
+    return undefined
+  })
+  const current = metadata === undefined || (headers['If-Match'] && metadata && !metadata.etag)
+    ? await download() : metadata
+  if (headers['If-None-Match'] === '*') {
+    if (current) throw new Error('SYNC_SWITCH_STALE')
+    return
+  }
+  if (!current || current.etag !== headers['If-Match']) throw new Error('SYNC_SWITCH_STALE')
+}
+
 export function assertConditionalResponse(response: Response, condition?: RemoteWriteCondition) {
   if (!condition || response.ok) return
   if ([404, 409, 412, 422].includes(response.status)) throw new Error('SYNC_SWITCH_STALE')

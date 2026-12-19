@@ -1,5 +1,6 @@
 "use client"
 
+import { useSyncActivity } from '@/stores/sync-activity'
 import { UserRound } from "lucide-react"
 import { animate, motion, useMotionValue, useReducedMotion, type PanInfo } from "framer-motion"
 import { useTranslations } from "next-intl"
@@ -24,7 +25,6 @@ import useSyncStore from "@/stores/sync"
 import useSettingStore from "@/stores/setting"
 import useUpdateStore from "@/stores/update"
 import { cn } from "@/lib/utils"
-import emitter from "@/lib/emitter"
 import {
   getAutoDataSyncState,
   subscribeAutoDataSyncState,
@@ -45,7 +45,7 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
   const [autoDataSyncState, setAutoDataSyncState] = useState<AutoDataSyncState>(
     getAutoDataSyncState()
   )
-  const [syncingFiles, setSyncingFiles] = useState<Set<string>>(() => new Set())
+  const transfers = useSyncActivity(state => state.files)
   const [showSyncIndicator, setShowSyncIndicator] = useState(false)
   const primaryBackupMethod = useSettingStore(state => state.primaryBackupMethod)
   const selfHostedStatus = useSelfHostedSyncStatus()
@@ -66,37 +66,12 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
 
   useEffect(() => subscribeAutoDataSyncState(setAutoDataSyncState), [])
 
-  useEffect(() => {
-    const handlePushStarted = (event: { path: string }) => {
-      setSyncingFiles(current => {
-        const next = new Set(current)
-        next.add(event.path)
-        return next
-      })
-    }
-    const handlePushCompleted = (event: { path: string }) => {
-      setSyncingFiles(current => {
-        if (!current.has(event.path)) return current
-        const next = new Set(current)
-        next.delete(event.path)
-        return next
-      })
-    }
-
-    emitter.on('sync-push-started', handlePushStarted)
-    emitter.on('sync-push-completed', handlePushCompleted)
-    return () => {
-      emitter.off('sync-push-started', handlePushStarted)
-      emitter.off('sync-push-completed', handlePushCompleted)
-    }
-  }, [])
-
   const syncing = useMemo(() => (
     primaryBackupMethod === 'selfHosted' ? selfHostedStatus.progress !== null
-      : primaryBackupMethod !== 'local' && (syncingFiles.size > 0
+      : primaryBackupMethod !== 'local' && ([...transfers.values()].some(item => item.phase === 'syncing')
       || autoDataSyncState.phase === 'uploading'
       || autoDataSyncState.phase === 'downloading')
-  ), [autoDataSyncState.phase, primaryBackupMethod, selfHostedStatus.progress, syncingFiles])
+  ), [autoDataSyncState.phase, primaryBackupMethod, selfHostedStatus.progress, transfers])
   const indicator = useMemo(() => {
     if (hasMobileUpdate || selfHostedStatus.pendingSetupProfileId) return true
     if (primaryBackupMethod === 'local') return false
@@ -112,8 +87,10 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
     const conversationProblem = autoConversationSyncEnabled
       && autoDataSyncState.affectedDomains.includes('conversations')
       && (autoDataSyncState.phase === 'failed' || autoDataSyncState.phase === 'conflict')
-    return recordProblem || conversationProblem
+    return recordProblem || conversationProblem || [...transfers.values()].some(item =>
+      item.phase === 'failed' || item.phase === 'conflict')
   }, [
+    transfers,
     autoConversationSyncEnabled,
     autoDataSyncState.affectedDomains,
     autoDataSyncState.phase,

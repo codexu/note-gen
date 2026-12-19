@@ -8,7 +8,8 @@ import { gitBlobVersion } from './remote-content-cache'
 import { getOptionalSyncRepoName } from './repo-utils'
 import { moveGiteePath } from './gitee-path-move'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
-import { fetchRemoteRead, isRemoteConnectionError, RemoteMutationTransportError } from './remote-mutation-recovery'
+import { fetch as encodeFetch } from './encode-fetch'
+import { fetchRemoteRead, isRemoteConnectionError, recoverRemoteRead, RemoteMutationTransportError } from './remote-mutation-recovery'
 
 export type GitMoveProvider = 'gitee' | 'gitlab' | 'gitea'
 interface PathEntry {
@@ -173,12 +174,21 @@ export async function moveGitPlatformPath(
       try {
         let response: Response
         try {
-          response = method === 'GET'
-            ? await fetchRemoteRead(`${base}${resource}`, { headers, proxy, signal: controller.signal })
-            : await fetch(`${base}${resource}`, {
+          const url = `${base}${resource}`
+          if (method === 'GET' && provider === 'gitlab' && resource.startsWith('/repository/files/')) {
+            // GitLab echoes UTF-8 paths in headers that WebView Headers cannot represent.
+            response = await recoverRemoteRead(() => encodeFetch(url, {
+              method, headers: new Headers(headers), proxy, signal: controller.signal,
+              connectTimeout: 10_000, maxRedirections: 0,
+            }))
+          } else if (method === 'GET') {
+            response = await fetchRemoteRead(url, { headers, proxy, signal: controller.signal })
+          } else {
+            response = await fetch(url, {
               method, headers: new Headers(headers), proxy, signal: controller.signal, maxRedirections: 0,
               body: body === undefined ? undefined : JSON.stringify(body),
             })
+          }
         } catch (error) {
           const message = failure(stage, '网络请求失败或超时，迁移记录已保留').message
           if (method === 'POST' && stage === '提交远端改名'
@@ -243,7 +253,9 @@ export async function moveGitPlatformPath(
       if (provider === 'gitea') {
         const commit = object(await request(`/git/commits/${head}`, '读取提交快照'))
         if (sha(commit.sha) !== head) throw failure('读取提交快照', '提交版本不一致')
-        rootSha = sha(object(commit.tree).sha)
+        // Gitea exposes the Git tree inside commit.commit on some versions.
+        const tree = commit.tree ?? object(commit.commit).tree
+        rootSha = sha(object(tree).sha)
       }
       const directory = (pathOrSha: string): Promise<TreeEntry[]> => {
         const existing = cache.get(pathOrSha)

@@ -1,4 +1,5 @@
 'use client'
+import { useSyncActivity } from '@/stores/sync-activity'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import React, { useEffect, useState, useMemo, useRef } from "react"
 import type { ItemInstance } from '@headless-tree/core'
@@ -846,9 +847,10 @@ export function FileManager({
     [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath]
   )
   const officialFileStatus = useSelfHostedFileTreeStatus()
+  const transfers = useSyncActivity(state => state.files)
   const syncStatusByPath = useMemo(
-    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus),
-    [fileTree, officialFileStatus]
+    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus, transfers),
+    [fileTree, officialFileStatus, transfers]
   )
   const searchIndex = useMemo(
     () => buildFileTreeSearchIndex(filteredFileTree),

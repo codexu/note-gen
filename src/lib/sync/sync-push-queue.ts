@@ -1,13 +1,15 @@
 'use client'
 
 import { Store } from '@tauri-apps/plugin-store'
+import { getCurrentEditorWorkspaceRoot, workspaceRootsReferToSameLocation } from '@/lib/editor-deactivation'
 import { getFilePathOptions } from '@/lib/workspace'
 import { normalizeRelativePath } from '@/lib/path'
 import { readFile } from '@tauri-apps/plugin-fs'
 import emitter, { type Events } from '@/lib/emitter'
 import { setLocalRecordedSha, getLocalRecordedSha } from './auto-sync'
 import { isSyncConfigured } from './sync-manager'
-import useSettingStore from '@/stores/setting'
+import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
+import { clearTransfers, loadSyncActivity, resetSyncActivity, syncErrorText, updateLocalSave, updateTransfer, useSyncActivity, validSyncPath } from '@/stores/sync-activity'
 import useSyncStore from '@/stores/sync'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 import { CloudFolderConfig } from '@/types/sync'
@@ -22,11 +24,12 @@ import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard
 import { readVersionedWorkspaceFile, uploadGuardedWorkspaceFile } from './guarded-workspace-upload'
 import { getRemoteFileMetadata } from './remote-library'
 import { normalizeRemoteVersion } from './remote-content-cache'
-import { isSyncStaleError, readSyncStaleDetails, syncStaleError } from './sync-stale-error'
+import { isSyncStaleError, readSyncStaleDetails } from './sync-stale-error'
 import { hasStrongWebDAVEtag } from './webdav'
 import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
 import {
   enqueueStaticAssetSync,
+  isSafeWorkspaceFile,
   finishStaticAssetSyncWorkspaceSwitch,
   flushPendingStaticAssetSync,
   prepareStaticAssetSyncForWorkspaceSwitch,
@@ -54,6 +57,14 @@ interface PushTask {
   generation: number
 }
 
+function canResumeFailedTransfer(error = '') {
+  // A gateway can return an HTTP response while the sync service is offline.
+  // Prefer its status over words such as "fetch" in a permission error.
+  const status = /\bHTTP\s+(\d{3})\b/i.exec(error)?.[1]
+  if (status) return ['408', '502', '503', '504'].includes(status)
+  return /network|offline|timeout|timed out|fetch|connection|网络|超时|error sending request/i.test(error)
+}
+
 function getPerfNow() {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
@@ -64,21 +75,13 @@ function roundMs(value: number) {
 
 // 当前模块实例的监听器；跨热更新的清理由下方全局 dispose 回调负责。
 let initialized = false
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let articleSavedListener: any = null
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let editorInputListener: any = null
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let syncPulledListener: any = null
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let articleOpenedListener: any = null
-
 class SyncPushQueue {
   private queue: PushTask[] = []
   private retired = false
   private readonly ready: Promise<void>
   private isProcessing = false
-  private manualRetryPending = false
+  private restoration: Promise<void> = Promise.resolve()
+  private subscriptions: Array<() => void> = []
   private flushPromise: Promise<void> | null = null
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private lastInputTime: number = Date.now()
@@ -86,7 +89,6 @@ class SyncPushQueue {
   private workspaceSwitchPauseDepth = 0
   private pausedPaths = new Set<string>()
   private activePath: string | null = null
-  private fileDeletionUnsubscribe: (() => void) | null = null
   private readonly WORKSPACE_SWITCH_WAIT_TIMEOUT = 3_000
 
   constructor(previousQueue: Promise<PushTask[]> = Promise.resolve([])) {
@@ -123,65 +125,168 @@ class SyncPushQueue {
   init() {
     if (initialized || this.retired) return
     initialized = true
-    this.initListeners()
-    if (typeof window !== 'undefined') window.addEventListener('online', resumeWorkspacePathMoves)
-  }
-
-  private initListeners() {
-    // 移除旧的监听器（如果有）
-    this.removeListeners()
-    this.fileDeletionUnsubscribe = useFileDeletionStore.subscribe(state => {
+    const listen = <K extends keyof Events>(name: K, listener: (event: Events[K]) => void) => {
+      emitter.on(name, listener)
+      this.subscriptions.push(() => emitter.off(name, listener))
+    }
+    const input = () => { this.lastInputTime = Date.now() }
+    listen('editor-input', input)
+    listen('article-opened', input)
+    listen('editor-save-progress', ({ path, status }) => updateLocalSave(path, status))
+    listen('editor-save-failed', ({ path }) => updateLocalSave(path, 'failed'))
+    listen('article-saved', event => {
+      if (!event.wikiUploadTracked) this.addTask(event.path)
+    })
+    listen('sync-push-completed', ({ path, success, superseded }) => {
+      if (success && !superseded && useSyncActivity.getState().files.get(path)?.phase === 'synced') {
+        this.queue = this.queue.filter(task => task.path !== path)
+      }
+    })
+    listen('sync-pulled', ({ path }) => {
+      input()
+      const pending = useSyncActivity.getState().files.get(path)
+      if (pending?.action === 'push' && pending.phase === 'queued') return
+      this.queue = this.queue.filter(task => task.path !== path)
+      updateTransfer(path, 'pull', 'synced')
+    })
+    listen('editor-navigation-path-moved', ({ oldPath, newPath }) => {
+      if (!validSyncPath(newPath)) {
+        this.queue = this.queue.filter(task => task.path !== oldPath && !task.path.startsWith(oldPath + '/'))
+        clearTransfers(oldPath)
+        return
+      }
+      clearTransfers(oldPath, newPath)
+      for (const task of this.queue) {
+        if (task.path === oldPath || task.path.startsWith(oldPath + '/')) {
+          task.path = newPath + task.path.slice(oldPath.length)
+        }
+      }
+      if (this.IDLE_THRESHOLD) {
+        for (const item of useSyncActivity.getState().files.values()) {
+          if (item.phase !== 'queued' || (item.path !== newPath && !item.path.startsWith(newPath + '/'))) continue
+          if (item.action === 'push') this.addTask(item.path)
+          if (item.action === 'asset') enqueueStaticAssetSync(item.path)
+        }
+      }
+    })
+    listen('editor-navigation-path-deleted', ({ path, workspaceRoot }) => {
+      const generation = this.generation
+      const clear = () => {
+        if (generation !== this.generation) return
+        this.queue = this.queue.filter(task => task.path !== path && !task.path.startsWith(path + '/'))
+        clearTransfers(path)
+      }
+      if (!workspaceRoot) clear()
+      else void getCurrentEditorWorkspaceRoot().then(root => {
+        if (workspaceRootsReferToSameLocation(root, workspaceRoot)) clear()
+      }).catch(() => undefined)
+    })
+    this.subscriptions.push(useFileDeletionStore.subscribe(state => {
       if (!state.progress) return
       this.queue = this.queue.filter(task => !isFileDeletionPending(task.path, task.workspacePath))
       for (const path of this.pausedPaths) {
         if (isFileDeletionPending(path)) this.pausedPaths.delete(path)
       }
-    })
-
-    // 监听文章保存事件
-    articleSavedListener = (event: Events['article-saved']) => {
-      if (!event.wikiUploadTracked) this.addTask(event.path)
+    }))
+    this.subscriptions.push(useSettingsHydrationStore.subscribe((state, previous) => {
+      if (state.status === 'ready' && previous.status !== 'ready') this.restore()
+    }), useSettingStore.subscribe((state, previous) => {
+      if (state.primaryBackupMethod !== previous.primaryBackupMethod || state.workspacePath !== previous.workspacePath
+        || state.githubCustomSyncRepo !== previous.githubCustomSyncRepo || state.giteeCustomSyncRepo !== previous.giteeCustomSyncRepo
+        || state.gitlabCustomSyncRepo !== previous.gitlabCustomSyncRepo || state.giteaCustomSyncRepo !== previous.giteaCustomSyncRepo) {
+        this.clear()
+        resetSyncActivity(state.workspacePath === previous.workspacePath)
+        this.restore()
+      } else if (state.autoSync !== previous.autoSync && this.IDLE_THRESHOLD) this.resume()
+    }))
+    void Store.load('store.json').then(store => store.onChange(key => {
+      if (key === 'syncStaticAssets') {
+        if (this.IDLE_THRESHOLD) {
+          for (const item of useSyncActivity.getState().files.values()) {
+            if (item.action === 'asset' && item.phase === 'queued') enqueueStaticAssetSync(item.path)
+          }
+        }
+        return
+      }
+      if (!/^(?:primaryBackupMethod|workspacePath|(?:webdav|s3|cloudFolder)SyncConfig|(?:github|gitee|gitea|gitlab)(?:Username|CustomSyncRepo|InstanceType|CustomUrl|Branch)|gitlab_.+_project_id)$/.test(key)) return
+      void this.refreshTarget().catch(() => useSyncActivity.setState({ storageError: true }))
+    })).then(unlisten => {
+      if (this.retired) unlisten()
+      else this.subscriptions.push(unlisten)
+    }).catch(() => useSyncActivity.setState({ storageError: true }))
+    if (typeof window !== 'undefined') {
+      const network = () => {
+        useSyncActivity.setState({ offline: !navigator.onLine })
+        if (navigator.onLine) {
+          if (this.IDLE_THRESHOLD) resumeWorkspacePathMoves()
+          this.resume()
+        }
+      }
+      useSyncActivity.setState({ offline: !navigator.onLine })
+      window.addEventListener('online', network)
+      window.addEventListener('offline', network)
+      this.subscriptions.push(() => {
+        window.removeEventListener('online', network)
+        window.removeEventListener('offline', network)
+      })
     }
-    emitter.on('article-saved', articleSavedListener)
-
-    // 监听用户输入事件，重置计时器
-    editorInputListener = (() => {
-      this.lastInputTime = Date.now()
-    }) as any
-    emitter.on('editor-input', editorInputListener)
-
-    // 监听拉取完成事件，重置计时器
-    syncPulledListener = (() => {
-      this.lastInputTime = Date.now()
-    }) as any
-    emitter.on('sync-pulled', syncPulledListener)
-
-    // 监听文件切换事件，重置计时器
-    articleOpenedListener = (() => {
-      this.lastInputTime = Date.now()
-    }) as any
-    emitter.on('article-opened', articleOpenedListener)
+    this.restore()
   }
 
-  private removeListeners() {
-    this.fileDeletionUnsubscribe?.()
-    this.fileDeletionUnsubscribe = null
-    if (articleSavedListener) {
-      emitter.off('article-saved', articleSavedListener)
+  private async refreshTarget() {
+    if (this.retired || this.workspaceSwitchPauseDepth || useSettingsHydrationStore.getState().status !== 'ready') return
+    const generation = this.generation
+    const method = useSettingStore.getState().primaryBackupMethod
+    if (method === 'local' || method === 'selfHosted') return
+    await this.restoration
+    const scope = await getFileSyncProofKey('', method)
+    if (this.retired || generation !== this.generation) return
+    if (scope === useSyncActivity.getState().scope && (method !== 'cloudFolder' || scope)) return
+    this.clear()
+    resetSyncActivity(true)
+    this.restore()
+  }
+
+  private restore() {
+    if (this.retired || this.workspaceSwitchPauseDepth || useSettingsHydrationStore.getState().status !== 'ready') return
+    const method = useSettingStore.getState().primaryBackupMethod
+    if (method === 'local' || method === 'selfHosted') return
+    const generation = this.generation
+    this.restoration = this.ready.then(async () => {
+      const scope = await getFileSyncProofKey('', method)
+      if (generation !== this.generation || this.retired) return
+      if (!scope) {
+        if (method === 'cloudFolder') {
+          const config = await (await Store.load('store.json')).get<CloudFolderConfig>('cloudFolderSyncConfig')
+          if (config?.path && !supportsCloudFolderWorkspace(config) && generation === this.generation) {
+            this.queue = []
+            useSyncActivity.setState({ managedFolder: true, files: new Map(), history: [] })
+          }
+        }
+        return
+      }
+      if (scope !== useSyncActivity.getState().scope) {
+        try {
+          await loadSyncActivity(scope)
+        } catch {
+          if (generation !== this.generation || this.retired) return
+          useSyncActivity.setState({ scope, storageError: true })
+        }
+      }
+      if (generation === this.generation) this.resume()
+    }).catch(() => {
+      if (generation === this.generation) useSyncActivity.setState({ storageError: true })
+    })
+  }
+
+  private resume() {
+    if (this.retired || this.workspaceSwitchPauseDepth || !this.IDLE_THRESHOLD || useSyncActivity.getState().offline) return
+    for (const item of useSyncActivity.getState().files.values()) {
+      if (item.phase !== 'queued' && !(item.phase === 'failed' && canResumeFailedTransfer(item.error))) continue
+      if (item.action === 'asset') enqueueStaticAssetSync(item.path)
+      if (item.action === 'push') this.addTask(item.path)
     }
-    if (editorInputListener) {
-      emitter.off('editor-input', editorInputListener)
-    }
-    if (syncPulledListener) {
-      emitter.off('sync-pulled', syncPulledListener)
-    }
-    if (articleOpenedListener) {
-      emitter.off('article-opened', articleOpenedListener)
-    }
-    articleSavedListener = null
-    editorInputListener = null
-    syncPulledListener = null
-    articleOpenedListener = null
+    if (this.queue.length) this.scheduleFlush()
   }
 
   /**
@@ -191,10 +296,15 @@ class SyncPushQueue {
   addTask(path: string) {
     if (this.retired) return
     const normalizedPath = normalizeRelativePath(path)
-    if (!normalizedPath) return
+    if (!validSyncPath(normalizedPath)) return
     if (isFileDeletionPending(normalizedPath)) return
     if (this.workspaceSwitchPauseDepth > 0) { this.pausedPaths.add(normalizedPath); return }
-    if (useSettingStore.getState().primaryBackupMethod === 'local') return
+    const method = useSettingStore.getState().primaryBackupMethod
+    if (method === 'local' || useSyncActivity.getState().managedFolder) return
+    if (method !== 'selfHosted') {
+      if (useSyncActivity.getState().files.get(normalizedPath)?.phase === 'conflict') return
+      updateTransfer(normalizedPath, 'push', 'queued')
+    }
 
     const now = Date.now()
     const task: PushTask = {
@@ -221,32 +331,21 @@ class SyncPushQueue {
    * 手动重试仍走正常推送和冲突检查，即使关闭自动同步也可执行。
    */
   async retry(paths: string[]): Promise<void> {
-    if (this.retired) return
-    if (this.workspaceSwitchPauseDepth > 0) return
-    if (useSettingStore.getState().primaryBackupMethod === 'local') return
-    const workspacePath = useSettingStore.getState().workspacePath
-    const normalizedPaths = paths.map(normalizeRelativePath).filter(Boolean)
-    for (const path of new Set(normalizedPaths)) {
-      if (isFileDeletionPending(path, workspacePath)) continue
-      this.queue.push({ path, timestamp: Date.now(), workspacePath, generation: this.generation })
-    }
-    if (this.flushPromise) {
-      this.manualRetryPending = true
-      await this.flushPromise
-      return
-    }
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer)
-      this.debounceTimer = null
-    }
-    await this.flush()
+    const generation = this.generation
+    await this.restoration
+    while (this.flushPromise) await this.flushPromise
+    if (this.retired || this.workspaceSwitchPauseDepth || generation !== this.generation) return
+    const selected = new Set(paths.map(normalizeRelativePath).filter(Boolean))
+    for (const path of selected) this.addTask(path)
+    if (this.debounceTimer) clearTimeout(this.debounceTimer)
+    await this.flush(selected)
   }
 
   /** 防抖调度 - 用户停止输入后执行推送 */
   private scheduleFlush() {
     if (this.retired) return
     // 如果自动同步被禁用，直接返回
-    if (!this.IDLE_THRESHOLD) {
+    if (!this.IDLE_THRESHOLD || useSyncActivity.getState().offline) {
       return
     }
 
@@ -255,12 +354,13 @@ class SyncPushQueue {
     }
 
     const checkIdle = () => {
+      if (!this.IDLE_THRESHOLD || useSyncActivity.getState().offline || this.retired) return
       const now = Date.now()
       const timeSinceInput = now - this.lastInputTime
 
       if (timeSinceInput >= this.IDLE_THRESHOLD) {
         // 用户停止输入超过等待时间，执行推送
-        this.flush()
+        void this.flush().catch(error => console.warn('Sync queue paused', error))
       } else {
         // 继续等待
         this.debounceTimer = setTimeout(checkIdle, this.CHECK_INTERVAL)
@@ -270,85 +370,83 @@ class SyncPushQueue {
     this.debounceTimer = setTimeout(checkIdle, this.CHECK_INTERVAL)
   }
 
-  /**
-   * 清空队列并处理任务
-   * Bug fix: Process all tasks in the queue, not just the last one
-   */
-  private async flush(): Promise<void> {
+  private async flush(selected?: Set<string>): Promise<void> {
     if (this.flushPromise) return this.flushPromise
-    const run = async (): Promise<void> => {
-      try {
-        await this.flushBatch()
-      } finally {
-        this.flushPromise = null
-      }
-      if (this.manualRetryPending && this.queue.length > 0) {
-        this.manualRetryPending = false
-        await this.flush()
-      }
-    }
-    this.flushPromise = run()
+    this.flushPromise = this.flushBatch(selected).finally(() => {
+      this.flushPromise = null
+      if (this.queue.length) this.scheduleFlush()
+    })
     return this.flushPromise
   }
 
-  private async flushBatch(): Promise<void> {
+  private async flushBatch(selected?: Set<string>): Promise<void> {
+    const generation = this.generation
     await this.ready
-    if (this.retired || this.isProcessing || this.queue.length === 0) {
-      return
-    }
-
-    if (!await isSyncConfigured()) {
-      this.clear()
-      return
-    }
-
-    // Upload newly created or changed local images before Markdown starts
-    // referencing them on another device.
-    await flushPendingStaticAssetSync({ force: true })
-
-    // Bug fix: Process all tasks in the queue (newest first)
-    // Group by path - keep only the newest task for each path
-    const taskMap = new Map<string, PushTask>()
-    while (this.queue.length > 0) {
-      const task = this.queue.shift()!
-      if (task.generation !== this.generation) continue
-      // Only keep the newest task for each path
-      const taskKey = `${task.workspacePath}\0${task.path}`
-      const existing = taskMap.get(taskKey)
-      if (!existing || task.timestamp > existing.timestamp) {
-        taskMap.set(taskKey, task)
+    await this.restoration
+    if (this.retired || this.workspaceSwitchPauseDepth || generation !== this.generation || !this.queue.length) return
+    const method = useSettingStore.getState().primaryBackupMethod
+    if (method !== 'selfHosted') {
+      if (useSyncActivity.getState().offline) return
+      if (!await isSyncConfigured()) {
+        if (generation === this.generation) this.queue = []
+        return
+      }
+      const scope = await getFileSyncProofKey('', method).catch(() => null)
+      if (generation !== this.generation) return
+      if (!scope) {
+        this.queue = []
+        useSyncActivity.setState({ storageError: true })
+        return
+      }
+      if (scope !== useSyncActivity.getState().scope) {
+        this.clear()
+        resetSyncActivity(true)
+        this.restore()
+        return
       }
     }
-    const tasksToProcess = Array.from(taskMap.values()).sort((a, b) => b.timestamp - a.timestamp)
-
-    this.isProcessing = false // Will be set to true in the loop
-
-    // Process each task
-    for (const task of tasksToProcess) {
-      if (task.generation !== this.generation) continue
-      if (task.workspacePath !== useSettingStore.getState().workspacePath) continue
-      if (isFileDeletionPending(task.path, task.workspacePath)) continue
+    // Leave unrelated work in place, including while automatic sync is off.
+    const batch = this.queue.filter(task => !selected || selected.has(task.path)).reverse()
+    for (const task of batch) {
+      if (this.retired || (!selected && !this.IDLE_THRESHOLD)) break
+      if (!this.isTaskCurrent(task)) {
+        this.queue = this.queue.filter(item => item !== task)
+        continue
+      }
+      if (method !== 'selfHosted' && useSyncActivity.getState().offline) break
+      const index = this.queue.indexOf(task)
+      if (index < 0) continue
+      this.queue.splice(index, 1)
+      const { path } = task
+      const activity = useSyncActivity.getState()
+      if (method !== 'selfHosted' && (activity.files.get(path)?.phase === 'conflict' || activity.files.get(path)?.phase === 'synced'
+        || activity.saves.get(path) === 'failed' || activity.saves.get(path) === 'saving')) continue
       this.isProcessing = true
-      this.activePath = task.path
-
+      this.activePath = path
+      const transfer = method === 'selfHosted' ? null : updateTransfer(path, 'push', 'syncing')
+      if (transfer) emitter.emit('sync-push-started', { path })
+      let result: { success: boolean; sha?: string; conflict?: boolean; error?: string }
       try {
-        // Wait for file system to complete write
-        await new Promise(resolve => setTimeout(resolve, 100))
-        // 发送开始推送事件
-        emitter.emit('sync-push-started', { path: task.path })
-        await this.pushToRemote(task.path, task)
+        if (!await isSafeWorkspaceFile(path)) throw new Error('Local file unavailable')
+        result = this.isTaskCurrent(task) ? await this.pushToRemote(path, task) : { success: false }
       } catch (error) {
-        console.error(`[SyncPushQueue] Failed to push ${task.path}:`, error)
-        if (this.isTaskCurrent(task)) emitter.emit('sync-push-completed', { path: task.path, success: false })
+        result = { success: false, error: syncErrorText(error) }
       } finally {
         this.isProcessing = false
         this.activePath = null
       }
-    }
-
-    // Schedule if there are new tasks
-    if (this.queue.length > 0 && !this.manualRetryPending) {
-      this.scheduleFlush()
+      if (!transfer) continue
+      if (!this.isTaskCurrent(task)) {
+        if (generation === this.generation) emitter.emit('sync-push-completed', { path, success: false, superseded: true })
+        continue
+      }
+      const state = useSyncActivity.getState()
+      const superseded = state.files.get(path) !== transfer || state.saves.get(path) === 'saving' || state.saves.get(path) === 'failed'
+      if (state.files.get(path) === transfer || (result.conflict && state.files.get(path)?.phase === 'queued')) {
+        updateTransfer(path, 'push', result.conflict ? 'conflict' : superseded || (!result.success && state.offline)
+          ? 'queued' : result.success ? 'synced' : 'failed', result.error)
+      }
+      emitter.emit('sync-push-completed', { path, ...result, superseded })
     }
   }
 
@@ -362,7 +460,7 @@ class SyncPushQueue {
       && !isFileDeletionPending(task.path, task.workspacePath)
   }
 
-  private async pushToRemote(path: string, task: PushTask): Promise<{ success: boolean; sha?: string }> {
+  private async pushToRemote(path: string, task: PushTask): Promise<{ success: boolean; sha?: string; conflict?: boolean; error?: string }> {
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
     const proofIsCurrent = () => proofWorkspaceIsCurrent() && this.isTaskCurrent(task)
     const maxRetries = 3
@@ -400,10 +498,17 @@ class SyncPushQueue {
         const store = await Store.load('store.json')
         const provider = (await store.get<string>('primaryBackupMethod') || 'github') as SyncProvider
         providerForLog = provider
+        if (provider !== useSettingStore.getState().primaryBackupMethod || !this.isTaskCurrent(task)) return { success: false }
         if (provider === 'selfHosted') {
           await enqueueSelfHostedFile(path)
           return { success: true }
         }
+        const scope = useSyncActivity.getState().scope
+        const assertScope = async (afterWrite = false) => {
+          if (!scope || scope !== await getFileSyncProofKey('', provider) || !this.isTaskCurrent(task)
+            || (!afterWrite && useSyncActivity.getState().files.get(path)?.phase !== 'syncing')) throw new Error('SYNC_SWITCH_STALE')
+        }
+        await assertScope()
         logPerf('loadConfig', { attempt, provider })
 
         // 从磁盘读取最新内容，确保上传的是本地最新内容
@@ -412,7 +517,7 @@ class SyncPushQueue {
           ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
           : await readFile(pathOptions.path)
         const textContent = decodeSyncText(path, content)
-        const proofKey = /^notegen-wiki-data:/m.test(textContent || '')
+        const proofKey = /\.md$/i.test(path)
           ? await getFileSyncProofKey(path, provider).catch(() => null) : null
         logPerf('readLocalFile', {
           attempt,
@@ -424,7 +529,7 @@ class SyncPushQueue {
         for (const imagePath of referencedImagePaths) {
           enqueueStaticAssetSync(imagePath)
         }
-        await flushPendingStaticAssetSync({ force: true })
+        await flushPendingStaticAssetSync({ force: true, paths: referencedImagePaths })
         if (!this.isTaskCurrent(task)) return { success: false }
         logPerf('flushReferencedStaticAssets', {
           attempt,
@@ -449,13 +554,13 @@ class SyncPushQueue {
           })
         }
         if (matchingVersion) {
+          await assertScope()
           if (!this.isTaskCurrent(task) || await getSyncMetadataKey(path) !== taskSyncMetadataKey) return { success: false }
           await setLocalRecordedSha(path, matchingVersion, taskSyncMetadataKey)
           if (proofKey && proofIsCurrent() && proofKey === await getFileSyncProofKey(path, provider).catch(() => null)) {
             await recordFileSyncProof(proofKey, content, matchingVersion, proofIsCurrent)
               .catch(error => console.warn('Unable to record accepted upload:', error))
           }
-          emitter.emit('sync-push-completed', { path, success: true, sha: matchingVersion })
           logPerf('completed', { attempt, skippedUpload: true, success: true, hasSha: true })
           return { success: true, sha: matchingVersion }
         }
@@ -488,7 +593,13 @@ class SyncPushQueue {
         if (provider === 'cloudFolder' && cloudConfig?.provider !== 'oneDrive') {
           if (!cloudConfig) throw new Error('Cloud folder is not configured')
           const { androidCloudFolderWorkspaceUpload } = await import('./cloud-folder')
-          const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
+          const guard = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
+          const beforeWrite = async () => {
+            await guard?.()
+            await assertScope()
+            const remote = await getRemoteFileMetadata(path, 'workspace', provider)
+            if ((remote?.version ?? null) !== acceptedVersion) throw new Error('Remote version conflict')
+          }
           const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, undefined, beforeWrite)
           success = true
           uploadedSha = result.etag
@@ -496,9 +607,14 @@ class SyncPushQueue {
           if (provider === 'webdav' && acceptedVersion === null) {
             acceptedVersion = await getLocalRecordedSha(path, taskSyncMetadataKey)
           }
-          uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, acceptedVersion, commitMessage, taskSyncMetadataKey)
+          const guard = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
+          uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, acceptedVersion, commitMessage, taskSyncMetadataKey, async () => {
+            await guard?.()
+            await assertScope()
+          })
           success = true
         }
+        await assertScope(true)
         if (uploadedSha && this.isTaskCurrent(task)) {
           if (provider === 's3') useSyncStore.getState().updateS3FileEtag(path, uploadedSha)
           if (provider === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, uploadedSha)
@@ -506,7 +622,6 @@ class SyncPushQueue {
 
         if (success) {
           if (!this.isTaskCurrent(task)) {
-            emitter.emit('sync-push-completed', { path, success: false })
             return { success: false }
           }
           // 推送成功后，保存远程 SHA 到本地 store
@@ -521,7 +636,6 @@ class SyncPushQueue {
               hasSha: true,
             })
           }
-          emitter.emit('sync-push-completed', { path, success: true, sha: uploadedSha })
           logPerf('completed', {
             attempt,
             success: true,
@@ -530,7 +644,6 @@ class SyncPushQueue {
           return { success: true, sha: uploadedSha }
         } else {
           // 上传失败（result 为空或无效）
-          emitter.emit('sync-push-completed', { path, success: false })
           logPerf('completed', {
             attempt,
             success: false,
@@ -548,6 +661,9 @@ class SyncPushQueue {
           message: errorMessage,
           status: errorStatus,
         })
+        if (errorMessage === 'SYNC_SWITCH_CONDITIONAL_UNSUPPORTED' && /\.md$/i.test(path)) {
+          return { success: false, conflict: true, error: errorMessage }
+        }
         const stale = isSyncStaleError(error)
         const staleDetails = readSyncStaleDetails(error)
         const concernsFile = !staleDetails?.path || staleDetails.path === path
@@ -569,6 +685,9 @@ class SyncPushQueue {
               ? null : normalizeRemoteVersion(remoteFile?.version)
             const expectedVersion = normalizeRemoteVersion(acceptedVersion || undefined)
 
+            if (remoteFile && providerForLog === 'webdav' && !remoteVersion && /\.md$/i.test(path)) {
+              return { success: false, conflict: true, error: 'SYNC_SWITCH_CONDITIONAL_UNSUPPORTED' }
+            }
             // 查询失败或远端缺少可用版本都不能作为文件冲突的证据。
             if (!remoteFile || remoteVersion) {
               if (remoteVersion === expectedVersion) {
@@ -578,18 +697,7 @@ class SyncPushQueue {
                 acceptedVersion = latestAcceptedVersion
                 shouldRetry = true
               } else {
-                emitter.emit('sync-sha-mismatch', {
-                  path,
-                  workspacePath: task.workspacePath,
-                  localSha: acceptedVersion || undefined,
-                  remoteSha: remoteFile?.version || undefined,
-                  remoteSnapshot: providerForLog === 'webdav'
-                    ? { version: remoteFile?.version ?? null, metadataKey: taskSyncMetadataKey } : undefined,
-                  force: false,
-                })
-                emitter.emit('sync-push-completed', { path, success: false })
-                logPerf('completed', { attempt, success: false, reason: 'sha-mismatch' })
-                return { success: false }
+                return { success: false, conflict: true }
               }
             }
           } catch (metadataError) {
@@ -612,114 +720,16 @@ class SyncPushQueue {
         }
 
         console.error('[SyncPushQueue] 推送失败:', error)
-        emitter.emit('sync-push-completed', { path, success: false })
         logPerf('completed', {
           attempt,
           success: false,
           reason: 'error',
         })
-        return { success: false }
+        return { success: false, error: syncErrorText(error) }
       }
     }
 
     return { success: false }
-  }
-
-  /**
-   * 强制推送文件到远程（忽略 SHA 不匹配）
-   * 用于用户确认后强制覆盖远程文件
-   */
-  async forcePush(
-    path: string,
-    expectedWorkspacePath = useSettingStore.getState().workspacePath,
-    remoteSnapshot?: Events['sync-sha-mismatch']['remoteSnapshot'],
-  ): Promise<{ success: boolean; sha?: string }> {
-    const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
-    try {
-      await this.ready
-      if (
-        this.retired
-        || this.workspaceSwitchPauseDepth > 0
-        || expectedWorkspacePath !== useSettingStore.getState().workspacePath
-        || isFileDeletionPending(path, expectedWorkspacePath)
-      ) {
-        return { success: false }
-      }
-
-      if (!await isSyncConfigured()) {
-        return { success: false }
-      }
-
-      const store = await Store.load('store.json')
-      const provider = (await store.get<string>('primaryBackupMethod') || 'github') as SyncProvider
-      if ((provider === 'webdav') !== Boolean(remoteSnapshot)) {
-        throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
-      }
-      if (provider === 'selfHosted') {
-        await enqueueSelfHostedFile(path)
-        return { success: true }
-      }
-      await prepareWorkspacePathUpload(path)
-      const forceMetadataKey = await getSyncMetadataKey(path, provider)
-      if (remoteSnapshot && remoteSnapshot.metadataKey !== forceMetadataKey) {
-        throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
-      }
-      const { getWorkspaceOverwriteVersion } = await import('./guarded-workspace-upload')
-      const overwriteVersion = remoteSnapshot ? remoteSnapshot.version : await getWorkspaceOverwriteVersion(path, provider)
-
-      // 从磁盘读取最新内容
-      const pathOptions = await getFilePathOptions(path)
-      const content = pathOptions.baseDir
-        ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
-        : await readFile(pathOptions.path)
-      const textContent = decodeSyncText(path, content)
-      const proofKey = /^notegen-wiki-data:/m.test(textContent || '')
-        ? await getFileSyncProofKey(path, provider).catch(() => null) : null
-
-      const needsCommitMessage = provider !== 's3' && provider !== 'webdav' && provider !== 'cloudFolder'
-      const commitMessage = needsCommitMessage
-        ? textContent === undefined
-          ? buildSyncCommitMessage(path)
-          : await generateGitSyncCommitMessage(path, textContent)
-        : ''
-
-      let success = false
-      let uploadedSha: string | undefined
-
-      const cloudConfig = provider === 'cloudFolder' ? await getCloudFolderWorkspaceConfig() : null
-      if (provider === 'cloudFolder' && cloudConfig?.provider !== 'oneDrive') {
-        if (!cloudConfig) throw new Error('Cloud folder is not configured')
-        const { androidCloudFolderWorkspaceUpload } = await import('./cloud-folder')
-        const beforeWrite = await captureWorkspaceRemoteWriteGuard(path, provider, true, content)
-        const result = await androidCloudFolderWorkspaceUpload(cloudConfig, path, content, undefined, beforeWrite)
-        uploadedSha = result.etag
-      } else {
-        uploadedSha = await uploadGuardedWorkspaceFile(path, content, provider, overwriteVersion, commitMessage, forceMetadataKey)
-      }
-      success = true
-      if (provider === 's3') useSyncStore.getState().updateS3FileEtag(path, uploadedSha)
-      if (provider === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, uploadedSha)
-
-      if (success) {
-        // 保存新的 SHA
-        if (uploadedSha) {
-          await setLocalRecordedSha(path, uploadedSha, forceMetadataKey)
-          if (proofKey && proofWorkspaceIsCurrent() && proofKey === await getFileSyncProofKey(path, provider).catch(() => null)) {
-            await recordFileSyncProof(proofKey, content, uploadedSha, proofWorkspaceIsCurrent)
-              .catch(error => console.warn('Unable to record accepted upload:', error))
-          }
-        }
-        emitter.emit('sync-push-completed', { path, success: true, sha: uploadedSha })
-        return { success: true, sha: uploadedSha }
-      } else {
-        emitter.emit('sync-push-completed', { path, success: false })
-        return { success: false }
-      }
-    } catch (error) {
-      console.error('[SyncPushQueue] 强制推送失败:', error)
-      emitter.emit('sync-push-completed', { path, success: false })
-      return { success: false }
-    }
   }
 
   /**
@@ -728,7 +738,6 @@ class SyncPushQueue {
   clear() {
     this.generation += 1
     this.queue = []
-    this.manualRetryPending = false
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
@@ -737,13 +746,11 @@ class SyncPushQueue {
 
   async dispose(): Promise<PushTask[]> {
     this.retired = true
-    this.manualRetryPending = false
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
     }
-    this.removeListeners()
-    if (typeof window !== 'undefined') window.removeEventListener('online', resumeWorkspacePathMoves)
+    this.subscriptions.forEach(unsubscribe => unsubscribe())
     initialized = false
     // 已进入传输层的写入先正常完成并记录版本，再移交尚未执行的任务。
     try {
@@ -762,6 +769,7 @@ class SyncPushQueue {
     for (const task of this.queue) this.pausedPaths.add(task.path)
     if (this.activePath && this.isProcessing) this.pausedPaths.add(this.activePath)
     this.clear()
+    resetSyncActivity()
     await prepareStaticAssetSyncForWorkspaceSwitch()
     const deadline = Date.now() + this.WORKSPACE_SWITCH_WAIT_TIMEOUT
     while (this.isProcessing) {
@@ -783,6 +791,7 @@ class SyncPushQueue {
         this.queue.push(...[...this.pausedPaths].map(path => ({ path, workspacePath, generation: this.generation, timestamp: Date.now() })))
         if (this.queue.length) this.scheduleFlush()
       }
+      this.restore()
       resumeWorkspacePathMoves()
       this.pausedPaths.clear()
       this.activePath = null

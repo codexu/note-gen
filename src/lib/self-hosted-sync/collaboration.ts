@@ -197,7 +197,7 @@ async function openCollaborativeBinding(binding: DocumentBinding, generationActi
     isActive,
     initializeMarkdown: (relativePath: string, markdown: string) => trackOperation(async () => {
       assertActive()
-      await initializeMarkdownDocument(binding, relativePath, markdown, assertActive)
+      return initializeMarkdownDocument(binding, relativePath, markdown, assertActive)
     }),
     appendUpdate: (update: Uint8Array) => {
       // Capture the bytes and register the operation synchronously at the Yjs
@@ -342,9 +342,9 @@ async function initializeMarkdownDocument(
   assertActive()
   // The encrypted file may already carry another device's accepted revision.
   // Keep a divergent disk file on the file-sync path until it can be resolved.
-  // This endpoint also establishes that the server supports guarded initialization.
   const remote = await client.currentObjectVersion(binding.workspaceId, binding.objectId, syncEpoch)
   if (!remote || remote.deleted || remote.kind !== 'note') throw new Error('SELF_HOSTED_NOTE_CONFLICT_INITIALIZING')
+  if (!remote.guardedInitialization) return false
   const payload = await decryptPackedJson<Record<string, unknown>>(
     await loadWorkspaceKey(binding.workspaceId, remote.keyVersion), remote.ciphertext,
     objectAssociatedData(binding.workspaceId, binding.objectId, 'note'),
@@ -362,6 +362,7 @@ async function initializeMarkdownDocument(
   assertActive()
   const current = await client.currentObjectVersion(binding.workspaceId, binding.objectId, syncEpoch)
   if (current?.revision !== remote.revision) throw new Error('SELF_HOSTED_NOTE_CONFLICT_INITIALIZING')
+  return true
 }
 
 export async function pushDocumentInitialization(

@@ -45,6 +45,7 @@ export interface SelfHostedNoteConflictPreview extends SelfHostedNoteConflictSum
   baseContent: string | null
   remoteRevision: string
   remoteFileContent: string
+  copyOnly: boolean
   remoteDocument: { id: string; sequence: string; content: string; update: Uint8Array } | null
   localMutationRevision: number
   localFileContent: string | null
@@ -170,8 +171,14 @@ async function loadRemote(row: ConflictRow) {
       }
     } finally { state.document.destroy() }
   }
+  let copyOnly = false
+  if (!remoteDocument) {
+    const current = await client.currentObjectVersion(row.workspaceId, row.objectId, session.syncEpoch)
+    if (!current || current.kind !== 'note' || current.revision !== object.currentRevision) throw new Error(CHANGED)
+    copyOnly = !current.guardedInitialization
+  }
   return {
-    remoteContent, remoteFileContent, remoteRevision: object.currentRevision, remoteDocument, syncEpoch: session.syncEpoch,
+    remoteContent, remoteFileContent, remoteRevision: object.currentRevision, remoteDocument, copyOnly, syncEpoch: session.syncEpoch,
     maxObjectBytes: session.limits.maxObjectBytes,
     keyVersion: Math.max(object.keyVersion, ...session.keyVersions.map(key => key.keyVersion)),
   }
@@ -243,6 +250,7 @@ export async function resolveSelfHostedNoteConflict(
   content: string,
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
+  if (preview.copyOnly) throw new Error(UNSUPPORTED)
   const runtime = getSelfHostedSyncRuntime()
   await runtime.withConflictResolution(async () => {
     const resume = pauseSelfHostedDocumentCollaboration(preview.workspaceId, preview.objectId)
@@ -295,8 +303,7 @@ export async function resolveSelfHostedNoteConflict(
         if (!remoteDocument) {
           // Resolve with both revisions protected, even for a note that's
           // never been opened collaboratively. Seed only the reviewed remote.
-          const version = await client.currentObjectVersion(preview.workspaceId, preview.objectId, fresh.syncEpoch)
-          if (version?.revision !== fresh.remoteRevision) throw new Error(CHANGED)
+          if (fresh.copyOnly) throw new Error(UNSUPPORTED)
           const initialized = await pushDocumentInitialization(client, {
             workspaceId: preview.workspaceId, objectId: preview.objectId, documentId: preview.objectId,
             kind: 'note', keyVersion: fresh.keyVersion,

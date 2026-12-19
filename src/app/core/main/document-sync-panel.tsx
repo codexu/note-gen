@@ -14,28 +14,30 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Item, ItemContent, ItemDescription, ItemFooter, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { cn } from '@/lib/utils'
+import { useSyncActivity } from '@/stores/sync-activity'
 import type { DocumentSyncController } from '@/stores/document-sync'
 
 export function DocumentSyncPanel({
   document,
   disabled,
   onBeforeAction,
-  summaryStatus,
 }: {
   document: DocumentSyncController
   disabled: boolean
   onBeforeAction: () => void
-  summaryStatus: string
 }) {
   const t = useTranslations('syncOverview')
-  const busy = disabled || document.busy || document.phase === 'checking'
-  const status = document.phase === 'conflict' ? t('document.conflict')
-    : document.phase === 'update-available' ? t('document.update')
-      : document.phase === 'error' ? t('document.failed')
-        : document.phase === 'syncing' ? t('syncing')
-          : document.phase === 'checking' ? t('checking') : null
-  const showStatus = status && status !== summaryStatus
-    && !(document.phase === 'error' && summaryStatus === t('failed'))
+  const a = useTranslations('syncOverview.activity')
+  const phase = useSyncActivity(state => state.files.get(document.path)?.phase)
+  const save = useSyncActivity(state => state.saves.get(document.path))
+  const conflict = phase === 'conflict' || document.phase === 'conflict'
+  const failed = save === 'failed' || phase === 'failed' || document.phase === 'error'
+  const busy = disabled || document.busy || document.phase === 'checking' || phase === 'syncing' || save === 'failed'
+  const status = save === 'failed' ? a('saveFailed') : conflict ? t('document.conflict')
+    : failed ? t('document.failed') : document.phase === 'update-available' ? t('document.update')
+    : document.phase === 'syncing' || phase === 'syncing' ? t('syncing')
+    : phase === 'queued' ? a('queued') : document.phase === 'checking' ? t('checking')
+    : phase === 'synced' && save !== 'saving' ? a(document.provider === 'cloudFolder' ? 'folderDone' : 'synced') : null
 
   function run(action: () => Promise<void>) {
     onBeforeAction()
@@ -48,14 +50,14 @@ export function DocumentSyncPanel({
         <FileText aria-hidden="true" />
       </ItemMedia>
       <ItemContent className="min-w-0">
-        <ItemDescription>{t('document.title')}</ItemDescription>
+        <ItemDescription>{t('document.title')}{save && save !== 'idle' && save !== 'failed' && ' · ' + a(save)}</ItemDescription>
         <ItemTitle className="w-full min-w-0">
           <span className="truncate" title={document.path}>{document.path.split('/').pop()}</span>
         </ItemTitle>
       </ItemContent>
-      {showStatus && <ItemFooter>
-        <Badge variant={document.phase === 'error' ? 'destructive'
-          : document.phase === 'conflict' || document.phase === 'update-available' ? 'warning' : 'secondary'}
+      {status && <ItemFooter>
+        <Badge variant={failed ? 'destructive'
+          : conflict || document.phase === 'update-available' ? 'warning' : 'secondary'}
           className="max-w-full" title={status ?? undefined}>
           <span className="truncate">{status}</span>
         </Badge>
@@ -66,14 +68,14 @@ export function DocumentSyncPanel({
           className="min-w-0 flex-1"
           disabled={busy}
           aria-busy={document.busy}
-          onClick={() => run(document.phase === 'conflict'
+          onClick={() => run(conflict
             ? async () => document.resolveConflict()
             : document.sync)}
         >
           <RefreshCw data-icon="inline-start" aria-hidden="true" className={cn(document.busy && 'animate-spin')} />
-          <span className="min-w-0 truncate">{t(document.phase === 'conflict' ? 'document.resolve' : 'document.sync')}</span>
+          <span className="min-w-0 truncate">{t(conflict ? 'document.resolve' : 'document.sync')}</span>
         </Button>
-        <DropdownMenu modal={false}>
+        {!conflict && <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="outline" size="icon" disabled={busy}
               aria-label={t('document.more')} title={t('document.more')}>
@@ -92,7 +94,7 @@ export function DocumentSyncPanel({
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </ItemFooter>
     </Item>
   )

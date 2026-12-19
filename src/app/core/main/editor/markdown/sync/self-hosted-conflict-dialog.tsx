@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { CircleAlert, RefreshCw, X } from 'lucide-react'
 
@@ -14,10 +14,8 @@ import {
 } from '@/components/responsive-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
-import { Textarea } from '@/components/ui/textarea'
-import { SyncContentComparison } from '@/components/sync-content-comparison'
+import { MergeEditor, SyncContentComparison } from '@/components/sync-content-comparison'
 
 interface SelfHostedConflictDialogProps {
   open: boolean
@@ -25,11 +23,12 @@ interface SelfHostedConflictDialogProps {
   relativePath: string
   localContent: string
   remoteContent: string
+  copyOnly: boolean
   loading: boolean
   busy: boolean
   error: string
   onRefresh: () => void
-  onResolve: (content: string) => Promise<void>
+  onResolve: (content: string, keepBoth?: boolean) => Promise<void>
 }
 
 export function SelfHostedConflictDialog({
@@ -38,6 +37,7 @@ export function SelfHostedConflictDialog({
   relativePath,
   localContent,
   remoteContent,
+  copyOnly,
   loading,
   busy,
   error,
@@ -45,7 +45,7 @@ export function SelfHostedConflictDialog({
   onResolve,
 }: SelfHostedConflictDialogProps) {
   const t = useTranslations('syncOverview.selfHostedConflict')
-  const fieldId = useId()
+  const a = useTranslations('syncOverview.activity')
   const [mergedContent, setMergedContent] = useState(localContent)
   const [resolving, setResolving] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
@@ -62,6 +62,7 @@ export function SelfHostedConflictDialog({
       setResolutionError('')
       return
     }
+    if (loading) initializedPathRef.current = null
     if (loading || error || initializedPathRef.current === relativePath) return
 
     initializedPathRef.current = relativePath
@@ -69,13 +70,13 @@ export function SelfHostedConflictDialog({
     setResolutionError('')
   }, [error, loading, localContent, open, relativePath])
 
-  const resolve = async (content: string) => {
+  const resolve = async (content: string, keepBoth = false) => {
     if (disabled || operationRef.current) return
     operationRef.current = true
     setResolving(true)
     setResolutionError('')
     try {
-      await onResolve(content)
+      await onResolve(content, keepBoth)
     } catch (cause) {
       setResolutionError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -104,7 +105,7 @@ export function SelfHostedConflictDialog({
             <ResponsiveDialogTitle>{t('title')}</ResponsiveDialogTitle>
             <Button type="button" variant="ghost" size="icon-sm" disabled={working} aria-label={t('close')} onClick={() => onOpenChange(false)}><X /></Button>
           </div>
-          <ResponsiveDialogDescription>{t('description')}</ResponsiveDialogDescription>
+          <ResponsiveDialogDescription>{copyOnly ? t('copyOnly') : t('description')}</ResponsiveDialogDescription>
           <p className="line-clamp-2 break-words text-sm text-muted-foreground [overflow-wrap:anywhere]" title={relativePath}>{relativePath}</p>
         </ResponsiveDialogHeader>
 
@@ -130,18 +131,8 @@ export function SelfHostedConflictDialog({
             localLabel={t('local')}
             remoteLabel={t('remote')}
             mergeLabel={t('merged')}
-            mergePanel={<Field data-disabled={disabled} className="min-w-0">
-              <FieldLabel htmlFor={`${fieldId}-merged`}>{t('merged')}</FieldLabel>
-              <FieldDescription id={`${fieldId}-merge-description`}>{t('mergeDescription')}</FieldDescription>
-              <Textarea
-                id={`${fieldId}-merged`}
-                value={mergedContent}
-                onChange={event => setMergedContent(event.target.value)}
-                disabled={disabled}
-                aria-describedby={`${fieldId}-merge-description`}
-                className="h-[clamp(10rem,32dvh,24rem)] min-h-40 resize-none [field-sizing:fixed]"
-              />
-            </Field>}
+            mergePanel={!loading && !copyOnly && <MergeEditor local={localContent} remote={remoteContent} value={mergedContent}
+              disabled={disabled} onChange={setMergedContent} />}
           />
         </div>
 
@@ -153,16 +144,25 @@ export function SelfHostedConflictDialog({
             <RefreshCw data-icon="inline-start" aria-hidden="true" />
             {t('refresh')}
           </Button>
-          <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(localContent)}>
-            {t('keepLocal')}
-          </Button>
-          <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(remoteContent)}>
-            {t('keepRemote')}
-          </Button>
-          <Button type="button" disabled={disabled} aria-busy={working} onClick={() => void resolve(mergedContent)}>
-            {working ? <Spinner data-icon="inline-start" aria-hidden="true" /> : null}
-            {t('saveMerge')}
-          </Button>
+          {copyOnly ? (
+            <Button type="button" disabled={disabled} aria-busy={working} onClick={() => void resolve(localContent, true)}>
+              {a('remoteCopy')}
+            </Button>
+          ) : <>
+            <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(localContent)}>
+              {t('keepLocal')}
+            </Button>
+            <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(remoteContent)}>
+              {t('keepRemote')}
+            </Button>
+            <Button type="button" variant="outline" disabled={disabled} onClick={() => void resolve(localContent, true)}>
+              {a('both')}
+            </Button>
+            <Button type="button" disabled={disabled} aria-busy={working} onClick={() => void resolve(mergedContent)}>
+              {working ? <Spinner data-icon="inline-start" aria-hidden="true" /> : null}
+              {t('saveMerge')}
+            </Button>
+          </>}
         </ResponsiveDialogFooter>
       </ResponsiveDialogContent>
     </ResponsiveDialog>

@@ -109,19 +109,11 @@ interface Events {
   'sync-success': unknown;
   'sync-content-updated': { path: string; content: string; workspaceRoot?: string };
   'sync-push-started': { path: string };
-  'sync-push-completed': { path: string; success: boolean; sha?: string };
+  'sync-push-completed': { path: string; success: boolean; sha?: string; superseded?: boolean; error?: string; conflict?: boolean };
   'sync-pulled': { path: string };
   'sync-directory-completed': { path: string; workspacePath: string; provider: string; success: boolean; error?: string };
   'sync-engine-completed': { provider: 'selfHosted'; errors: string[] };
   'self-hosted-library-activity': { localRoot: string };
-  'sync-sha-mismatch': {
-    path: string
-    workspacePath: string
-    localSha?: string
-    remoteSha?: string
-    remoteSnapshot?: { version: string | null; metadataKey: string }
-    force?: boolean
-  };
   'revertChat': unknown;
   'fileSelected': {
     name: string;

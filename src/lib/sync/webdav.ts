@@ -1,4 +1,4 @@
-import { conditionalHeaders, assertConditionalResponse, type RemoteWriteCondition } from './write-condition'
+import { conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { type Proxy } from '@tauri-apps/plugin-http'
 import { fetch } from './encode-fetch'
 import { WebDAVConfig } from '@/types/sync'
@@ -512,6 +512,14 @@ export async function webdavUpload(
   })
 }
 
+function verifyWebDAVCondition(
+  config: WebDAVConfig, key: string, proxy: Proxy | undefined, headers: Record<string, string>,
+) {
+  return verifyRemoteWriteCondition(headers,
+    () => webdavHeadObject(config, key, proxy),
+    () => webdavDownloadBytesInternal(config, key, proxy))
+}
+
 async function webdavUploadRaw(
   config: WebDAVConfig,
   key: string,
@@ -564,7 +572,10 @@ async function webdavUploadRaw(
     const canReplay = Boolean(frozenCondition)
     const conditions = conditionalHeaders(frozenCondition)
     const response = await recoverRemoteMutation<Response>({
-      beforeWrite,
+      beforeWrite: async () => {
+        if (condition) await verifyWebDAVCondition(config, key, proxy, conditions)
+        await beforeWrite?.()
+      },
       send: () => fetch(url, {
         method: 'PUT',
         headers: {
@@ -764,7 +775,10 @@ async function webdavDeleteRaw(
     const canReplay = Boolean(frozenCondition)
     const conditions = conditionalHeaders(frozenCondition)
     const response = await recoverRemoteMutation<Response>({
-      beforeWrite,
+      beforeWrite: async () => {
+        if (condition) await verifyWebDAVCondition(config, key, proxy, conditions)
+        await beforeWrite?.()
+      },
       send: () => fetch(url, {
         method: 'DELETE',
         headers: { ...conditions, Authorization: buildAuthHeader(config.username, config.password) },

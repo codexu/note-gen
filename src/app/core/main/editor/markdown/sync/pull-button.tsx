@@ -1,5 +1,10 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
+import { saveNoteCopy } from '@/lib/sync/note-copy'
+import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
+import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import { decodeSyncText } from '@/lib/sync/file-content'
 import { Editor } from '@tiptap/react'
 import { ArrowDownCircle, Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -15,7 +20,7 @@ import { getFilePathOptions } from '@/lib/workspace'
 import { getCurrentEditorWorkspaceRoot, markEditorPathMutation, prepareActiveEditorDeactivationDurably, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
 import { captureWorkspaceRemoteWriteGuard } from '@/lib/sync/workspace-remote-write-guard'
 import { getSyncMetadataKey } from '@/lib/sync/sync-context'
-import { readVersionedWorkspaceFile } from '@/lib/sync/guarded-workspace-upload'
+import { readNoteSnapshot } from '@/lib/sync/guarded-workspace-upload'
 import { isSyncStaleError, syncStaleError } from '@/lib/sync/sync-stale-error'
 import { ConflictDialog } from './conflict-dialog'
 import { useDocumentSyncConfiguration } from './sync-button'
@@ -34,7 +39,11 @@ const IDLE_PULL_INTERVAL = 30 * 1000
 const IDLE_THRESHOLD = 10 * 1000
 
 export function usePullSync({ editor, markdown, getMarkdown, prepareExternalAction, onMarkdownChange }: PullButtonProps) {
+  const a = useTranslations('syncOverview.activity')
   const activeFilePath = useArticleStore(state => state.activeFilePath)
+  const requested = useSyncActivity(state => state.requested)
+  const requestedPull = useSyncActivity(state => state.requestedPull)
+  const conflict = useSyncActivity(state => !!activeFilePath && state.files.get(activeFilePath)?.phase === 'conflict')
   const autoPullOnOpen = useSettingStore(state => state.autoPullOnOpen)
   const { configured, contextKey, isContextCurrent } = useDocumentSyncConfiguration()
   const activeContext = `${contextKey}:${activeFilePath ?? ''}`
@@ -79,6 +88,7 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
   const check = useCallback(async () => {
     if (!activeFilePath || !configured || !isCurrent()
       || operationRef.current?.context === activeContext) return
+    if (useSyncActivity.getState().offline || useSyncActivity.getState().files.get(activeFilePath)?.phase === 'syncing') return
     const operation = { context: activeContext }
     operationRef.current = operation
     const localSnapshot = readMarkdown()
@@ -86,6 +96,10 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
     try {
       const result = await compareFileVersions(activeFilePath)
       if (!isCurrent() || operationRef.current !== operation) return
+      const item = useSyncActivity.getState().files.get(activeFilePath)
+      if (result.confirmed && readMarkdown() === localSnapshot && (!item || (item.action === 'pull' && item.phase === 'failed'))) {
+        updateTransfer(activeFilePath, 'check', 'synced')
+      }
       if (result.action === 'conflict') {
         setStatus('conflict')
       } else if (result.action === 'pull') {
@@ -97,8 +111,11 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
         checkedSnapshotRef.current = null
         setStatus('idle')
       }
-    } catch {
-      if (isCurrent()) setStatus('error')
+    } catch (error) {
+      if (!isCurrent()) return
+      const item = useSyncActivity.getState().files.get(activeFilePath)
+      if (!item || item.phase === 'synced') updateTransfer(activeFilePath, 'pull', 'failed', error)
+      setStatus('error')
     } finally {
       if (operationRef.current === operation) operationRef.current = null
     }
@@ -107,12 +124,22 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
   const openConflict = useCallback(() => {
     if (!activeFilePath || !configured || !isCurrent()) return
     if (callbacksRef.current.prepareExternalAction && !callbacksRef.current.prepareExternalAction()) return
+    if (useSyncActivity.getState().files.get(activeFilePath)?.phase !== 'conflict') {
+      updateTransfer(activeFilePath, 'pull', 'conflict')
+    }
     setConflictContext(activeContext)
   }, [activeContext, activeFilePath, configured, isCurrent])
+
+  useEffect(() => {
+    if (!configured || !activeFilePath || requested !== activeFilePath || !isCurrent()) return
+    useSyncActivity.setState({ requested: null })
+    openConflict()
+  }, [activeFilePath, configured, requested, isCurrent, openConflict])
 
   const applyRemoteSnapshot = useCallback(async (
     remoteFile: { content: string; version: string },
     localSnapshot: string,
+    backedUp = false,
   ): Promise<boolean> => {
     if (!activeFilePath || !configured || !isCurrent()) return false
     const assertCurrent = () => {
@@ -140,6 +167,21 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
     assertCurrent()
     if (diskSnapshot !== localSnapshot) {
       throw syncStaleError({ stage: 'apply', path: activeFilePath, source: 'local', check: 'content' })
+    }
+    const proofKey = await getFileSyncProofKey(activeFilePath, platform)
+    const verifyRemote = async () => {
+      const latest = await readNoteSnapshot(activeFilePath, platform)
+      if (latest.version !== remoteFile.version || decodeSyncText(activeFilePath, latest.content) !== remoteFile.content
+        || !proofKey || proofKey !== await getFileSyncProofKey(activeFilePath, platform)) {
+        throw syncStaleError({ stage: 'apply', path: activeFilePath, source: 'remote', check: 'version' })
+      }
+      assertCurrent()
+    }
+    await verifyRemote()
+    if (!backedUp && diskSnapshot !== remoteFile.content) {
+      const copy = await saveNoteCopy(activeFilePath, diskSnapshot, a('local'), isCurrent)
+      toast({ title: a('copied', { path: copy }) })
+      await verifyRemote()
     }
     const restoreDiskSnapshot = () => writeTextFile(absolutePath, diskSnapshot)
     markEditorPathMutation(activeFilePath)
@@ -170,14 +212,19 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
     }, workspaceRoot)
     if (!didSave || !isCurrent()) return false
     checkedSnapshotRef.current = null
+    const applied = useSyncActivity.getState().files.get(activeFilePath)
     await updateFileSyncTime(activeFilePath, metadataKey)
     if (!isCurrent()) return false
     await setLocalRecordedSha(activeFilePath, remoteFile.version, metadataKey)
     if (!isCurrent()) return false
-    emitter.emit('sync-pulled', { path: activeFilePath })
+    await recordFileSyncProof(proofKey, remoteFile.content, remoteFile.version, isCurrent)
+    if (!isCurrent()) return false
+    if (applied === useSyncActivity.getState().files.get(activeFilePath) && !backedUp) {
+      emitter.emit('sync-pulled', { path: activeFilePath })
+    }
     setStatus('idle')
     return true
-  }, [activeFilePath, configured, editor, isCurrent, readMarkdown, setStatus])
+  }, [a, activeFilePath, configured, editor, isCurrent, readMarkdown, setStatus])
 
   const pull = useCallback(async () => {
     if (!activeFilePath || !configured || !isCurrent()
@@ -207,34 +254,63 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
       }
       const result = await compareFileVersions(activeFilePath)
       if (!isCurrent()) return
-      if (result.action === 'conflict') {
+      if (result.remoteMissing) {
+        const item = useSyncActivity.getState().files.get(activeFilePath)
+        if (item?.action === 'pull' && item.phase === 'failed') dismissTransfer(item)
+        setStatus('idle')
+        toast({ title: a('noRemote') })
+        return
+      }
+      if (result.action === 'conflict' || result.action === 'push') {
         setStatus('conflict')
         openConflict()
         return
       }
-      const remoteFile = await readVersionedWorkspaceFile(activeFilePath, platform)
+      if (!result.confirmed && !result.localGuard) throw new Error(a('changed'))
+      if (result.localGuard?.expectedMissing) {
+        if (readMarkdown() !== '' || localSnapshot !== '') throw new Error(a('changed'))
+        await useArticleStore.getState().readArticle(activeFilePath, undefined, false, { createIfMissing: false })
+        if (isCurrent()) setStatus(useSyncActivity.getState().files.get(activeFilePath)?.phase === 'failed' ? 'error' : 'idle')
+        return
+      }
+      const remoteFile = await readNoteSnapshot(activeFilePath, platform)
       if (!isCurrent()) return
-      const didSave = await applyRemoteSnapshot({
-        content: new TextDecoder().decode(remoteFile.content), version: remoteFile.version,
-      }, localSnapshot)
-      if (!didSave) setStatus('conflict', true)
+      const content = decodeSyncText(activeFilePath, remoteFile.content)
+      if (content === undefined) throw new Error(a('unreadable'))
+      const didSave = await applyRemoteSnapshot({ content, version: remoteFile.version }, localSnapshot)
+      if (!didSave) {
+        setStatus('conflict', true)
+        updateTransfer(activeFilePath, 'pull', 'conflict')
+      }
     } catch (error) {
       if (!isCurrent()) return
       if (isSyncStaleError(error)) {
         setStatus('conflict', true)
+        updateTransfer(activeFilePath, 'pull', 'conflict')
         return
+      }
+      const item = useSyncActivity.getState().files.get(activeFilePath)
+      if (!item || item.phase === 'synced' || (item.action === 'pull' && item.phase !== 'conflict')) {
+        updateTransfer(activeFilePath, 'pull', 'failed', error)
       }
       console.error('Pull failed:', error)
       setStatus('error')
       toast({
-        title: '拉取失败',
-        description: error instanceof Error ? error.message : '请检查网络连接后重试',
+        title: a('pullFailed'),
+        description: error instanceof Error ? error.message : a('network'),
         variant: 'destructive',
       })
     } finally {
       if (operationRef.current === operation) operationRef.current = null
     }
-  }, [activeContext, activeFilePath, applyRemoteSnapshot, configured, isCurrent, openConflict, readMarkdown, setStatus])
+  }, [a, activeContext, activeFilePath, applyRemoteSnapshot, configured, isCurrent, openConflict, readMarkdown, setStatus])
+
+  useEffect(() => {
+    if (!activeFilePath || requestedPull !== activeFilePath || !configured || !isCurrent()
+      || operationRef.current?.context === activeContext) return
+    useSyncActivity.setState({ requestedPull: null })
+    void pull()
+  }, [activeContext, activeFilePath, configured, isCurrent, requestedPull, pull, state.status])
 
   useEffect(() => {
     // syncOnOpen owns the initial automatic pull. The persistent monitor only
@@ -246,9 +322,14 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
 
   useEffect(() => {
     const handleInput = () => { lastInputTimeRef.current = Date.now() }
+    const recheck = () => { if (autoPullOnOpen) void check() }
+    window.addEventListener('online', recheck)
     emitter.on('editor-input', handleInput)
-    return () => { emitter.off('editor-input', handleInput) }
-  }, [])
+    return () => {
+      window.removeEventListener('online', recheck)
+      emitter.off('editor-input', handleInput)
+    }
+  }, [autoPullOnOpen, check])
 
   useEffect(() => {
     if (!configured || !activeFilePath) return
@@ -278,7 +359,7 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
       }}
     />
   ) : null
-  const status = state.context === activeContext ? state.status : 'idle'
+  const status = conflict ? 'conflict' : state.context === activeContext ? state.status : 'idle'
 
   return {
     configured,
@@ -294,6 +375,9 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
 }
 
 export function PullButton(props: PullButtonProps) {
+  const t = useTranslations('syncOverview')
+  const a = useTranslations('syncOverview.activity')
+  const offline = useSyncActivity(state => state.offline)
   const {
     configured: isConfigured,
     path: activeFilePath,
@@ -312,43 +396,46 @@ export function PullButton(props: PullButtonProps) {
         {pullStatus === 'pulling' ? (
           <span className="text-xs text-muted-foreground flex items-center gap-1">
             <Loader2 size={12} className="animate-spin" />
-            拉取中...
+            {a('downloading')}
           </span>
         ) : pullStatus === 'conflict' ? (
           /* 冲突状态 - 提示用户处理 */
           <button
+            disabled={offline}
             onClick={handleConflict}
             className="p-0.5 rounded transition-colors hover:bg-red-500/10 text-red-500 flex items-center gap-1"
-            title="处理冲突"
+            title={t('document.resolve')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">有冲突</span>
+            <span className="text-xs">{a('conflict')}</span>
           </button>
         ) : hasUpdate ? (
           /* 有更新可以拉取 */
           <button
+            disabled={offline}
             onClick={handlePull}
             className="p-0.5 rounded transition-colors hover:bg-amber-500/10 text-amber-500 flex items-center gap-1"
-            title="拉取更新"
+            title={t('document.download')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">有更新</span>
+            <span className="text-xs">{a('updated')}</span>
           </button>
         ) : pullStatus === 'checking' ? (
           /* 检查中状态 */
           <span className="text-xs text-muted-foreground flex items-center gap-1">
             <Loader2 size={12} className="animate-spin" />
-            检查中
+            {t('checking')}
           </span>
         ) : (
           /* 无需拉取时也显示可点击的按钮，让用户可以手动拉取 */
           <button
+            disabled={offline}
             onClick={handlePull}
             className="p-0.5 rounded transition-colors hover:bg-accent text-muted-foreground flex items-center gap-1"
-            title="手动拉取远程文件"
+            title={t('document.download')}
           >
             <ArrowDownCircle size={14} />
-            <span className="text-xs">拉取</span>
+            <span className="text-xs">{a('pullLabel')}</span>
           </button>
         )}
       </div>

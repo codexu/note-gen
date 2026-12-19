@@ -316,7 +316,7 @@ export async function getFiles({ path, repo }: { path: string; repo: string }) {
     const fileUrl = `${baseUrl}/projects/${projectId}/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`;
 
     try {
-      const fileResponse = await fetch(fileUrl, {
+      const fileResponse = await encodeFetch(fileUrl, {
         method: 'GET',
         headers,
         proxy

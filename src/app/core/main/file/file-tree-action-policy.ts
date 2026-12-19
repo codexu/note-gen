@@ -1,3 +1,4 @@
+import type { SyncItem } from '@/stores/sync-activity'
 import { Store } from '@tauri-apps/plugin-store'
 
 import { getGiteaConnection } from '@/lib/sync/gitea-connection'
@@ -56,15 +57,23 @@ function resolveFileTreeSyncStatus(
   return 'remote-only'
 }
 
-export function buildFileTreeSyncStatusMap(tree: DirTree[], official?: ReadonlyMap<string, SelfHostedFileStatus>) {
+export function buildFileTreeSyncStatusMap(
+  tree: DirTree[],
+  official?: ReadonlyMap<string, SelfHostedFileStatus>,
+  transfers?: ReadonlyMap<string, SyncItem>,
+) {
   const statuses = new Map<string, FileTreeSyncStatus>()
 
   function visit(item: DirTree, parentPath = ''): FileTreeSyncStatus {
     const path = parentPath ? `${parentPath}/${item.name}` : item.name
     const childStatuses = (item.children ?? []).map(child => visit(child, path))
-    const status = resolveFileTreeSyncStatus(item, childStatuses, official && {
-      status: official.get(path.normalize('NFC')),
-    })
+    const phase = !official && transfers?.get(path)?.phase
+    const status = phase === 'conflict' || phase === 'failed' ? 'error'
+      : phase === 'queued' ? 'dirty' : phase === 'syncing' ? 'loading'
+      : phase === 'synced' && item.isLocale && !item.syncDirty ? 'synced'
+      : resolveFileTreeSyncStatus(item, childStatuses, official && {
+        status: official.get(path.normalize('NFC')),
+      })
     statuses.set(path, status)
     return status
   }

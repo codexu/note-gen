@@ -1291,6 +1291,7 @@ export function TipTapEditor({
             applyAuthoritativeMarkdown(markdown)
           },
         )
+        if (!controller) return
         pendingController = controller
         if (cancelled) await controller.close()
         else {

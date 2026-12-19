@@ -2,12 +2,15 @@
 
 import { exists, lstat, readFile } from '@tauri-apps/plugin-fs'
 
+import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { getCurrentFolder } from '@/lib/path'
 import { getFilePathOptions } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
+import { getFileSyncProofKey } from './file-sync-proof'
+import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
 import { isSyncConfigured } from './sync-manager'
 import { prepareWorkspacePathUpload } from './workspace-path-moves'
 import {
@@ -120,7 +123,7 @@ function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   return true
 }
 
-async function isSafeLocalAsset(path: string): Promise<boolean> {
+export async function isSafeWorkspaceFile(path: string): Promise<boolean> {
   const segments = path.split('/').filter(Boolean)
 
   for (let index = 1; index <= segments.length; index += 1) {
@@ -143,7 +146,7 @@ async function isSafeLocalAsset(path: string): Promise<boolean> {
 }
 
 async function readLocalBytes(path: string): Promise<Uint8Array | null> {
-  if (!await isSafeLocalAsset(path)) return null
+  if (!await isSafeWorkspaceFile(path)) return null
 
   const pathOptions = await getFilePathOptions(path)
   return pathOptions.baseDir
@@ -172,6 +175,7 @@ function scheduleNextFlush(): void {
   if (
     workspaceSwitchPauseDepth > 0
     || !delay
+    || useSyncActivity.getState().offline
     || pendingTasks.size === 0
     || !useArticleStore.getState().syncStaticAssets
   ) {
@@ -193,15 +197,17 @@ function scheduleNextFlush(): void {
   }, Math.max(0, earliestDueAt - Date.now()))
 }
 
-async function uploadChangedStaticAsset(task: StaticAssetTask): Promise<void> {
+async function uploadChangedStaticAsset(task: StaticAssetTask, scope: string): Promise<boolean> {
+  const provider = useSettingStore.getState().primaryBackupMethod
   const isTaskCurrent = () => (
     workspaceSwitchPauseDepth === 0
     && task.workspaceKey === getCurrentWorkspaceKey()
+    && useSyncActivity.getState().scope === scope
     && task.epoch === syncEpoch
     && useArticleStore.getState().syncStaticAssets
     && !isFileDeletionPending(task.path, task.workspaceKey)
   )
-  if (!isTaskCurrent()) return
+  if (!isTaskCurrent()) return false
 
   const taskKey = getTaskKey(task.workspaceKey, task.path)
   const immediateUpload = immediateUploads.get(taskKey)
@@ -213,19 +219,20 @@ async function uploadChangedStaticAsset(task: StaticAssetTask): Promise<void> {
     }
   }
 
-  await withStaticAssetSyncLock(task.path, async operationKey => {
+  return withStaticAssetSyncLock(task.path, async operationKey => {
     await prepareWorkspacePathUpload(task.path)
     const localBytes = await readLocalBytes(task.path)
-    if (!localBytes || !isTaskCurrent()) return
+    if (!localBytes) throw new Error('Attachment unavailable')
+    if (!isTaskCurrent()) return false
     if (await matchesRememberedStaticAssetContent(task.path, localBytes, operationKey)) {
       markTaskRemote(task.path)
-      return
+      return true
     }
 
     let remoteBytes: Uint8Array | null = null
     try {
       remoteBytes = await downloadRemoteBytes(task.path)
-      if (!isTaskCurrent()) return
+      if (!isTaskCurrent()) return false
     } catch {
       // A missing or temporarily unreadable remote file still needs an upload attempt.
     }
@@ -234,13 +241,14 @@ async function uploadChangedStaticAsset(task: StaticAssetTask): Promise<void> {
         await createStaticAssetSyncMarker(task.path, localBytes, operationKey),
       )
       markTaskRemote(task.path)
-      return
+      return true
     }
 
-    if (!isTaskCurrent()) return
+    if (!isTaskCurrent()) return false
 
     const latestLocalBytes = await readLocalBytes(task.path)
-    if (!latestLocalBytes || !isTaskCurrent()) return
+    if (!latestLocalBytes) throw new Error('Attachment unavailable')
+    if (!isTaskCurrent()) return false
     if (!bytesEqual(localBytes, latestLocalBytes)) {
       if (await matchesRememberedStaticAssetContent(
         task.path,
@@ -248,14 +256,14 @@ async function uploadChangedStaticAsset(task: StaticAssetTask): Promise<void> {
         operationKey,
       )) {
         markTaskRemote(task.path)
-        return
+        return true
       }
       if (remoteBytes && bytesEqual(latestLocalBytes, remoteBytes)) {
         rememberStaticAssetSyncMarker(
           await createStaticAssetSyncMarker(task.path, latestLocalBytes, operationKey),
         )
         markTaskRemote(task.path)
-        return
+        return true
       }
     }
 
@@ -264,22 +272,29 @@ async function uploadChangedStaticAsset(task: StaticAssetTask): Promise<void> {
       latestLocalBytes,
       operationKey,
     )
-    if (!isTaskCurrent()) return
+    if (!isTaskCurrent()) return false
+    const guard = await captureWorkspaceRemoteWriteGuard(task.path, provider, true, latestLocalBytes)
+    const assertCurrent = async () => {
+      await guard?.()
+      if (!isTaskCurrent() || await getFileSyncProofKey('', provider) !== scope) throw new Error('SYNC_SWITCH_STALE')
+    }
+    await assertCurrent()
     const sha = await uploadRemoteBytes(
       task.path,
       latestLocalBytes,
       `Upload file: ${task.path}`,
-      getRemoteContentType(task.path),
+      getRemoteContentType(task.path), 'workspace', undefined, provider, assertCurrent,
     )
     rememberStaticAssetSyncMarker(marker)
     if (isTaskCurrent()) {
       useArticleStore.getState().markFileRemote(task.path, sha)
     }
+    return isTaskCurrent()
   })
 }
 
-async function drainPendingTasks(force: boolean): Promise<void> {
-  if (workspaceSwitchPauseDepth > 0) return
+async function drainPendingTasks(force: boolean, paths?: ReadonlySet<string>): Promise<void> {
+  if (workspaceSwitchPauseDepth > 0 || useSyncActivity.getState().offline) return
 
   const articleState = useArticleStore.getState()
   if (!articleState.syncStaticAssets) {
@@ -300,7 +315,7 @@ async function drainPendingTasks(force: boolean): Promise<void> {
   }
 
   const hasReadyTask = Array.from(pendingTasks.values()).some(task => (
-    task.workspaceKey === workspaceKey && (force || task.dueAt <= now)
+    task.workspaceKey === workspaceKey && (!paths || paths.has(task.path)) && (force || task.dueAt <= now)
   ))
   if (!hasReadyTask) return
 
@@ -313,7 +328,7 @@ async function drainPendingTasks(force: boolean): Promise<void> {
   }
   if (!await isSyncConfigured()) {
     for (const task of pendingTasks.values()) {
-      if (task.workspaceKey === workspaceKey && (force || task.dueAt <= now)) {
+      if (task.workspaceKey === workspaceKey && (!paths || paths.has(task.path)) && (force || task.dueAt <= now)) {
         task.dueAt = Number.POSITIVE_INFINITY
       }
     }
@@ -322,7 +337,7 @@ async function drainPendingTasks(force: boolean): Promise<void> {
 
   const tasks: StaticAssetTask[] = []
   for (const [key, task] of pendingTasks) {
-    if (task.workspaceKey === workspaceKey && (force || task.dueAt <= now)) {
+    if (task.workspaceKey === workspaceKey && (!paths || paths.has(task.path)) && (force || task.dueAt <= now)) {
       pendingTasks.delete(key)
       tasks.push(task)
     }
@@ -332,11 +347,19 @@ async function drainPendingTasks(force: boolean): Promise<void> {
     if (task.workspaceKey !== getCurrentWorkspaceKey()) return
     if (!useArticleStore.getState().syncStaticAssets) return
 
+    const { scope, files } = useSyncActivity.getState()
+    if (files.get(task.path)?.action !== 'asset' || task.epoch !== syncEpoch || !scope) continue
+    const transfer = updateTransfer(task.path, 'asset', 'syncing')
     try {
-      await uploadChangedStaticAsset(task)
+      if (scope !== await getFileSyncProofKey('', useSettingStore.getState().primaryBackupMethod)
+        || !await uploadChangedStaticAsset(task, scope)) throw new Error('SYNC_SWITCH_STALE')
+      if (useSyncActivity.getState().files.get(task.path) === transfer) updateTransfer(task.path, 'asset', 'synced')
     } catch (error) {
       const attempts = task.attempts + 1
       const taskKey = getTaskKey(task.workspaceKey, task.path)
+      if (!useArticleStore.getState().syncStaticAssets && useSyncActivity.getState().files.get(task.path) === transfer) {
+        updateTransfer(task.path, 'asset', 'queued')
+      }
       if (
         workspaceSwitchPauseDepth > 0
         || task.workspaceKey !== getCurrentWorkspaceKey()
@@ -346,16 +369,18 @@ async function drainPendingTasks(force: boolean): Promise<void> {
       ) {
         continue
       }
-      if (pendingTasks.has(taskKey)) {
+      if (pendingTasks.has(taskKey) || useSyncActivity.getState().files.get(task.path) !== transfer) {
         continue
       }
-      if (attempts < MAX_UPLOAD_ATTEMPTS) {
+      if (attempts < MAX_UPLOAD_ATTEMPTS && !force) {
+        updateTransfer(task.path, 'asset', 'queued')
         pendingTasks.set(taskKey, {
           ...task,
           attempts,
           dueAt: Date.now() + Math.max(delay, 1000),
         })
       } else {
+        updateTransfer(task.path, 'asset', 'failed', error)
         console.error(`[StaticAssetSyncQueue] Failed to upload ${task.path}:`, error)
       }
     }
@@ -376,6 +401,9 @@ export function enqueueStaticAssetSync(
 
   const workspaceKey = getCurrentWorkspaceKey()
   const delay = getAutoSyncDelay()
+  const method = useSettingStore.getState().primaryBackupMethod
+  if (method === 'selfHosted' || method === 'local' || useSyncActivity.getState().managedFolder) return
+  updateTransfer(normalizedPath, 'asset', 'queued')
   pendingTasks.set(getTaskKey(workspaceKey, normalizedPath), {
     path: normalizedPath,
     workspaceKey,
@@ -420,7 +448,7 @@ export async function uploadStaticAssetNow(
 }
 
 export async function flushPendingStaticAssetSync(
-  options: { force?: boolean } = {},
+  options: { force?: boolean; paths?: string[] } = {},
 ): Promise<void> {
   clearFlushTimer()
 
@@ -429,7 +457,7 @@ export async function flushPendingStaticAssetSync(
     if (!options.force) return
   }
 
-  const flush = drainPendingTasks(options.force === true)
+  const flush = drainPendingTasks(options.force === true, options.paths && new Set(options.paths))
   activeFlush = flush
   try {
     await flush

@@ -1,3 +1,4 @@
+import { updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { Store } from '@tauri-apps/plugin-store'
 import { getGiteaConnection, getGiteaEndpoint } from './gitea-connection'
 import { getSyncMetadataKey } from './sync-context'
@@ -24,7 +25,7 @@ import { BaseDirectory, exists, mkdir, readFile, remove, writeFile } from '@taur
 import { dirname, join } from '@tauri-apps/api/path'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { normalizeRelativePath } from '@/lib/path'
-import { decodeSyncText, isBinaryFilePath, syncContentBytes } from './file-content'
+import { decodeSyncText, isBinaryFilePath, sameFileBytes, syncContentBytes } from './file-content'
 import { isBM25CacheFile, shouldExclude } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
 import {
@@ -196,6 +197,14 @@ export class SyncManager {
   async pushFile(rawPath: string, content: string | Uint8Array, overwrite = false): Promise<SyncResult> {
     const path = normalizeRelativePath(rawPath)
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
+    const previous = useSyncActivity.getState().files.get(path)
+    const scope = useSyncActivity.getState().scope
+    const recordPush = (success: boolean, error?: unknown) => {
+      const activity = useSyncActivity.getState()
+      if (!/\.md$/i.test(path) || !scope || scope !== activity.scope || !proofWorkspaceIsCurrent() || activity.files.get(path) !== previous
+        || previous?.phase === 'conflict' || previous?.phase === 'syncing' || previous?.phase === 'queued') return
+      updateTransfer(path, 'push', success ? 'synced' : 'failed', error)
+    }
     if (isFileDeletionPending(path)) {
       return { success: true, action: 'none', message: '文件正在删除' }
     }
@@ -223,7 +232,7 @@ export class SyncManager {
       const platform = await this.getCurrentPlatform() as 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder'
       await prepareWorkspacePathUpload(path)
       const metadataKey = await getSyncMetadataKey(path, platform)
-      const proofKey = /^notegen-wiki-data:/m.test(decodeSyncText(path, bytes) || '')
+      const proofKey = /\.md$/i.test(path)
         ? await getFileSyncProofKey(path, platform).catch(() => null) : null
       const acceptedVersion = overwrite
         ? await getWorkspaceOverwriteVersion(path, platform)
@@ -251,13 +260,16 @@ export class SyncManager {
         }
         if (platform === 's3') useSyncStore.getState().updateS3FileEtag(path, version)
         if (platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, version)
+        recordPush(true)
         await this.logSync(path, 'push', true)
         return { success: true, action: 'push', message: '推送成功' }
       }
 
+      recordPush(false, '推送失败')
       await this.logSync(path, 'push', false, '推送失败')
       return { success: false, action: 'push', error: '推送失败' }
     } catch (error) {
+      recordPush(false, error)
       await this.logSync(path, 'push', false, String(error))
       return { success: false, action: 'push', error: String(error) }
     }
@@ -271,11 +283,12 @@ export class SyncManager {
     // Direct pulls capture at function entry. Callers that perform version
     // checks first pass the revision captured before those awaits.
     initialEditorMutationRevision = getEditorPathMutationRevision(normalizeRelativePath(rawPath)),
-    localGuard?: { expectedHash?: string; expectedMissing?: boolean; proofKey?: string | null; expectedRemoteHash?: string },
+    localGuard?: { expectedHash?: string; expectedMissing?: boolean; proofKey?: string | null; expectedRemoteHash?: string; isCurrent?: () => boolean },
   ): Promise<SyncResult> {
     const path = normalizeRelativePath(rawPath)
     if (isBM25CacheFile(path)) return { success: true, action: 'none', message: '文件被排除在同步之外' }
     const proofWorkspaceIsCurrent = captureFileSyncWorkspaceGuard()
+    const initialScope = useSyncActivity.getState().scope
     if (isFileDeletionPending(path)) return { success: true, action: 'none', message: '文件正在删除' }
     try {
       const store = await Store.load('store.json')
@@ -291,15 +304,16 @@ export class SyncManager {
       const localPathOptions = workspace.isCustom
         ? { path: await join(workspace.path, safePath), baseDir: undefined }
         : { path: `article/${safePath}`, baseDir: BaseDirectory.AppData }
-      const localPathIsCurrent = () => getEditorPathMutationRevision(path) === initialEditorMutationRevision
+      const revisionIsCurrent = () => getEditorPathMutationRevision(path) === initialEditorMutationRevision
         && !isFileDeletionPending(path)
+      const localPathIsCurrent = () => revisionIsCurrent() && (localGuard?.isCurrent?.() ?? true)
       await retryWorkspacePathMoves()
       const pullMetadataKey = await getSyncMetadataKey(path, platform)
       const proofKey = /\.md$/i.test(path) ? await getFileSyncProofKey(path, platform).catch(() => null) : null
       if (localGuard?.proofKey && localGuard.proofKey !== proofKey) throw new Error('SYNC_SWITCH_STALE')
       const targetIsCurrent = async () => {
         const currentWorkspace = await getWorkspacePath()
-        return proofWorkspaceIsCurrent() && currentWorkspace.path === workspace.path && currentWorkspace.isCustom === workspace.isCustom
+        return proofWorkspaceIsCurrent() && (!initialScope || initialScope === useSyncActivity.getState().scope) && currentWorkspace.path === workspace.path && currentWorkspace.isCustom === workspace.isCustom
           && !await store.get('platformSwitchRecovery')
           && await this.getCurrentPlatform() === platform && await getSyncMetadataKey(path, platform) === pullMetadataKey
           && (!localGuard?.proofKey || await getFileSyncProofKey(path, platform) === localGuard.proofKey)
@@ -324,18 +338,19 @@ export class SyncManager {
           throw new Error('SYNC_SWITCH_STALE')
         }
         const decodedContent = decodeSyncText(path, remoteFile.content)
+        if (/\.md$/i.test(path) && decodedContent === undefined) throw new Error('Invalid Markdown encoding')
         const acceptedVersion = remoteFile.version
 
         if (!await prepareActiveEditorDeactivationDurably(path)) {
           return { success: false, action: 'none', error: '编辑器正在处理未完成的内容' }
         }
-        const writeCapturedFile = async (content: Uint8Array) => {
+        const writeCapturedFile = async (content: Uint8Array, createNew = false) => {
           // Never resolve the workspace again during rollback: it may already
           // have changed while an older pull was waiting on disk or network.
           const parent = await dirname(localPathOptions.path)
           const options = localPathOptions.baseDir ? { baseDir: localPathOptions.baseDir } : {}
           if (parent && parent !== '.') await mkdir(parent, { ...options, recursive: true })
-          await writeFile(localPathOptions.path, content, options)
+          await writeFile(localPathOptions.path, content, { ...options, createNew })
         }
         const applyPull = () => runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
           if (!localPathIsCurrent()) return false
@@ -352,7 +367,11 @@ export class SyncManager {
             || (localGuard?.expectedHash !== undefined
               && (stableContent === null || await calculateFileSha(stableContent) !== localGuard.expectedHash))) return false
 
-          const restoreStableContent = async () => {
+          const restoreStableContent = async (verifyWritten = true) => {
+            if (verifyWritten) {
+              const latest = await readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
+              if (!sameFileBytes(latest, remoteFile.content)) return
+            }
             if (stableContent !== null) {
               await writeCapturedFile(stableContent)
               return
@@ -372,10 +391,15 @@ export class SyncManager {
             return false
           }
 
+          if (stableContent !== null && localGuard) {
+            const latest = await readFile(localPathOptions.path, { baseDir: localPathOptions.baseDir })
+            if (!sameFileBytes(latest, stableContent) || !localPathIsCurrent() || hasQueuedSave()) return false
+          }
           try {
-            await writeCapturedFile(remoteFile.content)
+            await writeCapturedFile(remoteFile.content, stableContent === null)
           } catch (error) {
-            await restoreStableContent()
+            // Exclusive creation may have lost a race to another writer.
+            if (stableContent !== null) await restoreStableContent(false)
             throw error
           }
 
@@ -405,14 +429,14 @@ export class SyncManager {
         // final content verification and handing the snapshot to the editor.
         void (async () => {
           const metadataAccepted = await runWorkspacePathPullWrite(async () => {
-            if (!await targetIsCurrent() || !localPathIsCurrent()) return false
+            if (!await targetIsCurrent() || !revisionIsCurrent()) return false
             if (acceptedVersion) await setLocalRecordedSha(path, acceptedVersion, pullMetadataKey)
             await updateFileSyncTime(path, pullMetadataKey)
             return true
           })
           if (!metadataAccepted) return
-          const proofIsCurrent = () => proofWorkspaceIsCurrent() && localPathIsCurrent()
-          if (proofKey && proofIsCurrent() && /^notegen-wiki-data:/m.test(decodedContent || '')
+          const proofIsCurrent = () => proofWorkspaceIsCurrent() && revisionIsCurrent()
+          if (proofKey && proofIsCurrent()
             && proofKey === await getFileSyncProofKey(path, platform).catch(() => null)) {
             await recordFileSyncProof(proofKey, remoteFile.content, acceptedVersion, proofIsCurrent)
           }
@@ -436,6 +460,10 @@ export class SyncManager {
    * 删除远程文件
    */
   async deleteRemoteFile(path: string): Promise<SyncResult> {
+    const scope = useSyncActivity.getState().scope
+    const recordDeletion = (success: boolean, error?: unknown) => {
+      if (scope && useSyncActivity.getState().scope === scope) updateTransfer(path, 'delete', success ? 'synced' : 'failed', error)
+    }
     try {
       if (await this.getCurrentPlatform() === 'selfHosted') {
         const [{ enqueueFileSnapshot }, { getSelfHostedSyncRuntime }] = await Promise.all([
@@ -474,13 +502,16 @@ export class SyncManager {
       }
 
       if (success) {
+        recordDeletion(true)
         await this.logSync(path, 'delete', true)
         return { success: true, action: 'delete', message: '删除成功' }
       }
 
+      recordDeletion(false, '删除失败')
       await this.logSync(path, 'delete', false, '删除失败')
       return { success: false, action: 'delete', error: '删除失败' }
     } catch (error) {
+      recordDeletion(false, error)
       await this.logSync(path, 'delete', false, String(error))
       return { success: false, action: 'delete', error: String(error) }
     }
@@ -566,7 +597,7 @@ export class SyncManager {
 
       if (syncResult.action === 'pull') {
         // 拉取远程版本
-        const result = await this.pullFile(path, initialEditorMutationRevision)
+        const result = await this.pullFile(path, initialEditorMutationRevision, syncResult.localGuard)
         this.state.lastSyncTime = Date.now()
         this.state.lastSyncSha = remoteSha || ''
         return result
@@ -674,23 +705,35 @@ export class SyncManager {
       return null
     }
     // 比较版本，决定是否需要拉取
-    const syncResult = await compareFileVersions(path)
+    const current = captureFileSyncWorkspaceGuard()
+    const before = useSyncActivity.getState().files.get(path)
+    if (useSyncActivity.getState().offline || before?.phase === 'syncing') return null
+    let syncResult: Awaited<ReturnType<typeof compareFileVersions>>
+    try {
+      syncResult = await compareFileVersions(path)
+    } catch (error) {
+      if (current() && await this.getCurrentPlatform() === platform && useSyncActivity.getState().files.get(path) === before
+        && (!before || before.phase === 'synced' || before.action === 'pull')) updateTransfer(path, 'pull', 'failed', error)
+      return null
+    }
+    if (!current() || await this.getCurrentPlatform() !== platform || useSyncActivity.getState().files.get(path) !== before) return null
+    if (syncResult.confirmed && (!before || before.phase !== 'synced')) updateTransfer(path, 'check', 'synced')
 
     if (syncResult.action === 'pull') {
-      const result = await this.pullFile(path, initialEditorMutationRevision)
+      const entry = updateTransfer(path, 'pull', 'syncing')
+      const result = await this.pullFile(path, initialEditorMutationRevision, syncResult.localGuard)
+      if ((!result.success || result.action !== 'pull') && current() && useSyncActivity.getState().files.get(path) === entry) {
+        updateTransfer(path, 'pull', 'failed', result.error)
+      }
       if (result.success && result.action === 'pull') {
         return { updated: true, content: result.content }
       }
       return { updated: result.success }
     }
 
-    // WebDAV conflicts require an explicit choice before either copy is replaced.
-    if (syncResult.action === 'conflict' && platform !== 'webdav') {
-      const result = await this.pullFile(path, initialEditorMutationRevision)
-      if (result.success && result.action === 'pull') {
-        return { updated: true, content: result.content }
-      }
-      return { updated: result.success }
+    // Keep both versions untouched until the editor opens a comparison.
+    if (syncResult.action === 'conflict' && useSyncActivity.getState().files.get(path)?.phase !== 'conflict') {
+      updateTransfer(path, 'pull', 'conflict')
     }
 
     return null

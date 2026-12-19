@@ -2,7 +2,7 @@
 
 import { getGiteaConnection, getGiteaEndpoint } from '@/lib/sync/gitea-connection'
 import { History, ExternalLink, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
 import useArticleStore from '@/stores/article'
@@ -10,21 +10,40 @@ import useSettingStore from '@/stores/setting'
 import { Editor } from '@tiptap/react'
 import { Store } from '@tauri-apps/plugin-store'
 import { getSyncRepoName } from '@/lib/sync/repo-utils'
-import { getFileCommits as getGithubFileCommits, getFiles as getGithubFiles, decodeBase64ToString } from '@/lib/sync/github'
-import { getFileCommits as getGiteeFileCommits, getFiles as getGiteeFiles, decodeBase64ToString as decodeGiteeBase64 } from '@/lib/sync/gitee'
+import { getFileCommits as getGithubFileCommits, getFiles as getGithubFiles } from '@/lib/sync/github'
+import { getFileCommits as getGiteeFileCommits, getFiles as getGiteeFiles } from '@/lib/sync/gitee'
 import { getFileCommits as getGitlabFileCommits, getFileContent as getGitlabFileContent } from '@/lib/sync/gitlab'
 import {
   checkSyncRepoState as checkGiteaRepoState,
   getFileCommits as getGiteaFileCommits,
   getFileContentFromCommit as getGiteaFileContentFromCommit,
 } from '@/lib/sync/gitea'
-import { buildRepoContentPath } from '@/lib/sync/remote-file'
-import { saveLocalFile } from '@/lib/sync/auto-sync'
-import { updateFileSyncTime, updateFileRestoreTime } from '@/lib/sync/conflict-resolution'
+import { decodeSyncText } from '@/lib/sync/file-content'
+import { buildRepoContentPath, decodeBase64ToBytes } from '@/lib/sync/remote-file'
+import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { getFilePathOptions } from '@/lib/workspace'
+import { saveNoteCopy } from '@/lib/sync/note-copy'
+import { getFileSyncProofKey } from '@/lib/sync/file-sync-proof'
+import { getCurrentEditorWorkspaceRoot, prepareActiveEditorDeactivationDurably, runEditorPathWriteTransaction, markEditorPathMutation } from '@/lib/editor-deactivation'
+import { SyncContentComparison } from '@/components/sync-content-comparison'
+import { Button } from '@/components/ui/button'
+import emitter from '@/lib/emitter'
+import { updateFileRestoreTime } from '@/lib/sync/conflict-resolution'
 import { toast } from '@/hooks/use-toast'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer'
 import { isMobileDevice } from '@/lib/check'
+
+interface CommitEntry {
+  sha?: string
+  id?: string
+  message?: string
+  committed_date?: string
+  created_at?: string
+  author_name?: string
+  author?: { name?: string; full_name?: string }
+  commit?: { message?: string; author?: { name?: string; date?: string } }
+}
 
 interface CommitInfo {
   sha: string
@@ -39,15 +58,31 @@ type SyncProvider = 'github' | 'gitee' | 'gitlab' | 'gitea'
 
 interface HistorySheetProps {
   editor: Editor
+  getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   onMarkdownChange?: (markdown: string) => void
 }
 
-export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }: HistorySheetProps) {
+export function HistorySheet({ editor, getMarkdown, prepareExternalAction, onMarkdownChange }: HistorySheetProps) {
   const t = useTranslations('syncOverview')
-  const { activeFilePath, flushPendingArticleSave } = useArticleStore()
+  const activeFilePath = useArticleStore(state => state.activeFilePath)
+  const flushPendingArticleSave = useArticleStore(state => state.flushPendingArticleSave)
   const primaryBackupMethod = useSettingStore(state => state.primaryBackupMethod)
+  const a = useTranslations('syncOverview.activity')
+  const workspace = useSettingStore(state => state.workspacePath)
   const [isOpen, setIsOpen] = useState(false)
+  const [preview, setPreview] = useState<{ content: string; local: string; sha: string; scope: string } | null>(null)
+  const request = useRef(0)
+  const busy = useRef(false)
+  const read = useRef(() => getMarkdown?.() ?? editor.getMarkdown())
+  read.current = () => getMarkdown?.() ?? editor.getMarkdown()
+  const [applying, setApplying] = useState(false)
+  const historyScope = useRef<string | null>(null)
+  const current = useCallback((token: number) => request.current === token && !editor.isDestroyed
+    && useArticleStore.getState().activeFilePath === activeFilePath
+    && useSettingStore.getState().workspacePath === workspace
+    && useSettingStore.getState().primaryBackupMethod === primaryBackupMethod,
+  [activeFilePath, workspace, primaryBackupMethod, editor])
   const [history, setHistory] = useState<CommitInfo[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [restoringSha, setRestoringSha] = useState<string | null>(null)
@@ -73,25 +108,29 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
   const loadHistory = useCallback(async () => {
     if (!activeFilePath) return
 
+    const token = ++request.current
     setIsLoading(true)
+    setHistory([])
     try {
+      const scope = await getFileSyncProofKey(activeFilePath, primaryBackupMethod)
+      if (!scope || !current(token)) return
       const provider = await getProvider()
       if (!provider) return
 
       const gitea = provider === 'gitea' ? await getGiteaConnection() : undefined
       const repo = await getSyncRepoName(provider)
-      let commits: any[] = []
+      let commits: CommitEntry[] = []
       let giteaBranch: string | undefined
 
       switch (provider) {
         case 'github': {
           const result = await getGithubFileCommits({ path: activeFilePath, repo })
-          commits = (Array.isArray(result) ? result : []) as any[]
+          commits = (Array.isArray(result) ? result : []) as CommitEntry[]
           break
         }
         case 'gitee': {
           const result = await getGiteeFileCommits({ path: activeFilePath, repo })
-          commits = (Array.isArray(result) ? result : []) as any[]
+          commits = (Array.isArray(result) ? result : []) as CommitEntry[]
           break
         }
         case 'gitlab': {
@@ -151,18 +190,20 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
         }
       }
 
-      const historyData = commits.slice(0, 10).map((commit: any) => {
+      const historyData = commits.slice(0, 10).map(commit => {
         const sha = commit.sha || commit.id || ''
         return {
           sha: sha.slice(0, 7),
           fullSha: sha, // 保存完整 SHA，用于恢复功能
           message: commit.commit?.message || commit.message || 'No message',
-          author: commit.commit?.author?.name || commit.author?.name || commit.author_name || 'Unknown',
+          author: commit.commit?.author?.name || commit.author?.name || commit.author?.full_name || commit.author_name || 'Unknown',
           date: new Date(commit.commit?.author?.date || commit.created_at || commit.committed_date || Date.now()),
           url: getCommitUrl(sha)
         }
       })
 
+      if (!current(token) || scope !== await getFileSyncProofKey(activeFilePath, primaryBackupMethod) || !current(token)) return
+      historyScope.current = scope
       setHistory(historyData)
       setProvider(provider)
       setRepoInfo({
@@ -175,51 +216,52 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
       })
     } catch (error) {
       console.error('Failed to load history:', error)
-      toast({
-        title: '加载失败',
-        description: '无法加载提交历史',
+      if (current(token)) toast({
+        title: a('historyFailed'),
         variant: 'destructive'
       })
     } finally {
-      setIsLoading(false)
+      if (current(token)) setIsLoading(false)
     }
-  }, [activeFilePath, getProvider])
+  }, [a, activeFilePath, current, getProvider, primaryBackupMethod])
 
-  // Restore file from specific commit
-  const restoreVersion = useCallback(async (commitSha: string) => {
+  const previewVersion = useCallback(async (commitSha: string) => {
     if (!activeFilePath || restoringSha) return
     if (prepareExternalAction && !prepareExternalAction()) return
 
+    const token = ++request.current
     setRestoringSha(commitSha)
     try {
       const provider = await getProvider()
       if (!provider) return
 
       const repo = await getSyncRepoName(provider)
-      let content = ''
+      if (!/^[a-f0-9]{40,64}$/i.test(commitSha)) throw new Error(a('unreadable'))
+      let content: string | undefined
+      const decode = (base64: string) => decodeSyncText(activeFilePath, decodeBase64ToBytes(base64))
 
       switch (provider) {
         case 'github': {
           const fileInfo = await getGithubFiles({ path: activeFilePath, repo, ref: commitSha })
-          if (fileInfo?.content) {
-            content = decodeBase64ToString(fileInfo.content)
+          if (typeof fileInfo?.content === 'string') {
+            content = decode(fileInfo.content)
           }
           break
         }
         case 'gitee': {
           const fileInfo = await getGiteeFiles({ path: activeFilePath, repo, ref: commitSha })
-          if (fileInfo?.content) {
+          if (typeof fileInfo?.content === 'string') {
             // Gitee 也是 base64 编码
-            content = decodeGiteeBase64(fileInfo.content)
+            content = decode(fileInfo.content)
           }
           break
         }
         case 'gitlab': {
           try {
             const fileInfo = await getGitlabFileContent({ path: activeFilePath, ref: commitSha, repo })
-            if (fileInfo?.content) {
+            if (typeof fileInfo?.content === 'string') {
               // GitLab 返回的是 base64 编码内容，需要解码
-              content = decodeBase64ToString(fileInfo.content)
+              content = decode(fileInfo.content)
             }
           } catch (e) {
             console.error('[HistorySheet] GitLab 获取内容失败:', e)
@@ -230,9 +272,9 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
           try {
             // 使用 getFileContentFromCommit 通过 Git tree API 获取特定 commit 的文件内容
             const fileInfo = await getGiteaFileContentFromCommit({ path: activeFilePath, ref: commitSha, repo, expectedRevision: repoInfo.giteaRevision })
-            if (fileInfo && fileInfo.content) {
+            if (fileInfo && typeof fileInfo.content === 'string') {
               // Gitea 返回的是 base64 编码内容，需要解码
-              content = decodeGiteeBase64(fileInfo.content)
+              content = decode(fileInfo.content)
             }
           } catch (e) {
             console.error('[HistorySheet] Gitea 获取内容失败:', e)
@@ -242,64 +284,84 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
       }
 
 
-      if (content) {
-        // The remote request may take long enough for an image upload or AI
-        // edit to start after the initial check. Never overwrite that work.
-        if (prepareExternalAction && !prepareExternalAction()) return
-        await flushPendingArticleSave(activeFilePath)
-        // 保存到本地文件
-        await saveLocalFile(activeFilePath, content)
-
-        // 更新编辑器内容；轻量模式不触发 Tiptap 全文解析。
-        if (onMarkdownChange) {
-          onMarkdownChange(content)
-        } else {
-          editor.commands.clearContent()
-          editor.commands.setContent(content, { contentType: 'markdown' })
-        }
-
-        // 更新同步时间和恢复时间
-        await updateFileSyncTime(activeFilePath)
-        await updateFileRestoreTime(activeFilePath)
-
-        toast({
-          title: '已恢复',
-          description: '已从历史版本恢复文件'
-        })
-
-        setIsOpen(false)
-      }
+      const scope = await getFileSyncProofKey(activeFilePath, primaryBackupMethod)
+      if (!current(token)) return
+      if (content === undefined || !scope || historyScope.current !== scope) throw new Error(a('unreadable'))
+      setPreview({ content, sha: commitSha, local: read.current(), scope })
     } catch (error) {
-      console.error('Failed to restore version:', error)
-      toast({
-        title: '恢复失败',
-        description: '无法从历史版本恢复文件',
-        variant: 'destructive'
-      })
+      if (current(token)) toast({ title: a('historyFailed'), description: String(error), variant: 'destructive' })
     } finally {
-      setRestoringSha(null)
+      if (current(token)) setRestoringSha(null)
     }
-  }, [
-    activeFilePath,
-    editor,
-    flushPendingArticleSave,
-    getProvider,
-    onMarkdownChange,
-    prepareExternalAction,
-    repoInfo.giteaRevision,
-    restoringSha,
-  ])
+  }, [activeFilePath, restoringSha, getProvider, prepareExternalAction, repoInfo.giteaRevision, primaryBackupMethod, current, a])
 
-  // Load history when sheet opens
-  useEffect(() => {
-    if (isOpen && activeFilePath) {
-      loadHistory()
+  const applyVersion = async (asCopy: boolean) => {
+    if (!preview || !activeFilePath || busy.current || (prepareExternalAction && !prepareExternalAction())) return
+    const token = request.current
+    const path = activeFilePath
+    const stable = () => current(token) && read.current() === preview.local
+    const assertStable = async () => {
+      if (preview.scope !== await getFileSyncProofKey(path, primaryBackupMethod) || !stable()) throw new Error(a('changed'))
     }
-  }, [isOpen, activeFilePath, loadHistory])
+    busy.current = true
+    setApplying(true)
+    try {
+      await assertStable()
+      if (asCopy) {
+        const copy = await saveNoteCopy(path, preview.content, preview.sha.slice(0, 7), stable)
+        await assertStable()
+        emitter.emit('article-saved', { path: copy, content: preview.content })
+        toast({ title: a('copied', { path: copy }) })
+      } else {
+        if (!await prepareActiveEditorDeactivationDurably(path)) return
+        await flushPendingArticleSave(path)
+        const options = await getFilePathOptions(path)
+        const root = await getCurrentEditorWorkspaceRoot()
+        const fs = { baseDir: options.baseDir }
+        await assertStable()
+        if (await readTextFile(options.path, fs) !== preview.local) throw new Error(a('changed'))
+        const copy = await saveNoteCopy(path, preview.local, a('backup'), stable)
+        const saved = await runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
+          await assertStable()
+          if (await readTextFile(options.path, fs) !== preview.local || !stable() || hasQueuedSave()) return false
+          markEditorPathMutation(path)
+          try {
+            await writeTextFile(options.path, preview.content, fs)
+          } catch (error) {
+            await writeTextFile(options.path, preview.local, fs)
+            throw error
+          }
+          if (!stable() || hasQueuedSave()) {
+            await writeTextFile(options.path, preview.local, fs)
+            return false
+          }
+          if (onMarkdownChange) onMarkdownChange(preview.content)
+          else editor.commands.setContent(preview.content, { contentType: 'markdown' })
+          return true
+        }, root)
+        if (!saved || !current(token)) throw new Error(a('changed'))
+        emitter.emit('article-saved', { path, content: preview.content })
+        await updateFileRestoreTime(path).catch(error => console.warn('Unable to record restore time', error))
+        if (!current(token)) return
+        toast({ title: a('restored'), description: a('copied', { path: copy }) })
+      }
+      setIsOpen(false)
+    } catch (error) {
+      if (current(token)) toast({ title: a('historyFailed'), description: String(error), variant: 'destructive' })
+    } finally {
+      busy.current = false
+      setApplying(false)
+    }
+  }
 
   useEffect(() => {
-    setIsOpen(false)
-  }, [primaryBackupMethod])
+    if (isOpen) void loadHistory()
+    return () => { request.current++ }
+  }, [isOpen, loadHistory])
+  useEffect(() => {
+    setPreview(null)
+    setRestoringSha(null)
+  }, [isOpen, activeFilePath, workspace, primaryBackupMethod])
 
   const supportsHistory = primaryBackupMethod === 'github'
     || primaryBackupMethod === 'gitee'
@@ -321,7 +383,18 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
     </button>
   )
 
-  const content = (
+  const content = preview ? (
+    <div className="min-h-0 space-y-3 overflow-auto">
+      <SyncContentComparison localContent={preview.local} remoteContent={preview.content}
+        localLabel={a('local')} remoteLabel={preview.sha.slice(0, 7)} />
+      <p className="text-xs text-muted-foreground">{a('restoreHint')}</p>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" size="sm" disabled={applying} onClick={() => setPreview(null)}>{a('back')}</Button>
+        <Button variant="outline" size="sm" disabled={applying} onClick={() => void applyVersion(true)}>{a('saveCopy')}</Button>
+        <Button size="sm" disabled={applying} onClick={() => void applyVersion(false)}>{a('restore')}</Button>
+      </div>
+    </div>
+  ) : (
     <>
       <div className="flex items-center justify-between mb-2">
         <div className="font-semibold text-sm">{t('historyVersions')}</div>
@@ -344,7 +417,7 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
             target="_blank"
             rel="noopener noreferrer"
             className="text-xs text-muted-foreground hover:text-primary inline-flex items-center gap-1"
-            title="在仓库中打开"
+            title={a('openRepo')}
           >
             <ExternalLink size={10} />
             <span className="truncate max-w-30">{activeFilePath.split('/').pop()}</span>
@@ -354,11 +427,11 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
       <div className="flex-1 overflow-y-auto pr-1">
         {isLoading ? (
           <div className="flex items-center justify-center py-8 text-muted-foreground">
-            加载中...
+            {a('loading')}
           </div>
         ) : history.length === 0 ? (
           <div className="py-8 text-center text-muted-foreground">
-            暂无提交记录
+            {a('emptyHistory')}
           </div>
         ) : (
           <ul className="space-y-2">
@@ -389,16 +462,16 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
                     {commit.author}
                   </p>
                   <button
-                    onClick={() => restoreVersion(commit.fullSha || commit.sha)}
-                    disabled={restoringSha === commit.sha}
+                    onClick={() => previewVersion(commit.fullSha || commit.sha)}
+                    disabled={!!restoringSha}
                     className={cn(
                       'text-xs text-blue-500 hover:text-blue-600 inline-flex items-center gap-1',
-                      restoringSha === commit.sha && 'opacity-50'
+                      restoringSha === commit.fullSha && 'opacity-50'
                     )}
-                    title="恢复此版本"
+                    title={a('preview')}
                   >
                     <RotateCcw size={12} />
-                    {restoringSha === commit.sha ? '恢复中...' : '恢复'}
+                    {restoringSha === (commit.fullSha || commit.sha) ? '…' : a('preview')}
                   </button>
                 </div>
               </li>
@@ -411,7 +484,7 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
 
   if (isMobile) {
     return (
-      <Drawer open={isOpen} onOpenChange={setIsOpen}>
+      <Drawer open={isOpen} onOpenChange={open => { if (!busy.current) setIsOpen(open) }}>
         <DrawerTrigger asChild>
           {trigger}
         </DrawerTrigger>
@@ -428,11 +501,11 @@ export function HistorySheet({ editor, prepareExternalAction, onMarkdownChange }
   }
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={open => { if (!busy.current) setIsOpen(open) }}>
       <PopoverTrigger asChild>
         {trigger}
       </PopoverTrigger>
-      <PopoverContent align="end" side="top" className="w-90 max-h-100 overflow-hidden flex flex-col">
+      <PopoverContent align="end" side="top" className={cn('flex max-h-[80dvh] max-w-[calc(100vw-2rem)] flex-col overflow-hidden', preview ? 'w-[48rem]' : 'w-90')}>
         {content}
       </PopoverContent>
     </Popover>

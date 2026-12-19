@@ -134,6 +134,7 @@ export function FolderItem({
     loadCollapsibleFiles,
     fileTree,
     setFileTree,
+    finishNewEntry,
     vectorIndexedFiles,
     showKnowledgeBaseStatus,
     moveLocalEntry,
@@ -151,6 +152,7 @@ export function FolderItem({
     loadCollapsibleFiles: state.loadCollapsibleFiles,
     fileTree: state.fileTree,
     setFileTree: state.setFileTree,
+    finishNewEntry: state.finishNewEntry,
     vectorIndexedFiles: state.vectorIndexedFiles,
     showKnowledgeBaseStatus: state.showKnowledgeBaseStatus,
     moveLocalEntry: state.moveLocalEntry,
@@ -172,9 +174,6 @@ export function FolderItem({
   const renamePending = isRenaming || Boolean(pendingRenameTarget)
   const deletionPending = pendingDeletionPaths.length > 0 && isFileDeletionPending(path, workspacePath)
   const operationPending = renamePending || deletionPending
-  const cacheTree = cloneDeep(fileTree)
-  const currentFolder = getCurrentFolder(path, cacheTree)
-  const parentFolder = currentFolder?.parent
 
   // 检查文件夹是否被剪切
   const isCut = clipboardOperation === 'cut' && clipboardItems.some(entry => entry.path === path)
@@ -469,68 +468,24 @@ export function FolderItem({
         useArticleStore.getState().finishFileTreeRename(path, targetRelativePath, renameOperationId)
       }
       return
-    } else {
-      // 已有文件夹但名称未改变，直接取消编辑
-      if (item.name !== '' && nextName === item.name) {
-        setIsEditing(false)
+    }
+
+    if (item.name === '' && nextName) {
+      const newFolderPath = joinRelativePath(path, nextName)
+      const pathOptions = await getFilePathOptions(newFolderPath)
+      const options = workspace.isCustom ? undefined : { baseDir: pathOptions.baseDir }
+      if (await exists(pathOptions.path, options)) {
+        setRenameError(t('error.fileExists'))
         return
       }
-
-      // 新建文件夹
-      if (nextName !== '') {
-        // 检查文件夹是否已存在
-        const newFolderPath = joinRelativePath(path, nextName)
-        const pathOptions = await getFilePathOptions(newFolderPath)
-        
-        let isExists = false
-        if (workspace.isCustom) {
-          isExists = await exists(pathOptions.path)
-        } else {
-          isExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
-        }
-        
-        if (isExists) {
-          setRenameError(t('error.fileExists'))
-          setTimeout(() => inputRef.current?.focus(), 0)
-          return
-        } else {
-          // 创建新文件夹
-          if (workspace.isCustom) {
-            await mkdir(pathOptions.path)
-          } else {
-            await mkdir(pathOptions.path, { baseDir: pathOptions.baseDir })
-          }
-          
-          // 更新缓存树
-          if (parentFolder && parentFolder.children) {
-            const index = parentFolder.children?.findIndex(item => item.name === '')
-            parentFolder.children[index].name = nextName
-            parentFolder.children[index].isEditing = false
-            parentFolder.children[index].childrenLoaded = true
-          } else {
-            const index = cacheTree?.findIndex(item => item.name === '')
-            cacheTree[index].name = nextName
-            cacheTree[index].isEditing = false
-            cacheTree[index].childrenLoaded = true
-          }
-        }
-      } else {
-        // 处理空名称情况（取消新建）
-        if (currentFolder?.parent) {
-          const index = currentFolder?.parent?.children?.findIndex(item => item.name === '')
-          if (index !== undefined && index !== -1 && currentFolder?.parent?.children) {
-            currentFolder.parent?.children?.splice(index, 1)
-          }
-        } else {
-          const index = cacheTree.findIndex(item => item.name === '')
-          if (index !== -1) {
-            cacheTree.splice(index, 1)
-          }
-        }
-      }
-    } 
+      if (useSettingStore.getState().workspacePath !== workspacePath) return
+      await mkdir(pathOptions.path, options)
+      if (useSettingStore.getState().workspacePath !== workspacePath) return
+      finishNewEntry(item, nextName.trim())
+    } else if (item.name === '') {
+      finishNewEntry(item)
+    }
     setIsEditing(false)
-    setFileTree(cacheTree)
   }
 
 
@@ -788,18 +743,7 @@ export function FolderItem({
   function handleEditEnd() {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
-    if (currentFolder?.parent) {
-      const index = currentFolder?.parent?.children?.findIndex(item => item.name === '')
-      if (index !== undefined && index !== -1 && currentFolder?.parent?.children) {
-        currentFolder.parent?.children?.splice(index, 1)
-      }
-    } else {
-      const index = cacheTree.findIndex(item => item.name === '')
-      if (index !== -1) {
-        cacheTree.splice(index, 1)
-      }
-    }
-    setFileTree(cacheTree)
+    finishNewEntry(item)
     setIsEditing(false)
   }
 

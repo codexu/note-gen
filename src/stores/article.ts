@@ -1188,6 +1188,7 @@ interface NoteState {
   loadFolderRemoteFiles: (folderName: string) => Promise<void>
   newFolder: () => void
   newFile: () => void
+  finishNewEntry: (draft: DirTree, createdName?: string) => void
   newFileOnFolder: (path: string) => Promise<void>
   newFolderInFolder: (path: string) => void
 
@@ -3245,15 +3246,37 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
 
+  finishNewEntry: (draft, createdName) => {
+    if (draft.name !== '') return
+
+    // 写入期间文件监听器可能已更新目录。按父目录和类型在最新树中定位临时节点。
+    const tree = cloneDeep(get().fileTree)
+    const parent = draft.parent && getCurrentFolder(computedParentPath(draft.parent), tree)
+    if (draft.parent && !parent?.isDirectory) return
+    const siblings = parent ? (parent.children ??= []) : tree
+    const index = siblings.findIndex(entry => entry.name === '' && entry.isDirectory === draft.isDirectory)
+    if (index === -1 && !createdName) return
+    if (index !== -1) siblings.splice(index, 1)
+
+    if (createdName) {
+      const existing = siblings.find(entry => entry.name === createdName && entry.isDirectory === draft.isDirectory)
+      if (existing) {
+        // 保留已加载的子目录、文件属性和同步状态。
+        existing.isLocale = true
+      } else {
+        const entry = createLocalTreeNode(createdName, draft.isDirectory, parent)
+        if (entry.isDirectory) entry.childrenLoaded = true
+        siblings.unshift(entry)
+      }
+    }
+    get().setFileTree(tree)
+  },
   newFileOnFolder: async (path: string) => {
+    const workspaceKey = get().fileTreeWorkspaceKey
     if (!await prepareActiveEditorDeactivationDurably(get().activeFilePath)) {
       return
     }
 
-    // 获取 parent folder
-    const cacheTree = cloneDeep(get().fileTree)
-    const currentFolder = path.includes('/') ? getCurrentFolder(path, cacheTree) : cacheTree.find(item => item.name === path)
-    
     // 获取工作区路径信息
     const workspace = await getWorkspacePath()
     
@@ -3261,6 +3284,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const file = `新建文件-${new Date().getTime()}.md`
     const fullPath = `${path}/${file}`
     const pathOptions = await getFilePathOptions(fullPath)
+    if (get().fileTreeWorkspaceKey !== workspaceKey) return
     
     // 写入空文件
     if (await writeSelfHostedWorkspaceText(fullPath, '')) {
@@ -3271,23 +3295,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
       await writeTextFile(pathOptions.path, '', { baseDir: pathOptions.baseDir })
     }
 
-    // 更新树
-    const node = {
-      name: file,
-      isFile: true,
-      isDirectory: false,
-      isSymlink: false,
-      isEditing: false,
-      isLocale: true,
-      parent: currentFolder,
-      sha: '',
-      children: [],
-      childrenLoaded: true
-    }
-
+    if (get().fileTreeWorkspaceKey !== workspaceKey) return
     try {
-      currentFolder?.children?.unshift(node as DirTree)
-      set({ fileTree: cacheTree })
+      get().reconcileLocalFile(fullPath, true)
       await get().setActiveFilePath(
         fullPath,
         true,

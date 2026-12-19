@@ -11,9 +11,8 @@ import { withWorkspacePathMove } from '@/lib/sync/workspace-path-moves'
 import { Copy, Download, ExternalLink, File, FileCode, FileJson, FileLock, FileText, FileUp, FolderOpen, ImageIcon, LoaderCircle, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState, useCallback } from "react";
 import { platform } from '@tauri-apps/plugin-os';
-import { cloneDeep } from "lodash-es";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { computedParentPath, getCurrentFolder } from "@/lib/path";
+import { computedParentPath } from "@/lib/path";
 import { toast } from "@/hooks/use-toast";
 import { useTranslations } from "next-intl";
 import useClipboardStore from "@/stores/clipboard";
@@ -111,8 +110,7 @@ export function FileItem({
   const {
     activeFilePath,
     setActiveFilePath,
-    fileTree,
-    setFileTree,
+    finishNewEntry,
     loadFileTree,
     vectorIndexedFiles,
     showKnowledgeBaseStatus,
@@ -128,8 +126,7 @@ export function FileItem({
   } = useArticleStore(useShallow((state) => ({
     activeFilePath: state.activeFilePath,
     setActiveFilePath: state.setActiveFilePath,
-    fileTree: state.fileTree,
-    setFileTree: state.setFileTree,
+    finishNewEntry: state.finishNewEntry,
     loadFileTree: state.loadFileTree,
     vectorIndexedFiles: state.vectorIndexedFiles,
     showKnowledgeBaseStatus: state.showKnowledgeBaseStatus,
@@ -237,10 +234,6 @@ export function FileItem({
     }
     return <File className={`${iconSize} shrink-0`} />
   }
-
-  const folderPath = path.includes('/') ? path.split('/').slice(0, -1).join('/') : ''
-  // 不需要 cloneDeep，因为 getCurrentFolder 只读取数据不修改
-  const currentFolder = getCurrentFolder(folderPath, fileTree)
 
   // 优化的输入处理，支持输入法
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -373,8 +366,6 @@ export function FileItem({
     const { getFilePathOptions, getWorkspacePath } = await import('@/lib/workspace')
     const workspace = await getWorkspacePath()
     const originalName = item.name
-    const nextTree = cloneDeep(fileTree)
-    const nextFolder = getCurrentFolder(folderPath, nextTree)
     
     let finalName = name
     
@@ -418,20 +409,6 @@ export function FileItem({
         return
       }
       
-      // 更新缓存树中的名称
-      if (operation === 'create' && nextFolder && nextFolder.children) {
-        const fileIndex = nextFolder?.children?.findIndex(file => file.name === originalName)
-        if (fileIndex !== undefined && fileIndex !== -1) {
-          nextFolder.children[fileIndex].name = displayName
-          nextFolder.children[fileIndex].isEditing = false
-        }
-      } else if (operation === 'create') {
-        const fileIndex = nextTree.findIndex(file => file.name === originalName)
-        if (fileIndex !== -1 && fileIndex !== undefined) {
-          nextTree[fileIndex].name = displayName
-          nextTree[fileIndex].isEditing = false
-        }
-      }
       // 确定是重命名现有文件还是创建新文件
       if (operation === 'rename') {
         // 重命名现有文件
@@ -498,82 +475,25 @@ export function FileItem({
           useArticleStore.getState().finishFileTreeRename(path, targetRelativePath, renameOperationId)
         }
       } else {
-        // 创建新文件
         const pathOptions = await getFilePathOptions(targetRelativePath)
-        
-        // 检查文件是否已存在
-        let isExists = false
-        if (workspace.isCustom) {
-          isExists = await exists(pathOptions.path)
-        } else {
-          isExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
-        }
-        
-        if (isExists) {
+        const options = workspace.isCustom ? undefined : { baseDir: pathOptions.baseDir }
+        if (await exists(pathOptions.path, options)) {
           setRenameError(t('error.fileExists'))
-          setTimeout(() => inputRef.current?.focus(), 0)
           return
-        } else {
-          // 创建新文件
-          if (workspace.isCustom) {
-            await writeTextFile(pathOptions.path, '')
-          } else {
-            await writeTextFile(pathOptions.path, '', { baseDir: pathOptions.baseDir })
-          }
         }
-      }
-      if (operation === 'create') setFileTree(nextTree)
-      
-      // 构建新文件的完整路径用于激活文件
-      let newPath = targetRelativePath
-      // 判断 newPath 是否以 / 开头
-      if (newPath.startsWith('/')) {
-        newPath = newPath.slice(1)
-      }
-      if (operation === 'create') {
+
+        if (useSettingStore.getState().workspacePath !== workspacePath) return
+        await writeTextFile(pathOptions.path, '', options)
+        if (useSettingStore.getState().workspacePath !== workspacePath) return
+        finishNewEntry(item, displayName)
         await setActiveFilePath(
-          newPath,
+          targetRelativePath,
           shouldAutoSyncOnInitialRead({ isNewFile: true }),
           { deactivationAlreadyPrepared: true },
         )
       }
-    } else {
-      // 处理取消创建或无变更的情况
-      if (originalName === '') {
-        // 只有当原文件名为空（新建文件）时才删除列表项
-        if (currentFolder && currentFolder.children) {
-          const index = currentFolder?.children?.findIndex(item => item.name === '')
-          if (index !== undefined && index !== -1 && currentFolder?.children) {
-            currentFolder?.children?.splice(index, 1)
-          }
-          setFileTree(fileTree)
-        } else {
-          // 根目录文件：需要克隆 fileTree 来更新
-          const cacheTree = cloneDeep(fileTree)
-          const index = cacheTree.findIndex(item => item.name === '')
-          if (index !== -1) {
-            cacheTree.splice(index, 1)
-          }
-          setFileTree(cacheTree)
-        }
-      } else {
-        // 对于重命名现有文件，如果没有输入新名称，则保持原状态
-        if (currentFolder && currentFolder.children) {
-          const fileIndex = currentFolder?.children?.findIndex(file => file.name === item.name)
-          if (fileIndex !== undefined && fileIndex !== -1) {
-            currentFolder.children[fileIndex].isEditing = false
-          }
-          setFileTree(fileTree)
-        } else {
-          // 根目录文件：需要克隆 fileTree 来更新
-          const cacheTree = cloneDeep(fileTree)
-          const fileIndex = cacheTree.findIndex(file => file.name === item.name)
-          if (fileIndex !== -1 && fileIndex !== undefined) {
-            cacheTree[fileIndex].isEditing = false
-          }
-          setFileTree(cacheTree)
-        }
-      }
+    } else if (originalName === '') {
+      finishNewEntry(item)
     }
 
     setIsEditing(false)
@@ -718,24 +638,10 @@ export function FileItem({
     }
   }
 
-  async function handleEditEnd() {
+  function handleEditEnd() {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
-    if (currentFolder && currentFolder.children) {
-      const index = currentFolder?.children?.findIndex(item => item.name === '')
-      if (index !== undefined && index !== -1 && currentFolder?.children) {
-        currentFolder?.children?.splice(index, 1)
-      }
-      setFileTree(fileTree)
-    } else {
-      // 根目录文件：需要克隆 fileTree 来更新
-      const cacheTree = cloneDeep(fileTree)
-      const index = cacheTree.findIndex(item => item.name === '')
-      if (index !== -1) {
-        cacheTree.splice(index, 1)
-      }
-      setFileTree(cacheTree)
-    }
+    finishNewEntry(item)
     setIsEditing(false)
   }
 

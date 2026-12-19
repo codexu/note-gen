@@ -129,7 +129,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.1"
 core-graphics = "0.23"
-objc2-app-kit = { version = "0.3.1", default-features = false, features = ["NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSCell", "NSControl", "NSImageView", "NSView"] }
+objc2-app-kit = { version = "0.3.1", default-features = false, features = ["NSBitmapImageRep", "NSButton", "NSGraphics", "NSImage", "NSImageRep", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSCell", "NSControl", "NSImageView", "NSView"] }
 objc2-web-kit = { version = "0.3.1", default-features = false, features = ["WKWebView", "WKNavigation", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

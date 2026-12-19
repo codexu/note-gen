@@ -4,6 +4,40 @@ use tauri_plugin_store::StoreExt;
 pub const AUTOSTART_ARG: &str = "--autostart";
 
 #[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn center_window_controls(window: tauri::WebviewWindow, height: f64) -> tauri::Result<()> {
+    use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowStyleMask};
+    use objc2_foundation::NSPoint;
+
+    if (window.label() != "main" && !window.label().starts_with("editor-"))
+        || !(22.0..=80.0).contains(&height)
+    {
+        return Ok(());
+    }
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let Ok(pointer) = target.ns_window() else { return };
+        // AppKit owns the window and its standard buttons. Only access them on the main thread.
+        let Some(native) = (unsafe { pointer.cast::<NSWindow>().as_ref() }) else { return };
+        if native.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return;
+        }
+
+        // Tauri sizes the title bar container. AppKit can still offset its buttons inside it.
+        let center = NSPoint::new(0.0, native.frame().size.height - height / 2.0);
+        for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            let Some(button) = native.standardWindowButton(kind) else { continue };
+            let Some(parent) = (unsafe { button.superview() }) else { continue };
+            let frame = button.frame();
+            let y = parent.convertPoint_fromView(center, None).y - frame.size.height / 2.0;
+            if (frame.origin.y - y).abs() > 0.01 {
+                unsafe { button.setFrameOrigin(NSPoint::new(frame.origin.x, y)) };
+            }
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn forward_editor_history(window: &tauri::Window, redo: bool) {
     let command = if redo { "redo" } else { "undo" };
     // With multiwebview enabled, Wry sends these Command shortcuts to the

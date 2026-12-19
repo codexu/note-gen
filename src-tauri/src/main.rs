@@ -108,6 +108,7 @@ use skills::{
     import_skill, import_skill_zip, install_skill_package, uninstall_skill, validate_skill_package,
 };
 use tray::update_tray_record_toolbar_config;
+use tauri_plugin_window_state::StateFlags;
 use web_clipper::{
     approve_web_clipper_pairing, get_web_clipper_status, list_web_clipper_connections,
     reject_web_clipper_pairing, resolve_web_clipper_request, revoke_web_clipper_connection,
@@ -180,6 +181,8 @@ fn main() {
         // UI 相关插件
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::new()
+            // Older editor sessions saved native decorations before we added custom controls.
+            .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS)
             .with_filter(|label| !label.starts_with("desktop-screenshot-") && !label.starts_with("screenshot-pin-"))
             .build())
         .plugin(tauri_plugin_opener::init())
@@ -192,6 +195,8 @@ fn main() {
         // 注册命令处理器
         .invoke_handler(tauri::generate_handler![
             get_desktop_update_target,
+            #[cfg(target_os = "macos")]
+            window::center_window_controls,
             browser::browser_create,
             browser::browser_set_theme,
             browser::browser_set_bounds,

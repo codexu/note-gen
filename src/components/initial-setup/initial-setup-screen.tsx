@@ -110,7 +110,7 @@ export function InitialSetupScreen({ ready }: { ready: boolean }) {
             'fixed inset-x-0 bottom-0 z-40 flex min-h-0 flex-col overflow-hidden bg-background text-foreground',
             mobile
               ? 'top-0 h-[var(--mobile-viewport-height,100dvh)] translate-y-[var(--mobile-viewport-offset-top,0px)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
-              : 'top-9',
+              : 'top-[var(--title-bar-height)]',
           )}
           onKeyDown={event => event.stopPropagation()}>
           {step === 'welcome' ? (

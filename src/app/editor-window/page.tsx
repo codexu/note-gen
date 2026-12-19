@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
-import { platform } from '@tauri-apps/plugin-os'
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { MoreHorizontal, Pin, PinOff } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
 import { useDocumentMenu } from '@/hooks/use-document-menu'
+import { useDesktopTitleBar } from '@/hooks/use-desktop-title-bar'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -41,7 +41,7 @@ import {
 import { prepareActiveEditorDeactivation } from '@/lib/editor-deactivation'
 import emitter from '@/lib/emitter'
 import { saveEditorText, type EditorTextSaveState } from '@/lib/editor-text-save'
-import { cn } from '@/lib/utils'
+import { WindowTitleBar } from '@/components/window-title-bar'
 import { setRuntimeWorkspaceRoot } from '@/lib/workspace'
 import { PluginCommandPalette } from '@/components/plugins/plugin-command-palette'
 import { PluginHostBridge } from '@/components/plugins/plugin-host-bridge'
@@ -62,7 +62,7 @@ export default function EditorWindowPage() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
-  const [isMacOS, setIsMacOS] = useState(false)
+  const system = useDesktopTitleBar()
   const [alwaysOnTop, setAlwaysOnTop] = useState(false)
   const [pluginSettingsReady, setPluginSettingsReady] = useState(false)
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false)
@@ -158,7 +158,6 @@ export default function EditorWindowPage() {
 
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('session')
-    setIsMacOS(platform() === 'macos')
     if (!id) {
       setError(t('missing'))
       return
@@ -226,23 +225,26 @@ export default function EditorWindowPage() {
     setAlwaysOnTop(next)
   }, [alwaysOnTop])
 
-  if (error && !session) {
-    return <main className="flex min-h-screen items-center justify-center p-8 text-sm text-destructive">{error}</main>
-  }
   if (!session || content === null) {
-    return <main className="flex min-h-screen items-center justify-center"><Spinner /></main>
+    return (
+      <main className="flex h-screen flex-col bg-background">
+        <WindowTitleBar system={system}>
+          <div className="flex-1 self-stretch" data-tauri-drag-region />
+        </WindowTitleBar>
+        <div className="flex flex-1 items-center justify-center p-8">
+          {error ? <span className="text-sm text-destructive">{error}</span> : <Spinner />}
+        </div>
+      </main>
+    )
   }
 
   return (
     <main className="flex h-screen min-h-0 flex-col overflow-hidden bg-background">
-      <header
-        className={cn('flex h-9 shrink-0 items-center border-b bg-background', isMacOS ? 'pl-[70px]' : 'pl-2')}
-        data-tauri-drag-region
-      >
-        {isMacOS ? (
+      <WindowTitleBar system={system}>
+        {system === 'macos' ? (
           <div className="min-w-0 flex-1 self-stretch" data-tauri-drag-region />
         ) : (
-          <span className="min-w-0 flex-1 truncate text-center text-xs text-muted-foreground" title={session.absolutePath} data-tauri-drag-region>
+          <span className="min-w-0 flex-1 truncate pl-2 text-center text-xs text-muted-foreground" title={session.absolutePath} data-tauri-drag-region>
             {session.tab.name}{saving ? ` · ${t('saving')}` : dirty ? ` · ${t('unsaved')}` : ''}
           </span>
         )}
@@ -270,7 +272,7 @@ export default function EditorWindowPage() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </header>
+      </WindowTitleBar>
 
       {error && <div className="border-b px-3 py-2 text-xs text-destructive">{error}</div>}
       <div className="flex min-h-0 flex-1">

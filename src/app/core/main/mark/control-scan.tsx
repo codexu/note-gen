@@ -66,7 +66,6 @@ function cleanupPreviewGeneration(generationId: string) {
   })
 }
 const SCREEN_CAPTURE_PERMISSION_REQUIRED = 'SCREEN_CAPTURE_PERMISSION_REQUIRED'
-const TITLE_BAR_HEIGHT_PX = 36
 const DEFAULT_CROP_BOX_RATIO = 0.5
 
 function isWindowScreenshot(file: ScreenshotImage) {
@@ -638,9 +637,9 @@ export function ControlScan() {
           }}
           style={{
             left: 0,
-            top: TITLE_BAR_HEIGHT_PX,
+            top: 'var(--title-bar-height)',
             width: '100vw',
-            height: `calc(100vh - ${TITLE_BAR_HEIGHT_PX}px)`,
+            height: 'calc(100vh - var(--title-bar-height))',
             transform: 'none',
           }}
         >

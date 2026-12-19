@@ -60,7 +60,7 @@ export function WindowTitleBar({ system, className, children }: {
   return (
     <header
       className={cn(
-        'flex h-[36px] shrink-0 select-none items-center bg-background inset-shadow-[0_-1px] inset-shadow-border',
+        'flex h-[var(--title-bar-height)] shrink-0 select-none items-center bg-background inset-shadow-[0_-1px] inset-shadow-border',
         system === 'macos' && 'pl-[70px]',
         className,
       )}

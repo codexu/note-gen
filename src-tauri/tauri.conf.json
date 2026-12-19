@@ -33,7 +33,8 @@
         "width": 1360,
         "height": 720,
         "dragDropEnabled": false,
-        "titleBarStyle": "Overlay"
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": { "x": 10, "y": 28 }
       }
     ]
   },

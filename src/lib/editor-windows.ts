@@ -1,3 +1,5 @@
+import { LogicalPosition } from '@tauri-apps/api/dpi'
+import { platform } from '@tauri-apps/plugin-os'
 import type { OpenTabInfo } from '@/stores/article'
 import { checkIsTauri } from '@/lib/check'
 import { getDefaultArticleAbsolutePath, getWorkspacePath, isAbsoluteFsPath } from '@/lib/workspace'
@@ -5,6 +7,21 @@ import { editorPathsCouldReferToSameFile, editorPathsReferToSameFile, isEditorPa
 
 export const EDITOR_WINDOW_STORE = 'editor-windows.json'
 const openingEditorWindowPaths = new Set<string>()
+
+function editorWindowOptions(id: string) {
+  const system = platform()
+  return {
+    url: `/editor-window?session=${encodeURIComponent(id)}`,
+    title: 'NoteGen',
+    width: 920,
+    height: 720,
+    dragDropEnabled: false,
+    decorations: system !== 'windows' && system !== 'linux',
+    titleBarStyle: 'overlay',
+    // Match tauri.conf.json. Tao adds y to the native button height to size the title bar.
+    trafficLightPosition: system === 'macos' ? new LogicalPosition(10, 42 - 14) : undefined,
+  } as const
+}
 
 export interface EditorWindowSession {
   version: 1
@@ -198,13 +215,8 @@ async function createEditorWindow(
   await store.save()
 
   const editorWindow = new WebviewWindow(`editor-${id}`, {
-    url: `/editor-window?session=${encodeURIComponent(id)}`,
-    title: 'NoteGen',
-    width: 920,
-    height: 720,
+    ...editorWindowOptions(id),
     center: true,
-    dragDropEnabled: false,
-    titleBarStyle: 'overlay',
   })
 
   return await new Promise<boolean>((resolve) => {
@@ -233,14 +245,7 @@ export async function restoreEditorWindows() {
     if (isEditorPathMutationLocked(session.absolutePath, session.workspaceRoot)) continue
     if ([...openingEditorWindowPaths].some(path => editorPathsReferToSameFile(path, session.absolutePath))) continue
     openingEditorWindowPaths.add(session.absolutePath)
-    const editorWindow = new WebviewWindow(label, {
-      url: `/editor-window?session=${encodeURIComponent(session.id)}`,
-      title: 'NoteGen',
-      width: 920,
-      height: 720,
-      dragDropEnabled: false,
-      titleBarStyle: 'overlay',
-    })
+    const editorWindow = new WebviewWindow(label, editorWindowOptions(session.id))
     const releaseOpeningPath = () => { openingEditorWindowPaths.delete(session.absolutePath) }
     void editorWindow.once('tauri://created', releaseOpeningPath)
     void editorWindow.once('tauri://error', releaseOpeningPath)

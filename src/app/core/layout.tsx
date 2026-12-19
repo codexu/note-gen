@@ -538,7 +538,7 @@ export default function RootLayout({
       <TextSizeProvider>
         <TitleBar minimal={showSetup} menuReady={pluginsReady} />
         {!showSetup && <AppStatus />}
-        <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
+        <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
           {children}
         </main>
         {!showSetup && <SettingsDialog />}

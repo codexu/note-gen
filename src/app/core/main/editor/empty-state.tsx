@@ -283,9 +283,10 @@ export function EmptyState({
   useEffect(() => {
     if (!enableShortcuts) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (useInitialSetupStore.getState().visible) return
+      if (e.defaultPrevented || e.isComposing || e.repeat || useInitialSetupStore.getState().visible) return
       // Cmd/Ctrl + N 创建笔记
-      if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
         e.preventDefault()
         void handleCreateNote()
       }

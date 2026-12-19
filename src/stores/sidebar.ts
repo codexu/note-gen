@@ -23,6 +23,16 @@ export interface SidebarState {
   initSidebarState: () => Promise<void>
 }
 
+export type Panel = 'left' | 'center' | 'right'
+
+export function canTogglePanel(state: Pick<SidebarState, 'leftSidebarVisible' | 'centerPanelVisible' | 'rightSidebarVisible'>, panel: Panel) {
+  // The editor or the right panel must stay open. The left sidebar alone
+  // cannot host a document or conversation.
+  if (panel === 'center') return !state.centerPanelVisible || state.rightSidebarVisible
+  if (panel === 'right') return !state.rightSidebarVisible || state.centerPanelVisible
+  return !state.leftSidebarVisible || state.centerPanelVisible || state.rightSidebarVisible
+}
+
 export const BUILT_IN_LEFT_SIDEBAR_TABS = ['files', 'notes', 'canvases', 'outline'] as const
 export type BuiltInLeftSidebarTab = typeof BUILT_IN_LEFT_SIDEBAR_TABS[number]
 
@@ -117,19 +127,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     await store.save()
   },
   toggleLeftSidebar: async () => {
-    const { leftSidebarVisible, centerPanelVisible, rightSidebarVisible } = get()
-    
-    // 计算当前可见的面板数量
-    const visibleCount = [leftSidebarVisible, centerPanelVisible, rightSidebarVisible].filter(Boolean).length
-    
-    // 如果要关闭左侧面板，需要确保关闭后不会变成"仅左"状态（这是不可能的，因为关闭左侧）
-    // 但要确保不会变成无面板状态
-    if (leftSidebarVisible && visibleCount === 1) {
-      return // 不允许关闭最后一个面板
-    }
-    
-    // 如果要打开左侧面板，总是允许
-    const newState = !leftSidebarVisible
+    if (!canTogglePanel(get(), 'left')) return
+    const newState = !get().leftSidebarVisible
     set({ leftSidebarVisible: newState })
     localStorage.setItem('leftSidebarVisible', String(newState))
     const store = await Store.load('store.json')
@@ -149,23 +148,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     await store.save()
   },
   toggleCenterPanel: async () => {
-    const { leftSidebarVisible, centerPanelVisible, rightSidebarVisible } = get()
-    
-    // 计算当前可见的面板数量
-    const visibleCount = [leftSidebarVisible, centerPanelVisible, rightSidebarVisible].filter(Boolean).length
-    
-    // 如果要关闭中间面板，需要确保关闭后不会变成"仅左"状态
-    if (centerPanelVisible && visibleCount === 2 && leftSidebarVisible && !rightSidebarVisible) {
-      return // 不允许关闭，否则会变成"仅左"状态
-    }
-    
-    // 如果要关闭中间面板，也要确保不会变成无面板状态
-    if (centerPanelVisible && visibleCount === 1) {
-      return // 不允许关闭最后一个面板
-    }
-    
-    // 如果要打开中间面板，总是允许
-    const newState = !centerPanelVisible
+    if (!canTogglePanel(get(), 'center')) return
+    const newState = !get().centerPanelVisible
     set({ centerPanelVisible: newState })
     localStorage.setItem('centerPanelVisible', String(newState))
     const store = await Store.load('store.json')
@@ -174,23 +158,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   },
   rightSidebarVisible: initialState.right,
   toggleRightSidebar: async () => {
-    const { leftSidebarVisible, centerPanelVisible, rightSidebarVisible } = get()
-    
-    // 计算当前可见的面板数量
-    const visibleCount = [leftSidebarVisible, centerPanelVisible, rightSidebarVisible].filter(Boolean).length
-    
-    // 如果要关闭右侧面板，需要确保关闭后不会变成"仅左"状态
-    if (rightSidebarVisible && visibleCount === 2 && leftSidebarVisible && !centerPanelVisible) {
-      return // 不允许关闭，否则会变成"仅左"状态
-    }
-    
-    // 如果要关闭右侧面板，也要确保不会变成无面板状态
-    if (rightSidebarVisible && visibleCount === 1) {
-      return // 不允许关闭最后一个面板
-    }
-    
-    // 如果要打开右侧面板，总是允许
-    const newState = !rightSidebarVisible
+    if (!canTogglePanel(get(), 'right')) return
+    const newState = !get().rightSidebarVisible
     set({ rightSidebarVisible: newState })
     localStorage.setItem('rightSidebarVisible', String(newState))
     const store = await Store.load('store.json')

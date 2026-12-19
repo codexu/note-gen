@@ -18,6 +18,7 @@
     "window-state:default",
     "os:default",
     "core:window:allow-set-always-on-top",
+    "core:window:allow-set-fullscreen",
     "core:window:allow-start-dragging",
     "clipboard:allow-read-image-base64",
     "clipboard:read-all",

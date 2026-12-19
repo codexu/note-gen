@@ -16,7 +16,6 @@ export function DraggableToolbarItem({
   showShortcut = false 
 }: DraggableToolbarItemProps) {
   const {
-    attributes,
     listeners,
     setNodeRef,
     transform,
@@ -34,13 +33,12 @@ export function DraggableToolbarItem({
     <div
       ref={setNodeRef}
       style={style}
-      {...attributes}
       {...listeners}
-      className="relative cursor-grab active:cursor-grabbing"
+      className="relative flex shrink-0 items-center cursor-grab active:cursor-grabbing"
     >
       {children}
       {showShortcut && shortcutNumber !== undefined && (
-        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 h-4 w-4 rounded-full bg-primary text-primary-foreground text-[10px] font-medium flex items-center justify-center pointer-events-none z-10">
+        <span className="absolute -bottom-1 max-[720px]:bottom-0 left-1/2 -translate-x-1/2 h-4 w-4 rounded-full bg-primary text-primary-foreground text-[10px] font-medium flex items-center justify-center pointer-events-none z-10">
           {shortcutNumber}
         </span>
       )}

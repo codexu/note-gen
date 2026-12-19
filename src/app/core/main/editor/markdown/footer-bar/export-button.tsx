@@ -2,7 +2,8 @@
 
 import { Editor } from '@tiptap/react'
 import { Download, FileCode, FileJson, FileText } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import emitter from '@/lib/emitter'
 import { useTranslations } from 'next-intl'
 import {
   DropdownMenu,
@@ -78,6 +79,17 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       setIsOpen(false)
     }
   }, [controls, editor, getMarkdown, markdown, recordExportName, showPdfExportStart])
+
+  useEffect(() => {
+    // Only the active footer owns document exports. A record's dropdown can
+    // render another copy of this button while the menu is open.
+    if (submenuLabel !== undefined) return
+    const exportCurrent = (format: MarkdownExportFormat) => {
+      if (!editor.isDestroyed && !exporting) void runExport(format)
+    }
+    emitter.on('editor-export-requested', exportCurrent)
+    return () => { emitter.off('editor-export-requested', exportCurrent) }
+  }, [editor, exporting, runExport, submenuLabel])
 
   const handleExport = (event: Event, format: MarkdownExportFormat) => {
     if (submenuLabel === undefined) event.preventDefault()

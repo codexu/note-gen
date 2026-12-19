@@ -345,7 +345,18 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         ID_QUIT => {
             app.exit(0);
         }
-        _ => emit_tray_action(app, id),
+        // Tauri also sends application menu events to every tray listener.
+        // Only workspace commands should bring the main window to the front.
+        ID_NEW_NOTE | ID_NEW_FOLDER | ID_PIN_WINDOW | ID_RECORD_TEXT | ID_RECORD_AUDIO
+        | ID_RECORD_IMAGE | ID_RECORD_LINK | ID_RECORD_FILE | ID_RECORD_TODO => {
+            emit_tray_action(app, id)
+        }
+        _ => {
+            if let Some(action) = id.strip_prefix("workspace-menu-") {
+                focus_main_window(app);
+                let _ = app.emit_to("main", "workspace-menu-action", action);
+            }
+        }
     }
 }
 

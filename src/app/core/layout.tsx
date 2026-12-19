@@ -19,6 +19,7 @@ import useEditorShortcutStore from "@/stores/editor-shortcut"
 import useUpdateStore from "@/stores/update"
 import initQuickRecordText from "@/lib/shortcut/quick-record-text"
 import { useRouter, usePathname, useSearchParams } from "next/navigation"
+import AppStatus from '@/components/app-status'
 import initShowWindow from "@/lib/shortcut/show-window"
 import { initMcp } from "@/lib/mcp/init"
 import { reportAppStart } from "@/lib/event-report"
@@ -535,7 +536,8 @@ export default function RootLayout({
       disableTransitionOnChange
     >
       <TextSizeProvider>
-        <TitleBar minimal={showSetup} />
+        <TitleBar minimal={showSetup} menuReady={pluginsReady} />
+        {!showSetup && <AppStatus />}
         <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh-36px)] mt-9">
           {children}
         </main>

@@ -13,7 +13,8 @@ import {
   CheckSquare,
   GripVertical
 } from 'lucide-react'
-import useSettingStore, { RecordToolbarItem } from '@/stores/setting'
+import useSettingStore, { type RecordToolbarItem } from '@/stores/setting'
+import { useRecordToolbarOrder } from '@/hooks/use-record-toolbar-order'
 import {
   Item,
   ItemActions,
@@ -29,10 +30,8 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
-  DragEndEvent,
 } from '@dnd-kit/core'
 import {
-  arrayMove,
   SortableContext,
   verticalListSortingStrategy,
   useSortable,
@@ -135,9 +134,11 @@ function SortableItem({ item, config, onToggle, t }: SortableItemProps) {
   )
 }
 
+const knownTool = (item: RecordToolbarItem) => Object.prototype.hasOwnProperty.call(TOOL_CONFIGS, item.id)
+
 export function ToolbarSettings() {
   const t = useTranslations()
-  const { recordToolbarConfig, setRecordToolbarConfig } = useSettingStore()
+  const { items: sortedConfig, reorder } = useRecordToolbarOrder(knownTool)
 
   // 拖拽传感器配置
   const sensors = useSensors(
@@ -149,32 +150,12 @@ export function ToolbarSettings() {
   )
 
   const handleToggle = async (id: string) => {
+    const { recordToolbarConfig, setRecordToolbarConfig } = useSettingStore.getState()
     const newConfig = recordToolbarConfig.map(item =>
       item.id === id ? { ...item, enabled: !item.enabled } : item
     )
     await setRecordToolbarConfig(newConfig)
   }
-
-  // 处理拖拽结束
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event
-
-    if (over && active.id !== over.id) {
-      const oldIndex = recordToolbarConfig.findIndex((item) => item.id === active.id)
-      const newIndex = recordToolbarConfig.findIndex((item) => item.id === over.id)
-      const newItems = arrayMove(recordToolbarConfig, oldIndex, newIndex)
-      const updatedItems = newItems.map((item, index) => ({
-        ...item,
-        order: index,
-      }))
-      await setRecordToolbarConfig(updatedItems)
-    }
-  }
-
-  // 按排序展示工具（过滤掉不在 TOOL_CONFIGS 中的项）
-  const sortedConfig = [...recordToolbarConfig]
-    .filter(item => item.id in TOOL_CONFIGS)
-    .sort((a, b) => a.order - b.order)
 
   return (
     <SettingSection
@@ -184,7 +165,7 @@ export function ToolbarSettings() {
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
-        onDragEnd={handleDragEnd}
+        onDragEnd={reorder}
       >
         <SortableContext
           items={sortedConfig.map(item => item.id)}

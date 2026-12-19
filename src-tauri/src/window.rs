@@ -100,10 +100,19 @@ pub fn setup_editor_menu(app: &AppHandle) -> tauri::Result<()> {
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         let id = event.id().as_ref();
-        if !matches!(id, "close-editor-tab" | "editor-undo" | "editor-redo") {
+        let document_action = id.strip_prefix("document-menu-");
+        if document_action.is_none()
+            && !matches!(id, "close-editor-tab" | "editor-undo" | "editor-redo")
+        {
             return;
         }
         if let Some(window) = app.windows().values().find(|window| window.is_focused().unwrap_or(false)) {
+            if let Some(action) = document_action {
+                if window.label() == "main" || window.label().starts_with("editor-") {
+                    let _ = window.emit_to(window.label(), "document-menu-action", action);
+                }
+                return;
+            }
             if id == "editor-undo" || id == "editor-redo" {
                 forward_editor_history(window, id == "editor-redo");
                 return;

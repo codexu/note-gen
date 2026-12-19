@@ -1,414 +1,142 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { platform } from '@tauri-apps/plugin-os'
-import { getCurrentWindow } from '@tauri-apps/api/window'
-import type { UnlistenFn } from '@tauri-apps/api/event'
-import { isMobileDevice } from '@/lib/check'
-import { Settings, Minus, Square, Copy, X, PanelLeft, PanelRight, SquarePen, Cog, BookOpen } from 'lucide-react'
+import dynamic from 'next/dynamic'
+import { memo } from 'react'
+import { useDesktopTitleBar } from '@/hooks/use-desktop-title-bar'
+import { WindowTitleBar } from './window-title-bar'
+import { ArrowUpCircle, BookOpen, Cog, PanelLeft, PanelRight, Settings, SquarePen } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useSidebarStore } from '@/stores/sidebar'
-import { useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
+import { useShallow } from 'zustand/react/shallow'
+import { canTogglePanel, useSidebarStore } from '@/stores/sidebar'
+import { useSettingsDialogStore } from '@/stores/settings-dialog'
+import useUpdateStore from '@/stores/update'
+import { useWikiNavigation } from '@/components/wiki/use-wiki-navigation'
 import { PluginTitleBar } from './plugins/plugin-title-bar'
 import { PinToggle } from './pin-toggle'
-import AppStatus from './app-status'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Button } from '@/components/ui/button'
-import useSettingStore from '@/stores/setting'
-import useUpdateStore from '@/stores/update'
-import { ControlText } from '@/app/core/main/mark/control-text'
-import { ControlRecording } from '@/app/core/main/mark/control-recording'
-import { ControlScan } from '@/app/core/main/mark/control-scan'
-import { ControlImage } from '@/app/core/main/mark/control-image'
-import { ControlLink } from '@/app/core/main/mark/control-link'
-import { ControlFile } from '@/app/core/main/mark/control-file'
-import { ControlTodo } from '@/app/core/main/mark/control-todo'
-import {
-  DndContext,
-  closestCenter,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  DragEndEvent,
-} from '@dnd-kit/core'
-import {
-  arrayMove,
-  SortableContext,
-  horizontalListSortingStrategy,
-} from '@dnd-kit/sortable'
-import { DraggableToolbarItem } from './draggable-toolbar-item'
-import { useToolbarShortcuts } from '@/hooks/use-toolbar-shortcuts'
-import { useSettingsDialogStore } from '@/stores/settings-dialog'
-import { useWikiNavigation } from '@/components/wiki/use-wiki-navigation'
+import { RecordToolbar } from './record-toolbar'
+import { Button } from './ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 
-type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
+const DesktopMenu = dynamic(() => import('@/app/core/desktop-menu'), { ssr: false })
 
-export function TitleBar({ minimal = false }: { minimal?: boolean }) {
-  const { openFolder: openWikiFolder } = useWikiNavigation()
-  const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
-  const [isMobile, setIsMobile] = useState(true)
-  const [isMaximized, setIsMaximized] = useState(false)
-  const { open: settingsOpen, openSettings, closeSettings } = useSettingsDialogStore()
-  const { leftSidebarVisible, centerPanelVisible, rightSidebarVisible, toggleLeftSidebar, toggleCenterPanel, toggleRightSidebar } = useSidebarStore()
-  
-  // 检查关闭面板后是否会导致"仅左"状态或无面板状态
-  const wouldCauseLeftOnly = (currentVisible: boolean, panel: 'left' | 'center' | 'right') => {
-    // 如果面板本来就不可见，不会导致问题（打开面板总是允许的）
-    if (!currentVisible) return false
-    
-    const visibleCount = [leftSidebarVisible, centerPanelVisible, rightSidebarVisible].filter(Boolean).length
-    
-    if (visibleCount === 1) return true // 不允许关闭最后一个面板
-    
-    if (visibleCount === 2) {
-      // 只有当关闭中间或右侧面板会导致"仅左"状态时才阻止
-      if (panel === 'center' && leftSidebarVisible && !rightSidebarVisible) return true
-      if (panel === 'right' && leftSidebarVisible && !centerPanelVisible) return true
-      // 关闭左侧面板不会导致"仅左"状态（它会变成"仅中"或"仅右"），所以允许
-    }
-    
-    return false
-  }
-  const { recordToolbarConfig, setRecordToolbarConfig } = useSettingStore()
-  const showPracticeRecordTrigger = useDesktopOnboardingStore(state => state.attempt?.step === 'create-record')
-  const { hasUpdate } = useUpdateStore()
+function PanelControls() {
+  const t = useTranslations('navigation')
+  const state = useSidebarStore(useShallow(s => ({
+    leftSidebarVisible: s.leftSidebarVisible,
+    centerPanelVisible: s.centerPanelVisible,
+    rightSidebarVisible: s.rightSidebarVisible,
+    toggleLeftSidebar: s.toggleLeftSidebar,
+    toggleCenterPanel: s.toggleCenterPanel,
+    toggleRightSidebar: s.toggleRightSidebar,
+  })))
+  const panels = [
+    {
+      id: 'left', Icon: PanelLeft, visible: state.leftSidebarVisible, toggle: state.toggleLeftSidebar,
+      label: t(state.leftSidebarVisible ? 'hideLeftSidebar' : 'showLeftSidebar'),
+    },
+    {
+      id: 'center', Icon: SquarePen, visible: state.centerPanelVisible, toggle: state.toggleCenterPanel,
+      label: t(state.centerPanelVisible ? 'hideCenterPanel' : 'showCenterPanel'),
+    },
+    {
+      id: 'right', Icon: PanelRight, visible: state.rightSidebarVisible, toggle: state.toggleRightSidebar,
+      label: t(state.rightSidebarVisible ? 'hideRightSidebar' : 'showRightSidebar'),
+    },
+  ] as const
+  return panels.map(({ id, Icon, visible, toggle, label }) => {
+    const disabled = !canTogglePanel(state, id)
+    return (
+      <Tooltip key={id}>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" className="active:not-aria-[haspopup]:translate-y-0" disabled={disabled} aria-label={label} aria-pressed={visible} onClick={toggle}>
+            <Icon className={visible ? undefined : 'opacity-30'} />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
+    )
+  })
+}
+
+function TitleBarActions() {
   const t = useTranslations()
-  const { isModifierPressed } = useToolbarShortcuts()
-
-  // 拖拽传感器配置
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        delay: 200,
-        tolerance: 5,
-      },
-    })
-  )
-
-  // 处理拖拽结束
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event
-
-    if (over && active.id !== over.id) {
-      const oldIndex = recordToolbarConfig.findIndex((item) => item.id === active.id)
-      const newIndex = recordToolbarConfig.findIndex((item) => item.id === over.id)
-      
-      const newItems = arrayMove(recordToolbarConfig, oldIndex, newIndex)
-      const updatedItems = newItems.map((item, index) => ({
-        ...item,
-        order: index
-      }))
-      setRecordToolbarConfig(updatedItems)
-    }
-  }
-
-  useEffect(() => {
-    // 检查是否为移动设备
-    setIsMobile(isMobileDevice())
-    
-    try {
-      const p = platform()
-      if (p === 'macos') {
-        setCurrentPlatform('macos')
-      } else if (p === 'windows') {
-        setCurrentPlatform('windows')
-      } else if (p === 'linux') {
-        setCurrentPlatform('linux')
-      }
-    } catch (error) {
-      console.error('Error detecting platform:', error)
-    }
-  }, [])
-
-
-
-  useEffect(() => {
-    if (isMobile || (currentPlatform !== 'windows' && currentPlatform !== 'linux')) return
-
-    const window = getCurrentWindow()
-    let disposed = false
-    let unlisten: UnlistenFn | undefined
-    let requestId = 0
-
-    const syncMaximized = async () => {
-      const currentRequest = ++requestId
-      try {
-        const maximized = await window.isMaximized()
-        if (!disposed && currentRequest === requestId) setIsMaximized(maximized)
-      } catch (error) {
-        console.error('Error reading maximized window state:', error)
-      }
-    }
-
-    const initialize = async () => {
-      try {
-        const stopListening = await window.onResized(syncMaximized)
-        if (disposed) {
-          stopListening()
-          return
-        }
-        unlisten = stopListening
-      } catch (error) {
-        console.error('Error listening for window resize:', error)
-      }
-      await syncMaximized()
-    }
-
-    void initialize()
-    return () => {
-      disposed = true
-      unlisten?.()
-    }
-  }, [currentPlatform, isMobile])
-
-  const handleMinimize = async () => {
-    try {
-      const window = getCurrentWindow()
-      await window.minimize()
-    } catch (error) {
-      console.error('Error minimizing window:', error)
-    }
-  }
-
-  const handleMaximize = async () => {
-    try {
-      const window = getCurrentWindow()
-      await window.toggleMaximize()
-      setIsMaximized(await window.isMaximized())
-    } catch (error) {
-      console.error('Error maximizing window:', error)
-    }
-  }
-
-  const handleClose = async () => {
-    try {
-      const window = getCurrentWindow()
-      await window.close()
-    } catch (error) {
-      console.error('Error closing window:', error)
-    }
-  }
-
-  // 移动端不显示标题栏
-  if (isMobile) {
-    return null
-  }
-
-  // 平台未知时不显示
-  if (currentPlatform === 'unknown') {
-    return null
-  }
-
-  // macOS: 红绿灯按钮在左侧，拖拽区域需要避开
-  // Windows/Linux: 控制按钮在右侧，拖拽区域需要避开
-  const isMacOS = currentPlatform === 'macos'
+  const settingsOpen = useSettingsDialogStore(state => state.open)
+  const updateVersion = useUpdateStore(state => state.hasUpdate ? state.update?.version : undefined)
+  const { openFolder } = useWikiNavigation()
+  const label = t(settingsOpen ? 'common.back' : 'common.settings')
 
   return (
-    <TooltipProvider>
-      <div
-        className="fixed top-0 right-0 left-0 z-40 flex h-[36px] w-full shrink-0 flex-nowrap items-center border-b bg-background select-none"
-        style={{
-          // macOS 红绿灯按钮在左侧，需要留出空间（约 70px）
-          paddingLeft: isMacOS ? '70px' : '0',
-        }}
-        data-tauri-drag-region
-      >
-        {!minimal && <>
-        {/* 左侧记录工具栏按钮 */}
-        <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
-          {!recordToolbarConfig.some(item => item.id === 'text' && item.enabled) && (
-            <ControlText setupCapturePath="/core/main" showTrigger={showPracticeRecordTrigger} />
-          )}
-          <TooltipProvider>
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              onDragEnd={handleDragEnd}
-            >
-              <SortableContext
-                items={recordToolbarConfig.filter(item => item.enabled).map(item => item.id)}
-                strategy={horizontalListSortingStrategy}
-              >
-                <div className="flex">
-                  {recordToolbarConfig
-                    .filter(item => item.enabled)
-                    .sort((a, b) => a.order - b.order)
-                    .map((item, index) => {
-                      const renderToolbarItem = () => {
-                        switch (item.id) {
-                          case 'text':
-                            return <ControlText setupCapturePath="/core/main" />
-                          case 'recording':
-                            return <ControlRecording />
-                          case 'scan':
-                            return <ControlScan />
-                          case 'image':
-                            return <ControlImage />
-                          case 'link':
-                            return <ControlLink />
-                          case 'file':
-                            return <ControlFile />
-                          case 'todo':
-                            return <ControlTodo />
-                          default:
-                            return null
-                        }
-                      }
-                      
-                      return (
-                        <DraggableToolbarItem
-                          key={item.id}
-                          id={item.id}
-                          shortcutNumber={index + 1}
-                          showShortcut={isModifierPressed && index < 9}
-                        >
-                          {renderToolbarItem()}
-                        </DraggableToolbarItem>
-                      )
-                    })}
-                </div>
-              </SortableContext>
-            </DndContext>
-          </TooltipProvider>
-        </div>
-
-        <PluginTitleBar location="title-bar-left" />
-        </>}
-
-        <div className="flex min-w-[120px] flex-1 items-center justify-center self-stretch px-[60px]" data-tauri-drag-region>
-          {!minimal && <PluginTitleBar location="title-bar-center" />}
-        </div>
-
-        {/* 右侧按钮 */}
-        {!minimal && <div className="flex items-center gap-0.5 px-2 shrink-0" data-tauri-drag-region="false">
-          <PluginTitleBar location="title-bar-right" />
-          <Tooltip>
-            <TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-8" aria-label={t('wiki.open')} onClick={() => void openWikiFolder()}><BookOpen /></Button></TooltipTrigger>
-            <TooltipContent side="bottom">{t('wiki.title')}</TooltipContent>
-          </Tooltip>
-          {/* 左侧边栏切换按钮 */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={`h-8 w-8 ${wouldCauseLeftOnly(leftSidebarVisible, 'left') ? 'cursor-not-allowed opacity-50' : ''}`}
-                onClick={() => {
-                  if (!wouldCauseLeftOnly(leftSidebarVisible, 'left')) {
-                    toggleLeftSidebar()
-                  }
-                }}
-              >
-                <PanelLeft className={`h-4 w-4 ${!leftSidebarVisible ? 'opacity-30' : ''}`} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{leftSidebarVisible ? t('navigation.hideLeftSidebar') : t('navigation.showLeftSidebar')}</p>
-            </TooltipContent>
-          </Tooltip>
-
-          {/* 中间面板切换按钮 */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={`h-8 w-8 ${wouldCauseLeftOnly(centerPanelVisible, 'center') ? 'cursor-not-allowed opacity-50' : ''}`}
-                onClick={() => {
-                  if (!wouldCauseLeftOnly(centerPanelVisible, 'center')) {
-                    toggleCenterPanel()
-                  }
-                }}
-              >
-                <SquarePen className={`h-4 w-4 ${!centerPanelVisible ? 'opacity-30' : ''}`} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{centerPanelVisible ? t('navigation.hideCenterPanel') : t('navigation.showCenterPanel')}</p>
-            </TooltipContent>
-          </Tooltip>
-
-          {/* 右侧边栏切换按钮 */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={`h-8 w-8 ${wouldCauseLeftOnly(rightSidebarVisible, 'right') ? 'cursor-not-allowed opacity-50' : ''}`}
-                onClick={() => {
-                  if (!wouldCauseLeftOnly(rightSidebarVisible, 'right')) {
-                    toggleRightSidebar()
-                  }
-                }}
-              >
-                <PanelRight className={`h-4 w-4 ${!rightSidebarVisible ? 'opacity-30' : ''}`} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{rightSidebarVisible ? t('navigation.hideRightSidebar') : t('navigation.showRightSidebar')}</p>
-            </TooltipContent>
-          </Tooltip>
-          
-          <PinToggle />
-          
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={`h-8 w-8 relative ${settingsOpen ? 'bg-primary/50 hover:bg-primary/60' : ''}`}
-                onClick={() => settingsOpen ? closeSettings() : openSettings()}
-              >
-                {settingsOpen ? (
-                  <Cog className="h-4 w-4" />
-                ) : (
-                  <Settings className="h-4 w-4" />
-                )}
-                {hasUpdate && !settingsOpen && (
-                  <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-red-500" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p>{settingsOpen ? t('common.back') : t('common.settings')}</p>
-            </TooltipContent>
-          </Tooltip>
-          
-          <AppStatus />
-        </div>}
-
-        {/* Windows 控制按钮 */}
-        {!isMacOS && (
-          <div className="flex items-center shrink-0 relative z-10">
+    <div className="flex h-full shrink-0 items-center gap-0.5 px-2" data-tauri-drag-region="false">
+      {updateVersion && (
+        <Tooltip>
+          <TooltipTrigger asChild>
             <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-12 rounded-none hover:bg-accent"
-              onClick={handleMinimize}
+              type="button"
+              size="sm"
+              className="mr-1 gap-1 rounded-full px-2.5 text-xs max-[840px]:w-7 max-[840px]:p-0"
+              onClick={() => useSettingsDialogStore.getState().openSettings('about')}
             >
-              <Minus className="h-4 w-4" />
+              <ArrowUpCircle />
+              <span className="max-[840px]:sr-only">{t('settings.about.updateButton')}</span>
             </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-12 rounded-none hover:bg-accent"
-              onClick={handleMaximize}
-              title={isMaximized ? t('common.restoreWindow') : t('common.maximizeWindow')}
-              aria-label={isMaximized ? t('common.restoreWindow') : t('common.maximizeWindow')}
-            >
-              {isMaximized ? <Copy data-icon="inline-start" /> : <Square data-icon="inline-start" />}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-9 w-12 rounded-none hover:bg-destructive hover:text-destructive-foreground"
-              onClick={handleClose}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        )}
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t('settings.about.updateDetailsTitle', { version: updateVersion })}</TooltipContent>
+        </Tooltip>
+      )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label={t('wiki.open')} onClick={() => void openFolder()}><BookOpen /></Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{t('wiki.title')}</TooltipContent>
+      </Tooltip>
+      <div className="flex items-center gap-0.5 max-[660px]:hidden">
+        <PanelControls />
+        <PinToggle />
       </div>
-    </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label={label}
+            className={settingsOpen ? 'bg-primary/50 hover:bg-primary/60' : undefined}
+            onClick={() => {
+              const settings = useSettingsDialogStore.getState()
+              if (settings.open) settings.closeSettings()
+              else settings.openSettings()
+            }}>
+            {settingsOpen ? <Cog /> : <Settings />}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
+    </div>
   )
 }
+
+export const TitleBar = memo(function TitleBar({ minimal = false, menuReady }: { minimal?: boolean; menuReady: boolean }) {
+  const system = useDesktopTitleBar()
+  if (!system) return null
+  const mac = system === 'macos'
+  return (
+    <TooltipProvider>
+      <WindowTitleBar system={system} className="fixed inset-x-0 top-0 z-40">
+        {!minimal && (
+          <>
+            {menuReady && <DesktopMenu mac={mac} />}
+            <div className="min-w-0 shrink-0 px-2 max-[720px]:shrink" data-tauri-drag-region="false">
+              <RecordToolbar platform={system} />
+            </div>
+            <PluginTitleBar location="title-bar-left" />
+          </>
+        )}
+        <div className="flex min-w-10 flex-1 items-center justify-center self-stretch px-2 lg:px-[60px]" data-tauri-drag-region>
+          {!minimal && <PluginTitleBar location="title-bar-center" />}
+        </div>
+        {!minimal && (
+          <>
+            <PluginTitleBar location="title-bar-right" />
+            <TitleBarActions />
+          </>
+        )}
+      </WindowTitleBar>
+    </TooltipProvider>
+  )
+})

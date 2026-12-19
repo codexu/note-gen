@@ -8,6 +8,7 @@ import { readTextFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { MoreHorizontal, Pin, PinOff } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
+import { useDocumentMenu } from '@/hooks/use-document-menu'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -49,6 +50,7 @@ import useSettingStore, { DEVELOPER_MODE_CHANGED_EVENT } from '@/stores/setting'
 const Outline = dynamic(() => import('@/app/core/main/editor/markdown/outline'), { ssr: false })
 
 export default function EditorWindowPage() {
+  useDocumentMenu()
   const [visualEditor, setVisualEditor] = useState<Editor | null>(null)
   const [outlineOpen, setOutlineOpen] = useState(false)
   const toggleOutline = useCallback(() => setOutlineOpen(open => !open), [])

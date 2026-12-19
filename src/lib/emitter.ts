@@ -4,6 +4,7 @@ import type { MarkdownFile } from '@/lib/files'
 import type { Mark } from '@/db/marks'
 import type { CanvasProject, CanvasDocument } from '@/types/canvas'
 import type { WikiRelatedFilesRequest } from '@/components/wiki/wiki-related-files'
+import type { MarkdownExportFormat } from '@/app/core/main/editor/markdown/markdown-export'
 
 // 定义事件类型
 export interface OrganizeAnchor {
@@ -244,6 +245,7 @@ interface Events {
   'editor-agent-diff-clear': void;
   'mobile-editor-toggle-outline': void;
   'editor-search-trigger': void | { filePath: string };
+  'editor-export-requested': MarkdownExportFormat;
   'record-editor-save-requested': { markId: number };
   'record-prepare-organize': { ids: ReadonlySet<number>; saves: Promise<boolean>[] };
   'editor-can-undo-redo': { resolve: (can: { undo: boolean; redo: boolean }) => void };

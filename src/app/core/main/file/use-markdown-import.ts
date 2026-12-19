@@ -3,7 +3,7 @@
 import { useCallback, useState } from 'react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { copyFile, exists, mkdir, readDir, writeTextFile } from '@tauri-apps/plugin-fs'
-import { appDataDir, join } from '@tauri-apps/api/path'
+import { appDataDir, basename, join } from '@tauri-apps/api/path'
 import { invoke } from '@tauri-apps/api/core'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
@@ -11,6 +11,7 @@ import { getWorkspacePath } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import { getDocumentFileName, parseLocalDocument } from '@/lib/document-parser'
 import { beginKnowledgeArticleImport } from '@/lib/knowledge-article-import'
+import { editorPathIsSameOrDescendant } from '@/lib/editor-deactivation'
 
 export const DOCUMENT_TO_MARKDOWN_EXTENSIONS = [
   'doc', 'docx', 'docm',
@@ -40,6 +41,17 @@ async function getAvailableMarkdownPath(targetDir: string, fileName: string) {
   return candidate
 }
 
+// Keep relative links intact without merging an imported tree into existing notes.
+async function getImportFolder(workspace: string, source: string) {
+  const name = (await basename(source)).replace(/\.zip$/i, '').replace(/^\.+/, '') || 'Import'
+  let folder = await join(workspace, name)
+  let suffix = 1
+  while (await exists(folder)) {
+    folder = await join(workspace, `${name} (${suffix++})`)
+  }
+  return folder
+}
+
 async function importIntoWorkspace<T>(write: (targetDir: string) => Promise<T>) {
   const finish = beginKnowledgeArticleImport()
   try {
@@ -60,7 +72,7 @@ async function copyMarkdownFilesRecursively(
   const entries = await readDir(sourceDir)
 
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) {
+    if (entry.isSymlink || entry.name.startsWith('.')) {
       continue
     }
 
@@ -77,7 +89,7 @@ async function copyMarkdownFilesRecursively(
       continue
     }
 
-    const isMarkdown = entry.name.endsWith('.md')
+    const isMarkdown = /\.(md|markdown)$/i.test(entry.name)
     const isImage = /\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(entry.name)
     if (!isMarkdown && !isImage) {
       continue
@@ -95,29 +107,44 @@ async function copyMarkdownFilesRecursively(
   return copiedCount
 }
 
-export function useMarkdownImport() {
+export function useMarkdownImport({ separateFolders = false } = {}) {
   const [isImporting, setIsImporting] = useState(false)
   const loadFileTree = useArticleStore(state => state.loadFileTree)
   const t = useTranslations('article.file.toolbar')
 
-  const importMarkdown = useCallback(async () => {
+  const importMarkdown = useCallback(async (mode: 'folder' | 'files' = 'folder') => {
     if (isImporting) {
       return
     }
 
     setIsImporting(true)
     try {
-      const selectedPath = await openDialog({
-        directory: true,
-        multiple: false,
-        title: t('importMarkdown'),
+      const selectedPath = mode === 'files'
+        ? await openDialog({
+            multiple: true,
+            filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
+            title: t('importMarkdown'),
+          })
+        : await openDialog({ directory: true, title: t('importMarkdown') })
+
+      if (!selectedPath || !selectedPath.length) return
+
+      const copiedCount = await importIntoWorkspace(async targetDir => {
+        if (!Array.isArray(selectedPath)) {
+          if (!separateFolders) return copyMarkdownFilesRecursively(selectedPath, targetDir)
+          if (/^(?:[a-z]:)?[\\/]+$/i.test(selectedPath) || editorPathIsSameOrDescendant(targetDir, selectedPath)) {
+            throw new Error(t('importWorkspaceParent'))
+          }
+          const folder = await getImportFolder(targetDir, selectedPath)
+          return copyMarkdownFilesRecursively(selectedPath, folder)
+        }
+        await mkdir(targetDir, { recursive: true })
+        for (const source of selectedPath) {
+          const target = await getAvailableMarkdownPath(targetDir, await basename(source))
+          await copyFile(source, target)
+        }
+        return selectedPath.length
       })
-
-      if (!selectedPath || Array.isArray(selectedPath)) {
-        return
-      }
-
-      const copiedCount = await importIntoWorkspace(targetDir => copyMarkdownFilesRecursively(selectedPath, targetDir))
 
       await loadFileTree()
       toast({
@@ -134,7 +161,7 @@ export function useMarkdownImport() {
     } finally {
       setIsImporting(false)
     }
-  }, [isImporting, loadFileTree, t])
+  }, [isImporting, loadFileTree, separateFolders, t])
 
   const importNotionZip = useCallback(async () => {
     if (isImporting) {
@@ -153,9 +180,9 @@ export function useMarkdownImport() {
         return
       }
 
-      const copiedCount = await importIntoWorkspace(targetDir => invoke<number>('import_notion_zip', {
+      const copiedCount = await importIntoWorkspace(async targetDir => invoke<number>('import_notion_zip', {
         zipPath: selectedPath,
-        targetDir,
+        targetDir: separateFolders ? await getImportFolder(targetDir, selectedPath) : targetDir,
       }))
 
       await loadFileTree()
@@ -173,7 +200,7 @@ export function useMarkdownImport() {
     } finally {
       setIsImporting(false)
     }
-  }, [isImporting, loadFileTree, t])
+  }, [isImporting, loadFileTree, separateFolders, t])
 
   const convertDocumentsToMarkdown = useCallback(async () => {
     if (isImporting) {

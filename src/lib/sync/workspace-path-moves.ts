@@ -119,6 +119,26 @@ async function localExists(path: string): Promise<boolean> {
   return exists(options.path, { baseDir: options.baseDir })
 }
 
+/** exists() can also be false on access errors. Only retire a journal entry
+ * for a confirmed missing path in an available workspace. */
+async function moveTargetExists(path: string): Promise<boolean> {
+  const options = await getFilePathOptions(path)
+  if (await exists(options.path, { baseDir: options.baseDir })) return true
+  const root = await getFilePathOptions('')
+  if (!(await lstat(root.path, { baseDir: root.baseDir })).isDirectory) {
+    throw syncStaleError({ stage: 'apply', path, check: 'configuration' })
+  }
+  try {
+    await lstat(options.path, { baseDir: options.baseDir })
+  } catch (error) {
+    const missing = /(?:\(os error [23]\)|\bENOENT\b|no such file or directory|(?:file|path) not found)\s*$/i.test(String(error))
+    if (missing) return false
+    throw error
+  }
+  // The target reappeared or is a dangling link. Don't move or retire it.
+  throw syncStaleError({ stage: 'apply', path, source: 'local', check: 'version' })
+}
+
 async function localFileMatchesGitBlob(path: string, version: unknown): Promise<boolean> {
   if (typeof version !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(version)) return false
   const options = await getFilePathOptions(path)
@@ -135,6 +155,21 @@ function destination(entry: PathMove, later: PathMove[]): string {
 function pathAfterMoves(path: string, later: PathMove[]): string {
   return later.reduce((current, move) => current === move.source || current.startsWith(`${move.source}/`)
     ? `${move.target}${current.slice(move.source.length)}` : current, path)
+}
+
+/** A crash can leave A → B completed locally and B → C only prepared.
+ * Resolve unstarted steps from the tail before using them to redirect B
+ * (or any of its children) to a destination that was never created. */
+async function discardUnstartedMoves(entries: PathMove[]): Promise<void> {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]
+    if (entry.ready || entry.expected !== undefined) continue
+    const later = entries.slice(index + 1)
+    if (await localExists(pathAfterMoves(entry.source, later))
+      && !await moveTargetExists(destination(entry, later))) {
+      entries.splice(index, 1)
+    }
+  }
 }
 
 async function reportMove(context: MoveContext, path: string, error?: unknown): Promise<void> {
@@ -248,21 +283,40 @@ export function retryWorkspacePathMoves(): Promise<void> {
     await assertContext(context)
     const journal = await Store.load(context.journalName)
     const entries = readMoves(await journal.get(context.key))
-    const hadMoves = entries.length > 0
+    if (!entries.length) return
+    const saveMoves = async () => {
+      await assertContext(context)
+      await journal.set(context.key, entries)
+      await journal.save()
+    }
+    const originalCount = entries.length
+    await discardUnstartedMoves(entries)
+    if (entries.length !== originalCount) await saveMoves()
+    const finishMove = async (path: string) => {
+      entries.shift()
+      await saveMoves()
+      await reportMove(context, path)
+    }
     while (entries.length) {
       const entry = entries[0]
       const finalTarget = destination(entry, entries.slice(1))
       try {
         await assertContext(context)
         const sourceExists = await localExists(entry.source)
-        const targetExists = await localExists(finalTarget)
-        if (!entry.ready && sourceExists && !await localExists(entry.target)) {
-          entries.shift() // Prepared before a local operation that never happened.
-          await journal.set(context.key, entries)
-          await journal.save()
+        // Older clients kept retrying even after the local destination was
+        // deleted. Follow later renames first: A → B → C still needs B on
+        // the remote when only C exists locally.
+        if (!await moveTargetExists(finalTarget)) {
+          // A remote operation may have started before the local path vanished.
+          // Retain its frozen snapshot outside the active queue without issuing
+          // another remote move or trying to undo a partially completed one.
+          if (entry.expected !== undefined) {
+            await assertContext(context)
+            await journal.set(`interrupted:${context.key}:${entry.id}`, entry)
+          }
+          await finishMove(finalTarget)
           continue
         }
-        if (!targetExists) throw new Error(`本地重命名目标已不存在，已保留远端原路径：${entry.source} → ${finalTarget}`)
         const sourceReused = sourceExists && finalTarget !== entry.source
         const sourceVersions: Record<string, string | number> = entry.metadata.stores?.syncedFileShas?.source ?? {}
         const canReuseSource = context.provider === 'gitea' && sourceReused && (entry.ready
@@ -275,8 +329,7 @@ export function retryWorkspacePathMoves(): Promise<void> {
         if (!entry.ready) {
           await applyPathMoveMetadata(entry.metadata)
           entry.ready = true
-          await journal.set(context.key, entries)
-          await journal.save()
+          await saveMoves()
         }
         const assertCurrent = async () => {
           await assertContext(context)
@@ -296,8 +349,7 @@ export function retryWorkspacePathMoves(): Promise<void> {
             }
           }
           entry.expected = expected
-          await journal.set(context.key, entries)
-          await journal.save()
+          await saveMoves()
         }
         const mapVersion = (file: { path: string; sourceVersion: string; targetVersion: string; sourceHash: string; targetHash: string }) => {
           const suffix = file.path ? `/${file.path}` : ''
@@ -357,17 +409,13 @@ export function retryWorkspacePathMoves(): Promise<void> {
             expected: entry.expected, rememberSource, assertCurrent,
           })
         }
-        await assertContext(context)
-        entries.shift()
-        await journal.set(context.key, entries)
-        await journal.save()
-        await reportMove(context, finalTarget)
+        await finishMove(finalTarget)
       } catch (error) {
         await reportMove(context, finalTarget, error)
         throw error
       }
     }
-    if (hadMoves && context.provider === 'selfHosted') {
+    if (context.provider === 'selfHosted') {
       const { getSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/runtime')
       await getSelfHostedSyncRuntime().wake('workspace:path-moves-completed')
     }

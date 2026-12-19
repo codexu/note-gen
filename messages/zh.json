@@ -484,6 +484,8 @@
       "thirdPartyLayerDesc": "模型原生搜索不可用时，按下方顺序尝试已配置的服务。",
       "basicLayerTitle": "免 Key 搜索",
       "basicLayerDesc": "前两层均不可用时，尝试通过 Bing、DuckDuckGo、搜狗、360 和百度获取结果。",
+      "keenableContextTitle": "向 Keenable 发送运行 ID 与模型名",
+      "keenableContextDesc": "使用 Keenable 搜索时，附带当前智能体运行的随机 ID 和对话模型名称，以便将同一次运行的搜索归为一组。不会发送账号、笔记或对话内容。",
       "fallbackWhenUnavailable": "上一层不可用时，自动降级",
       "fallbackWhenNativeDisabled": "模型原生搜索已关闭，直接降级",
       "fallbackWhenDisabled": "第三方搜索已关闭，直接降级",

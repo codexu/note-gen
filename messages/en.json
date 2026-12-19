@@ -484,6 +484,8 @@
       "thirdPartyLayerDesc": "When native search is unavailable, configured services are tried in the order below.",
       "basicLayerTitle": "No-key search",
       "basicLayerDesc": "When the first two layers are unavailable, try Bing, DuckDuckGo, Sogou, 360, and Baidu.",
+      "keenableContextTitle": "Send run and model id to Keenable",
+      "keenableContextDesc": "When Keenable answers a search, also send a random id for the current agent run and the name of the chat model, so one run's searches can be grouped. Never your account, notes or the conversation.",
       "fallbackWhenUnavailable": "Automatically fall back when the previous layer is unavailable",
       "fallbackWhenNativeDisabled": "Native model search is disabled; fall back directly",
       "fallbackWhenDisabled": "Third-party search is disabled; fall back directly",

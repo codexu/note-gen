@@ -1,6 +1,7 @@
 import { exists, readFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { getDb } from '@/db'
+import { getWikiMeta, isWikiPageDeletionCurrent } from '@/db/wiki'
 import { getCurrentEditorWorkspaceRoot, runEditorPathWriteTransaction } from '@/lib/editor-deactivation'
 import emitter from '@/lib/emitter'
 import { getFilePathOptions } from '@/lib/workspace'
@@ -20,7 +21,8 @@ import useSyncStore from '@/stores/sync'
 import type { CloudFolderConfig } from '@/types/sync'
 import { WIKI_ROOT_FOLDER, type WikiContext } from '@/types/wiki'
 import { assertWikiContextCurrent, captureWikiWorkspaceGuard } from './context'
-import { readWikiIndexPagePaths } from './file-format'
+import { parseWikiMarkdown, readWikiIndexPagePaths } from './file-format'
+import type { CatalogEntry } from './legacy-uploads'
 import { ensureWikiWorkspaceRelativePath, isWikiFolderPath } from './path'
 
 interface UploadRevision {
@@ -204,6 +206,48 @@ async function drainUploads(
   const pending = new Set<string>()
   const accepted = new Set<string>()
   let batchError: string | undefined
+  function markAccepted(path: string, version: string) {
+    accepted.add(path)
+    if (platform === 's3') useSyncStore.getState().updateS3FileEtag(path, version)
+    if (platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, version)
+    emitter.emit('sync-push-completed', { path, success: true, sha: version })
+  }
+
+  // A provider switch changes the upload journal's target, not the local Wiki.
+  // Keep the index revision as the retry record until every dependency exists.
+  async function createLinkedPage(candidate: CatalogEntry, checkIndex: () => Promise<void>) {
+    const { path } = candidate
+    const { canRecoverMissingWikiPath, verifyIndexedWikiPage } = await import('./legacy-uploads')
+    if (paths.has(path) || !await canRecoverMissingWikiPath(context.id, path, platform)) return false
+    const { bytes, ready } = await readLocalSnapshot(path, root)
+    if (!ready || !bytes) return false
+    const entry = await verifyIndexedWikiPage(context.id, candidate, bytes)
+    if (!entry) return false
+    const proofKey = await getFileSyncProofKey(path, platform)
+    if (!proofKey) return false
+    const metadataKey = await getSyncMetadataKey(path, platform)
+    const guard = await captureWorkspaceRemoteWriteGuard(path, platform, true, bytes)
+    const beforeCreate = async () => {
+      await checkIndex()
+      await guard?.()
+      if (!await canRecoverMissingWikiPath(context.id, path, platform)
+        || await isWikiPageDeletionCurrent(context.id, entry.page.id, entry.page.inputHash, entry.source)) {
+        throw new Error('WIKI_LEGACY_UPLOAD_CANCELLED')
+      }
+    }
+    // A partial listing cannot authorize a replacement. Recheck the exact path
+    // and require absence again inside the provider's conditional write.
+    if (await getRemoteFileMetadata(path, 'workspace', platform)) return false
+    const version = saf
+      ? await uploadAndroidFile(saf, path, bytes, null, beforeCreate)
+      : await uploadGuardedWorkspaceFile(path, bytes, platform, null, WIKI_SYNC_COMMIT_MESSAGE, metadataKey, beforeCreate)
+    await assertCurrent()
+    await recordFileSyncProof(proofKey, bytes, version, isCurrent)
+    await setLocalRecordedSha(path, version, metadataKey)
+    markAccepted(path, version)
+    return true
+  }
+
   const ordered = [...paths].sort(([, left], [, right]) => Number(left.some(row => row.isIndex)) - Number(right.some(row => row.isIndex)))
   for (const [path, group] of ordered) {
     await assertCurrent()
@@ -227,17 +271,9 @@ async function drainUploads(
           [context.id, key, path, lastId, hash, Number(Boolean(superseded))])
         continue
       }
-      if (active.isIndex) {
-        if (pending.size) {
-          pending.add(path)
-          continue
-        }
-        const missing = await missingIndexPages(path, bytes, accepted, platform)
-        if (missing.length) {
-          for (const link of missing) pending.add(link)
-          pending.add(path)
-          continue
-        }
+      if (active.isIndex && pending.size) {
+        pending.add(path)
+        continue
       }
       const proofKey = await getFileSyncProofKey(path, platform)
       if (!proofKey) throw new Error('WIKI_SYNC_CONTEXT_CHANGED')
@@ -255,10 +291,8 @@ async function drainUploads(
       const found = await getRemoteFileMetadata(path, 'workspace', platform)
       const remote = found ? await readVersionedWorkspaceFile(path, platform) : null
       const remoteHash = remote && await fileSyncContentHash(remote.content)
-      let version: string
-      if (remote && remoteHash === hash) {
-        version = remote.version // Includes a crash between remote acceptance and local acknowledgement.
-      } else {
+      const identical = remote !== null && remoteHash === hash
+      if (!identical) {
         if (active.manualOnly && (remote || proof)) {
           await cancelPendingWikiUpload(active.id)
           continue
@@ -269,6 +303,40 @@ async function drainUploads(
           pending.add(path)
           continue
         }
+      }
+      if (active.isIndex) {
+        const missing = await missingIndexPages(path, bytes, accepted, platform)
+        if (missing.length) {
+          const previous = remote ? new TextDecoder().decode(remote.content) : ''
+          const canRepair = !active.manualOnly && !identical
+            && await getWikiMeta<string>(context.id, 'markdown-index-path') === path
+            && (!remote || parseWikiMarkdown(previous, context.id)?.kind === 'index')
+          // An old link may represent a deletion on another device, even if
+          // this device never received the file or a sync receipt.
+          const priorLinks = new Set(readWikiIndexPagePaths(previous, path))
+          const { indexRecoveryPages } = await import('./legacy-uploads')
+          const candidates = canRepair
+            ? await indexRecoveryPages(context.id, key, active.id, missing.filter(link => !priorLinks.has(link)))
+            : undefined
+          for (const link of missing) {
+            const candidate = candidates?.get(link)
+            if (!candidate || priorLinks.has(link) || !await createLinkedPage(candidate, beforeWrite)) pending.add(link)
+          }
+          // The batch can take long enough for another device to remove a
+          // previously accepted page. Publish only after a fresh inventory.
+          if (!pending.size) {
+            for (const link of await missingIndexPages(path, bytes, new Set(), platform)) pending.add(link)
+          }
+          if (pending.size) {
+            pending.add(path)
+            continue
+          }
+        }
+      }
+      let version: string
+      if (remote && identical) {
+        version = remote.version // Includes a crash between remote acceptance and local acknowledgement.
+      } else {
         const guardWrite = active.manualOnly ? async () => {
           await beforeWrite()
           const { canRecoverMissingWikiPath } = await import('./legacy-uploads')
@@ -284,11 +352,11 @@ async function drainUploads(
       await beforeWrite()
       await db.execute('delete from wiki_pending_uploads where workspace=$1 and target=$2 and path=$3 and id<=$4',
         [context.id, key, path, lastId])
+      if (active.isIndex) {
+        await db.execute('delete from wiki_meta where context_id=$1 and key=$2', [context.id, 'index-recovery:' + key])
+      }
       await assertCurrent()
-      accepted.add(path)
-      if (platform === 's3') useSyncStore.getState().updateS3FileEtag(path, version)
-      if (platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(path, version)
-      emitter.emit('sync-push-completed', { path, success: true, sha: version })
+      markAccepted(path, version)
     } catch (error) {
       await assertCurrent()
       const code = error instanceof Error ? error.message : error

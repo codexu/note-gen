@@ -1,7 +1,7 @@
 import { exists, lstat, readFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { getDb } from '@/db'
-import { getWikiMeta } from '@/db/wiki'
+import { getWikiMeta, isWikiPageDeletionCurrent, setWikiMeta } from '@/db/wiki'
 import { getFilePathOptions } from '@/lib/workspace'
 import { fileSyncContentHash, getFileSyncProof, getFileSyncProofKey } from '@/lib/sync/file-sync-proof'
 import type { WorkspaceRemotePlatform } from '@/lib/sync/guarded-workspace-upload'
@@ -20,7 +20,7 @@ import { ensureWikiWorkspaceRelativePath, isWikiFolderPath } from './path'
 import { queueMissingLegacyWikiFile } from './pending-uploads'
 import { wikiHash } from './sources'
 
-interface CatalogEntry { id: string; path: string; inputHash: string; hash: string; conflicted?: boolean }
+export interface CatalogEntry { id: string; path: string; inputHash: string; hash: string; conflicted?: boolean }
 type PageDocument = Extract<WikiMarkdownDocument, { kind: 'page' }>
 
 function isManagedPath(path: string) {
@@ -41,6 +41,51 @@ async function readDocument(path: string, contextId: string) {
   if (!header || header.split(/\r?\n/).some(line => !/^notegen-wiki-(origin|data|source-date):/.test(line))) return null
   const doc = parseWikiMarkdown(text, contextId)
   return doc && !doc.edited ? { doc, text, hash: await fileSyncContentHash(bytes) } : null
+}
+
+interface IndexRecovery {
+  revision: number
+  pages: CatalogEntry[]
+}
+
+/** Passive reconciliation can adopt newly edited files between retries.
+ * Freeze the eligible paths and hashes for this authored index, per target. */
+export async function indexRecoveryPages(contextId: string, target: string, revision: number, missing: string[]) {
+  const key = 'index-recovery:' + target
+  const saved = await getWikiMeta<IndexRecovery>(contextId, key)
+  if (saved?.revision === revision) return new Map(saved.pages.map(entry => [entry.path, entry]))
+  const [catalog, reserved, removed, deleted] = await Promise.all([
+    getWikiMeta<CatalogEntry[]>(contextId, 'markdown-catalog'),
+    getWikiMeta<Record<string, string>>(contextId, 'markdown-page-paths'),
+    getWikiMeta<string[]>(contextId, 'markdown-deleted-paths'),
+    getWikiMeta<Record<string, string>>(contextId, 'markdown-deleted'),
+  ])
+  const paths = new Set(missing)
+  const pages = (catalog ?? []).filter(({ id, path, conflicted, hash }) =>
+    paths.has(path) && hash && !conflicted && isManagedPath(path) && reserved?.[id] === path
+    && !deleted?.[id] && !removed?.some(root => path === root || path.startsWith(root + '/')))
+  await setWikiMeta(contextId, key, { revision, pages })
+  return new Map(pages.map(entry => [entry.path, entry]))
+}
+
+/** An authored index may reference a page received from another provider.
+ * Verify its exact catalogued revision, including any edits, without adopting
+ * arbitrary Markdown links or relaxing recovery for untracked legacy files. */
+export async function verifyIndexedWikiPage(contextId: string, entry: CatalogEntry, bytes: Uint8Array) {
+  const { path } = entry
+  if (!entry.hash || !isManagedPath(path)) return null
+  const reserved = await getWikiMeta<Record<string, string>>(contextId, 'markdown-page-paths')
+  if (reserved?.[entry.id] !== path) return null
+  const file = await getFilePathOptions(path)
+  const info = await lstat(file.path, { baseDir: file.baseDir })
+  if (info.isSymlink || !info.isFile || await fileSyncContentHash(bytes) !== entry.hash) return null
+  const doc = parseWikiMarkdown(new TextDecoder('utf-8', { fatal: true }).decode(bytes), contextId)
+  if (doc?.kind !== 'page') return null
+  const { page } = doc
+  if (page.status === 'archived' || page.id !== entry.id || page.inputHash !== entry.inputHash || page.filePath !== path) return null
+  const source = page.kind === 'source' ? page.sourceRefs[0] : undefined
+  if (await isWikiPageDeletionCurrent(contextId, page.id, page.inputHash, source)) return null
+  return { page, source }
 }
 
 export async function canRecoverMissingWikiPath(contextId: string, path: string, platform: WorkspaceRemotePlatform) {

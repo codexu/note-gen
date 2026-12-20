@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { useTranslations } from 'next-intl'
@@ -35,7 +36,7 @@ export function AppLockSettings() {
     try { setEnabled(!!await readAppLock()) } catch { setError(t('error')) }
   }
 
-  useEffect(() => { if (isTauri()) void load() }, [])
+  useEffect(() => { if (isTauri()) return scheduleInitialLoad(load) }, [])
 
   function resetDialog() {
     setPassword('')

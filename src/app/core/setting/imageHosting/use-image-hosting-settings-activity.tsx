@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { ImageHostingType } from '@/lib/image-hosting-config'
 
 interface ImageHostingSettingsActivity {
@@ -23,9 +23,11 @@ export function ImageHostingSettingsActivityProvider({ active, provider, childre
 }) {
   const mounted = useRef(true)
   const session = useRef({ active, provider, token: Symbol() })
-  if (session.current.active !== active || session.current.provider !== provider) {
-    session.current = { active, provider, token: Symbol() }
-  }
+  useLayoutEffect(() => {
+    if (session.current.active !== active || session.current.provider !== provider) {
+      session.current = { active, provider, token: Symbol() }
+    }
+  })
 
   useEffect(() => {
     mounted.current = true

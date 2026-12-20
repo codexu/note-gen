@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useSyncActivity } from '@/stores/sync-activity'
 import { UserRound } from "lucide-react"
 import { animate, motion, useMotionValue, useReducedMotion, type PanInfo } from "framer-motion"
@@ -100,16 +101,12 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
     selfHostedStatus,
   ])
 
+  if (useInputsChanged([primaryBackupMethod, syncing], true)) {
+    if (primaryBackupMethod === 'local') setShowSyncIndicator(false)
+    else if (syncing) setShowSyncIndicator(true)
+  }
   useEffect(() => {
-    if (primaryBackupMethod === 'local') {
-      setShowSyncIndicator(false)
-      return
-    }
-    if (syncing) {
-      setShowSyncIndicator(true)
-      return
-    }
-
+    if (primaryBackupMethod === 'local' || syncing) return
     const timer = window.setTimeout(
       () => setShowSyncIndicator(false),
       SYNC_INDICATOR_HIDE_DELAY,
@@ -119,26 +116,22 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
 
   useLayoutEffect(() => {
     if (!active || pathname.startsWith('/mobile/setting')) return
-    if (window.sessionStorage.getItem(MOBILE_ME_RESTORE_OPEN_KEY) !== "true") {
-      return
-    }
-
-    const restoreInstantly = (
-      window.sessionStorage.getItem(MOBILE_ME_RESTORE_INSTANT_KEY) === "true"
-    )
-    window.sessionStorage.removeItem(MOBILE_ME_RESTORE_OPEN_KEY)
-    window.sessionStorage.removeItem(MOBILE_ME_RESTORE_INSTANT_KEY)
-    window.sessionStorage.removeItem('mobile-me-return-url')
-
-    if (restoreInstantly) {
-      surfaceX.set(0)
-      setInstantRestore(true)
-      setOpen(true)
-      requestAnimationFrame(() => setInstantRestore(false))
-      return
-    }
-
-    openSheet()
+    let frame = requestAnimationFrame(() => {
+      if (window.sessionStorage.getItem(MOBILE_ME_RESTORE_OPEN_KEY) !== 'true') return
+      const instant = window.sessionStorage.getItem(MOBILE_ME_RESTORE_INSTANT_KEY) === 'true'
+      window.sessionStorage.removeItem(MOBILE_ME_RESTORE_OPEN_KEY)
+      window.sessionStorage.removeItem(MOBILE_ME_RESTORE_INSTANT_KEY)
+      window.sessionStorage.removeItem('mobile-me-return-url')
+      if (instant) {
+        surfaceX.set(0)
+        setInstantRestore(true)
+        setOpen(true)
+        frame = requestAnimationFrame(() => setInstantRestore(false))
+      } else {
+        openSheet()
+      }
+    })
+    return () => cancelAnimationFrame(frame)
   }, [active, pathname])
 
   function getSurfaceWidth() {

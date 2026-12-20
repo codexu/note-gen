@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import {
   Check,
@@ -126,9 +127,9 @@ export default function ImageHostingPage({ mobile = false }: { mobile?: boolean 
     setMainImageHosting,
   ])
 
-  useEffect(() => {
+  if (useInputsChanged([activeSection])) {
     setSelection({ section: activeSection, activeSection })
-  }, [activeSection])
+  }
 
   const provider = section === 'local' ? normalizedImageHosting.value : section
   const currentState = getProviderState(provider, {

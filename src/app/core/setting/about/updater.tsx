@@ -1,5 +1,6 @@
 'use client';
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { relaunch } from '@tauri-apps/plugin-process';
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -157,8 +158,8 @@ export default function Updater() {
   const [releaseLoadStatus, setReleaseLoadStatus] = useState<ReleaseLoadStatus>('idle');
   const [releaseLoadError, setReleaseLoadError] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
-  const [isMobile, setIsMobile] = useState(false);
-  const [isTauri, setIsTauri] = useState(true);
+  const [isMobile] = useState(() => isMobileDevice())
+  const [isTauri] = useState(() => checkIsTauri())
   const availableUpdate = hasUpdate ? update : null;
   const ignoredUpdateVersion = !hasUpdate && ignoredVersion && (update?.version === ignoredVersion || latestVersion === ignoredVersion)
     ? ignoredVersion
@@ -295,12 +296,8 @@ export default function Updater() {
   }
 
   useEffect(() => {
-    const detectedMobile = isMobileDevice();
-    const detectedTauri = checkIsTauri();
-    setIsMobile(detectedMobile);
-    setIsTauri(detectedTauri);
-    if (!detectedMobile && detectedTauri) {
-      checkUpdate();
+    if (!isMobile && isTauri) {
+      return scheduleInitialLoad(checkUpdate)
     }
   }, []);
 

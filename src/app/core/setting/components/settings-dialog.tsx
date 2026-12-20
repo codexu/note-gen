@@ -40,6 +40,7 @@ export function SettingsDialog() {
   } = useSettingsDialogStore()
   const contentRef = useRef<HTMLDivElement>(null)
   const [mountedSections, setMountedSections] = useState<SettingSection[]>([activeSection])
+  if (!mountedSections.includes(activeSection)) setMountedSections([...mountedSections, activeSection])
   const pluginSectionAvailable = useCallback((section: string) => settingsPlugins.some(plugin =>
     `plugin:${plugin.manifest.id}` === section), [settingsPlugins])
   const selectedSection = isPluginSettingSection(activeSection) && initialized && !pluginSectionAvailable(activeSection)
@@ -79,9 +80,7 @@ export function SettingsDialog() {
   useLayoutEffect(() => {
     const scrollViewport = contentRef.current?.querySelector<HTMLElement>('[data-setting-scroll] [data-slot="scroll-area-viewport"]')
     scrollViewport?.scrollTo({ top: 0 })
-    setMountedSections((sections) => sections.includes(activeSection)
-      ? sections
-      : [...sections, activeSection])
+
   }, [activeSection])
 
   function handleSectionChange(section: string) {

@@ -1,3 +1,4 @@
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useTranslations } from 'next-intl';
 import { useEffect, useState } from "react";
 import { ScanText } from "lucide-react";
@@ -19,7 +20,7 @@ export function OcrSetting() {
   }
 
   useEffect(() => {
-    refreshPackages()
+    return scheduleInitialLoad(refreshPackages)
   }, [])
 
   return (

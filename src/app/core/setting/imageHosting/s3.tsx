@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useLayoutEffect, useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslations } from 'next-intl';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,7 +54,9 @@ export function S3ImageHosting() {
   const [showSecretKey, setShowSecretKey] = useState(false);
   const [loaded, setLoaded] = useState(false)
   const configRef = useRef(config)
-  configRef.current = config
+  useLayoutEffect(() => {
+    configRef.current = config
+  })
   const requestRef = useRef(0)
   const saveRevisionRef = useRef(0)
   const preset = config.preset || 'custom'

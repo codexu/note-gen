@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 
 import {
@@ -537,7 +537,9 @@ function useServiceConnectionTest<T extends object>(
   const { getCheckGuard } = useImageHostingSettingsActivity()
   const currentConfig = useRef(config)
   const requestId = useRef(0)
-  currentConfig.current = config
+  useLayoutEffect(() => {
+    currentConfig.current = config
+  })
 
   return useCallback(async () => {
     const isActive = getCheckGuard()

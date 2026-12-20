@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useCallback, useEffect, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -84,7 +85,7 @@ export function SystemPermissions() {
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | undefined
-    void refresh()
+    const cancelInitial = scheduleInitialLoad(refresh)
     const onFocus = () => { void refresh() }
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') void refresh()
@@ -102,6 +103,7 @@ export function SystemPermissions() {
     const interval = window.setInterval(onVisibilityChange, 3000)
     return () => {
       disposed = true
+      cancelInitial()
       unlisten?.()
       window.clearInterval(interval)
       window.removeEventListener('focus', onFocus)

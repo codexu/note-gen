@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/react'
 import { CloudCog } from 'lucide-react'
@@ -27,6 +28,7 @@ interface SyncToolsProps {
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   onMarkdownChange?: (markdown: string) => void
+  applyDiskSnapshot: (content: string) => boolean
   embedded?: boolean
 }
 
@@ -53,7 +55,7 @@ function DesktopSyncTools({ configured, ...props }: SyncToolsProps & { configure
     }
   }, [owner, unregister])
 
-  useEffect(() => { setFailed(false) }, [path, workspacePath, provider, push.contextKey])
+  if (useInputsChanged([path, workspacePath, provider, push.contextKey])) { setFailed(false) }
 
   const isCurrent = useCallback(() => {
     const settings = useSettingStore.getState()
@@ -158,7 +160,7 @@ export function SyncTools(props: SyncToolsProps) {
     <HistorySheet editor={props.editor} getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
     <SyncButton getMarkdown={props.getMarkdown} prepareExternalAction={props.prepareExternalAction} />
     <PullButton editor={props.editor} markdown={props.markdown} getMarkdown={props.getMarkdown}
-      prepareExternalAction={props.prepareExternalAction} onMarkdownChange={props.onMarkdownChange} />
+      prepareExternalAction={props.prepareExternalAction} applyDiskSnapshot={props.applyDiskSnapshot} />
   </div>
 }
 

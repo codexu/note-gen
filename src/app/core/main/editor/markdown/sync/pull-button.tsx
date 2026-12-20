@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useTranslations } from 'next-intl'
 import { replaceSyncSnapshot } from '@/lib/sync/guarded-local-write'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
@@ -8,7 +9,7 @@ import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-
 import { decodeSyncText } from '@/lib/sync/file-content'
 import { Editor } from '@tiptap/react'
 import { ArrowDownCircle, Loader2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from 'react'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
 import { compareFileVersions, setLocalRecordedSha } from '@/lib/sync/auto-sync'
@@ -31,7 +32,7 @@ interface PullButtonProps {
   markdown?: string
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
-  onMarkdownChange?: (markdown: string) => void
+  applyDiskSnapshot: (content: string) => boolean
 }
 
 export type PullStatus = 'idle' | 'checking' | 'update-available' | 'pulling' | 'conflict' | 'error'
@@ -39,7 +40,7 @@ export type PullStatus = 'idle' | 'checking' | 'update-available' | 'pulling' | 
 const IDLE_PULL_INTERVAL = 30 * 1000
 const IDLE_THRESHOLD = 10 * 1000
 
-export function usePullSync({ editor, markdown, getMarkdown, prepareExternalAction, onMarkdownChange }: PullButtonProps) {
+export function usePullSync({ editor, markdown, getMarkdown, prepareExternalAction, applyDiskSnapshot }: PullButtonProps) {
   const a = useTranslations('syncOverview.activity')
   const activeFilePath = useArticleStore(state => state.activeFilePath)
   const requested = useSyncActivity(state => state.requested)
@@ -49,10 +50,14 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
   const { configured, contextKey, isContextCurrent } = useDocumentSyncConfiguration()
   const activeContext = `${contextKey}:${activeFilePath ?? ''}`
   const activeContextRef = useRef(activeContext)
-  activeContextRef.current = activeContext
+  useLayoutEffect(() => {
+    activeContextRef.current = activeContext
+  })
   const mountedRef = useRef(false)
-  const callbacksRef = useRef({ markdown, getMarkdown, prepareExternalAction, onMarkdownChange })
-  callbacksRef.current = { markdown, getMarkdown, prepareExternalAction, onMarkdownChange }
+  const callbacksRef = useRef({ markdown, getMarkdown, prepareExternalAction, applyDiskSnapshot })
+  useLayoutEffect(() => {
+    callbacksRef.current = { markdown, getMarkdown, prepareExternalAction, applyDiskSnapshot }
+  })
   const [state, setState] = useState<{ context: string; status: PullStatus; hasUpdate: boolean }>({
     context: '', status: 'idle', hasUpdate: false,
   })
@@ -80,9 +85,12 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
     return () => { mountedRef.current = false }
   }, [])
 
+  if (useInputsChanged([activeContext])) {
+    setConflictContext(null)
+  }
+
   useEffect(() => {
     checkedSnapshotRef.current = null
-    setConflictContext(null)
     lastInputTimeRef.current = 0
   }, [activeContext])
 
@@ -196,14 +204,15 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
         () => isCurrent() && readMarkdown() === localSnapshot && !hasQueuedSave())
       // A switch or new save during the disk write can only restore the old
       // workspace's captured absolute path; it cannot address a new workspace.
-      if (!isCurrent() || readMarkdown() !== localSnapshot || hasQueuedSave()) {
+      // Apply the exact bytes already saved, without emitting a local edit.
+      // Re-serializing a parsed document can drop trailing newlines and cause
+      // a false conflict on the next pull.
+      if (!isCurrent() || readMarkdown() !== localSnapshot || hasQueuedSave()
+        || !callbacksRef.current.applyDiskSnapshot(remoteFile.content)) {
         await replaceSyncSnapshot(workspaceRoot, activeFilePath, remoteFile.content, diskSnapshot, () => true)
         return false
       }
       markEditorPathMutation(activeFilePath)
-      const onChange = callbacksRef.current.onMarkdownChange
-      if (onChange) onChange(remoteFile.content)
-      else editor.commands.setContent(remoteFile.content, { contentType: 'markdown' })
       return true
     }, workspaceRoot)
     if (!didSave || !isCurrent()) return false
@@ -220,7 +229,7 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
     }
     setStatus('idle')
     return true
-  }, [a, activeFilePath, configured, editor, isCurrent, readMarkdown, setStatus])
+  }, [a, activeFilePath, configured, isCurrent, readMarkdown, setStatus])
 
   const pull = useCallback(async () => {
     if (!activeFilePath || !configured || !isCurrent()

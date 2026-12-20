@@ -97,6 +97,7 @@ interface FooterBarProps {
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   onMarkdownChange?: (markdown: string) => void
+  applyDiskSnapshot: (content: string) => boolean
   embedded?: boolean
   recordExportName?: string
 }
@@ -114,6 +115,7 @@ export function FooterBar({
   getMarkdown,
   prepareExternalAction,
   onMarkdownChange,
+  applyDiskSnapshot,
   embedded = false,
   recordExportName,
 }: FooterBarProps) {
@@ -195,7 +197,7 @@ export function FooterBar({
                 markdown={sourceMarkdown}
                 getMarkdown={getMarkdown}
                 prepareExternalAction={prepareWriteAction}
-                onMarkdownChange={onMarkdownChange}
+                applyDiskSnapshot={applyDiskSnapshot}
               />
             </>
           ) : null}
@@ -232,6 +234,7 @@ export function FooterBar({
           getMarkdown={getMarkdown}
           prepareExternalAction={prepareWriteAction}
           onMarkdownChange={onMarkdownChange}
+          applyDiskSnapshot={applyDiskSnapshot}
         />}
       </div>
     </div>

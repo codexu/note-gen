@@ -5751,6 +5751,7 @@ export function TipTapEditor({
             sourceMarkdown={isSourceView ? sourceMarkdown : undefined}
             getMarkdown={getCurrentMarkdownSnapshot}
             onMarkdownChange={isSourceView ? handleSourceMarkdownChange : undefined}
+            applyDiskSnapshot={content => applySnapshot({ path: activeFilePath, content }, true)}
             embedded={!isMobile && !standalone}
             recordExportName={recordExportName}
           />

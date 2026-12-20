@@ -54,8 +54,6 @@ export async function openSearchResult(
   }
 
   async function activateTab(tab: OpenTabInfo) {
-    // addTab updates the active tab synchronously. Clear the old file in the
-    // same turn so the editor layout cannot switch back during persistence.
     const added = article.addTab(tab)
     const state = useArticleStore.getState()
     const accepted = state.openTabs.some(candidate => candidate.id === state.activeTabId && candidate.path === tab.path)
@@ -63,7 +61,12 @@ export async function openSearchResult(
       await added
       return false
     }
-    await Promise.all([added, article.setActiveFilePath('', true, { deactivationAlreadyPrepared: true })])
+    // Canvas activation already clears the file. Record tabs still need it here.
+    if (tab.kind === 'record') {
+      await Promise.all([added, article.setActiveFilePath('', true, { deactivationAlreadyPrepared: true })])
+    } else {
+      await added
+    }
     const latest = useArticleStore.getState()
     return !signal.aborted && sameWorkspace() && latest.activeTabId === state.activeTabId && !latest.activeFilePath
   }

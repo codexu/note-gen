@@ -1572,23 +1572,26 @@ const useArticleStore = create<NoteState>((set, get) => ({
     const normalizedTab = normalizeOpenTabInfo(tab)
     if (isEditorPathMutationLocked(normalizedTab.path) || isFileDeletionPending(normalizedTab.path)) return
     const currentTabs = get().openTabs
-    // Check if tab already exists
     const existingTab = currentTabs.find(t => t.path === normalizedTab.path)
-    if (existingTab) {
-      await get().setActiveTabId(existingTab.id, options)
-      return
-    }
+    const activeTabId = existingTab?.id ?? normalizedTab.id
+    const opensCanvas = isCanvasOpenTabPath(normalizedTab.path)
+    if (opensCanvas && editorWorkspaceTransitionInProgress) return
     if (
-      normalizedTab.id !== get().activeTabId
+      activeTabId !== get().activeTabId
       && !options?.deactivationAlreadyPrepared
       && !prepareActiveEditorDeactivation()
     ) return
-    const newTabs = [...currentTabs, normalizedTab]
-    set({ openTabs: newTabs, activeTabId: normalizedTab.id })
-    await persistEditorState({
-      openTabs: newTabs,
-      activeTabId: normalizedTab.id,
-    })
+    const update = existingTab
+      ? { activeTabId }
+      : { activeTabId, openTabs: [...currentTabs, normalizedTab] }
+    set(update)
+    // Clear the previous note before yielding, or the layout will reactivate its tab.
+    const persisted = persistEditorState(update)
+    if (opensCanvas) {
+      await Promise.all([persisted, get().setActiveFilePath('', true, { deactivationAlreadyPrepared: true })])
+    } else {
+      await persisted
+    }
   },
   replaceTab: async (id, tab) => {
     const currentTabs = get().openTabs

@@ -2,8 +2,7 @@ import { ContextMenuItem, ContextMenuShortcut } from "@/components/ui/enhanced-c
 import { Kbd } from "@/components/ui/kbd";
 import { useTranslations } from "next-intl";
 import { FolderInput } from "lucide-react";
-import { platform } from "@tauri-apps/plugin-os";
-import { useEffect, useState } from "react";
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 
 interface RenameFolderProps {
   item: { name: string };
@@ -14,21 +13,8 @@ interface RenameFolderProps {
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function RenameFolder({ item, onStartRename, shortcut }: RenameFolderProps) {
   const t = useTranslations('article.file');
-  const [renameKey, setRenameKey] = useState('F2');
-
-  useEffect(() => {
-    // 如果从外部传入了快捷键，使用外部传入的
-    if (shortcut) {
-      setRenameKey(shortcut);
-      return;
-    }
-    try {
-      const p = platform();
-      setRenameKey(p === 'macos' ? 'Enter' : 'F2');
-    } catch {
-      setRenameKey('F2');
-    }
-  }, [shortcut]);
+  const desktopPlatform = useDesktopPlatform()
+  const renameKey = shortcut || (desktopPlatform === 'macos' ? 'Enter' : 'F2')
 
   function handleStartRename() {
     // 不再更新文件树，只调用父组件的重命名处理函数

@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useMemo, useState } from 'react'
 import { debounce } from 'lodash-es'
 import { flattenFileTree } from '@/app/core/main/file/file-selection'
@@ -47,6 +48,10 @@ export function useSearchSources(enabled: boolean, revision: number, offline: bo
   const [recordStatus, setRecordStatus] = useState<Status>('loading')
   const [hasRead, setHasRead] = useState(false)
 
+  if (useInputsChanged([enabled, revision])) {
+    setRecordStatus('loading')
+  }
+
   useEffect(() => {
     if (!enabled) return
     let current = true
@@ -68,7 +73,6 @@ export function useSearchSources(enabled: boolean, revision: number, offline: bo
     emitter.on('article-saved', schedule)
     emitter.on('sync-content-updated', schedule)
     void refresh()
-    setRecordStatus('loading')
     void Promise.allSettled([
       useMarkStore.getState().fetchAllMarks(),
       useTagStore.getState().fetchTags(),

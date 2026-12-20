@@ -1,9 +1,10 @@
 'use client'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useSyncActivity } from '@/stores/sync-activity'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import React, { useEffect, useState, useMemo, useRef } from "react"
 import type { ItemInstance } from '@headless-tree/core'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { Virtualizer, elementScroll, observeElementOffset, observeElementRect } from '@tanstack/react-virtual'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -102,6 +103,39 @@ function prioritizeLocalSearchResults(tree: DirTree[]): DirTree[] {
 
 const FILE_TREE_ROW_HEIGHT = 28
 const FILE_REVEAL_TIMEOUT_MS = 2_000
+
+// React subscribes to TanStack's memoized row list instead of reading a
+// mutable virtualizer during render. Fixed heights make the total size exact.
+function createTreeViewport() {
+  let notify = () => {}
+  let container: HTMLDivElement | null = null
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
+    count: 0,
+    getScrollElement: () => container,
+    estimateSize: () => FILE_TREE_ROW_HEIGHT,
+    overscan: 12,
+    observeElementRect,
+    observeElementOffset,
+    scrollToFn: elementScroll,
+    onChange: () => notify(),
+  })
+
+  return {
+    subscribe(listener: () => void) {
+      notify = listener
+      return () => { notify = () => {} }
+    },
+    rows: () => virtualizer.getVirtualItems(),
+    mount: () => virtualizer._didMount(),
+    update(element: HTMLDivElement | null, count: number, scrollMargin: number) {
+      container = element
+      virtualizer.setOptions({ ...virtualizer.options, count, scrollMargin })
+      virtualizer._willUpdate()
+      notify()
+    },
+    reveal: (index: number) => virtualizer.scrollToIndex(index, { align: 'auto' }),
+  }
+}
 
 function getSelectionBox(startX: number, startY: number, currentX: number, currentY: number): SelectionBox {
   const left = Math.min(startX, currentX)
@@ -578,12 +612,16 @@ export function FileManager({
     remoteSearchLoadedPathsRef.current.clear()
   }, [syncConfigurationRevision])
 
-  useEffect(() => {
+  if (useInputsChanged([workspacePath])) {
     setFilterQuery('')
     setSelectionBox(null)
+    setIsDragging(false)
+    setDragItemCount(0)
+  }
+  useEffect(() => {
+    dragDepthRef.current = 0
     clearSelectedFilePaths()
     clearFileManagerDragData()
-    resetRootDropState()
   }, [workspacePath])
 
   function handleScroll() {
@@ -600,25 +638,25 @@ export function FileManager({
     }, 200)
   }
 
-  useEffect(() => {
-    const query = filterQuery.trim()
-    const generation = ++searchLoadGenerationRef.current
-
-    if (!query) {
-      setIsSearchLoading(false)
-      setSearchPhase('idle')
-      setLocalSearchMatchCount(0)
-      setRemoteSearchUnavailable(false)
-      setRemoteSearchError(false)
-      setSearchProgress({ loaded: 0, total: 0 })
-      return
-    }
-
-    setIsSearchLoading(true)
-    setSearchPhase('local')
+  if (pendingFileRevealPath && pendingFileRevealPath === activeFilePath && filterQuery.trim()) {
+    setFilterQuery('')
+  }
+  if (useInputsChanged([
+    assetsFolderName, filterQuery, loadFolderRemoteFiles, refreshSyncAvailability,
+    searchRetryNonce, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath,
+  ])) {
+    const searching = Boolean(filterQuery.trim())
+    setIsSearchLoading(searching)
+    setSearchPhase(searching ? 'local' : 'idle')
     setLocalSearchMatchCount(0)
     setRemoteSearchUnavailable(false)
     setRemoteSearchError(false)
+    if (!searching) setSearchProgress({ loaded: 0, total: 0 })
+  }
+  useEffect(() => {
+    const query = filterQuery.trim()
+    const generation = ++searchLoadGenerationRef.current
+    if (!query) return
     const timer = window.setTimeout(async () => {
       const locallyLoadedPaths = new Set<string>()
 
@@ -804,21 +842,18 @@ export function FileManager({
     }
   }, [filteredFileTree, setSelectedFilePaths])
 
-  const rowVirtualizer = useVirtualizer({
-    count: treeItems.length,
-    getScrollElement: () => containerRef.current,
-    estimateSize: () => FILE_TREE_ROW_HEIGHT,
-    getItemKey: index => treeItems[index]?.getId() ?? index,
-    overscan: 12,
-    scrollMargin: treeScrollMargin + (dragActive ? 36 : 0),
-  })
+  const [viewport] = useState(createTreeViewport)
+  const scrollMargin = treeScrollMargin + (dragActive ? 36 : 0)
+  const rowCount = treeItems.length
+  const rows = React.useSyncExternalStore(viewport.subscribe, viewport.rows, viewport.rows)
+  React.useLayoutEffect(viewport.mount, [viewport])
+  React.useLayoutEffect(() => {
+    viewport.update(containerRef.current, rowCount, scrollMargin)
+  }, [viewport, rowCount, scrollMargin])
   const revealRowIndex = pendingFileRevealPath ? treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath) : -1
   useEffect(() => {
     if (!pendingFileRevealPath || pendingFileRevealPath !== activeFilePath) return
-    if (filterQuery.trim()) {
-      setFilterQuery('')
-      return
-    }
+    if (filterQuery.trim()) return
     if (revealRowIndex === -1 || pendingFileTabOpenPath === pendingFileRevealPath) return
 
     hasStartedRevealRef.current = true
@@ -887,8 +922,8 @@ export function FileManager({
 
   useEffect(() => {
     const draft = treeItems.findIndex(item => item.getItemData().item?.name === '')
-    if (draft >= 0) rowVirtualizer.scrollToIndex(draft, { align: 'auto' })
-  }, [treeModel, rowVirtualizer])
+    if (draft >= 0) viewport.reveal(draft)
+  }, [treeModel, viewport])
 
   return (
     <>
@@ -1022,9 +1057,10 @@ export function FileManager({
           {...tree.getContainerProps(t('treeLabel'))}
           ref={treeContainerRef}
           className="relative min-w-0 shrink-0 px-1.5 outline-none"
-          style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+          style={{ height: `${rowCount * FILE_TREE_ROW_HEIGHT}px` }}
         >
-          {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+          {rows.map((virtualRow) => {
+            if (virtualRow.index >= rowCount) return null
             const treeItem = treeItems[virtualRow.index] as ItemInstance<FileTreeNode>
             const node = treeItem.getItemData()
             if (!node.item) return null
@@ -1046,7 +1082,7 @@ export function FileManager({
                 key={node.id}
                 data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
-                style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
+                style={{ transform: `translateY(${virtualRow.index * FILE_TREE_ROW_HEIGHT}px)` }}
               >
                 <FolderItem
                   item={node.item}
@@ -1066,7 +1102,7 @@ export function FileManager({
                 key={node.id}
                 data-file-tree-row={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
-                style={{ transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)` }}
+                style={{ transform: `translateY(${virtualRow.index * FILE_TREE_ROW_HEIGHT}px)` }}
               >
                 <FileItem
                   item={node.item}

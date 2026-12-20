@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEditorReadingStore } from '@/stores/editor-reading'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { isMobileDevice } from '@/lib/check'
@@ -9,8 +10,8 @@ import { exists, writeTextFile } from "@tauri-apps/plugin-fs";
 import { renameEntry } from './file-moves'
 import { useFileDialogs } from './file-targets'
 import { Copy, Download, ExternalLink, File, FileCode, FileJson, FileLock, FileText, FileUp, FolderOpen, ImageIcon, LoaderCircle, Trash2 } from "lucide-react"
-import { useEffect, useRef, useState, useCallback } from "react";
-import { platform } from '@tauri-apps/plugin-os';
+import { useMemo, useEffect, useRef, useState, useCallback } from "react";
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { computedParentPath } from "@/lib/path";
 import { toast } from "@/hooks/use-toast";
@@ -46,8 +47,6 @@ import { useFileDeletion } from './use-file-deletion'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 import { PluginFileMenuItems } from '@/components/plugins/plugin-file-menu-items'
 import { isBM25CacheFile } from '@/config/sync-exclusions'
-
-type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
 function shouldAutoSyncOnInitialRead(options?: { isNewFile?: boolean }) {
   return options?.isNewFile !== true
@@ -148,7 +147,7 @@ export function FileItem({
     return parts.some(part => isSkillsFolder(part))
   }
 
-  const path = computedParentPath(item)
+  const path = useMemo(() => computedParentPath(item), [item])
   const generating = useArticleStore(state => state.aiGeneratingFilePath === path)
   const pendingRenameTarget = Object.entries(pendingFileTreeRenames)
     .find(([source, target]) => source === path || target === path)?.[1]
@@ -579,13 +578,16 @@ export function FileItem({
     setIsEditing(false)
   }
 
+  if (useInputsChanged([item.isEditing, item.name]) && item.isEditing) {
+    setIsEditing(true)
+    setName(item.name)
+  }
+
   useEffect(() => {
-    if (item.isEditing) {
-      renameCancelledRef.current = false
-      setIsEditing(true)
-      setName(item.name)
-      setTimeout(() => inputRef.current?.focus(), 300);
-    }
+    if (!item.isEditing) return
+    renameCancelledRef.current = false
+    const timer = setTimeout(() => inputRef.current?.focus(), 300)
+    return () => clearTimeout(timer)
   }, [item.isEditing, item.name])
 
   // 监听文件管理器统一快捷键触发的自定义事件
@@ -624,22 +626,7 @@ export function FileItem({
   }, [path, handleStartRename, handleDeleteFile, handlePasteFile])
 
   // 获取当前平台（用于显示快捷键）
-  const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
-
-  useEffect(() => {
-    try {
-      const p = platform()
-      if (p === 'macos') {
-        setCurrentPlatform('macos')
-      } else if (p === 'windows') {
-        setCurrentPlatform('windows')
-      } else if (p === 'linux') {
-        setCurrentPlatform('linux')
-      }
-    } catch {
-      setCurrentPlatform('unknown')
-    }
-  }, [])
+  const currentPlatform = useDesktopPlatform()
 
   // 快捷键显示文本
   const modKey = currentPlatform === 'macos' ? '⌘' : 'Ctrl'

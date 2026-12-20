@@ -17,16 +17,14 @@ export function useSearchOrder(items: SearchResult[], order: SearchOrder) {
   // Read filesystem metadata only for matches when time ordering is requested.
   const cache = useMemo(() => new Map<string, Promise<number>>(), [articles])
   const [times, setTimes] = useState<Map<string, number>>()
-  const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState<{ items: SearchResult[]; cache: typeof cache }>()
+  const loading = order === 'updated' && (loaded?.items !== items || loaded.cache !== cache)
+    && items.some(item => item.path && !item.remote && !item.timestamp)
   useEffect(() => {
-    if (order !== 'updated') {
-      setLoading(false)
-      return
-    }
+    if (order !== 'updated') return
     let cancelled = false
     async function collect() {
       const paths = items.flatMap(item => item.path && !item.remote && !item.timestamp ? [item.path] : [])
-      setLoading(paths.length > 0)
       const values = new Map<string, number>()
       for (let i = 0; i < paths.length && !cancelled; i += 12) {
         await Promise.all(paths.slice(i, i + 12).map(async path => {
@@ -37,7 +35,7 @@ export function useSearchOrder(items: SearchResult[], order: SearchOrder) {
       }
       if (!cancelled) {
         setTimes(values)
-        setLoading(false)
+        setLoaded({ items, cache })
       }
     }
     void collect()

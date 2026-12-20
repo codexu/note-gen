@@ -1,10 +1,8 @@
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback } from 'react'
 import { isMobileDevice } from '@/lib/check'
-import { platform } from '@tauri-apps/plugin-os'
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 import useArticleStore from '@/stores/article'
 import { useInitialSetupStore } from '@/stores/initial-setup'
-
-type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
 interface FileShortcutsProps {
   path: string
@@ -33,23 +31,9 @@ export function useFileShortcuts({
   onDelete
 }: FileShortcutsProps) {
   const { activeFilePath } = useArticleStore()
-  const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
+  const currentPlatform = useDesktopPlatform()
 
   // 检测当前平台
-  useEffect(() => {
-    try {
-      const p = platform()
-      if (p === 'macos') {
-        setCurrentPlatform('macos')
-      } else if (p === 'windows') {
-        setCurrentPlatform('windows')
-      } else if (p === 'linux') {
-        setCurrentPlatform('linux')
-      }
-    } catch {
-      setCurrentPlatform('unknown')
-    }
-  }, [])
 
   // 检查是否按下了正确的修饰键
   const isModKey = useCallback((e: KeyboardEvent | React.KeyboardEvent): boolean => {

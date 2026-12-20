@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { getKnowledgeIndexStats } from '@/db/knowledge'
 import { searchKnowledgeWithWiki } from '@/lib/knowledge-search'
@@ -69,9 +70,12 @@ export function useRelatedSearch(request: SearchRequest, revision: number) {
     }
   }, [])
 
-  useEffect(() => {
+  if (useInputsChanged([eligible, request, setting, offline, revision])) {
     setResult(undefined)
     setCoverage(undefined)
+  }
+
+  useEffect(() => {
     if (!eligible) return
     const controller = new AbortController()
     let current = true

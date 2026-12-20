@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useMemo, useState } from 'react'
 import { conversationMatches, mergeFileMatches, search, snippet, type SearchOrder, type SearchResult } from '@/lib/search-utils'
 import { useConversationPreviews } from '@/app/core/main/chat/use-conversation-previews'
@@ -37,10 +38,13 @@ export function useWorkspaceSearch(request: SearchRequest, options: {
   const useInitials = /^[a-z]{2,}$/i.test(request.query)
   const initials = useInitials ? dictionary?.titleInitials : undefined
 
+  if (useInputsChanged([useInitials, dictionary, revision])) {
+    setDictionaryFailed(false)
+  }
+
   useEffect(() => {
     if (!useInitials || dictionary) return
     let current = true
-    setDictionaryFailed(false)
     void import('@/lib/search-initials').then(module => {
       if (current) setDictionary(module)
     }).catch(() => { if (current) setDictionaryFailed(true) })

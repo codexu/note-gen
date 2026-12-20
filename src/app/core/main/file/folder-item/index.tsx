@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { WikiFolderIcon } from '@/components/wiki/wiki-folder-icon'
 import { isWikiFolderPath } from '@/lib/wiki/path'
@@ -434,8 +435,6 @@ export function FolderItem({
     setIsEditing(false)
   }
 
-
-
   function clearDragExpandTimer() {
     if (dragExpandTimeoutRef.current !== null) {
       window.clearTimeout(dragExpandTimeoutRef.current)
@@ -637,8 +636,6 @@ export function FolderItem({
     }
   }
 
-
-
   function handleEditEnd() {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
@@ -646,13 +643,16 @@ export function FolderItem({
     setIsEditing(false)
   }
 
+  if (useInputsChanged([item.isEditing, item.name]) && item.isEditing) {
+    setIsEditing(true)
+    setName(item.name)
+  }
+
   useEffect(() => {
-    if (item.isEditing) {
-      renameCancelledRef.current = false
-      setIsEditing(true)
-      setName(item.name)
-      setTimeout(() => inputRef.current?.focus(), 300);
-    }
+    if (!item.isEditing) return
+    renameCancelledRef.current = false
+    const timer = setTimeout(() => inputRef.current?.focus(), 300)
+    return () => clearTimeout(timer)
   }, [item.isEditing, item.name])
 
   useEffect(() => {

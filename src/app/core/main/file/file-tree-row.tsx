@@ -97,16 +97,9 @@ export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(fu
     ...treeProps
   } = treeItemProps ?? {}
   const composedRef = React.useCallback((node: HTMLDivElement | null) => {
-    if (typeof forwardedRef === 'function') {
-      forwardedRef(node)
-    } else if (forwardedRef) {
-      forwardedRef.current = node
-    }
-
-    if (typeof treeRef === 'function') {
-      treeRef(node)
-    } else if (treeRef) {
-      treeRef.current = node
+    for (const ref of [forwardedRef, treeRef]) {
+      if (typeof ref === 'function') ref(node)
+      else if (ref) ref.current = node
     }
   }, [forwardedRef, treeRef])
 

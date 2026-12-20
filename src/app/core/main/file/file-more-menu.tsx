@@ -23,7 +23,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState } from 'react'
 import { linkPreference } from './file-moves'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -65,8 +65,10 @@ export function FileMoreMenu({
 }: FileMoreMenuProps) {
   const t = useTranslations('article.file.cloudLibrary')
   const tOperations = useTranslations('article.file.operations')
-  const [updateLinks, setUpdateLinks] = useState(true)
-  useEffect(() => { setUpdateLinks(localStorage.getItem(linkPreference) !== 'off') }, [])
+  const [updateLinks, setUpdateLinks] = useState(() =>
+    typeof window === 'undefined' || localStorage.getItem(linkPreference) !== 'off'
+  )
+
   const tToolbar = useTranslations('article.file.toolbar')
   const tSync = useTranslations('settings.sync')
   const { openSettings } = useSettingsDialogStore()

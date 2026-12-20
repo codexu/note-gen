@@ -733,11 +733,11 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     }
   }
 
-  const copyLocalEntry = useCallback(async (
+  const copyLocalEntry = useCallback(async function copyLocalEntry(
     sourceRelativePath: string,
     targetRelativePath: string,
     isDirectory: boolean
-  ): Promise<void> => {
+  ): Promise<void> {
     const source = await getFilePathOptions(sourceRelativePath)
     const target = await getFilePathOptions(targetRelativePath)
 

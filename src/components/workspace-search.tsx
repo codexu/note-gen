@@ -125,17 +125,18 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
 
   useEffect(() => {
     if (reveal && !onClose) {
-      clear()
-      input.current?.blur()
+      const frame = requestAnimationFrame(() => {
+        clear()
+        input.current?.blur()
+      })
+      return () => cancelAnimationFrame(frame)
     }
   }, [reveal, onClose])
 
-  useLayoutEffect(() => {
-    // undefined permits a first selection. null means a previously selected
-    // source disappeared, so Enter must stay inert until explicit navigation.
-    if (selected === undefined && request.query && items.length) setSelected(items[0].key)
-    else if (selected && !active) setSelected(null)
-  }, [items, selected, active, request.query])
+  // undefined permits a first selection. null means a previously selected
+  // source disappeared, so Enter must stay inert until explicit navigation.
+  if (selected === undefined && request.query && items.length) setSelected(items[0].key)
+  else if (selected && !active) setSelected(null)
 
   useLayoutEffect(() => {
     const container = list.current

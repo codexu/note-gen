@@ -1,11 +1,11 @@
 'use client'
 
-import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
+import React, { useEffect, useCallback, useMemo, useRef } from "react"
 import { FileManager } from "./file-manager"
 import useArticleStore from "@/stores/article"
 import useClipboardStore from "@/stores/clipboard"
 import { isMobileDevice } from "@/lib/check"
-import { platform } from "@tauri-apps/plugin-os"
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 import { isEditableKeyboardTarget } from "@/lib/is-editable-keyboard-target"
 import { indexFileSelection, toClipboardItems } from "./file-selection"
 import { useTranslations } from 'next-intl'
@@ -18,8 +18,6 @@ import { filterFileTreeByVisibility } from './file-tree-model'
 import { undoLastMove } from './file-moves'
 import { useFileDeletion } from './use-file-deletion'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
-
-type Platform = 'macos' | 'windows' | 'linux' | 'unknown'
 
 /**
  * 统一的文件管理器快捷键处理
@@ -46,26 +44,12 @@ function useFileManagerShortcuts() {
       ? path => isFileDeletionPending(path, workspacePath) : undefined,
   }), [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath])
   const { setClipboardItem, setClipboardItems } = useClipboardStore()
-  const [currentPlatform, setCurrentPlatform] = useState<Platform>('unknown')
+  const currentPlatform = useDesktopPlatform()
   const t = useTranslations('article.file')
   const pastingRef = useRef(false)
   const sidebarRef = useRef<HTMLDivElement>(null)
 
   // 检测当前平台
-  useEffect(() => {
-    try {
-      const p = platform()
-      if (p === 'macos') {
-        setCurrentPlatform('macos')
-      } else if (p === 'windows') {
-        setCurrentPlatform('windows')
-      } else if (p === 'linux') {
-        setCurrentPlatform('linux')
-      }
-    } catch {
-      setCurrentPlatform('unknown')
-    }
-  }, [])
 
   // 检查是否按下了正确的修饰键
   const isModKey = useCallback((e: KeyboardEvent): boolean => {

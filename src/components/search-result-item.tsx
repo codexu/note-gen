@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Cloud, Copy, Ellipsis, FileInput, FileText, FolderTree, MessageSquarePlus, MessagesSquare, NotebookPen, Palette } from 'lucide-react'
@@ -53,9 +54,9 @@ export function SearchResultItem({ item, id, query, titleClassName, selected, op
   const origin = useRef({ x: 0, y: 0 })
   const cancel = () => window.clearTimeout(timer.current)
   useEffect(() => () => window.clearTimeout(timer.current), [])
-  useEffect(() => {
+  if (useInputsChanged([selected])) {
     if (!selected) setActions(false)
-  }, [selected])
+  }
 
   async function copy(text: string) {
     try {

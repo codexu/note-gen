@@ -71,7 +71,7 @@ export function MobileStatusBar() {
     const isDark = currentTheme === 'dark'
 
     const updateStatusBarColor = () => {
-      const statusBarColor = getThemeColorHex('--background', isDark ? [240, 10, 3.9] : [0, 0, 100])
+      const statusBarColor = getThemeColorHex('--background', isDark ? [0, 0, 9.4] : [0, 0, 100])
       const lightSystemBar = shouldUseDarkIcons(statusBarColor)
       
       let metaThemeColor = document.querySelector('meta[name="theme-color"]')

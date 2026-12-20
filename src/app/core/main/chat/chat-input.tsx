@@ -1716,6 +1716,7 @@ ${previewLines.join('\n')}
           isMobile
             ? "mobile-dock-surface gap-1 rounded-[1.35rem] p-1.5 transition-[background-color,border-color,transform] duration-200"
             : "gap-1 rounded-xl bg-background p-1 transition-colors",
+          !isMobile && !isImageDragOver && "dark:border-input dark:bg-third",
           voiceActive && "rounded-[1.35rem] border-border/70 p-2 shadow-sm",
           isImageDragOver && (
             isMobile
@@ -1779,7 +1780,7 @@ ${previewLines.join('\n')}
               "relative resize-none overflow-y-auto border-none p-2 shadow-none focus-visible:ring-0",
               isMobile
                 ? "flex-initial min-h-[40px] max-h-[220px] bg-transparent text-sm placeholder:text-sm"
-                : "flex-1 min-h-[36px] max-h-[240px] text-xs placeholder:text-sm md:placeholder:text-sm md:text-sm"
+                : "flex-1 min-h-[36px] max-h-[240px] text-xs placeholder:text-sm md:placeholder:text-sm md:text-sm dark:bg-transparent dark:text-third-foreground"
             )}
             rows={1}
             disabled={!primaryModel}

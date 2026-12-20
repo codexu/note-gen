@@ -239,22 +239,22 @@
   }
 
   .dark {
-    --background: 240 10% 3.9%;
-    --foreground: 0 0% 98%;
-    --card: 240 10% 3.9%;
-    --card-foreground: 0 0% 98%;
-    --popover: 240 10% 3.9%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 240 5.9% 10%;
-    --secondary: 240 3.7% 15.9%;
-    --secondary-foreground: 0 0% 98%;
-    --third: 240 3.7% 20.9%;
-    --third-foreground: 240 4.8% 90.9%;
-    --muted: 240 3.7% 15.9%;
-    --muted-foreground: 240 5% 64.9%;
-    --accent: 240 3.7% 15.9%;
-    --accent-foreground: 0 0% 98%;
+    --background: 0 0% 9.4%;
+    --foreground: 0 0% 85%;
+    --card: 0 0% 12.5%;
+    --card-foreground: var(--foreground);
+    --popover: 0 0% 15.7%;
+    --popover-foreground: var(--foreground);
+    --primary: 0 0% 91%;
+    --primary-foreground: 0 0% 9.4%;
+    --secondary: 0 0% 15.7%;
+    --secondary-foreground: var(--foreground);
+    --third: 0 0% 21.2%;
+    --third-foreground: 0 0% 90%;
+    --muted: 0 0% 16.5%;
+    --muted-foreground: 0 0% 62.4%;
+    --accent: 0 0% 19.6%;
+    --accent-foreground: 0 0% 93%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 0 0% 98%;
     --warning: 38 92% 50%;
@@ -266,23 +266,23 @@
     --promotion-gradient-start: 263 90% 70%;
     --promotion-gradient-middle: 330 85% 68%;
     --promotion-gradient-end: 32 95% 62%;
-    --border: 240 3.7% 15.9%;
-    --input: 240 3.7% 15.9%;
-    --ring: 240 4.9% 83.9%;
+    --border: 0 0% 17%;
+    --input: 0 0% 26%;
+    --ring: 0 0% 70%;
     --shadow: 0 0% 0%;
     --chart-1: 220 70% 50%;
     --chart-2: 160 60% 45%;
     --chart-3: 30 80% 55%;
     --chart-4: 280 65% 60%;
     --chart-5: 340 75% 55%;
-    --sidebar-background: 240 5.9% 10%;
-    --sidebar-foreground: 240 4.8% 95.9%;
-    --sidebar-primary: 224.3 76.3% 48%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 240 3.7% 15.9%;
-    --sidebar-accent-foreground: 240 4.8% 95.9%;
-    --sidebar-border: 240 3.7% 15.9%;
-    --sidebar-ring: 217.2 91.2% 59.8%;
+    --sidebar-background: var(--card);
+    --sidebar-foreground: 0 0% 82.7%;
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: var(--primary-foreground);
+    --sidebar-accent: var(--accent);
+    --sidebar-accent-foreground: var(--accent-foreground);
+    --sidebar-border: var(--border);
+    --sidebar-ring: var(--ring);
     --component-inactive-color: var(--muted-foreground);
     --component-bg: var(--card);
     --component-shadow: var(--border);
@@ -549,6 +549,10 @@ html, body {
   background-color: hsl(var(--foreground) / 0.07);
 }
 
+:where(.dark) .file-manager-item.active::after {
+  background-color: hsl(var(--sidebar-accent));
+}
+
 .file-manager-item.file-selected::after {
   background-color: hsl(var(--sidebar-primary) / 0.1);
 }
@@ -558,11 +562,11 @@ html, body {
 }
 
 :where(.dark) .file-manager-item.file-selected::after {
-  background-color: hsl(var(--sidebar-primary) / 0.24);
+  background-color: hsl(var(--sidebar-primary) / 0.14);
 }
 
 :where(.dark) .file-manager-item.file-selected:where(:hover)::after {
-  background-color: hsl(var(--sidebar-primary) / 0.32);
+  background-color: hsl(var(--sidebar-primary) / 0.18);
 }
 
 .file-manager-item.file-on-drop::after {

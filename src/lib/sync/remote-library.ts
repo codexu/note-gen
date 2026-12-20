@@ -1,7 +1,7 @@
 import emitter from '@/lib/emitter'
 import { captureFileSyncWorkspaceGuard, fileSyncContentHash, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
 import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
-import { decodeSyncText } from './file-content'
+import { decodeSyncText, isSyncTextPath } from './file-content'
 import { WIKI_ROOT_FOLDER } from '@/types/wiki'
 import type { RemoteWriteCondition } from './write-condition'
 import { mutateFileConditionally as mutateGitlabFileConditionally } from './gitlab'
@@ -29,7 +29,8 @@ import {
   cloudFolderUpload,
   supportsCloudFolderWorkspace,
 } from './cloud-folder'
-import { ensureDirectoryExists, pullRemoteFile } from './auto-sync'
+import { ensureDirectoryExists, getLocalRecordedSha, pullRemoteFile, setLocalRecordedSha } from './auto-sync'
+import { getSyncMetadataKey } from './sync-context'
 import { getDataSyncRepoName, getSyncRepoName } from './repo-utils'
 import { getFilePathOptions } from '@/lib/workspace'
 import { decodeBase64ToBytes, getRemoteFileContent } from './remote-file'
@@ -480,10 +481,13 @@ async function downloadLibraryFileToDisk(
   if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
   const previous = !options.onlyIfMissing && await exists(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir })
     ? await readFile(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir }) : null
+  // A user can edit a freshly downloaded note before the next sync-on-open
+  // comparison. Capture the baseline here, including for folder downloads.
+  const metadataKey = isSyncTextPath(path) ? await getSyncMetadataKey(path, target.platform) : null
+  const previousVersion = metadataKey ? await getLocalRecordedSha(path, metadataKey) : null
+  const proofKey = await getFileSyncProofKey(path, target.platform).catch(() => null)
   const file = await downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
   const markdown = MARKDOWN_FILE_PATTERN.test(path)
-  const wiki = markdown && /^notegen-wiki-data:/m.test(decodeSyncText(path, file.content) ?? '')
-  const proofKey = wiki || !markdown ? await getFileSyncProofKey(path, target.platform).catch(() => null) : null
   let version = file.version
   if (proofKey && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
     // GitLab's raw response has no blob ID. A listing determines the object
@@ -508,9 +512,15 @@ async function downloadLibraryFileToDisk(
     afterWrite: proofKey ? async () => {
       try {
         await target.assertCurrent()
-        if (proofKey === await getFileSyncProofKey(path, target.platform)) {
-          await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
+        if (proofKey !== await getFileSyncProofKey(path, target.platform)) return
+        options.checkDeletion()
+        if (metadataKey) {
+          // Never replace a newer acknowledgement or infer a version from a later listing.
+          const accepted = normalizeRemoteVersion(version) ? version : undefined
+          await setLocalRecordedSha(path, accepted ?? '', metadataKey, previousVersion)
+          if (await getLocalRecordedSha(path, metadataKey) !== (accepted ?? null)) return
         }
+        await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
       } catch (error) { console.warn('Unable to record downloaded file:', error) }
     } : undefined,
   })

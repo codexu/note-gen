@@ -14,6 +14,18 @@ const MAX_ARRAY_ITEMS = 20
 const MAX_OBJECT_KEYS = 30
 const runtimeLogs: RuntimeLogEntry[] = []
 const runtimeLogListeners = new Set<(count: number) => void>()
+let notificationPending = false
+
+// A component can log while rendering. Publish the final count after the
+// current call stack, including any intervening clear or unsubscribe.
+function notifyRuntimeLogListeners() {
+  if (notificationPending || runtimeLogListeners.size === 0) return
+  notificationPending = true
+  queueMicrotask(() => {
+    notificationPending = false
+    runtimeLogListeners.forEach(listener => listener(runtimeLogs.length))
+  })
+}
 
 const SENSITIVE_KEY_PATTERN = /authorization|cookie|token|password|passphrase|secret|api.?key|recovery.?key|private.?key|totp|credential/i
 const IDENTIFIER_KEY_PATTERN = /account.?id|device.?id|workspace.?id|object.?id|profile.?id|local.?identity|logical.?key|file.?name|(?:^|_)path$/i
@@ -93,7 +105,7 @@ export function recordRuntimeLog(level: RuntimeLogLevel, args: unknown[]): void 
   if (runtimeLogs.length > MAX_RUNTIME_LOG_ENTRIES) {
     runtimeLogs.splice(0, runtimeLogs.length - MAX_RUNTIME_LOG_ENTRIES)
   }
-  runtimeLogListeners.forEach(listener => listener(runtimeLogs.length))
+  notifyRuntimeLogListeners()
 }
 
 export function getRuntimeLogs(): RuntimeLogEntry[] {
@@ -102,7 +114,7 @@ export function getRuntimeLogs(): RuntimeLogEntry[] {
 
 export function clearRuntimeLogs(): void {
   runtimeLogs.length = 0
-  runtimeLogListeners.forEach(listener => listener(0))
+  notifyRuntimeLogListeners()
 }
 
 export function subscribeRuntimeLogs(listener: (count: number) => void): () => void {

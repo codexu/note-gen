@@ -151,9 +151,10 @@ function ResizableWrapper() {
 
   // 窗口或可见面板变化时，重新平衡各面板的最小宽度
   useEffect(() => {
-    calculateMinSizes()
-
-    let frame: number | undefined
+    let frame: number | undefined = window.requestAnimationFrame(() => {
+      frame = undefined
+      calculateMinSizes()
+    })
     const scheduleMeasure = () => {
       if (frame !== undefined) return
       frame = window.requestAnimationFrame(() => {

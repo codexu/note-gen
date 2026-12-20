@@ -58,6 +58,25 @@ function ChartContainer({
 }) {
   const uniqueId = React.useId()
   const chartId = `chart-${id ?? uniqueId.replace(/:/g, "")}`
+  const viewport = React.useRef<HTMLDivElement>(null)
+  const [size, setSize] = React.useState(initialDimension)
+
+  React.useLayoutEffect(() => {
+    const element = viewport.current
+    if (!element || typeof ResizeObserver === "undefined") return
+    // Canvas tabs can be hidden while mounted. Retain the last usable layout
+    // and measure the content box, which is independent of canvas zoom.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return
+      const width = Math.round(entry.contentRect.width)
+      const height = Math.round(entry.contentRect.height)
+      if (width <= 0 || height <= 0) return
+      setSize(previous => previous.width === width && previous.height === height
+        ? previous : { width, height })
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
 
   return (
     <ChartContext.Provider value={{ config }}>
@@ -71,11 +90,11 @@ function ChartContainer({
         {...props}
       >
         <ChartStyle id={chartId} config={config} />
-        <RechartsPrimitive.ResponsiveContainer
-          initialDimension={initialDimension}
-        >
-          {children}
-        </RechartsPrimitive.ResponsiveContainer>
+        <div ref={viewport} className="size-full min-w-0 min-h-0">
+          <RechartsPrimitive.ResponsiveContainer width={size.width} height={size.height}>
+            {children}
+          </RechartsPrimitive.ResponsiveContainer>
+        </div>
       </div>
     </ChartContext.Provider>
   )

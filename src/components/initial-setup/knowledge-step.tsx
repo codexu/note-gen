@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useCallback, useEffect, useState } from 'react'
 import { BookOpen, Layers } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -46,7 +47,7 @@ export function SetupKnowledgeStep({ onBack, onNext }: SetupStepProps) {
     }
   }, [getActionGuard, workspace])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { return scheduleInitialLoad(load) }, [load])
 
   function change(patch: Partial<KnowledgeChoices>) {
     setError(false)

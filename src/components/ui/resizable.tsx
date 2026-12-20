@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from "react"
 import * as ResizablePrimitive from "react-resizable-panels"
 import { ChevronLeft, ChevronRight } from "lucide-react"
@@ -77,15 +78,10 @@ function ResizableHandle({
     }, COLLAPSED_HANDLE_HIDE_DELAY)
   }, [clearHideTimer])
 
+  if (useInputsChanged([collapsed], true)) setCollapsedHintVisible(collapsed)
   React.useEffect(() => {
     clearHideTimer()
-    if (collapsed) {
-      setCollapsedHintVisible(true)
-      scheduleHideTimer()
-    } else {
-      setCollapsedHintVisible(false)
-    }
-
+    if (collapsed) scheduleHideTimer()
     return clearHideTimer
   }, [clearHideTimer, collapsed, scheduleHideTimer])
 

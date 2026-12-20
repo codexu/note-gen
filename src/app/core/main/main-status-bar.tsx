@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import { ChatFooter } from './chat/chat-footer'
@@ -47,8 +47,9 @@ export function MainStatusBarPortal({
 }) {
   const [target, setTarget] = useState<HTMLElement | null>(null)
 
-  useEffect(() => {
-    setTarget(document.getElementById(EDITOR_STATUS_SLOT_ID))
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => setTarget(document.getElementById(EDITOR_STATUS_SLOT_ID)))
+    return () => cancelAnimationFrame(frame)
   }, [])
 
   if (inline) return children

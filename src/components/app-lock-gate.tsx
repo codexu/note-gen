@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useEffect, useRef, useState, type ReactNode, type FormEvent } from 'react'
 import Image from 'next/image'
 import { isTauri } from '@tauri-apps/api/core'
@@ -40,7 +41,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
     }
   }
 
-  useEffect(() => { void initialize() }, [])
+  useEffect(() => { return scheduleInitialLoad(initialize) }, [])
   useEffect(() => {
     if (state === 'locked' && !busy) input.current?.focus()
   }, [state, busy])
@@ -79,7 +80,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
       <Card className="my-auto w-full max-w-md overflow-hidden border-foreground/10 shadow-xl shadow-foreground/5">
         <CardHeader className="items-center gap-4 px-8 pt-10 text-center sm:px-10 sm:pt-12">
           <Image src="/app-icon.png" alt="NoteGen" width={64} height={64}
-            className="size-16 rounded-2xl shadow-sm dark:invert" priority />
+            className="size-16 rounded-2xl shadow-sm dark:invert" preload />
           <div className="flex flex-col items-center gap-2">
             <CardTitle className="text-2xl tracking-tight">{t('title')}</CardTitle>
             <CardDescription className="max-w-xs leading-relaxed">

@@ -1,4 +1,5 @@
 'use client'
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { ImageUp, Search, Settings, SquarePen, X } from "lucide-react"
 import {
   Sidebar,
@@ -70,7 +71,7 @@ export function AppSidebar() {
   }
 
   useEffect(() => {
-    initGithubImageHosting()
+    return scheduleInitialLoad(initGithubImageHosting)
   }, [imageRepoUserInfo])
 
   return (

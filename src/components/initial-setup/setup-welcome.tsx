@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState, type Ref } from 'react'
 import { ArrowRight, BookOpen, ChevronRight, FolderOpen, MessagesSquare, PencilLine, RefreshCw } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -48,9 +49,12 @@ export function SetupWelcome({ headingRef, onCapture, onLeave, onConfigure, capt
     : SYNC_PLATFORM_INFO[sync].name
   const [knowledge, setKnowledge] = useState<Pick<WikiSettings, 'enabled' | 'semanticSearchEnabled'> | null>(null)
 
+  if (useInputsChanged([workspace])) {
+    setKnowledge(null)
+  }
+
   useEffect(() => {
     let active = true
-    setKnowledge(null)
     void import('@/lib/wiki/settings').then(({ getWikiSettings }) => getWikiSettings()).then(settings => {
       if (active) setKnowledge(settings)
     }).catch(error => { if (active) console.error('Failed to read knowledge base settings:', error) })

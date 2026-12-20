@@ -1,8 +1,8 @@
 'use client'
 
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { platform } from '@tauri-apps/plugin-os'
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 
 export type DesktopPlatform = 'macos' | 'windows' | 'linux'
 
@@ -30,18 +30,11 @@ function alignMacWindowControls() {
 }
 
 export function useDesktopTitleBar() {
-  const [system, setSystem] = useState<DesktopPlatform>()
+  const system = useDesktopPlatform()
 
   useLayoutEffect(() => {
-    try {
-      const name = platform()
-      if (name !== 'macos' && name !== 'windows' && name !== 'linux') return
-      setSystem(name)
-      if (name === 'macos') return alignMacWindowControls()
-    } catch {
-      // Browser previews do not have a native window.
-    }
-  }, [])
+    if (system === 'macos') return alignMacWindowControls()
+  }, [system])
 
-  return system
+  return system === 'unknown' ? undefined : system
 }

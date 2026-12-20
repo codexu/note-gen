@@ -272,13 +272,14 @@ export function WikiKnowledgeGraph({ pages, sources, contextId, receiving }: Gra
     if (runtime && host.current) runtime.cy.style(canvasStyle(host.current))
   }, [runtime, resolvedTheme])
 
+  if (runtime && topicId && !topic) setTopicId(null)
+
   useLayoutEffect(() => {
     if (!runtime) return
     const { cy } = runtime
     const scope = topic?.id ?? null
     const scopeChanged = scope !== appliedTopicId.current
     appliedTopicId.current = scope
-    if (topicId && !topic) setTopicId(null)
     const changed = updateElements(cy, model)
     if (!changed && !scopeChanged) return
     if (scopeChanged || topic) {

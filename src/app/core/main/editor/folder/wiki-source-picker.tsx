@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { ChevronDown, Plus } from 'lucide-react'
@@ -37,12 +38,15 @@ export function WikiSourcePicker({ contextId, disabled }: { contextId: string; d
   const trigger = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
 
+  if (useInputsChanged([open, kind, contextId, t, errorMessage]) && open) {
+    setChoices(null)
+    setError(null)
+  }
+
   useEffect(() => {
     if (!open) return
     let active = true
     const workspace = captureWikiWorkspaceGuard()
-    setChoices(null)
-    setError(null)
     const load = async (): Promise<Choice[]> => {
       await assertWikiContextCurrent(contextId)
       const { enabledSourceTypes } = await getKnowledgeSettings()

@@ -1,6 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { BookOpen, FileText, Folder, Layers, Loader2, PackageOpen, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -48,7 +50,7 @@ export function FolderStatsView({ folderPath, folderFiles }: FolderStatsViewProp
   const assetsPath = useSettingStore(state => state.assetsPath)
   const vectorIndexedFiles = useArticleStore(state => state.vectorIndexedFiles)
   const initVectorIndexedFiles = useArticleStore(state => state.initVectorIndexedFiles)
-  const path = normalizePath(folderPath)
+  const path = useMemo(() => normalizePath(folderPath), [folderPath])
   const isAssetsFolder = isWritingAssetsFolder(folderPath, assetsPath)
   const FolderIdentityIcon = isAssetsFolder ? PackageOpen : Folder
   const treeFileSignature = [...new Set(folderFiles.map(normalizePath))].sort().join('\u0000')
@@ -56,7 +58,9 @@ export function FolderStatsView({ folderPath, folderFiles }: FolderStatsViewProp
   const viewKey = `${workspacePath || '__default__'}:${path}`
   const { busy, beginAction } = useWikiActionScope(viewKey)
   const activeView = useRef(viewKey)
-  activeView.current = viewKey
+  useLayoutEffect(() => {
+    activeView.current = viewKey
+  })
   const mounted = useRef(true)
   const statRequest = useRef(0)
   const [discovered, setDiscovered] = useState<{ key: string; files: string[] } | null>(null)
@@ -75,9 +79,13 @@ export function FolderStatsView({ folderPath, folderFiles }: FolderStatsViewProp
     return () => { mounted.current = false; statRequest.current++ }
   }, [])
 
-  useEffect(() => {
+  if (useInputsChanged([viewKey])) {
     setStatsError(null)
     setBatchProgress(null)
+    setLoadingStats(false)
+  }
+
+  useEffect(() => {
     statRequest.current++
   }, [viewKey])
 
@@ -112,15 +120,17 @@ export function FolderStatsView({ folderPath, folderFiles }: FolderStatsViewProp
     }
   }, [semanticEnabled, knownFiles, viewKey, errorMessage])
 
+  if (!semanticEnabled && loadingStats) setLoadingStats(false)
+
   useEffect(() => {
-    if (!semanticEnabled) { setLoadingStats(false); statRequest.current++; return }
+    if (!semanticEnabled) { statRequest.current++; return }
     let active = true
     void initVectorIndexedFiles()
       .catch(cause => { if (active) setStatsError(errorMessage(cause)) })
     return () => { active = false }
   }, [semanticEnabled, initVectorIndexedFiles, viewKey, errorMessage])
 
-  useEffect(() => { void refreshStats() }, [refreshStats, vectorIndexedFiles])
+  useEffect(() => { return scheduleInitialLoad(refreshStats) }, [refreshStats, vectorIndexedFiles])
 
   const selection = data ? getWikiFolderSelection(path, data.settings) : null
   const folderSources = useMemo(() => data?.sources.filter(source => source.sourceType === 'article'

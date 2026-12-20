@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { BookOpen, BrainCircuit, ChevronDown, MessageSquare, Palette, Sparkles, StickyNote } from 'lucide-react'
@@ -37,7 +38,7 @@ export function WikiKnowledgePreferences() {
   useEffect(() => {
     void initSettings().catch(error => toast.error(wiki('failed'), { description: errorMessage(error) }))
   }, [initSettings, wiki, errorMessage])
-  useEffect(() => { setDraft(excludedPaths.join('\n')); setSaved(true) }, [excludedPaths])
+  if (useInputsChanged([excludedPaths.join('\n')])) { setDraft(excludedPaths.join('\n')); setSaved(true) }
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true)

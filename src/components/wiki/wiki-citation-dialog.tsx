@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
@@ -33,10 +34,13 @@ export function WikiCitationDialog({ citation, filePath, trigger, standalone, on
   const [result, setResult] = useState<Awaited<ReturnType<typeof readWikiTopicCitation>>>()
   const [originalAvailable, setOriginalAvailable] = useState<boolean>()
 
-  useEffect(() => {
-    let active = true
+  if (useInputsChanged([citation, filePath, standalone])) {
     setResult(undefined)
     setOriginalAvailable(undefined)
+  }
+
+  useEffect(() => {
+    let active = true
     const load = async () => {
       const path = standalone ? (await resolveWikiCitationWindowNote(filePath)).relative : filePath
       const value = await readWikiTopicCitation(path, citation)

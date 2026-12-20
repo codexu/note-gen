@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useCallback, useEffect, useState } from 'react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { Store } from '@tauri-apps/plugin-store'
@@ -67,7 +68,7 @@ export function Settings() {
   useEffect(() => {
     void initSettings()
     void refreshIndexStats()
-    void refreshKnowledgeStats()
+    return scheduleInitialLoad(refreshKnowledgeStats)
   }, [initSettings, refreshIndexStats, refreshKnowledgeStats])
 
   const numericSettings: NumericSetting[] = [

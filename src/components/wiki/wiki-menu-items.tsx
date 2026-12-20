@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
@@ -54,10 +55,13 @@ export function WikiMenuItems({ kind, id, label, sourceKey, variant = 'context',
   const normalizedPath = id.replace(/\\/g, '/').replace(/\/$/, '')
   const isWikiPath = normalizedPath === WIKI_ROOT_FOLDER || normalizedPath.startsWith(`${WIKI_ROOT_FOLDER}/`)
 
+  if (useInputsChanged([id, kind, label, getActionGuard])) {
+    setMenuState(null)
+  }
+
   useEffect(() => {
     let active = true
     let request = 0
-    setMenuState(null)
     const refresh = async () => {
       const current = ++request
       const isCurrent = getActionGuard()

@@ -1,3 +1,4 @@
+import { createElement } from 'react'
 import {
   Bookmark, CalendarDays, ChartNoAxesCombined, FileInput, Files,
   FlaskConical, LayoutTemplate, Link, ListChecks, Puzzle, RefreshCw, Shuffle,
@@ -61,6 +62,5 @@ export function PluginIcon({ name, ...props }: {
   className?: string
   'data-icon'?: 'inline-start' | 'inline-end'
 }) {
-  const Icon = getPluginIcon(name)
-  return <Icon aria-hidden="true" {...props} />
+  return createElement(getPluginIcon(name), { 'aria-hidden': true, ...props })
 }

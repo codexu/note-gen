@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import MarkdownIt from 'markdown-it'
@@ -19,11 +20,14 @@ export function PluginUsage({ plugin }: { plugin: InstalledPlugin }) {
   const [document, setDocument] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  useEffect(() => {
-    let cancelled = false
+  if (useInputsChanged([plugin.manifest.id, plugin.activeVersion, plugin.contentHash, locale])) {
     setLoading(true)
     setError(false)
     setDocument(null)
+  }
+
+  useEffect(() => {
+    let cancelled = false
     void readPluginUsage(plugin.manifest.id, locale, { version: plugin.activeVersion, contentHash: plugin.contentHash })
       .then(value => { if (!cancelled) setDocument(value) })
       .catch(() => { if (!cancelled) setError(true) })

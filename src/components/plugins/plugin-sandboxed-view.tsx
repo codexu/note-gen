@@ -1,7 +1,8 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useLocale, useTranslations } from 'next-intl'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginPermissionName } from '@notegen/plugin-api'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { readPluginResource } from '@/lib/plugins/backend'
@@ -52,7 +53,9 @@ export function PluginSandboxedView({ scope, resourceId }: { scope: string; reso
     .map(setting => [setting.key, (setting.scope === 'device' ? deviceSettings : workspaceState?.settings)?.[setting.key] ?? setting.default])),
   [plugin, deviceSettings, workspaceState?.settings])
   const settingsRef = useRef(viewSettings)
-  settingsRef.current = viewSettings
+  useLayoutEffect(() => {
+    settingsRef.current = viewSettings
+  })
   const portRef = useRef<MessagePort | null>(null)
   const allowed = Boolean(plugin && isPluginEnabledInWorkspace(plugin, workspaceState))
   const resources = plugin?.manifest.resources as unknown as { embeddedViews?: EmbeddedResource[] } | undefined
@@ -69,11 +72,14 @@ export function PluginSandboxedView({ scope, resourceId }: { scope: string; reso
   const [loadedSource, setLoadedSource] = useState('')
   const [error, setError] = useState('')
 
-  useEffect(() => {
+  if (useInputsChanged([allowed, plugin, resource?.script, resource?.style, workspaceId, terminalAllowed, locale])) {
     setSource('')
     setFrameToken('')
     setLoadedSource('')
     setError('')
+  }
+
+  useEffect(() => {
     if (!allowed || !plugin || !resource) return
     let alive = true
     let readyListener: ((event: MessageEvent) => void) | undefined

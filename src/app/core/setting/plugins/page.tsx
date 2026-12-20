@@ -1,5 +1,7 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Blocks, CircleAlert, RefreshCw } from 'lucide-react'
@@ -62,24 +64,24 @@ export default function PluginsSettingPage({ mobile = false }: { mobile?: boolea
     }
   }
 
-  useEffect(() => {
-    if (!discoveryRequest || mobile) return
+  if (useInputsChanged([discoveryRequest, mobile], true) && discoveryRequest && !mobile) {
     setMarketQuery(discoveryRequest.query)
     setMarketInstallPluginId(discoveryRequest.installPluginId ?? null)
     setTab('market')
+  }
+  useEffect(() => {
+    if (!discoveryRequest || mobile) return
     clearDiscoveryRequest()
     void refreshMarket(true)
   }, [discoveryRequest, mobile, clearDiscoveryRequest, refreshMarket])
 
   useEffect(() => {
-    void initializePage()
+    return scheduleInitialLoad(initializePage)
   }, [])
 
-  useEffect(() => {
-    if ((mobile && tab !== 'installed') || (!developerMode && tab === 'developer')) {
-      setTab('installed')
-    }
-  }, [developerMode, mobile, tab])
+  if ((mobile && tab !== 'installed') || (!developerMode && tab === 'developer')) {
+    setTab('installed')
+  }
 
   useEffect(() => {
     if (!initialized) return

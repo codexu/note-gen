@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { activatePluginView, usePluginUiStore } from '@/lib/plugins/ui-registry'
 import { PluginDeclarativeUi } from './plugin-declarative-ui'
@@ -44,11 +45,14 @@ export function PluginViewSurface({ viewKey, active = true, toolbarInHeader = fa
   const articleDrawer = content?.blocks.some(block => block.type === 'toolbar' && block.id === 'preview-width') ?? false
   const articleRefreshCommand = articleDrawer ? content?.blocks.flatMap(block => block.type === 'toolbar' && block.id === 'output' ? block.actions : [])
     .find(action => action.id === 'refresh')?.command : undefined
+  if (useInputsChanged([pluginId, viewId, hash, workspace, active, attempt, hostRevision, pluginRevision], true) && active) {
+    setLoading(true)
+    setError('')
+  }
+
   useEffect(() => {
     if (!active) return
     let current = true
-    setLoading(true)
-    setError('')
     void activatePluginView(pluginId, viewId).catch(reason => {
       if (current) setError(reason instanceof Error ? reason.message : String(reason))
     }).finally(() => { if (current) setLoading(false) })
@@ -57,12 +61,12 @@ export function PluginViewSurface({ viewKey, active = true, toolbarInHeader = fa
   useEffect(() => {
     if (active && focus?.key === viewKey) container.current?.focus()
   }, [focus, viewKey, active])
-  useEffect(() => {
+  if (useInputsChanged([active, forcePopover, focus, viewKey], true)) {
     if (active && forcePopover && focus?.key === viewKey) setDrawerOpen(true)
-  }, [active, forcePopover, focus, viewKey])
-  useEffect(() => {
+  }
+  if (useInputsChanged([active, compact, forcePopover, focus, viewKey], true)) {
     if (active && compact && !forcePopover && focus?.key === viewKey) setPopoverOpen(true)
-  }, [active, compact, forcePopover, focus, viewKey])
+  }
   useEffect(() => {
     if (!active || !forcePopover || !drawerOpen || !articleRefreshCommand) return
     void executePluginCommand(articleRefreshCommand).catch(reason => toast.error(reason instanceof Error ? reason.message : String(reason)))

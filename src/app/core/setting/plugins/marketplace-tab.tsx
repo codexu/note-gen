@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import {
@@ -157,12 +158,16 @@ export function MarketplaceTab({ query, onQueryChange, onInstalled, installPlugi
     ? catalog?.publishers.find((publisher) => publisher.id === reviewEntry.publisherId)
     : undefined
 
+  const requestedEntry = !marketLoading && installPluginId
+    ? catalog?.plugins.find(plugin => plugin.id === installPluginId) : undefined
+  if (useInputsChanged([requestedEntry, appVersion, catalog, installedById], true)
+    && catalog && requestedEntry && getLatestDesktopRelease(requestedEntry, appVersion)
+    && !catalog.stale && !installedById.has(requestedEntry.id)) {
+    setReviewEntry(requestedEntry)
+  }
   useEffect(() => {
-    if (!installPluginId || marketLoading) return
-    const entry = catalog?.plugins.find((plugin) => plugin.id === installPluginId)
-    if (catalog && entry && getLatestDesktopRelease(entry, appVersion) && !catalog.stale && !installedById.has(entry.id)) setReviewEntry(entry)
-    onInstallRequestHandled?.()
-  }, [appVersion, catalog, installPluginId, installedById, marketLoading, onInstallRequestHandled])
+    if (installPluginId && !marketLoading) onInstallRequestHandled?.()
+  }, [installPluginId, marketLoading, onInstallRequestHandled])
 
   function openExternal(url: string) {
     void openUrl(url).catch((reason) => {

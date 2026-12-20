@@ -79,11 +79,11 @@ export function PluginCodeBlockPreview({ source, language, providers, provider, 
   const workspace = usePluginStore(state => state.currentWorkspaceId)
   usePluginLocalization(installed, locale)
   const container = useRef<HTMLDivElement>(null)
-  const [nearViewport, setNearViewport] = useState(false)
+  const [nearViewport, setNearViewport] = useState(() => typeof window !== 'undefined' && typeof IntersectionObserver === 'undefined')
   useEffect(() => {
     const element = container.current
     if (!active || !element) return
-    if (typeof IntersectionObserver === 'undefined') { setNearViewport(true); return }
+    if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(entries => setNearViewport(entries.some(entry => entry.isIntersecting)), {
       root: getEditorViewportRoot(element), rootMargin: '200px 0px',
     })
@@ -135,7 +135,6 @@ export function PluginCodeBlockPreview({ source, language, providers, provider, 
     }, 300)
     return () => { clearTimeout(timer); controller.abort(); service.release() }
     // The owner includes the exact package, block text, workspace and display options.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, active, nearViewport, onShowSource])
   const name = (item: CodeBlockRendererProvider) => resolveManifestText(item.renderer.name, getLoadedPluginMessages(item.plugin.manifest.id, locale))
   if (!providers.length) return <CodeBlockPluginDiscovery language={language} active={active} />

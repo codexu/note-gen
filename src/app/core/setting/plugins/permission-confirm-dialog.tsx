@@ -1,7 +1,8 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { getCodeBlockRenderers } from '@/lib/plugins/code-block-contract'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { ChevronDown, ShieldCheck } from 'lucide-react'
 import {
@@ -132,12 +133,12 @@ export function PermissionConfirmDialog({
     })
   }, [plugin])
 
-  useEffect(() => {
+  if (useInputsChanged([open, plugin], true)) {
     setReviewIdentity(open && plugin ? {
-      workspaceId: usePluginStore.getState().currentWorkspaceId,
+      workspaceId: currentWorkspaceId,
       fingerprint: getPluginManifestFingerprint(plugin),
     } : null)
-  }, [open, plugin])
+  }
 
   const currentPlugin = currentPlugins.find((item) => item.manifest.id === plugin?.manifest.id)
   const reviewIsCurrent = Boolean(reviewIdentity?.workspaceId
@@ -157,8 +158,7 @@ export function PermissionConfirmDialog({
     }
   }
 
-  useEffect(() => {
-    if (!open || !plugin) return
+  if (useInputsChanged([open, permissions, plugin], true) && open && plugin) {
     const workspaceState = usePluginStore.getState().getWorkspaceState(plugin.manifest.id)
     const firstReview = Object.keys(workspaceState?.permissions ?? {}).length === 0
     const nextSelected: Partial<Record<PluginPermissionName, boolean>> = {}
@@ -185,7 +185,7 @@ export function PermissionConfirmDialog({
     setPathValues(nextPaths)
     setPathErrors({})
     setError(null)
-  }, [open, permissions, plugin])
+  }
 
   const sharedFolder = template !== undefined && boundPermissions.length > 0
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Code2, Download, FileCode2, FolderOpen, Terminal, Trash2, TriangleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -66,9 +66,7 @@ export function DeveloperTab({ onImported }: { onImported?: (pluginId: string) =
     () => [...new Set(logs.map((entry) => entry.pluginId))].sort(),
     [logs],
   )
-  useEffect(() => {
-    if (filter !== '@all' && !logPluginIds.includes(filter)) setFilter('@all')
-  }, [filter, logPluginIds])
+  if (filter !== '@all' && !logPluginIds.includes(filter)) setFilter('@all')
 
   const filteredLogs = filter === '@all' ? logs : logs.filter((entry) => entry.pluginId === filter)
   const importing = operationPluginId === '@development-import'

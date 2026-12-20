@@ -48,12 +48,12 @@ function ItemRow({ item, block, pending, spacious, run }: {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: item.id, disabled: pending || !block.reorderCommand || item.disabled })
   const dragFileRow = Boolean(block.reorderCommand) && item.checked === undefined
   const argument = { generation: block.generation, itemId: item.id }
-  const confirmationGeneration = useRef(block.generation)
+  const [confirmationGeneration, setConfirmationGeneration] = useState(block.generation)
   const [confirmation, setConfirmation] = useState<PluginUiAction | null>(null)
   const inlineAction = block.inlineActions && !block.reorderCommand ? block.actions?.[0] : undefined
   const descriptionClamp = block.descriptionLines === 3 ? 'line-clamp-3' : block.descriptionLines === 2 ? 'line-clamp-2' : block.descriptionLines === 1 ? 'line-clamp-1' : spacious ? 'line-clamp-none' : 'truncate'
   const invoke = (action: PluginUiAction) => run(action.command, { ...argument, ...(action.argument === undefined ? {} : { argument: action.argument }), actionId: action.id })
-  const select = (action: PluginUiAction) => { if (action.confirmation) { confirmationGeneration.current = block.generation; setConfirmation(action) } else void invoke(action) }
+  const select = (action: PluginUiAction) => { if (action.confirmation) { setConfirmationGeneration(block.generation); setConfirmation(action) } else void invoke(action) }
   return <RowContainer role={settingsLayout ? 'listitem' : undefined} ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cn('list-none', isDragging && 'opacity-40')}>
     <ContextMenu>
       <ContextMenuTrigger asChild disabled={!block.actions?.length}>
@@ -109,7 +109,7 @@ function ItemRow({ item, block, pending, spacious, run }: {
         </ContextMenuGroup>
       </ContextMenuContent>
     </ContextMenu>
-    {confirmation?.confirmation && confirmationGeneration.current === block.generation ? <AlertDialog open onOpenChange={open => { if (!open) setConfirmation(null) }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{confirmation.confirmation.title}</AlertDialogTitle><AlertDialogDescription>{confirmation.confirmation.description ?? confirmation.confirmation.title}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{confirmation.confirmation.cancelLabel}</AlertDialogCancel><AlertDialogAction onClick={() => void invoke(confirmation)}>{confirmation.confirmation.confirmLabel}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog> : null}
+    {confirmation?.confirmation && confirmationGeneration === block.generation ? <AlertDialog open onOpenChange={open => { if (!open) setConfirmation(null) }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{confirmation.confirmation.title}</AlertDialogTitle><AlertDialogDescription>{confirmation.confirmation.description ?? confirmation.confirmation.title}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{confirmation.confirmation.cancelLabel}</AlertDialogCancel><AlertDialogAction onClick={() => void invoke(confirmation)}>{confirmation.confirmation.confirmLabel}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog> : null}
   </RowContainer>
 }
 

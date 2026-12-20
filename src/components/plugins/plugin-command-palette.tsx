@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { getPluginIcon } from './plugin-icon'
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
@@ -29,7 +30,7 @@ export function PluginCommandPalette() {
   const setupVisible = useInitialSetupStore(state => state.visible)
 
   useEffect(() => subscribePluginCommands(() => setCommands(getPluginCommands())), [])
-  useEffect(() => { if (setupVisible) setOpen(false) }, [setupVisible])
+  if (useInputsChanged([setupVisible], true) && setupVisible) setOpen(false)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

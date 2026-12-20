@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useEffect, useRef } from 'react'
 import { pluginHost } from '@/lib/plugins/host'
 import type { PluginHostSurface } from '@/lib/plugins/host'
 import { usePluginStore } from '@/stores/plugins'
@@ -15,7 +15,9 @@ export function PluginHostBridge({
   surface?: PluginHostSurface
 }) {
   const localeRef = useRef(locale)
-  localeRef.current = locale
+  useLayoutEffect(() => {
+    localeRef.current = locale
+  })
   useEffect(() => { if (ready) pluginHost.setLocale(locale) }, [locale, ready])
   useEffect(() => {
     if (!ready) return

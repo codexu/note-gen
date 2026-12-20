@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { getCodeBlockRenderers } from '@/lib/plugins/code-block-contract'
 
 import { getPluginRevocation } from '@/lib/plugins/internal-types'
@@ -107,9 +108,9 @@ export function PluginSettingField({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
+  if (useInputsChanged([value])) {
     setDraft(String(value))
-  }, [value])
+  }
 
   const title = resolvePluginText(plugin.manifest.id, setting.title, locale)
   const description = resolvePluginText(plugin.manifest.id, setting.description, locale)
@@ -280,16 +281,16 @@ export function InstalledPluginsTab({ enablePluginId, onEnablePromptHandled }: {
   const [error, setError] = useState<string | null>(null)
 
   const currentStates = currentWorkspaceId ? workspaceStates[currentWorkspaceId] ?? {} : {}
-  useEffect(() => {
-    if (!enablePluginId) return
-    const plugin = installed.find(item => item.manifest.id === enablePluginId)
-    if (!plugin) return
+  const requestedPlugin = enablePluginId ? installed.find(item => item.manifest.id === enablePluginId) : undefined
+  if (useInputsChanged([requestedPlugin], true) && requestedPlugin) {
     setQuery('')
-    setExpanded(current => new Set(current).add(plugin.manifest.id))
-    setPermissionEnablement(usePluginStore.getState().isRequestedInAllWorkspaces(plugin.manifest.id) ? 'all-workspaces' : 'workspace')
-    setPermissionPlugin(plugin)
-    onEnablePromptHandled?.()
-  }, [enablePluginId, installed, onEnablePromptHandled])
+    setExpanded(current => new Set(current).add(requestedPlugin.manifest.id))
+    setPermissionEnablement(usePluginStore.getState().isRequestedInAllWorkspaces(requestedPlugin.manifest.id) ? 'all-workspaces' : 'workspace')
+    setPermissionPlugin(requestedPlugin)
+  }
+  useEffect(() => {
+    if (requestedPlugin) onEnablePromptHandled?.()
+  }, [requestedPlugin, onEnablePromptHandled])
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const catalogById = new Map((catalog?.plugins ?? []).map(entry => [entry.id, entry]))
   const filteredPlugins = installed.filter((plugin) => {

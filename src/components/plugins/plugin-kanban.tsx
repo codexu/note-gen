@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, closestCenter, pointerWithin, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import { SortableContext, horizontalListSortingStrategy, verticalListSortingStrategy, useSortable, sortableKeyboardCoordinates, arrayMove } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -83,7 +83,9 @@ export function PluginKanban({ block, scope }: { block: PluginKanbanBlock; scope
   const busy = useRef(false)
   const generation = useRef<string | null>(null)
   const latest = useRef(block)
-  latest.current = block
+  useLayoutEffect(() => {
+    latest.current = block
+  })
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
   const disabled = pending || block.disabled === true
   const query = search.trim().toLocaleLowerCase()

@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { useLocale } from 'next-intl'
 import { usePluginResources, resolvePluginPreview } from '@/lib/plugins/resources'
@@ -26,10 +27,12 @@ export function PluginDocumentPreview({ path, isActive = true }: { path: string;
   const identity = selected ? getPluginManifestFingerprint(selected.plugin) + ':' + selected.preview.id : ''
   const statusOwner = `${identity}\0${path}\0${locale}`
   const statusText = previewStatus?.owner === statusOwner ? previewStatus.text : ''
-  useEffect(() => {
+  if (useInputsChanged([path, identity, entries, locale])) {
     setSource('')
     setError('')
     setPreviewStatus(null)
+  }
+  useEffect(() => {
     if (!selected) return
     const { plugin, preview } = selected
     const store = usePluginStore.getState()
@@ -119,7 +122,6 @@ export function PluginDocumentPreview({ path, isActive = true }: { path: string;
     })().catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : String(reason || 'Preview failed')) })
     return () => { disposed = true; port?.close(); clearTimeout(readyTimer); if (readyListener) window.removeEventListener('message', readyListener) }
     // Registration changes dispose pending IO and the isolated frame.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, identity, entries, locale])
   if (!selected) return <UnsupportedFile filePath={path} />
   if (error) return <div role="alert" className="flex min-h-0 flex-1 flex-col"><p>{error}</p><UnsupportedFile filePath={path} /></div>

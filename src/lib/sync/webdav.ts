@@ -1,7 +1,6 @@
 import { lockedWebDAVMutation } from './webdav-locked-write'
 import { requireConditionalSupport, conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
-import { type Proxy } from '@tauri-apps/plugin-http'
-import { fetch } from './encode-fetch'
+import { fetch, type Proxy } from '@tauri-apps/plugin-http'
 import { WebDAVConfig } from '@/types/sync'
 import { buildRepoContentPath, debugSyncPath, debugSyncPerf } from './remote-file'
 import { withRemotePathWriteLock } from './remote-write-lock'

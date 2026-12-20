@@ -1,14 +1,13 @@
 import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse, type RemoteWriteCondition } from './write-condition'
-import { fetchRemoteRead, recoverRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
+import { fetchRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
 import { gitBlobVersion } from './remote-content-cache'
 import { syncStaleError } from './sync-stale-error'
 import { toast } from '@/hooks/use-toast';
 import { Store } from '@tauri-apps/plugin-store';
 import { v4 as uuid } from 'uuid';
 import { fetch, Proxy } from '@tauri-apps/plugin-http';
-import { fetch as encodeFetch } from './encode-fetch'
 import { buildRemoteLogicalPath, debugSyncPath, encodeRemoteFileContent, decodeBase64ToBytes } from './remote-file'
 import { 
   GitlabInstanceType, 
@@ -119,11 +118,9 @@ async function readGitlabMutationFile(
   baseUrl: string, projectId: string, path: string, branch: string, headers: HeadersInit, proxy?: Proxy, allowEmptyProject = false,
 ): Promise<GitlabMutationFile | null> {
   const projectUrl = `${baseUrl}/projects/${encodeURIComponent(projectId)}`
-  // GitLab includes UTF-8 file names in metadata headers; keep the header-safe
-  // transport while recreating its mutable native options on every read retry.
-  const metadata = await recoverRemoteRead(() => encodeFetch(
+  const metadata = await fetchRemoteRead(
     `${projectUrl}/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`,
-    { method: 'HEAD', headers: new Headers(headers), proxy, connectTimeout: 10_000, maxRedirections: 0 }))
+    { method: 'HEAD', headers, proxy })
   if (metadata.status === 404) {
     // A missing file is trustworthy only while the captured branch remains readable.
     const branchResponse = await fetchRemoteRead(`${projectUrl}/repository/branches/${encodeURIComponent(branch)}`,
@@ -316,7 +313,7 @@ export async function getFiles({ path, repo }: { path: string; repo: string }) {
     const fileUrl = `${baseUrl}/projects/${projectId}/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`;
 
     try {
-      const fileResponse = await encodeFetch(fileUrl, {
+      const fileResponse = await fetch(fileUrl, {
         method: 'GET',
         headers,
         proxy
@@ -480,7 +477,7 @@ export async function getFileContent({ path, ref, repo }: { path: string; ref?: 
     // 使用 Gitlab API 获取特定 commit 的文件内容
     const url = `${baseUrl}/projects/${projectId}/repository/files/${encodeURIComponent(path)}/raw?ref=${encodeURIComponent(branch)}`;
 
-    const response = await encodeFetch(url, {
+    const response = await fetch(url, {
       method: 'GET',
       headers,
       proxy

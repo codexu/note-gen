@@ -17,9 +17,8 @@ import { fetchGiteeRead } from './gitee-request'
 import { withGithubRepoWriteLock } from './github-repo-write-lock'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { captureWorkspaceRemoteWriteGuard } from './workspace-remote-write-guard'
-import { fetchRemoteRead, recoverRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
+import { fetchRemoteRead, recoverRemoteMutation } from './remote-mutation-recovery'
 import { readDirectoryResponse, remoteRecord } from './directory-listing'
-import { fetch as encodeFetch } from './encode-fetch'
 import { getGitlabApiBaseUrl } from './gitlab'
 import { gitBlobVersion } from './remote-content-cache'
 import { syncStaleError } from './sync-stale-error'
@@ -439,11 +438,10 @@ export class FolderSync {
         if (head === null) return capturedFiles.map(() => null)
         const versions: Version[] = []
         for (const file of capturedFiles) {
-          // Keep non-ASCII metadata headers compatible with Tauri while every
-          // HEAD in one observation reads the same immutable commit.
-          const metadata = await recoverRemoteRead(() => encodeFetch(
+          // Read every file version at the same immutable commit.
+          const metadata = await fetchRemoteRead(
             `${baseUrl}/repository/files/${encodeURIComponent(file.path)}?ref=${encodeURIComponent(head)}`,
-            { method: 'HEAD', headers: new Headers(headers), proxy, connectTimeout: 10_000, maxRedirections: 0 }))
+            { method: 'HEAD', headers, proxy })
           if (metadata.status === 404) { versions.push(null); continue }
           if (!metadata.ok) throw new Error(`GitLab batch metadata request failed: HTTP ${metadata.status}`)
           versions.push({ sha: oid(metadata.headers.get('x-gitlab-blob-id')),

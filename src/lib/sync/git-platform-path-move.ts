@@ -8,8 +8,7 @@ import { gitBlobVersion } from './remote-content-cache'
 import { getOptionalSyncRepoName } from './repo-utils'
 import { moveGiteePath } from './gitee-path-move'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
-import { fetch as encodeFetch } from './encode-fetch'
-import { fetchRemoteRead, isRemoteConnectionError, recoverRemoteRead, RemoteMutationTransportError } from './remote-mutation-recovery'
+import { fetchRemoteRead, isRemoteConnectionError, RemoteMutationTransportError } from './remote-mutation-recovery'
 
 export type GitMoveProvider = 'gitee' | 'gitlab' | 'gitea'
 interface PathEntry {
@@ -175,13 +174,7 @@ export async function moveGitPlatformPath(
         let response: Response
         try {
           const url = `${base}${resource}`
-          if (method === 'GET' && provider === 'gitlab' && resource.startsWith('/repository/files/')) {
-            // GitLab echoes UTF-8 paths in headers that WebView Headers cannot represent.
-            response = await recoverRemoteRead(() => encodeFetch(url, {
-              method, headers: new Headers(headers), proxy, signal: controller.signal,
-              connectTimeout: 10_000, maxRedirections: 0,
-            }))
-          } else if (method === 'GET') {
+          if (method === 'GET') {
             response = await fetchRemoteRead(url, { headers, proxy, signal: controller.signal })
           } else {
             response = await fetch(url, {

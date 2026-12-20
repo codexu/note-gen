@@ -8,7 +8,6 @@ import { toast } from '@/hooks/use-toast';
 import { Store } from '@tauri-apps/plugin-store';
 import { v4 as uuid } from 'uuid';
 import { fetch, type ClientOptions, type Proxy } from '@tauri-apps/plugin-http';
-import { fetch as encodeFetch } from './encode-fetch'
 import { getGiteaConnection, getGiteaEndpoint, recordGiteaUsername } from './gitea-connection'
 import { buildRemoteLogicalPath, buildRepoContentPath, debugSyncPath, readSyncResponseJson, encodeRemoteFileContent, decodeBase64ToBytes } from './remote-file'
 import { 
@@ -595,7 +594,7 @@ export async function getFileContent({ path, ref, repo, expectedRevision }: { pa
     })
     const url = `${baseUrl}/repos/${encodeURIComponent(giteaUsername)}/${encodeURIComponent(repo)}/contents/${encodedPath}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`;
 
-    const response = await encodeFetch(boundRequestUrl(baseUrl, url), {
+    const response = await fetch(boundRequestUrl(baseUrl, url), {
       method: 'GET',
       headers,
       proxy,

@@ -1,5 +1,4 @@
-import type { Proxy } from '@tauri-apps/plugin-http'
-import { fetch } from './encode-fetch'
+import { fetch, type Proxy } from '@tauri-apps/plugin-http'
 
 type DavRequest = (url: string, method: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) => Promise<Response>
 

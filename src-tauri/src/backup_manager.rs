@@ -126,8 +126,8 @@ async fn create_database_snapshot(source: &Path, destination: &Path) -> Result<(
     let mut connection = SqliteConnection::connect_with(&options)
         .await
         .map_err(|error| format!("Failed to open NoteGen database for backup: {error}"))?;
-    let destination_sql = destination.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{destination_sql}'"))
+    sqlx::query("VACUUM INTO ?")
+        .bind(destination.to_string_lossy().into_owned())
         .execute(&mut connection)
         .await
         .map_err(|error| format!("Failed to create a consistent database snapshot: {error}"))?;

@@ -138,7 +138,10 @@ async fn has_database_content(path: &Path) -> Result<bool, sqlx::Error> {
         "knowledge_sources", "activity_events", "self_hosted_sync_profiles",
     ] {
         if tables.iter().any(|name| name == table)
-            && sqlx::query_scalar::<_, i64>(&format!("SELECT EXISTS(SELECT 1 FROM {table})"))
+            // Table names come exclusively from the fixed list above.
+            && sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS(SELECT 1 FROM {table})"
+            )))
                 .fetch_one(&mut db).await? != 0
         {
             return Ok(true);

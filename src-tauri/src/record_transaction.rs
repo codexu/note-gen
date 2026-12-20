@@ -31,7 +31,8 @@ pub async fn execute_record_transaction(
     let pool = record_database_pool(&databases).await?;
     let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
     for statement in statements {
-        let mut query = sqlx::query(&statement.sql);
+        // As in tauri-plugin-sql, the app supplies the SQL and binds data separately.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.sql));
         for value in statement.values {
             query = match value {
                 Value::Null => query.bind(None::<String>),

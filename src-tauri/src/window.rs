@@ -31,7 +31,7 @@ pub fn center_window_controls(window: tauri::WebviewWindow, height: f64) -> taur
             let frame = button.frame();
             let y = parent.convertPoint_fromView(center, None).y - frame.size.height / 2.0;
             if (frame.origin.y - y).abs() > 0.01 {
-                unsafe { button.setFrameOrigin(NSPoint::new(frame.origin.x, y)) };
+                button.setFrameOrigin(NSPoint::new(frame.origin.x, y));
             }
         }
     })
@@ -205,7 +205,7 @@ fn handle_window_event(
 #[cfg(target_os = "windows")]
 fn restore_windows_webview_focus(window: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
-    use windows61::{core::BOOL, Win32::UI::Input::KeyboardAndMouse::GetFocus};
+    use windows62::{core::BOOL, Win32::UI::Input::KeyboardAndMouse::GetFocus};
 
     let Ok(hwnd) = window.hwnd() else {
         return;

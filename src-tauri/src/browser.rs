@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 #[cfg(target_os = "windows")]
 use webview2_com::{CapturePreviewCompletedHandler, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG};
 #[cfg(target_os = "windows")]
-use windows61::{
+use windows62::{
     core::BOOL,
     Win32::Foundation::HGLOBAL,
     Win32::System::Com::{StructuredStorage::CreateStreamOnHGlobal, STATFLAG_NONAME, STREAM_SEEK_SET},

@@ -1453,13 +1453,13 @@ fn json_string(payload: &Value, key: &str, label: &str) -> Result<String, String
 
 fn sha256_text(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
-    format!("{digest:x}")
+    hex::encode(digest)
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|error| format!("Failed to read Skill archive: {error}"))?;
     let digest = Sha256::digest(bytes);
-    Ok(format!("{digest:x}"))
+    Ok(hex::encode(digest))
 }
 
 fn write_install_receipt(app_handle: &AppHandle, receipt: &InstallReceipt) -> Result<(), String> {

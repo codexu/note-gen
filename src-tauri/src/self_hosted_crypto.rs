@@ -2,10 +2,9 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
-    XChaCha20Poly1305, XNonce,
+    XChaCha20Poly1305,
 };
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -54,7 +53,7 @@ pub fn self_hosted_generate_workspace_key() -> String {
 
 #[tauri::command]
 pub fn self_hosted_generate_device_key_pair() -> DeviceKeyPair {
-    let private = StaticSecret::random_from_rng(OsRng);
+    let private = StaticSecret::random();
     let public = PublicKey::from(&private);
     DeviceKeyPair {
         private_key: encode(&private.to_bytes()),
@@ -188,7 +187,7 @@ pub fn self_hosted_wrap_workspace_key(
         &recipient_public_key,
         "recipient public key",
     )?);
-    let ephemeral_private = StaticSecret::random_from_rng(OsRng);
+    let ephemeral_private = StaticSecret::random();
     let ephemeral_public = PublicKey::from(&ephemeral_private);
     let shared = ephemeral_private.diffie_hellman(&recipient);
     let wrapping_key = derive_wrapping_key(shared.as_bytes(), associated_data.as_bytes())?;
@@ -232,7 +231,7 @@ fn encrypt_bytes(key: &[u8; KEY_BYTES], plaintext: &[u8], aad: &[u8]) -> Result<
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce = random_bytes::<NONCE_BYTES>();
     let ciphertext = cipher
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .encrypt((&nonce).into(), Payload { msg: plaintext, aad })
         .map_err(|_| "Encryption failed".to_string())?;
     let mut packed = Vec::with_capacity(NONCE_BYTES + ciphertext.len());
     packed.extend_from_slice(&nonce);
@@ -253,7 +252,7 @@ fn decrypt_bytes(
     aad: &[u8],
 ) -> Result<Vec<u8>, String> {
     XChaCha20Poly1305::new(key.into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ciphertext, aad })
+        .decrypt(nonce.into(), Payload { msg: ciphertext, aad })
         .map_err(|_| "Decryption failed".to_string())
 }
 
@@ -267,7 +266,7 @@ fn derive_wrapping_key(shared: &[u8], context: &[u8]) -> Result<[u8; KEY_BYTES],
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
-    OsRng.fill_bytes(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
     bytes
 }
 

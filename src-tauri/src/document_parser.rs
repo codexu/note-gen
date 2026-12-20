@@ -70,8 +70,7 @@ fn map_convert_error(error: ConvertError, format: Format) -> DocumentParseError 
 }
 
 fn read_document_bytes(app: &AppHandle, source: &str) -> Result<Vec<u8>, DocumentParseError> {
-    let file_path = FilePath::from_str(source)
-        .map_err(|error| DocumentParseError::new("READ_FAILED", error.to_string()))?;
+    let Ok(file_path) = FilePath::from_str(source);
     if file_path.clone().into_path().is_ok_and(|path| resolves_to_sync_credentials(&path)) {
         return Err(DocumentParseError::new("READ_FAILED", "This file cannot be imported"));
     }

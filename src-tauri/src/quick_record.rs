@@ -37,7 +37,7 @@ mod foreground {
             GetWindowThreadProcessId(window, Some(&mut process_id));
             process_id == expected_process_id
                 && process_id != std::process::id()
-                && IsWindow(window).as_bool()
+                && IsWindow(Some(window)).as_bool()
                 && IsWindowVisible(window).as_bool()
                 && !IsIconic(window).as_bool()
                 && SetForegroundWindow(window).as_bool()

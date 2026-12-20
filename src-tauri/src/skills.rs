@@ -212,7 +212,7 @@ fn remove_remote_skill_receipt(
     );
     let receipt = app_data_dir
         .join("remote-skill-receipts")
-        .join(format!("{key:x}.json"));
+        .join(format!("{}.json", hex::encode(key)));
     if !receipt.exists() {
         return Ok(false);
     }
@@ -264,7 +264,7 @@ pub async fn uninstall_skill(
                 .map(str::to_owned)
                 .unwrap_or_else(|| app_data_dir.join("article").to_string_lossy().into_owned());
             let normalized = workspace.replace('\\', "/");
-            let hash = format!("{:x}", Sha256::digest(normalized.trim_end_matches('/').as_bytes()));
+            let hash = hex::encode(Sha256::digest(normalized.trim_end_matches('/').as_bytes()));
             format!("project-{}", &hash[..16])
         }
     };
@@ -548,9 +548,10 @@ fn extract_skill_archive(
         let mut entry = archive
             .by_index(index)
             .map_err(|error| format!("Failed to read zip entry: {error}"))?;
+        let entry_name = entry.name().map_err(|error| format!("Invalid zip entry name: {error}"))?.into_owned();
         let relative_path = entry
             .enclosed_name()
-            .ok_or_else(|| format!("Unsafe path in Skill archive: {}", entry.name()))?
+            .ok_or_else(|| format!("Unsafe path in Skill archive: {}", entry_name))?
             .to_path_buf();
         if requested_path
             .map(|requested| !archive_path_matches_requested(&relative_path, requested))
@@ -578,7 +579,7 @@ fn extract_skill_archive(
         if path_depth > depth_limit {
             return Err(format!(
                 "Skill archive path is nested too deeply: {}",
-                entry.name()
+                entry_name
             ));
         }
         if is_symlink(&entry) {
@@ -586,7 +587,7 @@ fn extract_skill_archive(
                 ArchiveSymlinkPolicy::Reject => {
                     return Err(format!(
                         "Symbolic links are not allowed in Skill archives: {}",
-                        entry.name()
+                        entry_name
                     ));
                 }
                 ArchiveSymlinkPolicy::Skip => {
@@ -602,7 +603,7 @@ fn extract_skill_archive(
         if entry.size() > entry_size_limit {
             return Err(format!(
                 "Skill archive entry exceeds the size limit: {}",
-                entry.name()
+                entry_name
             ));
         }
         if matches!(symlink_policy, ArchiveSymlinkPolicy::Skip) && entry.size() > MAX_ENTRY_BYTES {

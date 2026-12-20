@@ -231,7 +231,7 @@ struct ForegroundTarget;
 impl ForegroundTarget {
     fn remember() -> Option<Self> {
         #[cfg(target_os = "macos")]
-        unsafe {
+        {
             let application = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
             let current = objc2_app_kit::NSRunningApplication::currentApplication();
             return (application != current).then_some(Self { application });
@@ -251,7 +251,7 @@ impl ForegroundTarget {
     #[allow(deprecated)]
     fn restore(self) {
         #[cfg(target_os = "macos")]
-        unsafe {
+        {
             use objc2_app_kit::NSApplicationActivationOptions;
             // Retain the application identity, rather than looking up a PID
             // that could have been reused after the previous app quit.
@@ -266,7 +266,7 @@ impl ForegroundTarget {
             let mut process_id = 0;
             GetWindowThreadProcessId(handle, Some(&mut process_id));
             // HWNDs may be reused after the original window is closed.
-            if process_id == self.process_id && IsWindow(handle).as_bool() && IsWindowVisible(handle).as_bool() && !IsIconic(handle).as_bool() {
+            if process_id == self.process_id && IsWindow(Some(handle)).as_bool() && IsWindowVisible(handle).as_bool() && !IsIconic(handle).as_bool() {
                 let _ = SetForegroundWindow(handle);
             }
         }
@@ -403,9 +403,7 @@ fn configure_macos_overlay(window: &tauri::Window, screen: &CapturedScreen) -> R
     // the complete NSScreen frame avoids Cocoa's visibleFrame Dock/menu insets.
     native.setFrame_display(frame, true);
     native.setLevel(NSScreenSaverWindowLevel + 1);
-    unsafe {
-        native.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
-    }
+    native.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
     Ok(())
 }
 
@@ -1009,9 +1007,7 @@ async fn create_pinned_screenshot(window: &WebviewWindow, png_base64: String, ma
                 let pointer = pin.ns_window().map_err(|error| ScreenshotError::new("pin-failed", error))?;
                 let native = unsafe { &*(pointer as *mut NSWindow) };
                 native.setLevel(NSFloatingWindowLevel);
-                unsafe {
-                    native.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
-                }
+                native.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary);
             }
             #[cfg(target_os = "macos")]
             let pin = {

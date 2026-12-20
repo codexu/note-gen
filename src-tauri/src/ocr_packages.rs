@@ -251,21 +251,21 @@ fn run_windows_ocr_provider_sync(
     let file_path = windows_ocr_image_path(absolute_image_path)?;
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(file_path))
         .map_err(|e| format!("Failed to open image file: {}", e))?
-        .get()
+        .join()
         .map_err(|e| format!("Failed to read image file: {}", e))?;
     let stream = file
         .OpenAsync(FileAccessMode::Read)
         .map_err(|e| format!("Failed to open image stream: {}", e))?
-        .get()
+        .join()
         .map_err(|e| format!("Failed to read image stream: {}", e))?;
     let decoder = BitmapDecoder::CreateAsync(&stream)
         .map_err(|e| format!("Failed to decode image: {}", e))?
-        .get()
+        .join()
         .map_err(|e| format!("Failed to create image decoder: {}", e))?;
     let decoded_bitmap = decoder
         .GetSoftwareBitmapAsync()
         .map_err(|e| format!("Failed to read image bitmap: {}", e))?
-        .get()
+        .join()
         .map_err(|e| format!("Failed to create image bitmap: {}", e))?;
     let bitmap = SoftwareBitmap::ConvertWithAlpha(
         &decoded_bitmap,
@@ -277,7 +277,7 @@ fn run_windows_ocr_provider_sync(
     let result = engine
         .RecognizeAsync(&bitmap)
         .map_err(|e| format!("Windows OCR failed to start: {}", e))?
-        .get()
+        .join()
         .map_err(|e| format!("Windows OCR failed: {}", e))?;
     let lines = result
         .Lines()

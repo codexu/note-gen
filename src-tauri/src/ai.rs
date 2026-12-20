@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use reqwest_websocket::{Message, RequestBuilderExt};
+use reqwest_websocket::{Message, Upgrade};
 use tokio::sync::mpsc;
 use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE},

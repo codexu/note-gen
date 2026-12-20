@@ -285,7 +285,7 @@ fn now_ms() -> u64 {
 }
 
 fn hash_value(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 fn create_token() -> String {
@@ -951,7 +951,7 @@ fn tls_acceptor(paths: &Value) -> Result<Option<tokio_rustls::TlsAcceptor>, Stri
         .map_err(|e| e.to_string())?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(|e| e.to_string())?;
     let config = rustls::ServerConfig::builder_with_provider(
-        rustls::crypto::ring::default_provider().into(),
+        rustls::crypto::aws_lc_rs::default_provider().into(),
     )
     .with_safe_default_protocol_versions()
     .map_err(|e| e.to_string())?

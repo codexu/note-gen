@@ -310,7 +310,7 @@ async fn prepare_source(
         return Err("Invalid Skill source size or content".to_string());
     }
     validate_hash(hash)?;
-    if format!("{:x}", Sha256::digest(code.as_bytes())) != hash {
+    if hex::encode(Sha256::digest(code.as_bytes())) != hash {
         return Err("Skill code changed after approval".to_string());
     }
     let extension = match language {
@@ -1151,7 +1151,7 @@ async fn verify_hash(path: &Path, expected: &str) -> Result<(), String> {
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|error| format!("Failed to read Skill script: {error}"))?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = hex::encode(Sha256::digest(bytes));
     if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {

@@ -1,7 +1,9 @@
-import { readDir, readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { invoke } from '@tauri-apps/api/core'
+import { readDir, readTextFile } from '@tauri-apps/plugin-fs'
 
 import emitter from '@/lib/emitter'
 import {
+  getCurrentEditorWorkspaceRoot,
   getEditorPathMutationRevision,
   markEditorPathMutation,
   prepareActiveEditorDeactivation,
@@ -9,6 +11,7 @@ import {
 } from '@/lib/editor-deactivation'
 import { resolveImagePathFromMarkdown, toMarkdownImagePath } from '@/lib/markdown-image-path'
 import { getFilePathOptions } from '@/lib/workspace'
+import type { markdownLanguage } from '@codemirror/lang-markdown'
 import useArticleStore from '@/stores/article'
 
 export interface WorkspacePathMove {
@@ -21,7 +24,7 @@ export interface RewrittenMarkdownFile {
   content: string
 }
 
-type PendingMediaPathUpdate = RewrittenMarkdownFile & { previousContent: string }
+export type PendingMediaPathUpdate = RewrittenMarkdownFile & { previousContent: string }
 type CommittedMediaPathUpdate = PendingMediaPathUpdate & { revision: number }
 
 const MARKDOWN_FILE_RE = /\.(?:md|markdown)$/i
@@ -60,9 +63,7 @@ function mapPathForward(path: string, moves: WorkspacePathMove[]): string {
 
 function mapPathBackward(path: string, moves: WorkspacePathMove[]): string {
   const normalizedPath = normalizeWorkspacePath(path)
-  const move = [...moves]
-    .sort((a, b) => b.targetPath.length - a.targetPath.length)
-    .find(candidate => (
+  const move = moves.find(candidate => (
       normalizedPath === candidate.targetPath || normalizedPath.startsWith(`${candidate.targetPath}/`)
     ))
 
@@ -314,61 +315,146 @@ export function rewriteMarkdownMediaPaths(
     ))
 }
 
-async function listWorkspaceMarkdownFiles(directory = ''): Promise<string[]> {
-  const pathOptions = await getFilePathOptions(directory)
-  const entries = pathOptions.baseDir
-    ? await readDir(pathOptions.path, { baseDir: pathOptions.baseDir })
-    : await readDir(pathOptions.path)
-  const markdownFiles: string[] = []
-
-  for (const entry of entries) {
-    const relativePath = directory ? `${directory}/${entry.name}` : entry.name
-    if (entry.isDirectory && !entry.isSymlink) {
-      markdownFiles.push(...await listWorkspaceMarkdownFiles(relativePath))
-    } else if (entry.isFile && MARKDOWN_FILE_RE.test(entry.name)) {
-      markdownFiles.push(relativePath)
+// Rewrite only destination spans. Serializing an AST would also change unrelated
+// whitespace, code samples, escaped labels and line endings.
+function rewriteLocalLinks(
+  parser: typeof markdownLanguage.parser,
+  content: string, previous: string, current: string, moves: WorkspacePathMove[],
+  byTarget: WorkspacePathMove[], known: Set<string>, includeLinks: boolean, skip: () => void,
+) {
+  if (!content.includes('[') && !content.includes('<')) return content
+  const edits: Array<{ from: number; to: number; value: string }> = []
+  function rewrite(source: string) {
+    const angles = source.startsWith('<') && source.endsWith('>')
+    const { pathname, suffix } = splitPathSuffix(angles ? source.slice(1, -1) : source)
+    if (!pathname || EXTERNAL_MEDIA_PATH_RE.test(pathname) || pathname.startsWith('/')) return source
+    let decoded: string
+    try { decoded = decodeURIComponent(pathname) } catch { skip(); return source }
+    if (decoded.includes('\\') || decoded.startsWith('/') || EXTERNAL_MEDIA_PATH_RE.test(decoded)) {
+      skip()
+      return source
     }
+    const segments = previous.split('/').slice(0, -1)
+    for (const part of decoded.split('/')) {
+      if (part === '..') {
+        if (!segments.length) { skip(); return source }
+        segments.pop()
+      } else if (part && part !== '.') segments.push(part)
+    }
+    const before = segments.join('/')
+    const after = mapPathForward(before, moves)
+    if (previous === current && before === after) return source
+    if (!known.has(after) || mapPathBackward(after, byTarget) !== before) { skip(); return source }
+    const relative = toMarkdownImagePath(current, after)
+    if (relative === toMarkdownImagePath(previous, before)) return source
+    const prefix = pathname.startsWith('./') && !relative.startsWith('.') ? './' : ''
+    const value = prefix + relative.split('/').map(part =>
+      (/%[\da-f]{2}/i.test(pathname) ? encodeURIComponent(part) : part.replace(/[%#?<>]/g, encodeURIComponent))
+        .replace(/\(/g, '%28').replace(/\)/g, '%29')
+    ).join('/') + suffix
+    return angles || /\s/.test(value) ? '<' + value + '>' : value
   }
+  parser.parse(content).iterate({
+    enter(node) {
+      if (node.name === 'URL') {
+        const parent = node.node.parent?.name
+        if (parent !== 'Image' && !(includeLinks && (parent === 'Link' || parent === 'LinkReference'))) return
+        const source = content.slice(node.from, node.to)
+        const value = rewrite(source)
+        if (value !== source) edits.push({ from: node.from, to: node.to, value })
+      } else if (node.name === 'HTMLTag' || node.name === 'HTMLBlock') {
+        const raw = content.slice(node.from, node.to)
+        if (/<(?:pre|code|script|style)(?:\s|>)/i.test(raw)) return false
+        const value = raw.replace(HTML_IMAGE_RE, (match: string, before: string, quote: string, src: string, after: string) => {
+          const next = rewrite(src).replace(/^<(.+)>$/, '$1')
+          return match.slice(0, 4) + before + quote + next + quote + after + '>'
+        })
+        if (value !== raw) edits.push({ from: node.from, to: node.to, value })
+        return false
+      }
+    },
+  })
+  for (const { from, to, value } of edits.reverse()) content = content.slice(0, from) + value + content.slice(to)
+  return content
+}
 
+type FileLocation = Awaited<ReturnType<typeof getFilePathOptions>>
+
+async function listWorkspaceMarkdownFiles(
+  root: FileLocation, known: Set<string>, assertCurrent?: () => void,
+) {
+  const markdownFiles: string[] = []
+  const pending = ['']
+  for (let i = 0; i < pending.length;) {
+    assertCurrent?.()
+    const batch = pending.slice(i, i + 6)
+    i += batch.length
+    await Promise.all(batch.map(async directory => {
+      const entries = await readDir(root.path + directory, { baseDir: root.baseDir })
+      for (const entry of entries) {
+        if (entry.isSymlink || entry.name.startsWith('.')) continue
+        const path = directory ? directory + '/' + entry.name : entry.name
+        known.add(path)
+        if (entry.isDirectory) pending.push(path)
+        else if (entry.isFile && MARKDOWN_FILE_RE.test(entry.name)) markdownFiles.push(path)
+      }
+    }))
+  }
   return markdownFiles
 }
 
-async function readMarkdownFile(path: string): Promise<string> {
-  const pathOptions = await getFilePathOptions(path)
-  return pathOptions.baseDir
-    ? await readTextFile(pathOptions.path, { baseDir: pathOptions.baseDir })
-    : await readTextFile(pathOptions.path)
-}
-
-async function writeMarkdownFile(path: string, content: string): Promise<void> {
-  const pathOptions = await getFilePathOptions(path)
-  if (pathOptions.baseDir) {
-    await writeTextFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
-  } else {
-    await writeTextFile(pathOptions.path, content)
-  }
+export interface LinkRewriteOptions {
+  includeLinks?: boolean
+  restore?: PendingMediaPathUpdate[]
+  assertCurrent?: () => void
+  skipped?: number
+  checkUpdate?: (path: string) => void
 }
 
 export async function rewriteWorkspaceMarkdownMediaPaths(
-  pathMoves: WorkspacePathMove[],
-): Promise<RewrittenMarkdownFile[]> {
+  pathMoves: WorkspacePathMove[], options: LinkRewriteOptions = {},
+): Promise<PendingMediaPathUpdate[]> {
   const moves = normalizeMoves(pathMoves)
   if (moves.length === 0) return []
-
-  const articleStore = useArticleStore.getState()
-  const activeFilePath = normalizeWorkspacePath(articleStore.activeFilePath)
-  const currentActivePath = mapPathForward(activeFilePath, moves)
-  const markdownFiles = await listWorkspaceMarkdownFiles()
+  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
+  const root = await getFilePathOptions('')
+  root.path = root.path.replace(/[\\/]+$/, '') + '/'
+  options.assertCurrent?.()
+  const readMarkdownFile = (path: string) => readTextFile(root.path + path, { baseDir: root.baseDir })
+  const writeMarkdownFile = async (path: string, content: string, expected: string) => {
+    options.assertCurrent?.()
+    const { writeSelfHostedWorkspaceTextGuarded } = await import('@/lib/self-hosted-sync/files')
+    options.assertCurrent?.()
+    const result = await writeSelfHostedWorkspaceTextGuarded(path, content, expected)
+    if (result === 'conflict') throw new Error(path)
+    if (result === 'written') return
+    options.assertCurrent?.()
+    await invoke('replace_local_note_links', { workspaceRoot, relativePath: path, expected, content })
+  }
+  const currentActivePath = normalizeWorkspacePath(useArticleStore.getState().activeFilePath)
   const updates: PendingMediaPathUpdate[] = []
-
-  for (const path of markdownFiles) {
-    const previousPath = mapPathBackward(path, moves)
-    const previousContent = previousPath === activeFilePath && MARKDOWN_FILE_RE.test(previousPath)
-      ? articleStore.currentArticle
-      : await readMarkdownFile(path)
-    const content = rewriteMarkdownMediaPaths(previousContent, previousPath, path, moves)
-    if (content !== previousContent || path === currentActivePath) {
-      updates.push({ path, content, previousContent })
+  if (options.restore) {
+    for (const update of options.restore) {
+      updates.push({
+        path: mapPathForward(update.path, moves),
+        previousContent: update.content,
+        content: update.previousContent,
+      })
+    }
+  } else {
+    const known = new Set<string>()
+    const files = await listWorkspaceMarkdownFiles(root, known, options.assertCurrent)
+    const { markdownLanguage } = await import('@codemirror/lang-markdown')
+    const byTarget = [...moves].sort((a, b) => b.targetPath.length - a.targetPath.length)
+    for (let i = 0; i < files.length; i += 8) {
+      options.assertCurrent?.()
+      const batch = await Promise.all(files.slice(i, i + 8).map(async path => {
+        const previousContent = await readMarkdownFile(path)
+        const content = rewriteLocalLinks(markdownLanguage.parser, previousContent, mapPathBackward(path, byTarget), path, moves,
+          byTarget, known, options.includeLinks !== false, () => { options.skipped = (options.skipped ?? 0) + 1 })
+        return { path, previousContent, content }
+      }))
+      updates.push(...batch.filter(update => update.content !== update.previousContent))
     }
   }
 
@@ -378,37 +464,24 @@ export async function rewriteWorkspaceMarkdownMediaPaths(
     Number(left.path === currentActivePath) - Number(right.path === currentActivePath)
   ))
 
-  const written: CommittedMediaPathUpdate[] = []
   const committedUpdates: CommittedMediaPathUpdate[] = []
   try {
     for (const update of updates) {
+      options.assertCurrent?.()
+      options.checkUpdate?.(update.path)
       markEditorPathMutation(update.path)
       const committedUpdateRef: { current: CommittedMediaPathUpdate | null } = { current: null }
       const didCommit = await runEditorPathWriteTransaction(update.path, async ({ hasQueuedSave }) => {
         const latestContent = await readMarkdownFile(update.path)
-        const previousPath = mapPathBackward(update.path, moves)
-        const nextContent = rewriteMarkdownMediaPaths(
-          latestContent,
-          previousPath,
-          update.path,
-          moves,
-        )
-        if (nextContent === latestContent) return true
-
-        try {
-          await writeMarkdownFile(update.path, nextContent)
-        } catch (writeError) {
-          try {
-            await writeMarkdownFile(update.path, latestContent)
-          } catch (restoreError) {
-            console.error(`Failed to restore Markdown after a media path write error: ${update.path}`, restoreError)
-          }
-          throw writeError
-        }
+        options.assertCurrent?.()
+        if (latestContent !== update.previousContent || hasQueuedSave()) return false
+        const nextContent = update.content
+        await writeMarkdownFile(update.path, nextContent, latestContent)
         const targetIsActive = useArticleStore.getState().activeFilePath === update.path
         const editorIsStable = !targetIsActive || prepareActiveEditorDeactivation()
         if (!editorIsStable || hasQueuedSave()) {
-          await writeMarkdownFile(update.path, latestContent)
+          try { await writeMarkdownFile(update.path, latestContent, nextContent) }
+          catch { throw new LinkRollbackError() }
           return false
         }
         markEditorPathMutation(update.path)
@@ -425,21 +498,22 @@ export async function rewriteWorkspaceMarkdownMediaPaths(
       }
       const committedUpdate = committedUpdateRef.current
       if (committedUpdate) {
-        written.push(committedUpdate)
         committedUpdates.push(committedUpdate)
       }
     }
   } catch (error) {
-    await Promise.allSettled(written.map(async update => {
+    const restored = await Promise.allSettled(committedUpdates.map(async update => {
+      options.assertCurrent?.()
       markEditorPathMutation(update.path)
-      await runEditorPathWriteTransaction(update.path, async () => {
+      return runEditorPathWriteTransaction(update.path, async () => {
         const currentContent = await readMarkdownFile(update.path)
         if (currentContent !== update.content) return false
-        await writeMarkdownFile(update.path, update.previousContent)
+        await writeMarkdownFile(update.path, update.previousContent, update.content)
         markEditorPathMutation(update.path)
         return true
       })
     }))
+    if (restored.some(result => result.status === 'rejected' || !result.value)) throw new LinkRollbackError()
     throw error
   }
 
@@ -453,5 +527,7 @@ export async function rewriteWorkspaceMarkdownMediaPaths(
     }
   }
 
-  return committedUpdates.map(({ path, content }) => ({ path, content }))
+  return committedUpdates
 }
+
+export class LinkRollbackError extends Error {}

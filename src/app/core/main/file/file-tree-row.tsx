@@ -7,6 +7,8 @@ import { Spinner } from '@/components/ui/spinner'
 import useSettingStore from '@/stores/setting'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
+const FILE_TREE_INDENT = 16
+
 export function FileTreeRenameProgress({
   name,
   label,
@@ -38,7 +40,7 @@ export type FileTreeItemProps =
   React.RefAttributes<HTMLDivElement>
 
 type FileTreeRowProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | 'onContextMenu'> & {
-  active?: boolean
+  activePath: string
   children: React.ReactNode
   dropTarget?: boolean
   dropLabel?: string
@@ -50,7 +52,8 @@ type FileTreeRowProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | '
   kind: 'file' | 'folder'
   level: number
   path: string
-  selected?: boolean
+  selected: boolean
+  selectionCount: number
   treeItemProps?: FileTreeItemProps
   onActivate?: React.MouseEventHandler<HTMLDivElement>
   onContextMenu?: React.MouseEventHandler<HTMLDivElement>
@@ -58,7 +61,7 @@ type FileTreeRowProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | '
 }
 
 export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(function FileTreeRow({
-  active = false,
+  activePath,
   children,
   className,
   collapseLabel,
@@ -74,11 +77,15 @@ export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(fu
   onContextMenu,
   onToggle,
   path,
-  selected = false,
+  selected,
+  selectionCount,
   style,
   treeItemProps,
   ...props
 }, forwardedRef) {
+  const active = Boolean(path) && path === activePath
+  // Opening an item also selects it. Only multi-selection overrides its active highlight.
+  const showSelection = selected && (!active || selectionCount > 1)
   const workspacePath = useSettingStore(state => state.workspacePath)
   const pendingPaths = useFileDeletionStore(state => state.pendingPaths)
   const deletionPending = pendingPaths.length > 0 && isFileDeletionPending(path, workspacePath)
@@ -108,12 +115,13 @@ export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(fu
       {...treeProps}
       {...props}
       ref={composedRef}
+      aria-current={active || undefined}
       data-file-manager-item-kind={kind}
       data-file-manager-item-path={path}
       className={cn(
         'group file-manager-item min-w-0 select-none overflow-hidden',
         active && 'active',
-        selected && 'file-selected',
+        showSelection && 'file-selected',
         dropTarget && !deletionPending && 'file-on-drop',
         deletionPending && 'cursor-wait',
         treeClassName,
@@ -122,7 +130,7 @@ export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(fu
       style={{
         ...treeStyle,
         ...style,
-        paddingInlineStart: `${4 + level * 16}px`,
+        paddingInlineStart: `${4 + level * FILE_TREE_INDENT}px`,
       }}
       aria-busy={deletionPending || props['aria-busy']}
       aria-disabled={deletionPending || props['aria-disabled']}
@@ -185,6 +193,13 @@ export const FileTreeRow = React.forwardRef<HTMLDivElement, FileTreeRowProps>(fu
         onContextMenu?.(event)
       }}
     >
+      {level > 0 && (
+        <span
+          aria-hidden="true"
+          className="file-tree-guides"
+          style={{ width: level * FILE_TREE_INDENT, backgroundSize: `${FILE_TREE_INDENT}px 100%` }}
+        />
+      )}
       {expandable ? (
         <button
           type="button"

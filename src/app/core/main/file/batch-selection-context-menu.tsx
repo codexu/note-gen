@@ -7,7 +7,7 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { toast } from "@/hooks/use-toast"
 import useClipboardStore from "@/stores/clipboard"
-import { Copy, File, Trash2 } from "lucide-react"
+import { Copy, File, FolderInput, Trash2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { FileSelectionEntry } from "./file-selection"
 import {
@@ -16,6 +16,7 @@ import {
 } from "./file-selection"
 import useSettingStore from "@/stores/setting"
 import useFileDeletionStore, { isFileDeletionPending } from "@/stores/file-deletion"
+import { useFileDialogs } from './file-targets'
 import { useFileDeletion } from "./use-file-deletion"
 import { PluginFileMenuItems } from "@/components/plugins/plugin-file-menu-items"
 
@@ -36,9 +37,9 @@ export function BatchSelectionContextMenu({
   const workspacePath = useSettingStore(state => state.workspacePath)
   const pendingPaths = useFileDeletionStore(state => state.pendingPaths)
   const deleteEntries = useFileDeletion()
-  const count = entries.length
   const allLocal = entries.every(entry => entry.isLocale)
   const deletionEntries = getDeletionEntries(entries)
+  const count = deletionEntries.length
   const selectionBusy = entries.some(entry => (
     entry.item.loading || entry.item.isEditing
     || (pendingPaths.length > 0 && isFileDeletionPending(entry.path, workspacePath))
@@ -65,6 +66,10 @@ export function BatchSelectionContextMenu({
           <ContextMenuSeparator />
         </>
       )}
+      <ContextMenuItem inset disabled={!allLocal || selectionBusy} menuType="file"
+        onSelect={() => useFileDialogs.setState({ move: deletionEntries.map(entry => entry.path) })}>
+        <FolderInput className="mr-2 size-4" />{t('operations.moveTo')}
+      </ContextMenuItem>
       <ContextMenuItem inset disabled={!allLocal || selectionBusy} onClick={handleCutSelected} menuType="file">
         <File className="mr-2 h-4 w-4" />
         {t('context.cut')}

@@ -1,5 +1,6 @@
 'use client'
 
+import { FileOperationDialogs } from './main/file/file-operation-dialogs'
 import { ThemeProvider } from "@/components/theme-provider"
 import { CloseBehaviorGuard } from "@/components/close-behavior-guard"
 import useSettingStore from "@/stores/setting"
@@ -539,6 +540,7 @@ export default function RootLayout({
         <TitleBar minimal={showSetup} menuReady={pluginsReady} />
         {!showSetup && <AppStatus />}
         <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
+          <FileOperationDialogs />
           {children}
         </main>
         {!showSetup && <SettingsDialog />}

@@ -1061,6 +1061,15 @@ function updateTreeEntryByPath(
   return updateLevel(tree, 0)
 }
 
+export function newNoteDirectory(tree: DirTree[], selected: string[], active: string) {
+  const path = selected.length === 1 ? selected[0] : active
+  const folder = getCurrentFolder(path, tree)
+  if (folder?.isDirectory && folder.isLocale && !folder.isSymlink) return path
+  if (getCurrentFolder(active, tree)?.isDirectory) return ''
+  const parent = active.split('/').slice(0, -1).join('/')
+  return getCurrentFolder(parent, tree)?.isLocale ? parent : ''
+}
+
 interface NoteState {
   loading: boolean
   setLoading: (loading: boolean) => void
@@ -1167,7 +1176,7 @@ interface NoteState {
   fileTreeWorkspaceKey: string | null
   pendingFileTreeRenames: Record<string, string>
   beginFileTreeRename: (source: string, target: string) => string | null
-  completeFileTreeRename: (source: string, target: string, operationId: string) => void
+  completeFileTreeRenames: (operations: Array<{ sourcePath: string; targetPath: string; id: string }>) => void
   finishFileTreeRename: (source: string, target: string, operationId: string) => void
   setFileTree: (tree: DirTree[]) => void
   setEntryLoading: (relativePath: string, loading: boolean) => boolean
@@ -2135,20 +2144,32 @@ const useArticleStore = create<NoteState>((set, get) => ({
     set({ pendingFileTreeRenames: { ...get().pendingFileTreeRenames, [source]: target }, fileTreeLoading: false })
     return operationId
   },
-  completeFileTreeRename: (source, target, operationId) => {
-    const pending = pendingFileTreeRenameSnapshots.get(source)
-    if (!pending || pending.operationId !== operationId || pending.target !== target
-      || pending.workspaceKey !== get().fileTreeWorkspaceKey) return
-    const sourceEntry = getCurrentFolder(source, get().fileTree) ?? pending.entry
-    const targetEntry = getCurrentFolder(target, get().fileTree)
-    pending.entry = mergeRenameTreeEntry(sourceEntry, targetEntry ?? undefined)
-    pending.entry.isEditing = false
-    pending.completed = true
-    const mapPath = (path: string) => path === source || path.startsWith(`${source}/`)
-      ? `${target}${path.slice(source.length)}` : path
+  completeFileTreeRenames: operations => {
+    const { fileTree, fileTreeWorkspaceKey, collapsibleList } = get()
+    const completed = new Map<string, string>()
+    for (const { sourcePath: source, targetPath: target, id } of operations) {
+      const pending = pendingFileTreeRenameSnapshots.get(source)
+      if (!pending || pending.operationId !== id || pending.target !== target
+        || pending.workspaceKey !== fileTreeWorkspaceKey) continue
+      const sourceEntry = getCurrentFolder(source, fileTree) ?? pending.entry
+      pending.entry = mergeRenameTreeEntry(sourceEntry, getCurrentFolder(target, fileTree))
+      pending.entry.isEditing = false
+      pending.completed = true
+      completed.set(source, target)
+    }
+    if (!completed.size) return
+    const mapPath = (path: string) => {
+      let parent = path
+      while (parent) {
+        const target = completed.get(parent)
+        if (target) return target + path.slice(parent.length)
+        parent = parent.slice(0, Math.max(0, parent.lastIndexOf('/')))
+      }
+      return path
+    }
     set({
-      fileTree: get().sortFileTree(preservePendingFileTreeRenameRows(get().fileTree)),
-      collapsibleList: [...new Set(get().collapsibleList.map(mapPath))],
+      fileTree: get().sortFileTree(preservePendingFileTreeRenameRows(fileTree)),
+      collapsibleList: [...new Set(collapsibleList.map(mapPath))],
     })
   },
   finishFileTreeRename: (source, target, operationId) => {
@@ -3188,63 +3209,20 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
   },
   newFile: async () => {
-    // 检查现有树中是否已有空文件名的文件（正在编辑中）
-    const cacheTree = cloneDeep(get().fileTree)
-    const exists = cacheTree.find(item => item.name === '' && item.isFile)
-    if (exists) {
-      return
-    }
-  
-    // 判断 activeFilePath 是否存在 parent
-    const path = get().activeFilePath;
-    if (path.includes('/')) {
-      // 在当前活动文件的父文件夹下创建新文件
-      const folderPath = path.split('/').slice(0, -1).join('/')
-      const currentFolder = getCurrentFolder(folderPath, cacheTree)
-      
-      // 如果文件夹中已经有一个空名称的文件，不再创建新的
-      if (currentFolder?.children?.find(item => item.name === '' && item.isFile)) {
-        return
-      }
-      
-      // 确保文件夹是展开状态
-      const collapsibleList = get().collapsibleList
-      if (!collapsibleList.includes(folderPath)) {
-        collapsibleList.push(folderPath)
-        set({ collapsibleList })
-      }
-      
-      if (currentFolder) {
-        const newFile: DirTree = {
-          name: '',
-          isFile: true,
-          isSymlink: false,
-          parent: currentFolder,
-          isEditing: true,
-          isDirectory: false,
-          isLocale: true,
-          sha: '',
-          children: []
-        }
-        currentFolder.children?.unshift(newFile)
-        set({ fileTree: cacheTree })
-      }
-    } else {
-      // 不存在 parent，直接在根目录下创建
-      const newFile: DirTree = {
-        name: '',
-        isFile: true,
-        isSymlink: false,
-        parent: undefined,
-        isEditing: true,
-        isDirectory: false,
-        isLocale: true,
-        sha: '',
-        children: []
-      }
-      cacheTree.unshift(newFile)
-      set({ fileTree: cacheTree })
-    }
+    const { activeFilePath, selectedFilePaths, collapsibleList } = get()
+    const tree = cloneDeep(get().fileTree)
+    const folderPath = newNoteDirectory(tree, selectedFilePaths, activeFilePath)
+    const parent = getCurrentFolder(folderPath, tree)
+    const siblings = parent ? (parent.children ??= []) : tree
+    if (siblings.some(item => !item.name && item.isFile)) return
+    siblings.unshift({
+      name: '', isFile: true, isDirectory: false, isSymlink: false, isEditing: true,
+      isLocale: true, sha: '', children: [], parent,
+    })
+    set({
+      fileTree: tree,
+      collapsibleList: folderPath ? uniq([...collapsibleList, ...getFolderPathsToExpand(folderPath + '/draft.md')]) : collapsibleList,
+    })
   },
 
   finishNewEntry: (draft, createdName) => {

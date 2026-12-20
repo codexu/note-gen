@@ -168,6 +168,23 @@ export function useWorkspaceFileWatcher() {
         // The rename transaction owns these rows until it commits locally.
         // Keep unrelated structural changes from the same watcher batch visible.
         if (relativePaths.length > 0 && treePaths.length === 0) return
+        // A rename can arrive as a pair or as two unrelated events. Only a
+        // reported pair is reliable enough to follow an open document.
+        if (typeof event.type !== 'string') {
+          const rename = 'modify' in event.type && event.type.modify.kind === 'rename' ? event.type.modify : null
+          const paired = rename && (rename.mode === 'both' || rename.mode === 'any') && treePaths.length === 2
+          if ('remove' in event.type || rename?.mode === 'from' || paired || rename?.mode === 'any') {
+            const active = state.activeFilePath
+            const source = (paired ? treePaths.slice(0, 1) : treePaths)
+              .find(path => active === path || active.startsWith(path + '/'))
+            if (source) {
+              emitter.emit('editor-disk-change', {
+                path: active, workspaceRoot,
+                movedTo: paired ? treePaths[1] + active.slice(source.length) : undefined,
+              })
+            }
+          }
+        }
         if (typeof event.type !== 'string' && 'create' in event.type && event.type.create.kind === 'file') {
           const updated = treePaths.length > 0 && treePaths
             .map(path => state.reconcileLocalFile(path, true))

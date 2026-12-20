@@ -46,6 +46,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   const list = useRef<HTMLDivElement>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
   const activation = useRef<AbortController | null>(null)
+  const previewTimer = useRef<number | undefined>(undefined)
   const composing = useRef(false)
   const [paused, setPaused] = useState(false)
   const [draft, setDraft] = useState('')
@@ -84,6 +85,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   const anchor = useRef<{ key: string; offset: number } | null>(null)
 
   function cancelOpen() {
+    window.clearTimeout(previewTimer.current)
     activation.current?.abort()
     setOpening(undefined)
   }
@@ -108,7 +110,10 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     setTagId(undefined)
   }
 
-  useEffect(() => () => activation.current?.abort(), [])
+  useEffect(() => () => {
+    window.clearTimeout(previewTimer.current)
+    activation.current?.abort()
+  }, [])
   useEffect(() => {
     if (onClose || !focusRequest) return
     const frame = requestAnimationFrame(() => {
@@ -189,7 +194,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     }
   }
 
-  async function open(item: SearchResult, confirmed = false) {
+  async function open(item: SearchResult, confirmed = false, keep = false) {
     if (composing.current || opening === item.key) return
     if (item.type === 'conversation' && !confirmed) {
       const chat = useChatStore.getState()
@@ -205,7 +210,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     setSelected(item.key)
     setOpening(item.key)
     try {
-      const target = await openSearchResult(item, mobile, controller.signal, type => t(`record.mark.type.${type}`))
+      const target = await openSearchResult(item, mobile, controller.signal, type => t(`record.mark.type.${type}`), keep ? 'regular' : 'preview')
       if (controller.signal.aborted || !target) return
       if (target === 'missing') {
         setMissing(previous => [...previous, item.key])
@@ -214,6 +219,9 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
       } else if (target === 'download' || target === 'blocked') {
         toast.error(t(target === 'download' ? 'search.downloadFailed' : 'search.openFailed'))
       } else {
+        if (keep && !mobile && !onClose && item.type === 'article' && item.path) {
+          useArticleStore.getState().setPendingFileRevealPath(item.path)
+        }
         if (mobile && target !== '/mobile/chat') router.push(target)
         onClose?.()
       }
@@ -248,7 +256,13 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Escape') {
-      if (draft) clear()
+      if (draft) {
+        clear()
+        if (!mobile && !onClose) {
+          input.current?.blur()
+          requestAnimationFrame(() => document.getElementById('article-sidebar')?.focus({ preventScroll: true }))
+        }
+      }
       else {
         cancelOpen()
         input.current?.blur()
@@ -256,13 +270,27 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
         else previousFocus.current?.focus({ preventScroll: true })
       }
     } else if (event.key === 'Enter') {
-      if (!event.repeat && active) void open(active)
+      if (!event.repeat && active) void open(active, false, true)
     } else if (items.length) {
       const down = event.key === 'ArrowDown'
       const next = index === -1 ? (down ? 0 : items.length - 1)
         : Math.max(0, Math.min(index + (down ? 1 : -1), items.length - 1))
       move.current = next !== index
-      setSelected(items[next].key)
+      const candidate = items[next]
+      setSelected(candidate.key)
+      if (!mobile && !onClose) {
+        cancelOpen()
+        if (candidate.type === 'article' && candidate.path && !candidate.remote) {
+          const controller = new AbortController()
+          activation.current = controller
+          previewTimer.current = window.setTimeout(() => {
+            if (document.activeElement !== input.current || composing.current) return
+            // Locating text focuses the editor. Keep focus in the search box until Enter.
+            void openSearchResult({ ...candidate, locate: undefined }, false, controller.signal, type => t(`record.mark.type.${type}`), 'preview', false)
+              .catch(() => { if (!controller.signal.aborted) toast.error(t('search.openFailed')) })
+          }, 140)
+        }
+      }
       if (next >= limit) setLimit(Math.ceil((next + 1) / pageSize) * pageSize)
     }
   }

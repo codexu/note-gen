@@ -1,12 +1,13 @@
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { WikiFolderIcon } from '@/components/wiki/wiki-folder-icon'
 import { isWikiFolderPath } from '@/lib/wiki/path'
-import { ContextMenu, ContextMenuContent, ContextMenuSeparator, ContextMenuTrigger, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent } from "@/components/ui/enhanced-context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent } from "@/components/ui/enhanced-context-menu";
 import { Input } from "@/components/ui/input";
 import useArticleStore, { beginDeferredFileActivation, DirTree } from "@/stores/article";
-import { BaseDirectory, exists, mkdir, rename } from "@tauri-apps/plugin-fs";
-import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
-import { withWorkspacePathMove } from '@/lib/sync/workspace-path-moves'
+import { exists, mkdir } from "@tauri-apps/plugin-fs";
+import { moveEntries, renameEntry } from '../file-moves'
+import { importDroppedFiles } from '../root-drop'
+import { useFileDialogs } from '../file-targets'
 import { Folder, FolderOpen, Database, PackageOpen, Sparkles } from "lucide-react"
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { toast } from "@/hooks/use-toast";
@@ -38,7 +39,7 @@ import { LinkedFolder } from '@/lib/files'
 import {
   getFileManagerDragPaths,
   hasFileManagerDragData,
-  moveFileManagerEntries,
+  hasExternalFilesDragData,
   setFileManagerDragData,
 } from '../file-dnd'
 import { debugSyncPath } from "@/lib/sync/remote-file";
@@ -52,7 +53,6 @@ import { FileTreeRenameProgress, FileTreeRow, type FileTreeItemProps } from "../
 import { Badge } from '@/components/ui/badge'
 import { getFileTreeSyncStatus, validateFileTreeName, type FileTreeSyncStatus } from "../file-tree-action-policy";
 import { FileTreeDecorations, type FileTreeRagStatus } from "../file-tree-decorations";
-import { rewriteWorkspaceMarkdownMediaPaths } from '@/lib/markdown-media-path'
 import {
   prepareActiveEditorPathMutationDurably,
 } from '@/lib/editor-deactivation'
@@ -137,8 +137,6 @@ export function FolderItem({
     finishNewEntry,
     vectorIndexedFiles,
     showKnowledgeBaseStatus,
-    moveLocalEntry,
-    syncOpenTabsForPathChange,
     cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder,
     setSelectedFilePaths,
@@ -155,8 +153,6 @@ export function FolderItem({
     finishNewEntry: state.finishNewEntry,
     vectorIndexedFiles: state.vectorIndexedFiles,
     showKnowledgeBaseStatus: state.showKnowledgeBaseStatus,
-    moveLocalEntry: state.moveLocalEntry,
-    syncOpenTabsForPathChange: state.syncOpenTabsForPathChange,
     cleanTabsByDeletedFile: state.cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder: state.cleanTabsByDeletedFolder,
     setSelectedFilePaths: state.setSelectedFilePaths,
@@ -393,8 +389,6 @@ export function FolderItem({
 
     // 修改文件夹名称
     if (nextName && nextName !== item.name && item.name !== '') {
-      // 获取源路径和目标路径
-      const oldPathOptions = await getFilePathOptions(path)
       const parentPath = path.split('/').slice(0, -1).join('/')
       const targetRelativePath = joinRelativePath(parentPath, nextName)
       const newPathOptions = await getFilePathOptions(targetRelativePath)
@@ -417,56 +411,8 @@ export function FolderItem({
         return
       }
       
-      // 根据工作区类型执行重命名操作
-      const renameOperationId = useArticleStore.getState().beginFileTreeRename(path, targetRelativePath)
-      if (!renameOperationId) {
-        setRenameError(tCommon('loading'))
-        return
-      }
-      try {
-        await withWorkspacePathMove(path, targetRelativePath, async () => {
-          if (await moveSelfHostedWorkspacePath(path, targetRelativePath)) {
-            // Rust journal already completed the atomic move.
-          } else if (workspace.isCustom) {
-            await rename(oldPathOptions.path, newPathOptions.path)
-          } else {
-            await rename(oldPathOptions.path, newPathOptions.path, {
-              newPathBaseDir: BaseDirectory.AppData,
-              oldPathBaseDir: BaseDirectory.AppData
-            })
-          }
-          await syncOpenTabsForPathChange(path, targetRelativePath, false)
-          try {
-            await rewriteWorkspaceMarkdownMediaPaths([{
-              sourcePath: path,
-              targetPath: targetRelativePath,
-            }])
-          } catch (error) {
-            if (await moveSelfHostedWorkspacePath(targetRelativePath, path)) {
-              // Rust journal already completed the rollback.
-            } else if (workspace.isCustom) {
-              await rename(newPathOptions.path, oldPathOptions.path)
-            } else {
-              await rename(newPathOptions.path, oldPathOptions.path, {
-                newPathBaseDir: BaseDirectory.AppData,
-                oldPathBaseDir: BaseDirectory.AppData,
-              })
-            }
-            await syncOpenTabsForPathChange(targetRelativePath, path, false)
-            throw error
-          }
-          useArticleStore.getState().completeFileTreeRename(path, targetRelativePath, renameOperationId)
-          setIsEditing(false)
-        })
-        const { renameVectorDocumentsByPrefix } = await import('@/db/vector')
-        await renameVectorDocumentsByPrefix(path, targetRelativePath)
-      } catch (error) {
-        setRenameError(error instanceof Error ? error.message : String(error))
-        setTimeout(() => inputRef.current?.focus(), 0)
-        return
-      } finally {
-        useArticleStore.getState().finishFileTreeRename(path, targetRelativePath, renameOperationId)
-      }
+      await renameEntry(path, targetRelativePath)
+      setIsEditing(false)
       return
     }
 
@@ -510,89 +456,31 @@ export function FolderItem({
   }
 
   async function handleDrop(e: React.DragEvent<HTMLDivElement>) {
-    if (!hasFileManagerDragData(e.dataTransfer)) {
-      return
-    }
-
+    const internal = hasFileManagerDragData(e.dataTransfer)
+    if (!internal && !hasExternalFilesDragData(e.dataTransfer)) return
     e.preventDefault()
     e.stopPropagation()
-    clearDragExpandTimer()
-    const renamePaths = getFileManagerDragPaths(e.dataTransfer)
-    if (isFileDeletionPending(path, workspacePath)
-      || renamePaths.some(sourcePath => isFileDeletionPending(sourcePath, workspacePath))) {
-      setIsDragging(false)
-      setDragItemCount(0)
-      return
-    }
-    if (!await prepareActiveEditorPathMutationDurably(activeFilePath, renamePaths)) {
-      setIsDragging(false)
-      setDragItemCount(0)
-      return
-    }
-
-    try {
-      const batchResult = await moveFileManagerEntries(renamePaths, path)
-      if (batchResult.failed.length > 0) {
-        if (batchResult.failed.some(failure => failure.reason === 'conflict')) {
-          await loadCollapsibleFiles(path, {
-            force: true,
-            skipRemoteSync: true,
-          })
-        }
-        if (batchResult.failed.some(failure => failure.reason === 'rollback-failed')) {
-          await loadFileTree({ skipRemoteSync: true })
-        }
-        toast({
-          title: t('context.moveFailed'),
-          description: t(`context.moveFailure.${batchResult.failed[0].reason}`),
-          variant: 'destructive',
-        })
-        return
-      }
-
-      let requiresReload = false
-      for (const result of batchResult.moved) {
-        requiresReload = !moveLocalEntry(result.sourcePath, result.targetPath) || requiresReload
-      }
-      if (requiresReload) await loadFileTree({ skipRemoteSync: true })
-      if (!collapsibleList.includes(path)) await setCollapsibleList(path, true)
-      setSelectedFilePaths(batchResult.moved.map(result => result.targetPath))
-      if (batchResult.moved.length > 1) {
-        toast({
-          title: t('context.moveComplete'),
-          description: t('context.moveResult', {
-            moved: batchResult.moved.length,
-            failed: 0,
-          }),
-        })
-      }
-    } catch (error) {
-      console.error('Move entry into folder failed:', error)
-      toast({
-        title: t('context.moveFailed'),
-        variant: 'destructive',
-      })
-    } finally {
-      clearDragExpandTimer()
-      setIsDragging(false)
-      setDragItemCount(0)
-    }
+    handleDragEnd()
+    if (operationPending || !item.isLocale || item.isSymlink || isEditing) return
+    if (internal) await moveEntries(getFileManagerDragPaths(e.dataTransfer), path)
+    else await importDroppedFiles(Array.from(e.dataTransfer.files), path)
   }
 
   function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
-    if (deletionPending) {
+    if (operationPending || !item.isLocale || item.isSymlink || isEditing) {
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer.dropEffect = 'none'
       return
     }
-    if (!hasFileManagerDragData(e.dataTransfer)) {
+    if (!hasFileManagerDragData(e.dataTransfer) && !hasExternalFilesDragData(e.dataTransfer)) {
       return
     }
 
     e.preventDefault()
     e.stopPropagation()
-    const renamePaths = getFileManagerDragPaths(e.dataTransfer)
+    const internal = hasFileManagerDragData(e.dataTransfer)
+    const renamePaths = internal ? getFileManagerDragPaths(e.dataTransfer) : []
     if (renamePaths.some(sourcePath => sourcePath === path || path.startsWith(`${sourcePath}/`))) {
       e.dataTransfer.dropEffect = 'none'
       clearDragExpandTimer()
@@ -600,14 +488,14 @@ export function FolderItem({
       setDragItemCount(0)
       return
     }
-    e.dataTransfer.dropEffect = 'move'
-    setDragItemCount(renamePaths.length)
+    e.dataTransfer.dropEffect = internal ? 'move' : 'copy'
+    setDragItemCount(internal ? renamePaths.length : e.dataTransfer.items.length)
     scheduleDragExpand()
     setIsDragging(true)
   }
 
   function handleDragleave(e: React.DragEvent<HTMLDivElement>) {
-    if (!hasFileManagerDragData(e.dataTransfer)) {
+    if (!hasFileManagerDragData(e.dataTransfer) && !hasExternalFilesDragData(e.dataTransfer)) {
       return
     }
 
@@ -624,7 +512,7 @@ export function FolderItem({
   }
 
   function handleDragStart(ev: React.DragEvent<HTMLDivElement>) {
-    if (operationPending || !item.isLocale || isEditing) {
+    if (operationPending || !item.isLocale || isEditing || (isSelected && selectionEntries.some(entry => !entry.isLocale))) {
       ev.preventDefault()
       return
     }
@@ -635,6 +523,15 @@ export function FolderItem({
       : [path]
     setFileManagerDragData(ev.dataTransfer, selectedPaths)
   }
+
+  useEffect(() => {
+    window.addEventListener('dragend', handleDragEnd)
+    window.addEventListener('drop', handleDragEnd)
+    return () => {
+      window.removeEventListener('dragend', handleDragEnd)
+      window.removeEventListener('drop', handleDragEnd)
+    }
+  }, [])
 
   function handleDragEnd() {
     clearDragExpandTimer()
@@ -656,7 +553,7 @@ export function FolderItem({
     // 文件树选择状态。不要把不存在于本地的目录写入 activeFilePath，
     // 否则编辑器会把它当成普通路径并尝试读取本地元数据。
     if (item.isLocale) {
-      await setActiveFilePath(
+      const activation = setActiveFilePath(
         path,
         true,
         isMobile
@@ -666,6 +563,8 @@ export function FolderItem({
               tabMetadata: { name: item.name, isFolder: true },
             },
       )
+      if (!isMobile && useArticleStore.getState().activeFilePath === path) setSelectedFilePaths([path])
+      await activation
     } else {
       if (activeFilePath === path) {
         await setActiveFilePath('')
@@ -834,13 +733,14 @@ export function FolderItem({
           path={path}
           kind="folder"
           level={level}
-          active={path === activeFilePath}
+          activePath={activeFilePath}
           selected={isSelected}
+          selectionCount={selectionEntries.length}
           aria-busy={operationPending}
           className={renamePending ? 'pointer-events-none' : undefined}
           dropTarget={isDragging}
           dropLabel={isDragging
-            ? t('context.dropTarget', { name: item.name, count: dragItemCount })
+            ? t('context.dropTarget', { name: path, count: dragItemCount })
             : undefined}
           expanded={isExpanded}
           expandable={expandable}
@@ -1006,6 +906,10 @@ export function FolderItem({
           <>
             <NewFile item={item} />
             <NewFolder item={item} />
+            <ContextMenuItem inset disabled={!item.isLocale || operationPending || item.loading || item.isSymlink}
+              onSelect={() => useFileDialogs.setState({ move: [path] })}>
+              {t('operations.moveTo')}
+            </ContextMenuItem>
             <FileTreeExpansionMenu disabled={expansionLocked} folderPath={path} />
             <ContextMenuSeparator />
             <ViewDirectory item={item} />

@@ -1130,6 +1130,19 @@ export function EditorLayout({
   handleCloseTabRef.current = handleCloseTab
 
   useEffect(() => {
+    const closeMissing = ({ path }: Events['editor-close-missing-file']) => {
+      const layout = layoutRef.current
+      const group = layout.groups[layout.activeGroupId]
+      const state = useArticleStore.getState()
+      if (group && state.openTabs.some(tab => tab.id === group.activeTabId && tab.path === path)) {
+        handleCloseTabRef.current(group.id, group.activeTabId)
+      }
+    }
+    emitter.on('editor-close-missing-file', closeMissing)
+    return () => { emitter.off('editor-close-missing-file', closeMissing) }
+  }, [])
+
+  useEffect(() => {
     if (!checkIsTauri()) return
 
     let disposed = false

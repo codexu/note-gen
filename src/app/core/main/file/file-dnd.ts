@@ -1,9 +1,11 @@
-import { exists, rename } from "@tauri-apps/plugin-fs"
+import { exists } from "@tauri-apps/plugin-fs"
+import { invoke } from '@tauri-apps/api/core'
+import { getCurrentEditorWorkspaceRoot } from '@/lib/editor-deactivation'
 
-import { getFilePathOptions, getWorkspacePath } from "@/lib/workspace"
+import { getFilePathOptions } from "@/lib/workspace"
 import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
 import { withWorkspacePathMove, withWorkspacePathMoves } from '@/lib/sync/workspace-path-moves'
-import { rewriteWorkspaceMarkdownMediaPaths } from '@/lib/markdown-media-path'
+import { rewriteWorkspaceMarkdownMediaPaths, type LinkRewriteOptions, type PendingMediaPathUpdate, type WorkspacePathMove } from '@/lib/markdown-media-path'
 import useArticleStore from '@/stores/article'
 
 export const FILE_MANAGER_DRAG_MIME = "application/x-notegen-file-path"
@@ -23,15 +25,6 @@ export type MoveFileManagerEntryResult =
       targetPath: string
       targetName: string
     }
-
-export type MoveFileManagerEntriesResult = {
-  moved: Array<Extract<MoveFileManagerEntryResult, { moved: true }>>
-  failed: Array<{
-    path: string
-    reason: 'conflict' | 'invalid-target' | 'move-failed' | 'rollback-failed'
-  }>
-  rolledBack: boolean
-}
 
 function normalizeDirectoryPath(path: string) {
   return path.replace(/^\/+|\/+$/g, "")
@@ -117,7 +110,7 @@ export async function moveFileManagerEntry(sourcePath: string, targetDirectoryPa
   return moveFileManagerPath(sourcePath, buildMoveTargetPath(sourcePath, targetDirectoryPath).targetPath, journalMove)
 }
 
-async function moveFileManagerPath(sourcePath: string, targetPath: string, journalMove = true): Promise<MoveFileManagerEntryResult> {
+async function moveFileManagerPath(sourcePath: string, targetPath: string, journalMove = true, assertCurrent?: () => void, didMove?: () => void): Promise<MoveFileManagerEntryResult> {
   const targetName = getPathName(targetPath)
   const targetDirectoryPath = targetPath.split('/').slice(0, -1).join('/')
 
@@ -141,21 +134,20 @@ async function moveFileManagerPath(sourcePath: string, targetPath: string, journ
     }
   }
 
-  const workspace = await getWorkspacePath()
-  const oldPathOptions = await getFilePathOptions(sourcePath)
-  const newPathOptions = await getFilePathOptions(targetPath)
-
+  const workspaceRoot = await getCurrentEditorWorkspaceRoot()
   const move = async () => {
-    if (await moveSelfHostedWorkspacePath(sourcePath, targetPath)) {
-      // Rust journal already completed the atomic move.
-    } else if (workspace.isCustom) {
-      await rename(oldPathOptions.path, newPathOptions.path)
-    } else {
-      await rename(oldPathOptions.path, newPathOptions.path, {
-        newPathBaseDir: newPathOptions.baseDir,
-        oldPathBaseDir: oldPathOptions.baseDir,
-      })
+    assertCurrent?.()
+    if (!await moveSelfHostedWorkspacePath(sourcePath, targetPath)) {
+      assertCurrent?.()
+      try {
+        await invoke('move_local_workspace_entry', { workspaceRoot, sourcePath, targetPath })
+      } catch (error) {
+        if (error === 'target_occupied') throw new TargetOccupiedError(targetPath)
+        throw error
+      }
     }
+    didMove?.()
+    assertCurrent?.()
     await useArticleStore.getState().syncOpenTabsForPathChange(sourcePath, targetPath, false)
 
     const { renameVectorDocumentsByPrefix } = await import('@/db/vector')
@@ -174,110 +166,51 @@ async function moveFileManagerPath(sourcePath: string, targetPath: string, journ
 
 /** Clipboard cuts can also change a basename. Complete the whole local batch
  * before any provider is allowed to rename remote objects. */
-export async function moveFileManagerPaths(plans: Array<{ sourcePath: string; targetPath: string }>): Promise<void> {
+export class TargetOccupiedError extends Error {}
+export class MoveRollbackError extends Error {}
+
+export async function moveFileManagerPaths(plans: WorkspacePathMove[], options: LinkRewriteOptions & {
+  beforeMove?: () => Promise<void>
+  committed?: (updates: PendingMediaPathUpdate[]) => Promise<void>
+} = {}): Promise<void> {
   const moves = plans.filter(plan => plan.sourcePath !== plan.targetPath)
+  if (!moves.length) return
   const targets = new Set<string>()
   for (const plan of moves) {
     if (targets.has(plan.targetPath) || moves.some(other => other !== plan
-      && (plan.sourcePath.startsWith(`${other.sourcePath}/`) || other.sourcePath.startsWith(`${plan.sourcePath}/`)))) {
-      throw new Error('移动的文件路径重复或互相包含')
+      && (plan.sourcePath.startsWith(other.sourcePath + '/') || other.sourcePath.startsWith(plan.sourcePath + '/')))) {
+      throw new TargetOccupiedError(plan.targetPath)
     }
     targets.add(plan.targetPath)
-    const options = await getFilePathOptions(plan.targetPath)
-    if (await exists(options.path, { baseDir: options.baseDir })) throw new Error(`目标路径已存在：${plan.targetPath}`)
+    const dest = await getFilePathOptions(plan.targetPath)
+    if (await exists(dest.path, { baseDir: dest.baseDir })) throw new TargetOccupiedError(plan.targetPath)
   }
   await withWorkspacePathMoves(moves.map(plan => ({ source: plan.sourcePath, target: plan.targetPath })), async () => {
-    const moved: typeof moves = []
+    await options.beforeMove?.()
+    const moved: WorkspacePathMove[] = []
     try {
       for (const plan of moves) {
-        try {
-          const result = await moveFileManagerPath(plan.sourcePath, plan.targetPath, false)
-          if (!result.moved) throw new Error('无效的移动目标')
-          moved.push(plan)
-        } catch (error) {
-          const source = await getFilePathOptions(plan.sourcePath)
-          const target = await getFilePathOptions(plan.targetPath)
-          if (!await exists(source.path, { baseDir: source.baseDir })
-            && await exists(target.path, { baseDir: target.baseDir }) && !moved.includes(plan)) moved.push(plan)
-          throw error
-        }
+        options.assertCurrent?.()
+        // Record the disk change before tab/index updates, which can fail separately.
+        const result = await moveFileManagerPath(plan.sourcePath, plan.targetPath, false,
+          options.assertCurrent, () => moved.push(plan))
+        if (!result.moved) throw new Error(plan.targetPath)
       }
-      await rewriteWorkspaceMarkdownMediaPaths(moves)
+      const updates = await rewriteWorkspaceMarkdownMediaPaths(moves, options)
+      await options.committed?.(updates)
     } catch (error) {
-      for (const plan of [...moved].reverse()) {
-        await moveFileManagerPath(plan.targetPath, plan.sourcePath, false)
+      let failed = false
+      for (const plan of moved.reverse()) {
+        try {
+          options.assertCurrent?.()
+          const result = await moveFileManagerPath(plan.targetPath, plan.sourcePath, false, options.assertCurrent)
+          if (!result.moved) failed = true
+        } catch { failed = true }
       }
+      if (failed) throw new MoveRollbackError()
       throw error
     }
-  })
-}
-
-export async function moveFileManagerEntries(
-  sourcePaths: string[],
-  targetDirectoryPath: string
-): Promise<MoveFileManagerEntriesResult> {
-  const plans = sourcePaths
-    .map(sourcePath => ({ sourcePath, ...buildMoveTargetPath(sourcePath, targetDirectoryPath) }))
-    .filter(plan => plan.targetPath !== plan.sourcePath)
-  const targetPaths = new Set<string>()
-  const failed: MoveFileManagerEntriesResult['failed'] = []
-
-  for (const plan of plans) {
-    if (isInvalidFolderMoveTarget(plan.sourcePath, targetDirectoryPath)) {
-      failed.push({ path: plan.sourcePath, reason: 'invalid-target' })
-      continue
-    }
-    if (targetPaths.has(plan.targetPath)) {
-      failed.push({ path: plan.sourcePath, reason: 'conflict' })
-      continue
-    }
-    targetPaths.add(plan.targetPath)
-
-    const targetOptions = await getFilePathOptions(plan.targetPath)
-    const targetExists = targetOptions.baseDir
-      ? await exists(targetOptions.path, { baseDir: targetOptions.baseDir })
-      : await exists(targetOptions.path)
-    if (targetExists) {
-      failed.push({ path: plan.sourcePath, reason: 'conflict' })
-    }
-  }
-
-  if (failed.length > 0) {
-    return { moved: [], failed, rolledBack: false }
-  }
-
-  return withWorkspacePathMoves(plans.map(plan => ({ source: plan.sourcePath, target: plan.targetPath })), async () => {
-    const moved: Array<Extract<MoveFileManagerEntryResult, { moved: true }>> = []
-    try {
-      for (const plan of plans) {
-        const result = await moveFileManagerEntry(plan.sourcePath, targetDirectoryPath, false)
-        if (result.moved) moved.push(result)
-      }
-      await rewriteWorkspaceMarkdownMediaPaths(moved.map(result => ({
-        sourcePath: result.sourcePath,
-        targetPath: result.targetPath,
-      })))
-      return { moved, failed: [], rolledBack: false }
-    } catch {
-      let rollbackFailed = false
-      for (const result of [...moved].reverse()) {
-        const originalParent = result.sourcePath.split('/').slice(0, -1).join('/')
-        try {
-          await moveFileManagerEntry(result.targetPath, originalParent, false)
-        } catch {
-          rollbackFailed = true
-        }
-      }
-      return {
-        moved: [],
-        failed: [{
-          path: plans[moved.length]?.sourcePath ?? plans[0]?.sourcePath ?? '',
-          reason: rollbackFailed ? 'rollback-failed' : 'move-failed',
-        }],
-        rolledBack: moved.length > 0 && !rollbackFailed,
-      }
-    }
-  })
+  }, moves.length === 1)
 }
 
 export function getPathAfterMove(path: string, sourcePath: string, targetPath: string) {

@@ -400,6 +400,8 @@ fn main() {
             self_hosted_files::self_hosted_create_directory,
             self_hosted_files::self_hosted_delete_directory,
             self_hosted_files::self_hosted_move_path,
+            self_hosted_files::move_local_workspace_entry,
+            self_hosted_files::replace_local_note_links,
             self_hosted_files::self_hosted_pending_file_journal,
             self_hosted_files::self_hosted_flush_switch_data,
             self_hosted_files::self_hosted_recover_file_journal,

@@ -1,45 +1,40 @@
-import type { BaseDirectory, WriteFileOptions } from '@tauri-apps/plugin-fs'
-import { debugSyncPath } from '@/lib/sync/remote-file'
+import { writeFile } from '@tauri-apps/plugin-fs'
+import { toast } from '@/hooks/use-toast'
+import { getFilePathOptions } from '@/lib/workspace'
+import useArticleStore from '@/stores/article'
+import { fileMessages, planDestinations, workspaceGuard } from './file-targets'
 
-type FilePathOptions = {
-  path: string
-  baseDir?: BaseDirectory
-}
-
-type RootDropDeps = {
-  fileName: string
-  getFilePathOptions: (relativePath: string) => Promise<FilePathOptions>
-  writeTextFile?: (path: string, content: string, options?: WriteFileOptions) => Promise<void>
-  writeFile?: (path: string, content: Uint8Array, options?: WriteFileOptions) => Promise<void>
-}
-
-type RootDropPayload =
-  | {
-      kind: 'text'
-      content: string
+export async function importDroppedFiles(files: File[], directory: string) {
+  const assertCurrent = workspaceGuard()
+  const t = await fileMessages()
+  const items = files.filter(file => /\.(md|markdown|jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(file.name))
+    .map(file => ({ file, name: file.name, isDirectory: false }))
+  let completed = 0
+  try {
+    assertCurrent()
+    if (!items.length) throw new Error(t('unsupported'))
+    const plans = await planDestinations(items, directory)
+    if (!plans.length) return
+    for (const { item, targetPath } of plans) {
+      const data = new Uint8Array(await item.file.arrayBuffer())
+      const options = await getFilePathOptions(targetPath)
+      assertCurrent()
+      await writeFile(options.path, data, { baseDir: options.baseDir, createNew: true })
+      completed++
     }
-  | {
-      kind: 'binary'
-      content: Uint8Array
+    toast({ title: t('imported', { count: completed }) })
+  } catch (error) {
+    toast({ title: t('importFailed', { count: completed }), description: String(error), variant: 'destructive' })
+  } finally {
+    if (completed) {
+      try {
+        assertCurrent()
+        const state = useArticleStore.getState()
+        if (directory) {
+          await state.setCollapsibleList(directory, true)
+          await state.loadCollapsibleFiles(directory, { force: true, skipRemoteSync: true })
+        } else await state.loadFileTree({ skipRemoteSync: true })
+      } catch { toast({ title: t('refresh') }) }
     }
-
-export function sanitizeDroppedFileName(fileName: string) {
-  return fileName
-}
-
-export async function writeDroppedFileToRoot(deps: RootDropDeps, payload: RootDropPayload) {
-  const sanitizedFileName = sanitizeDroppedFileName(deps.fileName)
-  debugSyncPath('rootDrop.writeFile', {
-    originalFileName: deps.fileName,
-    writtenFileName: sanitizedFileName,
-  })
-  const pathOptions = await deps.getFilePathOptions(sanitizedFileName)
-
-  if (payload.kind === 'text') {
-    await deps.writeTextFile?.(pathOptions.path, payload.content, pathOptions.baseDir ? { baseDir: pathOptions.baseDir } : undefined)
-  } else {
-    await deps.writeFile?.(pathOptions.path, payload.content, pathOptions.baseDir ? { baseDir: pathOptions.baseDir } : undefined)
   }
-
-  return sanitizedFileName
 }

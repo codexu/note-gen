@@ -16,6 +16,8 @@ export async function openSearchResult(
   mobile: boolean,
   signal: AbortSignal,
   recordLabel: (type: Mark['type']) => string,
+  mode: 'preview' | 'regular' = 'preview',
+  autoSync = true,
 ) {
   const intent = beginDeferredFileActivation()
   const sameWorkspace = captureWikiWorkspaceGuard()
@@ -101,6 +103,8 @@ export async function openSearchResult(
   if (live.activeFilePath === path && (mobile || live.openTabs.some(tab =>
     tab.id === live.activeTabId && tab.path === path
   ))) {
+    const tab = live.openTabs.find(tab => tab.id === live.activeTabId)
+    if (mode === 'regular' && tab?.preview) await live.setTabDisposition(tab.id, 'regular')
     if (item.locate) live.setPendingSearchKeyword(item.locate, path)
     return mobile ? '/mobile/writing' : '/core/main'
   }
@@ -112,8 +116,8 @@ export async function openSearchResult(
   if (!current()) return
   // Activation itself advances the store's intent counter. Publish the keyword
   // only after the target path has been accepted, before waiting for persistence.
-  const activation = article.setActiveFilePath(path, true, {
-    createIfMissing: false, tabOpenMode: mobile ? undefined : 'preview',
+  const activation = article.setActiveFilePath(path, autoSync, {
+    createIfMissing: false, tabOpenMode: mobile ? undefined : mode,
   })
   if (useArticleStore.getState().activeFilePath === path && item.locate) {
     article.setPendingSearchKeyword(item.locate, path)

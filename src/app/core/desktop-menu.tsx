@@ -19,6 +19,7 @@ import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import { useSidebarStore } from '@/stores/sidebar'
 import { getCanvasIdFromTabPath } from './main/canvas/canvas-tab'
 import { DocumentToMarkdownDialog } from './main/file/document-to-markdown-dialog'
+import { undoLastMove } from './main/file/file-moves'
 import { useMarkdownImport } from './main/file/use-markdown-import'
 import { DesktopMenuDropdown } from './desktop-menu-dropdown'
 import { nativeMenuItems, useDesktopMenuItems } from './desktop-menu-items'
@@ -29,6 +30,10 @@ function historyAction(redo: boolean) {
   const target = document.activeElement
   if (target?.matches('input,textarea') || (target?.matches('[contenteditable=true]') && !target.closest('.ProseMirror, .cm-content'))) {
     document.execCommand(redo ? 'redo' : 'undo')
+    return
+  }
+  if (target?.closest('#article-sidebar')) {
+    if (!redo) void undoLastMove()
     return
   }
   const { activeTabId, openTabs } = useArticleStore.getState()

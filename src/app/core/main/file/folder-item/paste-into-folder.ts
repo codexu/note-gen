@@ -1,18 +1,14 @@
-import { copyFile, mkdir, readDir, readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { mkdir, readDir, readFile, readTextFile, writeFile, writeTextFile } from '@tauri-apps/plugin-fs'
 
 import { toast } from '@/hooks/use-toast'
-import { generateCopyFilename, generateCopyFoldername } from '@/lib/default-filename'
+import { planDestinations, workspaceGuard } from '../file-targets'
 import {
   rewriteMarkdownMediaPaths,
   type WorkspacePathMove,
 } from '@/lib/markdown-media-path'
 import { getFilePathOptions } from '@/lib/workspace'
 import type { ClipboardItem } from '@/stores/clipboard'
-import useArticleStore from '@/stores/article'
-import {
-  prepareActiveEditorPathMutationDurably,
-} from '@/lib/editor-deactivation'
-import { moveFileManagerPaths } from '../file-dnd'
+import { moveEntries } from '../file-moves'
 
 import { getPasteTargetDirectory } from './paste-target'
 
@@ -36,32 +32,22 @@ async function copyWorkspaceFile(
   sourcePath: string,
   targetPath: string,
   pathMoves: WorkspacePathMove[],
+  assertCurrent: () => void,
 ): Promise<void> {
   const sourceOptions = await getFilePathOptions(sourcePath)
   const targetOptions = await getFilePathOptions(targetPath)
 
-  if (sourceOptions.baseDir || targetOptions.baseDir) {
-    await copyFile(sourceOptions.path, targetOptions.path, {
-      fromPathBaseDir: sourceOptions.baseDir,
-      toPathBaseDir: targetOptions.baseDir,
-    })
-  } else {
-    await copyFile(sourceOptions.path, targetOptions.path)
+  const create = { baseDir: targetOptions.baseDir, createNew: true }
+  if (!/\.(?:md|markdown)$/i.test(sourcePath)) {
+    const data = await readFile(sourceOptions.path, { baseDir: sourceOptions.baseDir })
+    assertCurrent()
+    await writeFile(targetOptions.path, data, create)
+    return
   }
-
-  if (!/\.(?:md|markdown)$/i.test(sourcePath)) return
-
-  const content = sourceOptions.baseDir
-    ? await readTextFile(sourceOptions.path, { baseDir: sourceOptions.baseDir })
-    : await readTextFile(sourceOptions.path)
-  const rewrittenContent = rewriteMarkdownMediaPaths(content, sourcePath, targetPath, pathMoves)
-  if (rewrittenContent === content) return
-
-  if (targetOptions.baseDir) {
-    await writeTextFile(targetOptions.path, rewrittenContent, { baseDir: targetOptions.baseDir })
-  } else {
-    await writeTextFile(targetOptions.path, rewrittenContent)
-  }
+  const content = await readTextFile(sourceOptions.path, { baseDir: sourceOptions.baseDir })
+  const rewritten = rewriteMarkdownMediaPaths(content, sourcePath, targetPath, pathMoves)
+  assertCurrent()
+  await writeTextFile(targetOptions.path, rewritten, create)
 }
 
 async function copyWorkspaceDirectory(
@@ -70,6 +56,7 @@ async function copyWorkspaceDirectory(
   rootTargetName: string,
   isPasteIntoSelf: boolean,
   pathMoves: WorkspacePathMove[],
+  assertCurrent: () => void,
 ): Promise<void> {
   const sourceOptions = await getFilePathOptions(sourcePath)
   const entries = sourceOptions.baseDir
@@ -77,6 +64,8 @@ async function copyWorkspaceDirectory(
     : await readDir(sourceOptions.path)
 
   for (const entry of entries) {
+    assertCurrent()
+    if (entry.isSymlink) continue
     if (isPasteIntoSelf && sourcePath === pathMoves[0]?.sourcePath && entry.name === rootTargetName) {
       continue
     }
@@ -85,6 +74,7 @@ async function copyWorkspaceDirectory(
     const targetEntryPath = `${targetPath}/${entry.name}`
     if (entry.isDirectory) {
       const targetOptions = await getFilePathOptions(targetEntryPath)
+      assertCurrent()
       if (targetOptions.baseDir) {
         await mkdir(targetOptions.path, { baseDir: targetOptions.baseDir })
       } else {
@@ -96,9 +86,10 @@ async function copyWorkspaceDirectory(
         rootTargetName,
         isPasteIntoSelf,
         pathMoves,
+        assertCurrent,
       )
     } else if (entry.isFile) {
-      await copyWorkspaceFile(sourceEntryPath, targetEntryPath, pathMoves)
+      await copyWorkspaceFile(sourceEntryPath, targetEntryPath, pathMoves, assertCurrent)
     }
   }
 }
@@ -123,53 +114,28 @@ export async function pasteIntoFolder({
     return false
   }
 
-  const initialActiveFilePath = useArticleStore.getState().activeFilePath
-
-  if (
-    clipboardOperation === 'cut'
-    && !await prepareActiveEditorPathMutationDurably(
-      initialActiveFilePath,
-      itemsToPaste.map(item => item.path),
-    )
-  ) {
-    return false
-  }
-
+  const assertCurrent = workspaceGuard()
   try {
     const targetDir = getPasteTargetDirectory(folderPath)
-    const pathMoves: WorkspacePathMove[] = []
-
     if (clipboardOperation === 'cut') {
-      for (const item of itemsToPaste) {
-        if (item.isDirectory && (targetDir === item.path || targetDir.startsWith(`${item.path}/`))) {
-          throw new Error('不能将目录移动到自身内部')
-        }
-        const name = item.isDirectory ? await generateCopyFoldername(targetDir, item.name)
-          : await generateCopyFilename(targetDir, item.name)
-        pathMoves.push({ sourcePath: item.path, targetPath: targetDir ? `${targetDir}/${name}` : name })
-      }
-      await moveFileManagerPaths(pathMoves)
-      setClipboardItem(null, 'none')
-      await loadFileTree()
-      toast({ title: pastedToastTitle })
-      return true
+      const moved = await moveEntries(itemsToPaste.map(item => item.path), targetDir)
+      if (moved) setClipboardItem(null, 'none')
+      return moved
     }
-
-    for (const item of itemsToPaste) {
-      if (item.isDirectory && targetDir.startsWith(`${item.path}/`)) {
+    const plans = await planDestinations(itemsToPaste, targetDir)
+    if (!plans.length) return false
+    for (const { item, targetPath } of plans) {
+      assertCurrent()
+      if (item.isDirectory && targetDir.startsWith(item.path + '/')) {
         toast({ title: pasteFailedToastTitle, variant: 'destructive' })
         return false
       }
-
-      const targetName = item.isDirectory
-        ? await generateCopyFoldername(targetDir, item.name)
-        : await generateCopyFilename(targetDir, item.name)
-      const targetPath = targetDir ? `${targetDir}/${targetName}` : targetName
+      const targetName = targetPath.split('/').pop()!
       const pathMove = { sourcePath: item.path, targetPath }
-      pathMoves.push(pathMove)
 
       if (item.isDirectory) {
         const targetOptions = await getFilePathOptions(targetPath)
+        assertCurrent()
         if (targetOptions.baseDir) {
           await mkdir(targetOptions.path, { baseDir: targetOptions.baseDir })
         } else {
@@ -181,12 +147,14 @@ export async function pasteIntoFolder({
           targetName,
           targetDir === item.path,
           [pathMove],
+          assertCurrent,
         )
       } else {
-        await copyWorkspaceFile(item.path, targetPath, [pathMove])
+        await copyWorkspaceFile(item.path, targetPath, [pathMove], assertCurrent)
       }
     }
 
+    assertCurrent()
     await loadFileTree()
     toast({ title: pastedToastTitle })
     return true

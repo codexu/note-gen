@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslations } from 'next-intl'
 import { dirname, join } from '@tauri-apps/api/path'
-import { readFile, watch } from '@tauri-apps/plugin-fs'
+import { save } from '@tauri-apps/plugin-dialog'
+import { exists, readFile, watch, writeTextFile } from '@tauri-apps/plugin-fs'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -73,6 +74,7 @@ export function EditorDiskReload(props: DiskReloadProps) {
   const ready = props.ready && !loading
   const [notice, setNotice] = useState<string | null>(null)
   const [copyName, setCopyName] = useState('')
+  const [missing, setMissing] = useState(false)
   const [checking, setChecking] = useState(false)
   const latest = useRef({ ...props, notice })
   const request = useRef<((mode: ReloadRequest | 'keep') => void) | null>(null)
@@ -88,13 +90,13 @@ export function EditorDiskReload(props: DiskReloadProps) {
       && useSettingStore.getState().workspacePath === workspacePath
       && useArticleStore.getState().activeFilePath === path
 
-    const scheduleCheck = (eventRoot?: string) => {
+    const scheduleCheck = (eventRoot?: string, movedTo?: string) => {
       if (document.hidden || !isCurrent() || collaborating) return
       clearTimeout(timer)
-      timer = setTimeout(() => void check('auto', eventRoot), 250)
+      timer = setTimeout(() => void check('auto', eventRoot, movedTo), 250)
     }
     const schedule = () => scheduleCheck()
-    const check = async (mode: ReloadRequest, eventRoot?: string) => {
+    const check = async (mode: ReloadRequest, eventRoot?: string, movedTo?: string) => {
       if (!isCurrent()) return
       const manual = mode !== 'auto'
       const id = ++sequence
@@ -117,6 +119,26 @@ export function EditorDiskReload(props: DiskReloadProps) {
         const revision = getEditorPathMutationRevision(path, root)
         const file = await getFilePathOptions(path)
         if (!current()) return
+        if (!await exists(file.path, { baseDir: file.baseDir })) {
+          if (!current() || latest.current.binding.state.current !== state) return
+          setMissing(true)
+          setNotice(null)
+          if (!movedTo || state.recovery || !/\.(md|markdown|txt)$/i.test(movedTo)) return
+          const target = await getFilePathOptions(movedTo)
+          const next = await readSnapshot(target)
+          const article = useArticleStore.getState()
+          const editor = latest.current
+          if (!current() || !editor.ready || editor.collaborating || editor.binding.isSaving?.()
+            || editor.binding.state.current !== state || next !== baseline || editor.getContent() !== baseline
+            || !editor.canReplace() || isArticleDiskReloadBlocked(path, root) || isArticleDiskReloadBlocked(movedTo, root)
+            || article.openTabs.some(tab => tab.path === movedTo)
+            || getEditorPathMutationRevision(path, root) !== revision) return
+          await article.syncOpenTabsForPathChange(path, movedTo, false)
+          if (useArticleStore.getState().activeFilePath === movedTo) toast.info(t('followed', { path: movedTo }))
+          return
+        }
+        if (!current()) return
+        setMissing(false)
         const content = await readSnapshot(file)
         if (!current() || latest.current.binding.state.current !== state) return
         const recovery = state.recovery
@@ -208,8 +230,8 @@ export function EditorDiskReload(props: DiskReloadProps) {
       }
     }
 
-    const changed = ({ path: changedPath, workspaceRoot }: Events['editor-disk-change']) => {
-      if (editorPathsReferToSameFile(changedPath, path, workspaceRoot)) scheduleCheck(workspaceRoot)
+    const changed = ({ path: changedPath, workspaceRoot, movedTo }: Events['editor-disk-change']) => {
+      if (editorPathsReferToSameFile(changedPath, path, workspaceRoot)) scheduleCheck(workspaceRoot, movedTo)
     }
     const manualReload = (event: Events['editor-reload-from-disk']) => {
       if (event.path === path) request.current?.('manual')
@@ -229,6 +251,7 @@ export function EditorDiskReload(props: DiskReloadProps) {
       void check(mode)
     }
     setChecking(false)
+    setMissing(false)
     emitter.on('editor-reload-from-disk', manualReload)
     emitter.on('editor-disk-change', changed)
     emitter.on('editor-external-change-preserved', preserved)
@@ -256,7 +279,27 @@ export function EditorDiskReload(props: DiskReloadProps) {
     }
   }, [active, collaborating, path, ready, t, workspacePath])
 
-  if (!active || collaborating || notice === null) return null
+  async function saveCopy() {
+    const text = latest.current.getContent()
+    try {
+      const target = await save({ defaultPath: getPathName(path) })
+      if (!target) return
+      await writeTextFile(target, text, { createNew: true })
+      toast.success(t('copySaved'))
+    } catch { toast.error(t('copyFailed')) }
+  }
+
+  if (!active || collaborating) return null
+  if (missing) return (
+    <Alert variant="warning" className="shrink-0 rounded-none border-x-0">
+      <AlertDescription className="flex flex-wrap items-center gap-2">
+        <span className="mr-auto">{t('missing')}</span>
+        <Button type="button" size="sm" variant="outline" onClick={saveCopy}>{t('saveCopy')}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => emitter.emit('editor-close-missing-file', { path })}>{t('closeTab')}</Button>
+      </AlertDescription>
+    </Alert>
+  )
+  if (notice === null) return null
   return (
     <Alert variant="warning" className="max-h-[40%] shrink-0 overflow-auto rounded-none border-x-0">
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2">

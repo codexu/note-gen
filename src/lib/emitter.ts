@@ -46,7 +46,8 @@ interface Events {
   'external-content-update': string;
   'editor-content-from-remote': { content: string };
   'editor-reload-from-disk': { path: string };
-  'editor-disk-change': { path: string; workspaceRoot: string };
+  'editor-disk-change': { path: string; workspaceRoot: string; movedTo?: string };
+  'editor-close-missing-file': { path: string };
   'editor-external-change-preserved': { path: string; fileName: string };
   'editor-save-progress': { path: string; status: 'saving' | 'saved' | 'idle' };
   'editor-save-failed': { path: string };

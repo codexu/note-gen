@@ -4,10 +4,10 @@ import { isMobileDevice } from '@/lib/check'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from "@/components/ui/enhanced-context-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import useArticleStore, { DirTree } from "@/stores/article";
-import { BaseDirectory, exists, rename, writeTextFile } from "@tauri-apps/plugin-fs";
-import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
-import { withWorkspacePathMove } from '@/lib/sync/workspace-path-moves'
+import useArticleStore, { beginDeferredFileActivation, isDeferredFileActivationCurrent, DirTree } from "@/stores/article";
+import { exists, writeTextFile } from "@tauri-apps/plugin-fs";
+import { renameEntry } from './file-moves'
+import { useFileDialogs } from './file-targets'
 import { Copy, Download, ExternalLink, File, FileCode, FileJson, FileLock, FileText, FileUp, FolderOpen, ImageIcon, LoaderCircle, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState, useCallback } from "react";
 import { platform } from '@tauri-apps/plugin-os';
@@ -37,7 +37,6 @@ import { Badge } from '@/components/ui/badge'
 import { getFileTreeSyncStatus, getSyncConfiguration, validateFileTreeName, type FileTreeSyncStatus } from "./file-tree-action-policy";
 import { useSettingsDialogStore } from "@/stores/settings-dialog";
 import { FileTreeDecorations, type FileTreeRagStatus } from "./file-tree-decorations";
-import { rewriteWorkspaceMarkdownMediaPaths } from '@/lib/markdown-media-path'
 import {
   prepareActiveEditorDeactivationDurably,
   prepareActiveEditorPathMutationDurably,
@@ -117,7 +116,6 @@ export function FileItem({
     checkFileVectorIndexed,
     cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder,
-    syncOpenTabsForPathChange,
     setSelectedFilePaths,
     setEntryLoading,
     setEntrySyncError,
@@ -133,7 +131,6 @@ export function FileItem({
     checkFileVectorIndexed: state.checkFileVectorIndexed,
     cleanTabsByDeletedFile: state.cleanTabsByDeletedFile,
     cleanTabsByDeletedFolder: state.cleanTabsByDeletedFolder,
-    syncOpenTabsForPathChange: state.syncOpenTabsForPathChange,
     setSelectedFilePaths: state.setSelectedFilePaths,
     setEntryLoading: state.setEntryLoading,
     setEntrySyncError: state.setEntrySyncError,
@@ -252,17 +249,20 @@ export function FileItem({
     setName(e.currentTarget.value)
   }, [])
 
-  async function handleSelectFile(readOnly = false) {
+  async function handleSelectFile(readOnly = false, keep = false) {
     if (operationPending || item.loading) return
     // 让文件管理器获得焦点，以便响应快捷键
     focusSidebar?.()
     const currentPath = computedParentPath(item)
 
     if (!item.isLocale) {
+      const intent = beginDeferredFileActivation()
       setEntryLoading(currentPath, true)
       try {
         await downloadRemoteLibraryFile(currentPath)
+        if (useSettingStore.getState().workspacePath !== workspacePath) return
         markFileLocal(currentPath)
+        if (!isDeferredFileActivationCurrent(intent)) return
       } catch (error) {
         toast({
           title: t('cloudLibrary.operationFailed'),
@@ -277,19 +277,17 @@ export function FileItem({
 
     if (canSetReadOnly && !setFileReadOnly(readOnly)) return
 
-    if (item.name.match(/\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i)) {
-      // 图片文件：设置 activeFilePath，让 EditorLayout 显示图片编辑器
-      setActiveFilePath(currentPath)
-    } else if (item.name.match(/\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template)$/i)) {
-      // Markdown/文本文件：设置 activeFilePath
-      setActiveFilePath(currentPath)
-
-      // 检查是否是远程文件
-      // 读取内容的逻辑移到 EditorLayout 中处理，避免重复渲染
-    } else {
-      // 其他文件类型：设置 activeFilePath，让 EditorLayout 显示 UnsupportedFile 组件
-      setActiveFilePath(currentPath)
+    const state = useArticleStore.getState()
+    const tab = state.openTabs.find(tab => tab.id === state.activeTabId && tab.path === currentPath)
+    if (!isMobile && state.activeFilePath === currentPath && tab) {
+      if (keep && tab.preview) await state.setTabDisposition(tab.id, 'regular')
+      return
     }
+    const activation = setActiveFilePath(currentPath, true, isMobile ? undefined : {
+      tabOpenMode: keep || readOnly ? 'regular' : 'preview', createIfMissing: false,
+    })
+    if (!isMobile && useArticleStore.getState().activeFilePath === currentPath) setSelectedFilePaths([currentPath])
+    await activation
   }
 
   function handleFileClick(e: React.MouseEvent<HTMLDivElement, MouseEvent>) {
@@ -298,7 +296,7 @@ export function FileItem({
       return
     }
 
-    void handleSelectFile()
+    void handleSelectFile(false, e.detail > 1)
   }
 
   function handleFileContextMenu(e: React.MouseEvent<HTMLDivElement, MouseEvent>) {
@@ -412,8 +410,6 @@ export function FileItem({
       // 确定是重命名现有文件还是创建新文件
       if (operation === 'rename') {
         // 重命名现有文件
-        // 获取源路径和目标路径
-        const oldPathOptions = await getFilePathOptions(path)
         const newPathOptions = await getFilePathOptions(targetRelativePath)
         const targetExists = workspace.isCustom
           ? await exists(newPathOptions.path)
@@ -424,56 +420,8 @@ export function FileItem({
           return
         }
         
-        // 根据工作区类型执行重命名操作
-        const renameOperationId = useArticleStore.getState().beginFileTreeRename(path, targetRelativePath)
-        if (!renameOperationId) {
-          setRenameError(tCommon('loading'))
-          return
-        }
-        try {
-          await withWorkspacePathMove(path, targetRelativePath, async () => {
-            if (await moveSelfHostedWorkspacePath(path, targetRelativePath)) {
-              // Rust journal already completed the atomic move.
-            } else if (workspace.isCustom) {
-              await rename(oldPathOptions.path, newPathOptions.path)
-            } else {
-              await rename(oldPathOptions.path, newPathOptions.path, {
-                newPathBaseDir: BaseDirectory.AppData,
-                oldPathBaseDir: BaseDirectory.AppData
-              })
-            }
-            await syncOpenTabsForPathChange(path, targetRelativePath, false)
-            try {
-              await rewriteWorkspaceMarkdownMediaPaths([{
-                sourcePath: path,
-                targetPath: targetRelativePath,
-              }])
-            } catch (error) {
-              if (await moveSelfHostedWorkspacePath(targetRelativePath, path)) {
-                // Rust journal already completed the rollback.
-              } else if (workspace.isCustom) {
-                await rename(newPathOptions.path, oldPathOptions.path)
-              } else {
-                await rename(newPathOptions.path, oldPathOptions.path, {
-                  newPathBaseDir: BaseDirectory.AppData,
-                  oldPathBaseDir: BaseDirectory.AppData,
-                })
-              }
-              await syncOpenTabsForPathChange(targetRelativePath, path, false)
-              throw error
-            }
-            useArticleStore.getState().completeFileTreeRename(path, targetRelativePath, renameOperationId)
-            setIsEditing(false)
-          })
-          const { renameVectorDocumentsByFilename } = await import('@/db/vector')
-          await renameVectorDocumentsByFilename(path, targetRelativePath)
-        } catch (error) {
-          setRenameError(error instanceof Error ? error.message : String(error))
-          setTimeout(() => inputRef.current?.focus(), 0)
-          return
-        } finally {
-          useArticleStore.getState().finishFileTreeRename(path, targetRelativePath, renameOperationId)
-        }
+        await renameEntry(path, targetRelativePath)
+        setIsEditing(false)
       } else {
         const pathOptions = await getFilePathOptions(targetRelativePath)
         const options = workspace.isCustom ? undefined : { baseDir: pathOptions.baseDir }
@@ -483,7 +431,7 @@ export function FileItem({
         }
 
         if (useSettingStore.getState().workspacePath !== workspacePath) return
-        await writeTextFile(pathOptions.path, '', options)
+        await writeTextFile(pathOptions.path, '', { ...options, createNew: true })
         if (useSettingStore.getState().workspacePath !== workspacePath) return
         finishNewEntry(item, displayName)
         await setActiveFilePath(
@@ -516,7 +464,7 @@ export function FileItem({
   }
 
   function handleDragStart(ev: React.DragEvent<HTMLElement>) {
-    if (operationPending) {
+    if (operationPending || !item.isLocale || item.loading || (isSelected && selectionEntries.some(entry => !entry.isLocale))) {
       ev.preventDefault()
       return
     }
@@ -719,8 +667,9 @@ export function FileItem({
             path={path}
             kind="file"
             level={level}
-            active={path === activeFilePath}
+            activePath={activeFilePath}
             selected={isSelected}
+            selectionCount={selectionEntries.length}
             aria-busy={operationPending}
             className={renamePending ? 'pointer-events-none' : undefined}
             treeItemProps={treeItemProps}
@@ -785,7 +734,7 @@ export function FileItem({
                 className={`${!item.isLocale || isCut ? 'opacity-50' : ''} flex min-w-0 flex-1 select-none items-center justify-between gap-1 overflow-hidden dark:hover:text-white`}>
                 <div
                   data-file-manager-drag-handle
-                  draggable
+                  draggable={!isMobile && item.isLocale && !item.loading}
                   onDragStart={handleDragStart}
                   className="relative flex min-w-0 flex-1 cursor-default select-none items-center gap-1 overflow-hidden"
                 >
@@ -843,7 +792,7 @@ export function FileItem({
                 className={`${!item.isLocale || isCut ? 'opacity-50' : ''} flex min-w-0 flex-1 select-none items-center justify-between gap-1 overflow-hidden dark:hover:text-white`}>
                 <div
                   data-file-manager-drag-handle
-                  draggable
+                  draggable={!isMobile && item.isLocale && !item.loading}
                   onDragStart={handleDragStart}
                   className="relative flex min-w-0 flex-1 cursor-default select-none items-center gap-1 overflow-hidden"
                 >
@@ -1026,6 +975,10 @@ export function FileItem({
                 <ContextMenuShortcut menuType="file">
                   <Kbd>{modKey}V</Kbd>
                 </ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem inset disabled={!item.isLocale || operationPending || item.loading || item.isSymlink}
+                onSelect={() => useFileDialogs.setState({ move: [path] })}>
+                {t('operations.moveTo')}
               </ContextMenuItem>
               <CopyPathMenu path={path} disabled={!item.isLocale || operationPending || !item.name} />
               <ContextMenuSeparator />

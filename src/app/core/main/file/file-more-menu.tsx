@@ -23,8 +23,10 @@ import {
   Upload,
 } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useMemo } from 'react'
+import { useMemo, useState, useEffect } from 'react'
+import { linkPreference } from './file-moves'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Switch } from '@/components/ui/switch'
 import {
   DropdownMenu,
@@ -62,6 +64,9 @@ export function FileMoreMenu({
   onImportNotion,
 }: FileMoreMenuProps) {
   const t = useTranslations('article.file.cloudLibrary')
+  const tOperations = useTranslations('article.file.operations')
+  const [updateLinks, setUpdateLinks] = useState(true)
+  useEffect(() => { setUpdateLinks(localStorage.getItem(linkPreference) !== 'off') }, [])
   const tToolbar = useTranslations('article.file.toolbar')
   const tSync = useTranslations('settings.sync')
   const { openSettings } = useSettingsDialogStore()
@@ -277,19 +282,23 @@ export function FileMoreMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="focus-visible:border-transparent focus-visible:ring-0"
-          disabled={busy}
-          aria-label={t('more')}
-          title={t('more')}
-        >
-          {busy ? <LoaderCircle className="size-4 animate-spin" /> : <EllipsisVertical className="size-4" />}
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="focus-visible:border-transparent focus-visible:ring-0"
+              disabled={busy}
+              aria-label={t('more')}
+            >
+              {busy ? <LoaderCircle className="size-4 animate-spin" /> : <EllipsisVertical className="size-4" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{t('more')}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuLabel>{t('fileView')}</DropdownMenuLabel>
         <DropdownMenuSub>
@@ -319,6 +328,14 @@ export function FileMoreMenu({
             </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        <DropdownMenuItem onSelect={event => {
+          event.preventDefault()
+          localStorage.setItem(linkPreference, updateLinks ? 'off' : 'on')
+          setUpdateLinks(!updateLinks)
+        }}>
+          <span>{tOperations('updateLinks')}</span>
+          <Switch className="pointer-events-none ml-auto" checked={updateLinks} tabIndex={-1} aria-label={tOperations('updateLinks')} />
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => hasExpandedVisibleFolders ? collapseAllFolders() : expandAllFolders()}>
           {hasExpandedVisibleFolders
             ? <ChevronsDownUp className="mr-2 size-4" />

@@ -223,6 +223,8 @@ export async function renameVectorDocumentsByPrefix(oldPrefix: string, newPrefix
     [normalizedOldPrefix, `${normalizedOldPrefix}/%`]
   );
   for (const { filename } of filenames) {
+    // LIKE treats '%' and '_' in a real note name as wildcards.
+    if (filename !== normalizedOldPrefix && !filename.startsWith(normalizedOldPrefix + '/')) continue;
     const suffix = filename.slice(normalizedOldPrefix.length);
     const nextFilename = `${normalizedNewPrefix}${suffix}`;
     await db.execute('delete from vector_documents where filename = $1', [nextFilename]);

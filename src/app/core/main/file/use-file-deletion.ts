@@ -40,6 +40,7 @@ import {
   deleteRemoteFolder,
   deleteVectorDocumentsByPaths,
 } from './folder-item/delete-folder-utils'
+import { forgetLastMove } from './file-moves'
 import { moveEntryToSystemTrash } from './system-trash'
 
 // Keep repeated shortcut/menu actions from opening multiple confirmation dialogs.
@@ -105,7 +106,7 @@ export function useFileDeletion() {
         toast({ title: t('deleteEntriesBusy'), variant: 'destructive' })
         return
       }
-      const confirmed = await ask(t(hasRemote ? 'confirmDeleteEntriesWithRemote'
+      const confirmed = await ask(t(hasRemote ? isMobileDevice() ? 'confirmDeleteMobileRemote' : 'confirmDeleteEntriesWithRemote'
         : isMobileDevice() ? 'confirmDeleteEntriesPermanently' : 'confirmDeleteEntries', { count: entries.length }), {
         title: entries.length === 1 ? entries[0].name : t('deleteSelected', { count: entries.length }),
         kind: 'warning',
@@ -130,6 +131,7 @@ export function useFileDeletion() {
       if (!useFileDeletionStore.getState().begin(paths, workspacePath, hasRemote, workspaceRoot)) return
       started = true
 
+      forgetLastMove()
       const knownEntries = flattenFileTree(useArticleStore.getState().fileTree)
       const affectedPaths = new Set([
         ...paths,
@@ -278,7 +280,12 @@ export function useFileDeletion() {
             : t('deleteEntriesFailed')
           : t(nativeCloudFolder ? 'deleteEntriesCloudFolder'
             : queued > 0 ? 'deleteEntriesQueued' : 'deleteEntriesSuccess', { count: completed }),
-        description: remoteFailed ? t('deleteEntriesRemoteFailed') : undefined,
+        description: [
+          remoteFailed ? t('deleteEntriesRemoteFailed') : '',
+          !isMobileDevice() && deletedPaths.some(path => entries.some(entry => entry.isLocale && entry.path === path))
+            ? t(hasRemote ? 'restoreLocalWithRemote' : 'restoreLocal') : '',
+          ...failedEntries.slice(0, 4).map(entry => entry.path),
+        ].filter(Boolean).join(' · ') || undefined,
         variant: failedEntries.length > 0 ? 'destructive' : undefined,
       })
     } catch (error) {

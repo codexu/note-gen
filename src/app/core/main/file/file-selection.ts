@@ -1,5 +1,5 @@
 import type { DirTree } from "@/stores/article"
-import { computedParentPath } from "@/lib/path"
+import { computedParentPath, getCurrentFolder } from "@/lib/path"
 
 export interface FileSelectionEntry {
   item: DirTree
@@ -30,13 +30,6 @@ export interface SelectionBox {
   height: number
 }
 
-interface ClientRectLike {
-  left: number
-  right: number
-  top: number
-  bottom: number
-}
-
 export function flattenFileTree(tree: DirTree[]): FileSelectionEntry[] {
   const entries: FileSelectionEntry[] = []
 
@@ -54,8 +47,13 @@ export function flattenFileTree(tree: DirTree[]): FileSelectionEntry[] {
   return entries
 }
 
+export function indexFileSelection(tree: DirTree[]) {
+  return new Map(flattenFileTree(tree).map(entry => [entry.path, entry]))
+}
+
 export function getFileSelectionEntries(tree: DirTree[], paths: string[]) {
-  const entryMap = new Map(flattenFileTree(tree).map(entry => [entry.path, entry]))
+  if (!paths.length) return []
+  const entryMap = indexFileSelection(tree)
   return paths.map(path => entryMap.get(path)).filter((entry): entry is FileSelectionEntry => Boolean(entry))
 }
 
@@ -63,12 +61,8 @@ export function getSiblingSelectionPaths(tree: DirTree[], anchorPath: string) {
   if (!anchorPath) return []
 
   const parentPath = anchorPath.split('/').slice(0, -1).join('/')
-  return flattenFileTree(tree)
-    .filter(entry => (
-      entry.name !== ''
-      && entry.path.split('/').slice(0, -1).join('/') === parentPath
-    ))
-    .map(entry => entry.path)
+  const siblings = parentPath ? getCurrentFolder(parentPath, tree)?.children ?? [] : tree
+  return siblings.filter(entry => entry.name).map(entry => computedParentPath(entry))
 }
 
 export function isDescendantPath(path: string, parentPath: string) {
@@ -76,14 +70,15 @@ export function isDescendantPath(path: string, parentPath: string) {
 }
 
 export function getTopLevelSelectionEntries(entries: FileSelectionEntry[]) {
-  const selectedFolderPaths = entries
-    .filter(entry => entry.isDirectory)
-    .map(entry => entry.path)
-
+  const folders = new Set(entries.filter(entry => entry.isDirectory).map(entry => entry.path))
+  if (!folders.size) return entries
   return entries.filter(entry => {
-    return !selectedFolderPaths.some(folderPath => (
-      folderPath !== entry.path && isDescendantPath(entry.path, folderPath)
-    ))
+    let index = entry.path.indexOf('/')
+    while (index !== -1) {
+      if (folders.has(entry.path.slice(0, index))) return false
+      index = entry.path.indexOf('/', index + 1)
+    }
+    return true
   })
 }
 
@@ -119,10 +114,6 @@ export function getRemoteDeletionEntries(entries: FileSelectionEntry[]) {
     .filter(entry => entry.name !== '' && hasRemoteData(entry))
 }
 
-export function rectsIntersect(a: ClientRectLike, b: ClientRectLike) {
-  return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
-}
-
 export function isInteractiveSelectionTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(
     target.closest('button, input, textarea, select, [role="menuitem"], [data-file-manager-drag-handle], [data-file-manager-toggle]')
@@ -130,7 +121,7 @@ export function isInteractiveSelectionTarget(target: EventTarget | null) {
 }
 
 export function toClipboardItems(entries: FileSelectionEntry[]) {
-  return entries.map(entry => ({
+  return getTopLevelSelectionEntries(entries).map(entry => ({
     path: entry.path,
     name: entry.name,
     isDirectory: entry.isDirectory,

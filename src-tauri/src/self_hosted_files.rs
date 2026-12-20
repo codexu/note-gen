@@ -567,6 +567,105 @@ fn rename_without_overwriting(source: &Path, target: &Path) -> std::io::Result<(
     .map_err(|error| std::io::Error::from_raw_os_error(error.code().0 & 0xffff))
 }
 
+fn local_workspace_root(window: &tauri::WebviewWindow, workspace_root: &str) -> Result<PathBuf, String> {
+    use tauri_plugin_store::StoreExt;
+
+    if window.label() != "main" {
+        return Err("Only the main window can move workspace files".into());
+    }
+    let app = window.app_handle();
+    let settings = app.store("store.json").map_err(|error| error.to_string())?;
+    let configured = settings.get("workspacePath")
+        .and_then(|value| value.as_str().map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(app.path().app_data_dir().map_err(|error| error.to_string())?.join("article"));
+    let root = safe_workspace_root(workspace_root)?;
+    if configured.canonicalize().map_err(|error| error.to_string())? != root {
+        return Err("The workspace changed during the move".into());
+    }
+    Ok(root)
+}
+
+fn local_entry_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if relative.is_empty() || relative.contains('\\') || relative.split('/').any(|part| {
+        part.is_empty() || part == "." || part == ".." || part.contains('\0')
+            || (cfg!(windows) && part.contains(':'))
+    }) || !Path::new(relative).components().all(|part| matches!(part, Component::Normal(_))) {
+        return Err("Invalid workspace path".into());
+    }
+    let path = safe_target(root, relative)?;
+    reject_symlink_path(root, &path)?;
+    Ok(path)
+}
+
+/// Local moves share the no-replace primitive with journaled moves. Never fall
+/// back to an overwriting rename if a filesystem cannot guarantee exclusivity.
+#[tauri::command]
+pub async fn move_local_workspace_entry(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    source_path: String,
+    target_path: String,
+) -> Result<(), String> {
+    let root = local_workspace_root(&window, &workspace_root)?;
+    let source = local_entry_path(&root, &source_path)?;
+    let target = local_entry_path(&root, &target_path)?;
+    if target.starts_with(&source) {
+        return Err("Invalid move destination".into());
+    }
+    rename_without_overwriting(&source, &target).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "target_occupied".to_string(),
+        _ => error.to_string(),
+    })
+}
+
+/// Write the replacement next to the original. A failed write or stale
+/// editor snapshot must leave the previous file intact.
+#[tauri::command]
+pub async fn replace_local_note_links(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    relative_path: String,
+    expected: String,
+    content: String,
+) -> Result<(), String> {
+    let root = local_workspace_root(&window, &workspace_root)?;
+    let target = local_entry_path(&root, &relative_path)?;
+    let name = relative_path.to_ascii_lowercase();
+    if !(name.ends_with(".md") || name.ends_with(".markdown")) {
+        return Err("Expected a Markdown note".into());
+    }
+    let metadata = fs::metadata(&target).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err("Note is not writable".into());
+    }
+    let original = fs::read_to_string(&target).map_err(|error| error.to_string())?;
+    if original.strip_prefix('\u{feff}').unwrap_or(&original) != expected {
+        return Err("Note changed while updating links".into());
+    }
+    let temp = target.with_file_name(format!(".notegen-links-{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new().create_new(true).write(true).open(&temp)
+        .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(), String> {
+        file.set_permissions(metadata.permissions()).map_err(|error| error.to_string())?;
+        if original.starts_with('\u{feff}') {
+            file.write_all(b"\xef\xbb\xbf").map_err(|error| error.to_string())?;
+        }
+        file.write_all(content.as_bytes()).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        reject_symlink_path(&root, &target)?;
+        if fs::read_to_string(&target).map_err(|error| error.to_string())? != original {
+            return Err("Note changed while updating links".into());
+        }
+        atomic_replace(&temp, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 #[tauri::command]
 pub async fn self_hosted_flush_switch_data(
     app_handle: AppHandle,

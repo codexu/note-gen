@@ -2,11 +2,12 @@
 
 import { useCallback, useState } from 'react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { copyFile, exists, mkdir, readDir, writeTextFile } from '@tauri-apps/plugin-fs'
+import { exists, mkdir, readDir, readFile, writeFile, writeTextFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, basename, join } from '@tauri-apps/api/path'
 import { invoke } from '@tauri-apps/api/core'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
+import { planDestinations, workspaceGuard } from './file-targets'
 import { getWorkspacePath } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import { getDocumentFileName, parseLocalDocument } from '@/lib/document-parser'
@@ -100,7 +101,7 @@ async function copyMarkdownFilesRecursively(
       await mkdir(targetDirectory, { recursive: true })
     }
 
-    await copyFile(sourcePath, targetPath)
+    await writeFile(targetPath, await readFile(sourcePath), { createNew: true })
     copiedCount++
   }
 
@@ -129,23 +130,37 @@ export function useMarkdownImport({ separateFolders = false } = {}) {
 
       if (!selectedPath || !selectedPath.length) return
 
+      const assertCurrent = workspaceGuard()
       const copiedCount = await importIntoWorkspace(async targetDir => {
-        if (!Array.isArray(selectedPath)) {
-          if (!separateFolders) return copyMarkdownFilesRecursively(selectedPath, targetDir)
-          if (/^(?:[a-z]:)?[\\/]+$/i.test(selectedPath) || editorPathIsSameOrDescendant(targetDir, selectedPath)) {
-            throw new Error(t('importWorkspaceParent'))
-          }
-          const folder = await getImportFolder(targetDir, selectedPath)
-          return copyMarkdownFilesRecursively(selectedPath, folder)
-        }
+        if (!Array.isArray(selectedPath) && (/^(?:[a-z]:)?[\\/]+$/i.test(selectedPath)
+          || editorPathIsSameOrDescendant(targetDir, selectedPath))) throw new Error(t('importWorkspaceParent'))
         await mkdir(targetDir, { recursive: true })
-        for (const source of selectedPath) {
-          const target = await getAvailableMarkdownPath(targetDir, await basename(source))
-          await copyFile(source, target)
+        const sources = Array.isArray(selectedPath)
+          ? await Promise.all(selectedPath.map(async source => ({ source, name: await basename(source), isDirectory: false })))
+          : separateFolders
+            ? [{ source: selectedPath, name: await basename(selectedPath), isDirectory: true }]
+            : await Promise.all((await readDir(selectedPath))
+              .filter(entry => !entry.isSymlink && !entry.name.startsWith('.') && (entry.isDirectory
+                || (entry.isFile && /\.(md|markdown|jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(entry.name))))
+              .map(async entry => ({ source: await join(selectedPath, entry.name), name: entry.name, isDirectory: entry.isDirectory })))
+        assertCurrent()
+        const plans = await planDestinations(sources, '')
+        if (!plans.length) return null
+        let copied = 0
+        for (const { item, targetPath } of plans) {
+          const target = await join(targetDir, targetPath)
+          assertCurrent()
+          if (item.isDirectory) {
+            await mkdir(target)
+            copied += await copyMarkdownFilesRecursively(item.source, target)
+          } else {
+            await writeFile(target, await readFile(item.source), { createNew: true })
+            copied++
+          }
         }
-        return selectedPath.length
+        return copied
       })
-
+      if (copiedCount === null) return
       await loadFileTree()
       toast({
         title: t('importSuccess'),
@@ -233,7 +248,7 @@ export function useMarkdownImport({ separateFolders = false } = {}) {
           try {
             const parsed = await parseLocalDocument(sourcePath, fileName)
             const targetPath = await getAvailableMarkdownPath(targetDir, fileName)
-            await writeTextFile(targetPath, parsed.markdown)
+            await writeTextFile(targetPath, parsed.markdown, { createNew: true })
             convertedCount += 1
           } catch (error) {
             console.error(`Convert document to Markdown failed: ${fileName}`, error)

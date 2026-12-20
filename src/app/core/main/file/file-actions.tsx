@@ -4,7 +4,7 @@ import { TooltipButton } from "@/components/tooltip-button"
 import { FilePlus, FolderPlus, RefreshCw } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useState } from "react"
-import useArticleStore from "@/stores/article"
+import useArticleStore, { newNoteDirectory } from "@/stores/article"
 import { debounce } from "lodash-es"
 import { FileMoreMenu } from './file-more-menu'
 import { useMarkdownImport } from './use-markdown-import'
@@ -12,6 +12,8 @@ import { DocumentToMarkdownDialog } from './document-to-markdown-dialog'
 
 export function FileActions() {
   const { newFolder, newFile, loadFileTree, loadRemoteSyncFiles, fileTreeLoading } = useArticleStore()
+  const directory = useArticleStore(state => newNoteDirectory(state.fileTree, state.selectedFilePaths, state.activeFilePath))
+  const actions = useTranslations('article.file.operations')
   const t = useTranslations('article.file.toolbar')
   const { isImporting, importMarkdown, importNotionZip, convertDocumentsToMarkdown } = useMarkdownImport()
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -37,7 +39,7 @@ export function FileActions() {
       <div className="flex items-center gap-1">
         <TooltipButton
           icon={<FilePlus className="h-4 w-4" />}
-          tooltipText={t('newArticle')}
+          tooltipText={actions('creatingAt', { path: directory || actions('rootName') })}
           onClick={debounceNewFile}
           side="bottom"
         />

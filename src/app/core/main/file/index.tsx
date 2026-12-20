@@ -7,7 +7,7 @@ import useClipboardStore from "@/stores/clipboard"
 import { isMobileDevice } from "@/lib/check"
 import { platform } from "@tauri-apps/plugin-os"
 import { isEditableKeyboardTarget } from "@/lib/is-editable-keyboard-target"
-import { flattenFileTree, getFileSelectionEntries, toClipboardItems } from "./file-selection"
+import { indexFileSelection, toClipboardItems } from "./file-selection"
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
 import { pasteIntoFolder } from './folder-item/paste-into-folder'
@@ -15,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow'
 import useSettingStore from '@/stores/setting'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
 import { filterFileTreeByVisibility } from './file-tree-model'
+import { undoLastMove } from './file-moves'
 import { useFileDeletion } from './use-file-deletion'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
 
@@ -75,25 +76,12 @@ function useFileManagerShortcuts() {
     }
   }, [currentPlatform])
 
-  // 获取当前激活的 item（文件或文件夹）
-  const getActiveItem = useCallback((): { path: string; isDirectory: boolean; isLocale: boolean; name: string; sha?: string } | null => {
-    if (!activeFilePath) return null
-
-    // 递归查找文件树中匹配的项
-    function findInTree(tree: typeof visibleFileTree, targetPath: string): ReturnType<typeof getActiveItem> {
-      const entry = flattenFileTree(tree).find(item => item.path === targetPath)
-      if (!entry) return null
-      return {
-        path: entry.path,
-        isDirectory: entry.isDirectory,
-        isLocale: entry.isLocale,
-        name: entry.name,
-        sha: entry.sha
-      }
-    }
-
-    return findInTree(visibleFileTree, activeFilePath)
-  }, [activeFilePath, visibleFileTree])
+  const index = useMemo(() => indexFileSelection(visibleFileTree), [visibleFileTree])
+  const selectedEntries = useMemo(() => selectedFilePaths.flatMap(path => {
+    const entry = index.get(path)
+    return entry ? [entry] : []
+  }), [index, selectedFilePaths])
+  const activeItem = index.get(activeFilePath)
 
   // 直接检查实际焦点，避免焦点状态与文件树 DOM 不同步。
   const canHandleEvent = useCallback((event: Event) => {
@@ -107,9 +95,6 @@ function useFileManagerShortcuts() {
 
   const handleClipboard = useCallback((event: Event, operation: 'copy' | 'cut' | 'paste') => {
     if (!canHandleEvent(event)) return
-
-    const selectedEntries = getFileSelectionEntries(visibleFileTree, selectedFilePaths)
-    const activeItem = getActiveItem()
 
     if (operation === 'paste') {
       const target = selectedEntries.length === 1 ? selectedEntries[0] : activeItem
@@ -153,16 +138,28 @@ function useFileManagerShortcuts() {
     event.preventDefault()
     event.stopPropagation()
     toast({ title: t(operation === 'copy' ? 'clipboard.copied' : 'clipboard.cut') })
-  }, [canHandleEvent, getActiveItem, selectedFilePaths, setClipboardItem, setClipboardItems, t, visibleFileTree])
+  }, [canHandleEvent, activeItem, selectedEntries, setClipboardItem, setClipboardItems, t])
 
   // 处理快捷键
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (!canHandleEvent(e) || e.isComposing) return
 
-    const selectedEntries = getFileSelectionEntries(visibleFileTree, selectedFilePaths)
-    const activeItem = getActiveItem()
-
     const modPressed = isModKey(e)
+    if (e.key === 'Escape' && selectedFilePaths.length) {
+      e.preventDefault()
+      e.stopPropagation()
+      useArticleStore.getState().clearSelectedFilePaths()
+      return
+    }
+    if (modPressed && !e.shiftKey && !e.altKey && ['z', 'n'].includes(e.key.toLowerCase())) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!e.repeat) {
+        if (e.key.toLowerCase() === 'z') void undoLastMove()
+        else useArticleStore.getState().newFile()
+      }
+      return
+    }
 
     // 全选: Cmd+A / Ctrl+A
     // 以最后选中的项目为锚点，选择它所在父文件夹下的全部直接子项。
@@ -183,7 +180,7 @@ function useFileManagerShortcuts() {
       e.preventDefault()
       e.stopPropagation()
       const entries = selectedEntries.length > 0 ? selectedEntries
-        : getFileSelectionEntries(visibleFileTree, activeItem ? [activeItem.path] : [])
+        : activeItem ? [activeItem] : []
       void deleteEntries(entries)
       return
     }
@@ -213,7 +210,7 @@ function useFileManagerShortcuts() {
       }
       return
     }
-  }, [canHandleEvent, getActiveItem, isModKey, currentPlatform, selectedFilePaths, visibleFileTree, deleteEntries, handleClipboard])
+  }, [canHandleEvent, activeItem, isModKey, currentPlatform, selectedEntries, selectedFilePaths, deleteEntries, handleClipboard])
 
   // 注册全局快捷键
   useEffect(() => {
@@ -286,7 +283,7 @@ export function FileSidebar() {
       className="flex h-full w-full flex-col bg-background text-foreground outline-none"
       tabIndex={-1}
     >
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <FileManager focusSidebar={focusSidebar} showSearch={false} />
       </div>
     </div>

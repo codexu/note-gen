@@ -12,25 +12,27 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/enhanced-context-menu"
 import useArticleStore, { DirTree } from "@/stores/article"
-import { writeTextFile, writeFile } from "@tauri-apps/plugin-fs"
 import { Store } from '@tauri-apps/plugin-store'
 import { FileItem } from './file-item'
 import { FileTreeExpansionMenu } from './file-tree-expansion-menu'
 import { FolderItem } from "./folder-item"
-import { writeDroppedFileToRoot } from "./root-drop"
+import { importDroppedFiles } from './root-drop'
+import { useFileDialogs } from './file-targets'
+import { moveEntries } from './file-moves'
 import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
 import { useTranslations } from "next-intl"
 import useClipboardStore from "@/stores/clipboard"
 import { cloneDeep } from "lodash-es"
-import { Files, FilePlus, FileSymlink, FolderPlus, Search, Upload, X } from "lucide-react"
+import { Copy, FolderInput, Trash2, Files, FilePlus, FileSymlink, FolderPlus, Search, Upload, X } from "lucide-react"
 import { pasteIntoFolder } from "./folder-item/paste-into-folder"
 import {
   flattenFileTree,
-  getFileSelectionEntries,
+  getTopLevelSelectionEntries,
+  indexFileSelection,
+  toClipboardItems,
   getSiblingSelectionPaths,
   isInteractiveSelectionTarget,
-  rectsIntersect,
   type SelectionBox,
 } from "./file-selection"
 import {
@@ -38,11 +40,7 @@ import {
   getFileManagerDragPaths,
   hasExternalFilesDragData,
   hasFileManagerDragData,
-  moveFileManagerEntries,
 } from "./file-dnd"
-import {
-  prepareActiveEditorPathMutationDurably,
-} from '@/lib/editor-deactivation'
 import {
   Empty,
   EmptyContent,
@@ -52,6 +50,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Button } from '@/components/ui/button'
+import { ButtonTooltip, TooltipButton } from '@/components/tooltip-button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
 import { useMarkdownImport } from './use-markdown-import'
@@ -183,12 +182,10 @@ export function FileManager({
     setPendingFileRevealPath,
     fileTree,
     loadFileTree,
-    addFile,
     newFolder,
     setFileTree,
     showCloudFiles,
     showAssetsFolders,
-    moveLocalEntry,
     selectedFilePaths,
     setSelectedFilePaths,
     clearSelectedFilePaths,
@@ -207,12 +204,10 @@ export function FileManager({
     setPendingFileRevealPath: state.setPendingFileRevealPath,
     fileTree: state.fileTree,
     loadFileTree: state.loadFileTree,
-    addFile: state.addFile,
     newFolder: state.newFolder,
     setFileTree: state.setFileTree,
     showCloudFiles: state.showCloudFiles,
     showAssetsFolders: state.showAssetsFolders,
-    moveLocalEntry: state.moveLocalEntry,
     selectedFilePaths: state.selectedFilePaths,
     setSelectedFilePaths: state.setSelectedFilePaths,
     clearSelectedFilePaths: state.clearSelectedFilePaths,
@@ -228,10 +223,19 @@ export function FileManager({
   const { isImporting, importMarkdown } = useMarkdownImport()
   const { clipboardItem, clipboardItems, clipboardOperation, setClipboardItem } = useClipboardStore()
 
-  const selectedEntries = useMemo(
-    () => getFileSelectionEntries(fileTree, selectedFilePaths),
-    [fileTree, selectedFilePaths]
-  )
+  const entryIndex = useMemo(() => indexFileSelection(fileTree), [fileTree])
+  const selectedEntries = useMemo(() => selectedFilePaths.flatMap(path => {
+    const entry = entryIndex.get(path)
+    return entry ? [entry] : []
+  }), [entryIndex, selectedFilePaths])
+  const topEntries = useMemo(() => getTopLevelSelectionEntries(selectedEntries), [selectedEntries])
+  const busy = useFileDialogs(state => state.busy)
+  const selectionBusy = busy || selectedEntries.some(entry => entry.item.loading || entry.item.isEditing
+    || isFileDeletionPending(entry.path, workspacePath))
+  const localSelection = !selectionBusy && selectedEntries.every(entry => entry.isLocale && !entry.item.isSymlink)
+  const [dragActive, setDragActive] = useState(false)
+  const edgeScroll = useRef<number | undefined>(undefined)
+  const dragY = useRef(0)
   const pluginSelectionTarget = useMemo(() => ({
     kind: 'file-selection' as const,
     entries: selectedEntries.map(entry => ({
@@ -260,7 +264,7 @@ export function FileManager({
       return isRootBlankDropTarget(target)
     }
 
-    return hasExternalFilesDragData(dataTransfer)
+    return hasExternalFilesDragData(dataTransfer) && isRootBlankDropTarget(target)
   }
 
   function createRootFile() {
@@ -320,26 +324,14 @@ export function FileManager({
     const selectedPaths: string[] = []
     const treeContainer = treeContainerRef.current
     if (!treeContainer) return
-    const contentHitBox = {
-      left: contentBox.left,
-      right: contentBox.left + contentBox.width,
-      top: contentBox.top,
-      bottom: contentBox.top + contentBox.height,
-    }
     const treeRect = treeContainer.getBoundingClientRect()
     const treeContentTop = treeRect.top - containerRect.top + container.scrollTop
-    treeItems.forEach((treeItem, index) => {
-      const node = treeItem.getItemData()
-      if (!node.item) return
-      const rowTop = treeContentTop + index * 28
-      const rowRect = {
-        left: 0,
-        right: container.clientWidth,
-        top: rowTop,
-        bottom: rowTop + 28,
-      }
-      if (rectsIntersect(contentHitBox, rowRect)) selectedPaths.push(node.path)
-    })
+    const first = Math.max(0, Math.floor((contentBox.top - treeContentTop) / FILE_TREE_ROW_HEIGHT))
+    const last = Math.min(treeItems.length - 1, Math.floor((contentBox.top + contentBox.height - treeContentTop) / FILE_TREE_ROW_HEIGHT))
+    for (let index = first; index <= last; index++) {
+      const node = treeItems[index].getItemData()
+      if (node.item?.name) selectedPaths.push(node.path)
+    }
     setSelectedFilePaths(selectedPaths)
   }
 
@@ -367,7 +359,9 @@ export function FileManager({
       return
     }
 
-    const distance = Math.hypot(e.clientX - start.x, e.clientY - start.y)
+    const bounds = e.currentTarget.getBoundingClientRect()
+    const distance = Math.hypot(e.clientX - bounds.left + e.currentTarget.scrollLeft - start.x,
+      e.clientY - bounds.top + e.currentTarget.scrollTop - start.y)
     if (!selectingRef.current && distance < 4) {
       return
     }
@@ -432,119 +426,41 @@ export function FileManager({
     await deleteEntries(selectedEntries)
   }
 
-  async function moveEntriesToRoot(sourcePaths: string[]) {
-    if (sourcePaths.some(path => isFileDeletionPending(path, workspacePath))) return
-    if (!await prepareActiveEditorPathMutationDurably(activeFilePath, sourcePaths)) return
-
-    const batchResult = await moveFileManagerEntries(sourcePaths, '')
-    if (batchResult.failed.length > 0) {
-      if (batchResult.failed.some(failure => (
-        failure.reason === 'conflict' || failure.reason === 'rollback-failed'
-      ))) {
-        await loadFileTree({ skipRemoteSync: true })
-      }
-      toast({
-        title: t('context.moveFailed'),
-        description: t(`context.moveFailure.${batchResult.failed[0].reason}`),
-        variant: 'destructive',
-      })
-      return
-    }
-
-    let requiresReload = false
-    for (const result of batchResult.moved) {
-      requiresReload = !moveLocalEntry(result.sourcePath, result.targetPath) || requiresReload
-    }
-    if (requiresReload) await loadFileTree({ skipRemoteSync: true })
-    setSelectedFilePaths(batchResult.moved.map(result => result.targetPath))
-    if (batchResult.moved.length > 1) {
-      toast({
-        title: t('context.moveComplete'),
-        description: t('context.moveResult', {
-          moved: batchResult.moved.length,
-          failed: 0,
-        }),
-      })
-    }
+  function stopDragFeedback() {
+    setDragActive(false)
+    if (edgeScroll.current !== undefined) window.cancelAnimationFrame(edgeScroll.current)
+    edgeScroll.current = undefined
+    resetRootDropState()
   }
 
-  async function handleDrop (e: React.DragEvent<HTMLDivElement>) {
+  function trackDrag(event: React.DragEvent<HTMLDivElement>) {
+    if (!hasFileManagerDragData(event.dataTransfer) && !hasExternalFilesDragData(event.dataTransfer)) return
+    setDragActive(true)
+    dragY.current = event.clientY
+    if (!isRootBlankDropTarget(event.target)) resetRootDropState()
+    if (edgeScroll.current !== undefined) return
+    const scroll = () => {
+      const container = containerRef.current
+      if (!container) return
+      const box = container.getBoundingClientRect()
+      if (dragY.current < box.top + 44) container.scrollTop -= 9
+      if (dragY.current > box.bottom - 40) container.scrollTop += 9
+      edgeScroll.current = requestAnimationFrame(scroll)
+    }
+    edgeScroll.current = requestAnimationFrame(scroll)
+  }
+
+  async function handleDrop(e: React.DragEvent<HTMLDivElement>) {
     e.preventDefault()
     e.stopPropagation()
-    const isFileManagerDrag = hasFileManagerDragData(e.dataTransfer)
-    const renamePaths = isFileManagerDrag
-      ? getFileManagerDragPaths(e.dataTransfer)
-      : []
-
-    if (isFileManagerDrag && !isRootBlankDropTarget(e.target)) {
-      resetRootDropState()
-      return
-    }
-
-    try {
-      if (renamePaths.length > 0) {
-        await moveEntriesToRoot(renamePaths)
-      } else {
-        const files = e.dataTransfer.files
-        for (let i = 0; i < files.length; i += 1) {
-          const file = files[i]
-          // 接受 markdown 和图片文件
-          if (file.name.endsWith('.md')) {
-            const text = await file.text()
-            const { getFilePathOptions } = await import('@/lib/workspace')
-            const sanitizedFileName = await writeDroppedFileToRoot({
-              fileName: file.name,
-              getFilePathOptions,
-              writeTextFile,
-            }, {
-              kind: 'text',
-              content: text,
-            })
-
-            addFile({
-              name: sanitizedFileName,
-              isEditing: false,
-              isLocale: true,
-              isDirectory: false,
-              isFile: true,
-              isSymlink: false
-            })
-          } else if (file.name.match(/\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i)) {
-            // 处理图片文件，同样需要处理文件名以保持一致性
-            const arrayBuffer = await file.arrayBuffer()
-            const uint8Array = new Uint8Array(arrayBuffer)
-            const { getFilePathOptions } = await import('@/lib/workspace')
-            const sanitizedImageFileName = await writeDroppedFileToRoot({
-              fileName: file.name,
-              getFilePathOptions,
-              writeFile,
-            }, {
-              kind: 'binary',
-              content: uint8Array,
-            })
-
-            addFile({
-              name: sanitizedImageFileName,
-              isEditing: false,
-              isLocale: true,
-              isDirectory: false,
-              isFile: true,
-              isSymlink: false
-            })
-          }
-        }
-      }
-    } catch (error) {
-      console.error('File manager drop failed:', error)
-      toast({
-        title: renamePaths.length > 0 ? t('context.moveFailed') : t('toolbar.importError'),
-        variant: 'destructive',
-      })
-    } finally {
-      resetRootDropState()
+    if (!canDropOnRoot(e.dataTransfer, e.target)) return
+    if (hasFileManagerDragData(e.dataTransfer)) {
+      await moveEntries(getFileManagerDragPaths(e.dataTransfer), '')
+    } else {
+      await importDroppedFiles(Array.from(e.dataTransfer.files), '')
     }
   }
-  
+
   function handleDragEnter(e: React.DragEvent<HTMLDivElement>) {
     if (!canDropOnRoot(e.dataTransfer, e.target)) {
       if (hasFileManagerDragData(e.dataTransfer)) {
@@ -556,7 +472,7 @@ export function FileManager({
     e.preventDefault()
     dragDepthRef.current += 1
     setDragItemCount(hasExternalFilesDragData(e.dataTransfer)
-      ? e.dataTransfer.files.length
+      ? e.dataTransfer.items.length
       : getFileManagerDragPaths(e.dataTransfer).length)
     setIsDragging(true)
   }
@@ -573,18 +489,8 @@ export function FileManager({
     e.preventDefault()
     e.dataTransfer.dropEffect = hasExternalFilesDragData(e.dataTransfer) ? 'copy' : 'move'
     setDragItemCount(hasExternalFilesDragData(e.dataTransfer)
-      ? e.dataTransfer.files.length
+      ? e.dataTransfer.items.length
       : getFileManagerDragPaths(e.dataTransfer).length)
-    const container = containerRef.current
-    if (container) {
-      const bounds = container.getBoundingClientRect()
-      const edgeSize = 40
-      if (e.clientY < bounds.top + edgeSize) {
-        container.scrollTop -= 14
-      } else if (e.clientY > bounds.bottom - edgeSize) {
-        container.scrollTop += 14
-      }
-    }
     setIsDragging(true)
   }
 
@@ -607,7 +513,7 @@ export function FileManager({
 
   useEffect(() => {
     function handleGlobalDragFinish() {
-      dragDepthRef.current = 0
+      stopDragFeedback()
       clearFileManagerDragData()
       setIsDragging(false)
       setDragItemCount(0)
@@ -617,6 +523,7 @@ export function FileManager({
     window.addEventListener('dragend', handleGlobalDragFinish)
 
     return () => {
+      if (edgeScroll.current !== undefined) window.cancelAnimationFrame(edgeScroll.current)
       window.removeEventListener('drop', handleGlobalDragFinish)
       window.removeEventListener('dragend', handleGlobalDragFinish)
     }
@@ -853,8 +760,8 @@ export function FileManager({
     [fileTree, officialFileStatus, transfers]
   )
   const searchIndex = useMemo(
-    () => buildFileTreeSearchIndex(filteredFileTree),
-    [filteredFileTree]
+    () => buildFileTreeSearchIndex(showSearch ? filteredFileTree : []),
+    [filteredFileTree, showSearch]
   )
   const visibleFileTree = useMemo(
     () => filterQuery.trim()
@@ -879,6 +786,12 @@ export function FileManager({
     && treeModel.rootChildren.length === 0
   const treeItems = tree.getItems()
 
+  // Use the flattened tree so selection groups continue past the virtual viewport.
+  function isRowSelected(index: number) {
+    const row = treeItems[index]
+    return !!row && selectedPathSet.has(row.getItemData().path)
+  }
+
   useEffect(() => {
     function handleSelectAll(event: Event) {
       const { anchorPath } = (event as CustomEvent<{ anchorPath?: string }>).detail
@@ -897,7 +810,7 @@ export function FileManager({
     estimateSize: () => FILE_TREE_ROW_HEIGHT,
     getItemKey: index => treeItems[index]?.getId() ?? index,
     overscan: 12,
-    scrollMargin: treeScrollMargin,
+    scrollMargin: treeScrollMargin + (dragActive ? 36 : 0),
   })
   const revealRowIndex = pendingFileRevealPath ? treeItems.findIndex(item => item.getItemData().path === pendingFileRevealPath) : -1
   useEffect(() => {
@@ -953,8 +866,8 @@ export function FileManager({
   const visibleResultCount = useMemo(
     () => filterQuery.trim()
       ? getFileTreeSearchMatches(searchIndex, filterQuery).size
-      : flattenFileTree(visibleFileTree).filter(entry => entry.name !== '').length,
-    [filterQuery, searchIndex, visibleFileTree]
+      : searchIndex.entries.size,
+    [filterQuery, searchIndex]
   )
   const searchStatusLabel = searchPhase === 'local'
     ? t('search.searchingLocal')
@@ -965,20 +878,31 @@ export function FileManager({
       : ''
 
   useEffect(() => {
-    const availablePaths = new Set(flattenFileTree(filteredFileTree).map(entry => entry.path))
-    const nextSelectedPaths = selectedFilePaths.filter(path => availablePaths.has(path))
+    if (!selectedFilePaths.length || busy) return
+    const nextSelectedPaths = selectedFilePaths.filter(path => treeModel.idByPath.has(path))
     if (nextSelectedPaths.length !== selectedFilePaths.length) {
       setSelectedFilePaths(nextSelectedPaths)
     }
-  }, [filteredFileTree, selectedFilePaths, setSelectedFilePaths])
+  }, [treeModel, selectedFilePaths, setSelectedFilePaths, busy])
+
+  useEffect(() => {
+    const draft = treeItems.findIndex(item => item.getItemData().item?.name === '')
+    if (draft >= 0) rowVirtualizer.scrollToIndex(draft, { align: 'auto' })
+  }, [treeModel, rowVirtualizer])
 
   return (
+    <>
     <div
       ref={containerRef}
       className={cn(
-        "app-panel-scrollbar relative h-full min-h-full min-w-0 flex-1 select-none overflow-x-hidden overflow-y-auto bg-background transition-colors",
-        isDragging && "bg-accent/60 outline-2 outline-dashed -outline-offset-4 outline-ring/60"
+        "app-panel-scrollbar relative min-h-0 min-w-0 flex-1 select-none overflow-x-hidden overflow-y-auto bg-background transition-colors",
+        isDragging && "ring-1 ring-inset ring-sidebar-primary/50"
       )}
+      onDragOverCapture={trackDrag}
+      onDragLeaveCapture={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) stopDragFeedback()
+      }}
+      onDropCapture={stopDragFeedback}
       onDrop={(e) => handleDrop(e)}
       onDragEnter={(e) => handleDragEnter(e)}
       onDragOver={e => handleDragOver(e)}
@@ -991,7 +915,15 @@ export function FileManager({
       onKeyDown={handleFileManagerKeyDown}
       onScroll={handleScroll}
     >
-      <div className="flex h-full min-h-full min-w-0 flex-col p-0">
+      <div className="flex min-h-full min-w-0 flex-col p-0">
+        {dragActive && (
+          <div className="sticky top-0 z-20 h-9 shrink-0 bg-background">
+            <div data-file-manager-root-blank className={cn('h-full truncate border px-3 py-2 text-xs shadow-sm',
+              isDragging ? 'border-sidebar-primary/50 bg-sidebar-primary/12' : 'border-dashed')}>
+              {t('operations.root')}
+            </div>
+          </div>
+        )}
         <PluginEmbeddedViews location="file-panel" />
         {deletionProgress?.hasRemote ? (
           <div role="status" aria-live="polite" className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
@@ -1035,22 +967,14 @@ export function FileManager({
                 />
                 {filterQuery && (
                   <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      size="icon-xs"
-                      aria-label={t('search.clear')}
-                      title={t('search.clear')}
-                      onClick={() => setFilterQuery('')}
-                    >
-                      <X className="size-3" />
-                    </InputGroupButton>
+                    <ButtonTooltip label={t('search.clear')}>
+                      <InputGroupButton size="icon-xs" onClick={() => setFilterQuery('')}>
+                        <X className="size-3" />
+                      </InputGroupButton>
+                    </ButtonTooltip>
                   </InputGroupAddon>
                 )}
               </InputGroup>
-              {selectedFilePaths.length > 1 && (
-                <Badge variant="secondary" className="pointer-events-none shrink-0 tabular-nums">
-                  {tRecordToolbar('selectedCount', { count: selectedFilePaths.length })}
-                </Badge>
-              )}
               {isSearchLoading && searchProgress.total > 0 && (
                 <Badge variant="outline" className="pointer-events-none shrink-0 tabular-nums">
                   {t('search.folderProgress', {
@@ -1105,7 +1029,16 @@ export function FileManager({
             const node = treeItem.getItemData()
             if (!node.item) return null
 
-            const treeItemProps = treeItem.getProps() as React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>
+            const props = treeItem.getProps() as React.HTMLAttributes<HTMLDivElement> & React.RefAttributes<HTMLDivElement>
+            const selected = selectedPathSet.has(node.path)
+            const treeItemProps = {
+              ...props,
+              className: cn(
+                props.className,
+                selected && isRowSelected(virtualRow.index - 1) && 'file-selection-continues-above',
+                selected && isRowSelected(virtualRow.index + 1) && 'file-selection-continues-below',
+              ),
+            }
             const level = Math.max(0, treeItem.getItemMeta().level)
 
             return node.isFolder ? (
@@ -1171,7 +1104,7 @@ export function FileManager({
               className={cn(
                 "min-h-24 flex-1 transition-colors",
                 showEmptyState && "flex",
-                isDragging && "bg-accent/50"
+                isDragging && "bg-sidebar-primary/12"
               )}
               onClick={clearSelectedFilePaths}
               onContextMenu={(e) => {
@@ -1245,5 +1178,50 @@ export function FileManager({
         />
       )}
     </div>
+    {busy && (
+      <div role="status" className="absolute inset-x-0 bottom-0 z-20 flex h-9 items-center gap-2 border-t bg-background px-3 text-xs text-muted-foreground">
+        <Spinner />{t('operations.working')}
+      </div>
+    )}
+    {!busy && selectedEntries.length > 1 && (
+      <div className="absolute inset-x-0 bottom-0 z-20 flex h-9 items-center gap-0.5 border-t bg-background px-2 text-xs">
+        <span className="mr-auto truncate tabular-nums" aria-live="polite">{tRecordToolbar('selectedCount', { count: topEntries.length })}</span>
+        <TooltipButton
+          size="icon-sm"
+          icon={<FolderInput />}
+          tooltipText={t('operations.moveTo')}
+          disabled={!localSelection}
+          onClick={() => useFileDialogs.setState({ move: topEntries.map(entry => entry.path) })}
+        />
+        <TooltipButton
+          size="icon-sm"
+          icon={<Copy />}
+          tooltipText={t('context.copy')}
+          disabled={!localSelection}
+          onClick={() => {
+            useClipboardStore.getState().setClipboardItems(toClipboardItems(topEntries), 'copy')
+            toast({ title: t('clipboard.copied') })
+            focusSidebar()
+          }}
+        />
+        <TooltipButton
+          size="icon-sm"
+          icon={<Trash2 />}
+          tooltipText={t('context.delete')}
+          disabled={selectionBusy}
+          onClick={handleDeleteSelectedEntries}
+        />
+        <TooltipButton
+          size="icon-sm"
+          icon={<X />}
+          tooltipText={t('operations.clear')}
+          onClick={() => {
+            clearSelectedFilePaths()
+            focusSidebar()
+          }}
+        />
+      </div>
+    )}
+    </>
   )
 }

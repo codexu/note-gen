@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useMemo, useRef, useState } from 'react'
 import { RotateCcw, TrashIcon } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { Badge } from '@/components/ui/badge'
@@ -61,12 +62,12 @@ export function EditorShortcutInput({ id }: EditorShortcutInputProps) {
   ))
   const rejected = Boolean(editorConflict || globalConflict)
 
-  useEffect(() => {
+  if (useInputsChanged([isRecording, shortcut?.value], true)) {
     if (!isRecording) {
       setDraftValue(shortcut?.value ?? '')
       setRejectedValue('')
     }
-  }, [isRecording, shortcut?.value])
+  }
 
   async function commitShortcut(valueToCommit: string) {
     const normalizedValue = normalizeShortcut(valueToCommit)

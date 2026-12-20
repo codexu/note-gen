@@ -18,23 +18,41 @@ import { hideQuickRecordWindow, requestQuickRecord, type QuickRecordContext, typ
 
 const DRAFT_KEY = 'quick-record-draft'
 
+function readQuickRecordDraft(): { text: string; tagId: number; pending: QuickRecordRequest | null } {
+  try {
+    const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
+    if (draft && typeof draft.text === 'string' && typeof draft.tagId === 'number') {
+      const pending = draft.pending
+      return {
+        text: draft.text, tagId: draft.tagId,
+        pending: pending?.action === 'save' && typeof pending.id === 'string'
+          && pending.text === draft.text && pending.tagId === draft.tagId ? pending : null,
+      }
+    }
+  } catch {
+    // Ignore unavailable storage and malformed drafts from older versions.
+  }
+  return { text: '', tagId: 0, pending: null }
+}
+
 export default function QuickRecordPage() {
+  const [draft] = useState(readQuickRecordDraft)
   const t = useTranslations()
   const [context, setContext] = useState<QuickRecordContext | null>(null)
-  const [text, setText] = useState('')
-  const [tagId, setTagId] = useState(0)
+  const [text, setText] = useState(draft.text)
+  const [tagId, setTagId] = useState(draft.tagId)
   const [autoRead, setAutoRead] = useState(true)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [creatingTag, setCreatingTag] = useState(false)
-  const [uncertain, setUncertain] = useState(false)
+  const [uncertain, setUncertain] = useState(Boolean(draft.pending))
   const [error, setError] = useState('')
-  const textRef = useRef('')
-  const tagRef = useRef(0)
+  const textRef = useRef(draft.text)
+  const tagRef = useRef(draft.tagId)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const savingRef = useRef(false)
   const preparingRef = useRef(false)
-  const pendingRef = useRef<QuickRecordRequest | null>(null)
+  const pendingRef = useRef<QuickRecordRequest | null>(draft.pending)
 
   const persistDraft = useCallback(() => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify({
@@ -95,22 +113,7 @@ export default function QuickRecordPage() {
   useEffect(() => {
     let disposed = false
     const cleanup: (() => void)[] = []
-    try {
-      const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
-      if (draft && typeof draft.text === 'string' && typeof draft.tagId === 'number') {
-        textRef.current = draft.text
-        tagRef.current = draft.tagId
-        setText(draft.text)
-        setTagId(draft.tagId)
-        if (draft.pending?.action === 'save' && typeof draft.pending.id === 'string'
-          && draft.pending.text === draft.text && draft.pending.tagId === draft.tagId) {
-          pendingRef.current = draft.pending
-          setUncertain(true)
-        }
-      }
-    } catch {
-      // Ignore malformed drafts from older versions.
-    }
+
     const setup = async () => {
       const window = getCurrentWindow()
       await window.setTitle(t('record.mark.text.title'))

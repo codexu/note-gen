@@ -1,4 +1,8 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Manager, WebviewWindow};
+
+// The single quick-record window is reused across invocations.
+static OPENED_FROM_NOTEGEN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 mod foreground {
@@ -46,18 +50,24 @@ mod foreground {
 }
 
 #[tauri::command]
-pub fn remember_quick_record_foreground(window: WebviewWindow) -> Result<(), String> {
+pub async fn remember_quick_record_foreground(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Only the main window can prepare quick recording".into());
     }
-    #[cfg(target_os = "windows")]
+    // Repeated shortcuts while recording must preserve the original target.
+    let app = window.app_handle();
+    if app.get_webview_window("quick-record")
+        .is_some_and(|quick| quick.is_focused().unwrap_or(false))
     {
-        // Repeated shortcuts while recording must preserve the original target.
-        let recording = window.app_handle().get_webview_window("quick-record")
-            .is_some_and(|quick| quick.is_focused().unwrap_or(false));
-        if !recording {
-            foreground::remember();
-        }
+        return Ok(());
+    }
+    let from_notegen = app.webview_windows().values().any(|other| {
+        other.label() != "quick-record" && other.is_focused().unwrap_or(false)
+    });
+    OPENED_FROM_NOTEGEN.store(from_notegen, Ordering::Relaxed);
+    #[cfg(target_os = "windows")]
+    if !from_notegen {
+        foreground::remember();
     }
     Ok(())
 }
@@ -68,7 +78,9 @@ pub async fn hide_quick_record_window(window: WebviewWindow) -> Result<(), Strin
         return Err("Only the quick record window can dismiss itself".into());
     }
     // Do not steal focus when a save finishes after the user switches windows.
-    if window.is_focused().map_err(|error| error.to_string())? {
+    if !OPENED_FROM_NOTEGEN.swap(false, Ordering::Relaxed)
+        && window.is_focused().map_err(|error| error.to_string())?
+    {
         #[cfg(target_os = "macos")]
         window.app_handle().hide().map_err(|error| error.to_string())?;
 

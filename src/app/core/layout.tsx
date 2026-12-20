@@ -14,7 +14,7 @@ import ptBR from "dayjs/locale/pt-br";
 import { useI18n } from "@/hooks/useI18n"
 import useVectorStore from "@/stores/vector"
 import useImageStore from "@/stores/imageHosting"
-import useShortcutStore from "@/stores/shortcut"
+import useShortcutStore, { handleForegroundShortcut } from "@/stores/shortcut"
 import useEditorShortcutStore from "@/stores/editor-shortcut"
 import useUpdateStore from "@/stores/update"
 import initQuickRecordText from "@/lib/shortcut/quick-record-text"
@@ -350,6 +350,7 @@ export default function RootLayout({
     let cancelled = false
     let stopManagedBackup: (() => void) | undefined
     let stopQuickRecord: (() => void) | undefined
+    let stopShowWindow: (() => void) | undefined
     let stopWiki: (() => void) | undefined
 
     void reportAppStart()
@@ -364,6 +365,20 @@ export default function RootLayout({
         // 先完成数据库和默认工作区初始化，避免首次启动时其他逻辑抢先读取空目录或未建表数据库。
         await initAllDatabases()
         if (cancelled) return
+        // Bind actions before accepting hotkeys, independently of indexing and sync.
+        stopShowWindow = initShowWindow()
+        const cleanupQuickRecord = await initQuickRecordText().catch((error) => {
+          console.error('Failed to initialize quick recording:', error)
+          return undefined
+        })
+        if (cancelled) {
+          cleanupQuickRecord?.()
+          return
+        }
+        stopQuickRecord = cleanupQuickRecord
+        window.addEventListener('keydown', handleForegroundShortcut, true)
+        void initShortcut().catch((error) => console.error('Failed to initialize global shortcuts:', error))
+        initEditorShortcuts()
         const { resumeWorkspacePathMoves } = await import('@/lib/sync/workspace-path-moves')
         resumeWorkspacePathMoves()
         setPluginsReady(true)
@@ -385,20 +400,10 @@ export default function RootLayout({
         stopWiki = cleanupWiki
         stopManagedBackup = initManagedBackupRuntime()
 
-        void initShortcut().catch((error) => console.error('Failed to initialize global shortcuts:', error))
-        initEditorShortcuts()
         await initVectorDb()
         if (cancelled) return
         await useArticleStore.getState().initVectorIndexedFiles()
         if (cancelled) return
-
-        const cleanupQuickRecord = await initQuickRecordText()
-        if (cancelled) {
-          cleanupQuickRecord()
-          return
-        }
-        stopQuickRecord = cleanupQuickRecord
-        initShowWindow()
 
         await initUpdateStore()
         if (cancelled) return
@@ -412,6 +417,8 @@ export default function RootLayout({
 
     return () => {
       cancelled = true
+      window.removeEventListener('keydown', handleForegroundShortcut, true)
+      stopShowWindow?.()
       stopManagedBackup?.()
       stopQuickRecord?.()
       stopWiki?.()

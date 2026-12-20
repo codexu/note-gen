@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { Store } from '@tauri-apps/plugin-store'
 import { isRegistered, register, unregister } from '@tauri-apps/plugin-global-shortcut'
-import { globalShortcutIdentity, normalizeGlobalShortcut } from '@/lib/global-shortcut'
+import { globalShortcutFromKeyboardEvent, globalShortcutIdentity, normalizeGlobalShortcut } from '@/lib/global-shortcut'
 import emitter from '@/lib/emitter'
 
 interface Shortcut {
@@ -43,6 +43,34 @@ function serializeUpdate(operation: () => Promise<void>) {
   return update
 }
 
+type ShortcutSource = 'native' | 'webview'
+let lastPress: { key: string; source: ShortcutSource; time: number } | undefined
+
+function dispatchShortcut(key: string, source: ShortcutSource) {
+  // Some platforms deliver a single press to both the WebView and Tauri.
+  const time = performance.now()
+  if (lastPress?.key === key && lastPress.source !== source && time - lastPress.time < 200) {
+    lastPress = undefined
+    return
+  }
+  lastPress = { key, source, time }
+  emitter.emit(key === 'screenshotRecord' ? 'desktop-screenshot-trigger' : key)
+}
+
+export function handleForegroundShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !event.isTrusted) return
+  const { activeShortcuts, recordingShortcut } = useShortcutStore.getState()
+  if (recordingShortcut) return
+  const value = globalShortcutFromKeyboardEvent(event)
+  if (!value) return
+  const identity = globalShortcutIdentity(value)
+  const match = activeShortcuts.find(item => globalShortcutIdentity(item.value) === identity)
+  if (!match) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (!event.repeat) dispatchShortcut(match.key, 'webview')
+}
+
 async function registerShortcut(shortcut: Shortcut) {
   await register(shortcut.value, (event) => {
     const state = useShortcutStore.getState()
@@ -50,7 +78,7 @@ async function registerShortcut(shortcut: Shortcut) {
       item.key === shortcut.key && globalShortcutIdentity(item.value) === globalShortcutIdentity(shortcut.value)
     ))) return
 
-    emitter.emit(shortcut.key === 'screenshotRecord' ? 'desktop-screenshot-trigger' : shortcut.key)
+    dispatchShortcut(shortcut.key, 'native')
   })
 }
 

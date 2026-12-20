@@ -192,7 +192,13 @@ export function EmptyState({
   const setupText = useTranslations('initialSetup')
   const { shortcuts } = useShortcutStore()
   const { setWorkspacePath } = useSettingStore()
-  const [textRecordShortcut, setTextRecordShortcut] = useState('')
+  const textRecordShortcut = shortcuts.find(s => s.key === 'quickRecordText')?.value
+    .replace('CommandOrControl', '⌘')
+    .replace('Command', '⌘')
+    .replace('Control', 'Ctrl')
+    .replace('Shift', '⇧')
+    .replace('Alt', '⌥')
+    .replace('+', ' ') ?? ''
   const [preferences, setPreferences] = useState(DEFAULT_NEW_TAB_PREFERENCES)
   const pluginPanels = useEmbeddedPluginViews('new-tab')
   const sensors = useSensors(
@@ -297,20 +303,6 @@ export function EmptyState({
   }, [enableShortcuts, newFile, setLeftSidebarTab])
 
   // 读取文本记录快捷键
-  useEffect(() => {
-    const shortcut = shortcuts.find(s => s.key === 'quickRecordText')
-    if (shortcut) {
-      // 转换快捷键格式：CommandOrControl+Shift+T -> ⌘ ⇧ T
-      const formatted = shortcut.value
-        .replace('CommandOrControl', '⌘')
-        .replace('Command', '⌘')
-        .replace('Control', 'Ctrl')
-        .replace('Shift', '⇧')
-        .replace('Alt', '⌥')
-        .replace('+', ' ')
-      setTextRecordShortcut(formatted)
-    }
-  }, [shortcuts])
 
   const handleOpenWorkspace = async () => {
     try {
@@ -471,7 +463,7 @@ export function EmptyState({
               alt="NoteGen logo"
               width={96}
               height={96}
-              priority
+              preload
               className="size-24 shrink-0 rounded-3xl shadow-sm dark:invert"
             />
           </EmptyMedia>
@@ -498,7 +490,7 @@ export function EmptyState({
                   alt="NoteGen logo"
                   width={36}
                   height={36}
-                  priority
+                  preload
                   className="size-9 shrink-0 rounded-lg dark:invert"
                 />
                 <div className="flex min-w-0 flex-col gap-1">

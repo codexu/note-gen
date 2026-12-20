@@ -2,7 +2,7 @@ import emitter from '@/lib/emitter';
 import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 
 export default function initShowWindow() {
-    emitter.on('openWindow', async () => {
+    const handleOpen = async () => {
         const window = getCurrentWebviewWindow()
         if (!window) return
         if (!(await window.isVisible())) {
@@ -29,5 +29,7 @@ export default function initShowWindow() {
                 await window.hide()
             }
         }
-    })
+    }
+    emitter.on('openWindow', handleOpen)
+    return () => emitter.off('openWindow', handleOpen)
 }

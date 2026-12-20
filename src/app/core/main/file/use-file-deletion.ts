@@ -27,6 +27,7 @@ import useArticleStore from '@/stores/article'
 import useFileDeletionStore from '@/stores/file-deletion'
 import useSettingStore from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
+import { clearTransfers } from '@/stores/sync-activity'
 import type { CloudFolderConfig, SyncPlatform } from '@/types/sync'
 import { getSyncConfiguration } from './file-tree-action-policy'
 import {
@@ -219,6 +220,7 @@ export function useFileDeletion() {
           }
 
           await assertContext()
+          clearTransfers(entry.path)
           useArticleStore.getState().removeLocalEntry(entry.path)
           for (const path of affectedPaths) {
             if (activeEditorPathIsAffected(path, entry.path, workspaceRoot)) markEditorPathMutation(path, workspaceRoot)

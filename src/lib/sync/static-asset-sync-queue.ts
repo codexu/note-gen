@@ -7,7 +7,7 @@ import { collectLocalMarkdownImagePaths } from '@/lib/markdown-media-path'
 import { getFilePathOptions } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
-import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
+import useFileDeletionStore, { getFileDeletionRevision, isFileDeletionPending } from '@/stores/file-deletion'
 
 import { fileSyncContentHash, getFileSyncProof, getFileSyncProofKey } from './file-sync-proof'
 import { uploadWorkspaceAsset } from './guarded-workspace-upload'
@@ -307,6 +307,10 @@ async function drainPendingTasks(force: boolean, paths?: ReadonlySet<string>): P
 export async function enqueueWatchedStaticAsset(path: string) {
   if (!isEligibleStaticImagePath(path) || !useArticleStore.getState().syncStaticAssets) return
   const source = captureStaticAssetSyncSource()
+  // A delayed rename/remove notification can arrive after deletion has finished.
+  const revision = getFileDeletionRevision(path, source.workspaceKey)
+  if (isFileDeletionPending(path, source.workspaceKey)
+    || !await isSafeWorkspaceFile(path).catch(() => false)) return
   const { files, scope } = useSyncActivity.getState()
   const item = files.get(path)
   if (scope && item?.action === 'asset' && item.phase === 'synced') {
@@ -319,7 +323,7 @@ export async function enqueueWatchedStaticAsset(path: string) {
     } catch { /* Queue the usual guarded read if the local receipt is unavailable. */ }
     if (useSyncActivity.getState().scope !== scope || useSyncActivity.getState().files.get(path) !== item) return
   }
-  enqueueStaticAssetSync(path, source)
+  if (revision === getFileDeletionRevision(path, source.workspaceKey)) enqueueStaticAssetSync(path, source)
 }
 
 export function enqueueStaticAssetSync(

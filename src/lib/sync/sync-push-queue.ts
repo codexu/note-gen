@@ -175,6 +175,9 @@ class SyncPushQueue {
       }
     })
     listen('editor-navigation-path-deleted', ({ path, workspaceRoot }) => {
+      // File manager closes tabs before attempting the remote delete. It
+      // clears receipts and transfers itself once the delete has succeeded.
+      if (isFileDeletionPending(path)) return
       const generation = this.generation
       const clear = () => {
         if (generation !== this.generation) return
@@ -187,7 +190,15 @@ class SyncPushQueue {
         if (workspaceRootsReferToSameLocation(root, workspaceRoot)) clear()
       }).catch(() => undefined)
     })
-    this.subscriptions.push(useFileDeletionStore.subscribe(state => {
+    this.subscriptions.push(useFileDeletionStore.subscribe((state, previous) => {
+      if (previous.progress && !state.progress && previous.workspacePath === useSettingStore.getState().workspacePath) {
+        for (const item of useSyncActivity.getState().files.values()) {
+          if (item.phase !== 'queued' || !previous.pendingPaths.some(root =>
+            item.path === root || item.path.startsWith(root + '/'))) continue
+          if (item.action === 'push') this.addTask(item.path)
+          if (item.action === 'asset') enqueueStaticAssetSync(item.path)
+        }
+      }
       if (!state.progress) return
       this.queue = this.queue.filter(task => !isFileDeletionPending(task.path, task.workspacePath))
       for (const path of this.pausedPaths) {

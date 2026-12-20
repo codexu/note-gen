@@ -8,6 +8,8 @@ import { MarkdownManager } from '@tiptap/markdown'
 import { WikiMetadata } from './wiki-metadata-extension'
 import StarterKit from '@tiptap/starter-kit'
 import { renderMarkdownExportFragment } from '@/lib/markdown/export-document'
+import { getLocalFileUrl } from './editor-file-links'
+import { toast } from '@/hooks/use-toast'
 import { checkIsTauri } from '@/lib/check'
 import { resolveImagePathFromMarkdown } from '@/lib/markdown-image-path'
 import { getRecordInlineImagePath, RECORD_INLINE_IMAGE_EXTENSIONS } from '@/lib/record-inline-images'
@@ -21,6 +23,7 @@ import { MarkdownTaskList } from './markdown-task-list'
 import { createIsolatedMarkdownLexer } from './markdown-tokenizers'
 
 export type MarkdownExportFormat = 'markdown' | 'html' | 'json' | 'pdf'
+type ExportResult = 'saved' | 'print-dialog' | false
 
 export interface MarkdownExportSource {
   baseName: string
@@ -32,6 +35,28 @@ export interface MarkdownExportSource {
 
 export interface MarkdownExportOptions {
   onPdfRenderStart?: () => void
+}
+
+export async function withExportFeedback(
+  controls: (key: 'preparePdf' | 'printReady' | 'saveAsPdf' | 'exportDone') => string,
+  run: (options: MarkdownExportOptions) => Promise<ExportResult>,
+) {
+  let progress: ReturnType<typeof toast> | undefined
+  try {
+    const result = await run({
+      onPdfRenderStart: () => {
+        progress = toast({ title: controls('preparePdf'), duration: Infinity })
+      },
+    })
+    if (!result) return
+    const notify = progress?.update ?? toast
+    notify(result === 'print-dialog'
+      ? { title: controls('printReady'), description: controls('saveAsPdf'), duration: 5000 }
+      : { title: controls('exportDone'), duration: 3000 })
+    progress = undefined
+  } finally {
+    progress?.dismiss()
+  }
 }
 
 const IMAGE_LOAD_TIMEOUT_MS = 5000
@@ -245,7 +270,7 @@ async function saveTextExport(
   extension: string,
   mimeType: string,
   filterName: string,
-) {
+): Promise<ExportResult> {
   const filename = `${baseName}.${extension}`
   if (checkIsTauri()) {
     const { platform } = await import('@tauri-apps/plugin-os')
@@ -263,11 +288,11 @@ async function saveTextExport(
     // Android grants write access to the document URI returned by the picker.
     const outputPath = isAndroid ? selectedPath : ensureExtension(selectedPath, extension)
     await writeTextFile(outputPath, content)
-    return true
+    return 'saved'
   }
 
   downloadTextFile(content, filename, mimeType)
-  return true
+  return 'saved'
 }
 
 function getMarkdownManager() {
@@ -445,9 +470,12 @@ async function waitForDocumentResources(frameDocument: Document) {
   await frameDocument.fonts?.ready
 }
 
-export async function renderMarkdownToHtml(markdown: string, sourcePath?: string, kind?: MarkdownExportSource['kind']) {
+export async function renderMarkdownToHtml(markdown: string, sourcePath?: string, kind?: MarkdownExportSource['kind'], format: 'html' | 'pdf' = 'html') {
   const isRecord = kind === 'record'
-  const { html } = await renderMarkdownExportFragment(markdown, { deferImages: isRecord })
+  const pdf = format === 'pdf' ? {
+    baseUrl: sourcePath && !isRecord && checkIsTauri() ? await getLocalFileUrl(sourcePath) : undefined,
+  } : undefined
+  const { html } = await renderMarkdownExportFragment(markdown, { deferImages: isRecord, pdf })
   return await resolveMarkdownImageSources(sanitizeExportHtml(html), sourcePath, isRecord)
 }
 
@@ -553,11 +581,11 @@ ${body}
 </html>`
 }
 
-export async function buildMarkdownExportDocument(source: MarkdownExportSource) {
+export async function buildMarkdownExportDocument(source: MarkdownExportSource, format: 'html' | 'pdf' = 'html') {
   const fileName = getExportDocumentName(source)
   const markdown = await getValue(source.markdown)
   const [body, styles] = await Promise.all([
-    renderMarkdownToHtml(markdown, source.sourcePath, source.kind),
+    renderMarkdownToHtml(markdown, source.sourcePath, source.kind, format),
     collectExportStyles(),
   ])
 
@@ -607,7 +635,7 @@ async function openTauriPrintWindow(html: string, title: string, outputPath?: st
   } satisfies TauriPrintDocument)
   await store.save()
 
-  return await new Promise<boolean>((resolve, reject) => {
+  return await new Promise<ExportResult>((resolve, reject) => {
     let settled = false
     let removeCompletionListener: (() => void) | undefined
     const timeout = window.setTimeout(() => {
@@ -619,7 +647,7 @@ async function openTauriPrintWindow(html: string, title: string, outputPath?: st
       await store.save()
     }
 
-    const finish = (result: boolean) => {
+    const finish = (result: ExportResult) => {
       if (settled) return
       settled = true
       window.clearTimeout(timeout)
@@ -640,7 +668,7 @@ async function openTauriPrintWindow(html: string, title: string, outputPath?: st
       if (completionEvent) {
         removeCompletionListener = await once<{ success: boolean; error?: string }>(completionEvent, (event) => {
           if (event.payload.success) {
-            finish(true)
+            finish('saved')
           } else {
             void finishWithError(new Error(event.payload.error || '原生 PDF 导出失败'))
           }
@@ -657,7 +685,7 @@ async function openTauriPrintWindow(html: string, title: string, outputPath?: st
       })
 
       await printWindow.once('tauri://created', () => {
-        if (!outputPath) finish(true)
+        if (!outputPath) finish('print-dialog')
       })
       await printWindow.once<string>('tauri://error', (event) => {
         void finishWithError(new Error(`PDF 打印窗口启动失败：${event.payload}`))
@@ -673,7 +701,7 @@ async function notifyPdfRenderStart(options?: MarkdownExportOptions) {
   await waitForAnimationFrame()
 }
 
-async function printExportDocument(source: MarkdownExportSource, options?: MarkdownExportOptions) {
+async function printExportDocument(source: MarkdownExportSource, options?: MarkdownExportOptions): Promise<ExportResult> {
   const fileName = getExportDocumentName(source)
 
   if (checkIsTauri()) {
@@ -693,14 +721,14 @@ async function printExportDocument(source: MarkdownExportSource, options?: Markd
 
     await notifyPdfRenderStart(options)
     return await openTauriPrintWindow(
-      await buildMarkdownExportDocument(source),
+      await buildMarkdownExportDocument(source, 'pdf'),
       fileName,
       outputPath,
     )
   }
 
   await notifyPdfRenderStart(options)
-  const html = await buildMarkdownExportDocument(source)
+  const html = await buildMarkdownExportDocument(source, 'pdf')
 
   const iframe = createPrintFrame(html)
 
@@ -725,7 +753,7 @@ async function printExportDocument(source: MarkdownExportSource, options?: Markd
     window.setTimeout(cleanup, PRINT_FRAME_CLEANUP_DELAY_MS)
     printWindow.focus()
     printWindow.print()
-    return true
+    return 'print-dialog'
   } catch (error) {
     iframe.remove()
     throw error

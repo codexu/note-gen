@@ -113,10 +113,38 @@ function nextFrame(signal?: AbortSignal) {
   })
 }
 
+// Keep file URLs out of the live renderer. Restore only local Markdown anchors
+// in the print copy, without changing Streamdown's protocol policy for HTML.
+function createPdfLinks(baseUrl?: string) {
+  const targets = new Map<string, string>()
+  return {
+    prepare(href: string) {
+      if (!href || /^[#?]|^\/\//.test(href) || href.includes('\\')) return href
+      try {
+        const url = new URL(href, baseUrl)
+        if (url.protocol !== 'file:' || url.host) return href
+        const path = decodeURIComponent(url.pathname)
+        if (path.startsWith('//') || path.includes('\\') || path.includes('\0')) return href
+        const token = `#notegen-pdf-${crypto.randomUUID()}`
+        targets.set(token, url.href)
+        return token
+      } catch {
+        return href
+      }
+    },
+    restore(container: HTMLElement) {
+      for (const link of container.querySelectorAll('a[href]')) {
+        const target = targets.get(link.getAttribute('href')!)
+        if (target) link.setAttribute('href', target)
+      }
+    },
+  }
+}
+
 /** Shared renderer; image embedding and document serialization remain caller policies. */
 export async function renderMarkdownExportFragment(
   markdown: string,
-  options: { deferImages?: boolean; signal?: AbortSignal } = {},
+  options: { deferImages?: boolean; signal?: AbortSignal; pdf?: { baseUrl?: string } } = {},
 ) {
   const controller = new AbortController()
   const cancelled = () => controller.abort(options.signal ? abortError(options.signal) : new PluginError('Cancelled', 'HTML export was cancelled'))
@@ -130,6 +158,7 @@ export async function renderMarkdownExportFragment(
   document.body.appendChild(container)
   const root = createRoot(container)
   const highlighter = createExportCodeHighlighter()
+  const pdfLinks = options.pdf && createPdfLinks(options.pdf.baseUrl)
 
   try {
     checkAbort(signal)
@@ -137,6 +166,7 @@ export async function renderMarkdownExportFragment(
       markdown,
       interactiveCodeBlocks: false,
       deferImages: options.deferImages,
+      preparePdfLink: pdfLinks?.prepare,
       exportCodeHighlighter: highlighter.plugin,
     })))
     // Streamdown lazy-loads code bodies. An initially empty pending queue does
@@ -157,6 +187,10 @@ export async function renderMarkdownExportFragment(
     await nextFrame(signal)
     flushSync(() => undefined)
     checkAbort(signal)
+    if (pdfLinks) {
+      container.remove()
+      pdfLinks.restore(container)
+    }
     return { html: container.innerHTML, highlightFallback: highlighter.didFallback() }
   } finally {
     highlighter.dispose()

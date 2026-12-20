@@ -330,6 +330,10 @@ async function getOpenableLocalPath(path: string): Promise<string> {
   return await join(appDir, 'article', path)
 }
 
+export async function getLocalFileUrl(path: string) {
+  return toFileUrl(await getOpenableLocalPath(path))
+}
+
 export async function openLocalPathWithDefaultApp(path: string) {
   await openPath(await getOpenableLocalPath(path))
 }

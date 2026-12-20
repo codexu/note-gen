@@ -40,6 +40,7 @@ interface StreamdownRendererProps {
   artifacts?: AgentArtifactPaths
   /** Export images stay inert until the caller resolves their sources. */
   deferImages?: boolean
+  preparePdfLink?: (href: string) => string
   exportCodeHighlighter?: CodeHighlighterPlugin
 }
 
@@ -118,30 +119,43 @@ interface ExportSanitizeSchema {
   attributes?: Record<string, unknown[]>
 }
 
-function exportSanitizer(): RehypePlugins[number] {
+function exportSanitizer(tags: Record<string, string[]> = exportTags): RehypePlugins[number] {
   const sanitizer = defaultRehypePlugins.sanitize
   if (!Array.isArray(sanitizer)) return sanitizer
   const schema = sanitizer[1] as ExportSanitizeSchema
   const attributes = { ...schema.attributes }
-  for (const [tag, names] of Object.entries(exportTags)) attributes[tag] = [...(attributes[tag] ?? []), ...names]
+  for (const [tag, names] of Object.entries(tags)) attributes[tag] = [...(attributes[tag] ?? []), ...names]
   // Streamdown extends allowedTags only for its unchanged default plugin list.
   return [sanitizer[0], {
     ...schema,
-    tagNames: [...(schema.tagNames ?? []), ...Object.keys(exportTags)],
+    tagNames: [...(schema.tagNames ?? []), ...Object.keys(tags)],
     attributes,
   }] as RehypePlugins[number]
 }
-interface ExportImageTree {
+interface ExportElementTree {
   type: string
   tagName?: string
   properties?: Record<string, unknown>
-  children?: ExportImageTree[]
+  children?: ExportElementTree[]
+}
+
+// Run before raw HTML is parsed so only Markdown links can opt into PDF handling.
+function preparePdfLinks(prepare: (href: string) => string) {
+  return () => {
+    const visit = (node: ExportElementTree) => {
+      if (node.tagName === 'a' && typeof node.properties?.href === 'string') {
+        node.properties.href = prepare(node.properties.href)
+      }
+      node.children?.forEach(visit)
+    }
+    return visit
+  }
 }
 
 /** Preserve workspace-relative and raster data references before URL hardening. */
 function deferExportImageSources() {
-  return (tree: ExportImageTree) => {
-    const visit = (node: ExportImageTree) => {
+  return (tree: ExportElementTree) => {
+    const visit = (node: ExportElementTree) => {
       if (node.type === 'element' && node.tagName === 'img' && node.properties) {
         node.properties.dataNotegenExportSrc = typeof node.properties.src === 'string' ? node.properties.src : ''
         // The component below drops this URL; it is never mounted in the DOM.
@@ -197,11 +211,22 @@ export function StreamdownRenderer({
   translations,
   artifacts = EMPTY_ARTIFACT_LINKS,
   deferImages = false,
+  preparePdfLink,
   exportCodeHighlighter,
 }: StreamdownRendererProps) {
   const { sources, workspaceFingerprint, workspaceNotes } = useChatResponseContext()
   const conversationTitles = useContext(CreatedConversationLinksContext)?.titles
   const noteLinks = interactive && !streaming ? workspaceNotes : undefined
+  const rehypePlugins = useMemo<RehypePlugins | undefined>(() => {
+    const base = deferImages ? exportRehypePlugins : undefined
+    if (!preparePdfLink) return base
+    return [preparePdfLinks(preparePdfLink), ...(base ?? [
+      defaultRehypePlugins.raw,
+      exportSanitizer(colorTags),
+      defaultRehypePlugins.undoubleClobberPrefix,
+      defaultRehypePlugins.harden,
+    ])]
+  }, [deferImages, preparePdfLink])
   const rendererPlugins = useMemo<PluginConfig>(() => exportCodeHighlighter
     ? { ...plugins, code: exportCodeHighlighter }
     : plugins, [exportCodeHighlighter])
@@ -225,7 +250,7 @@ export function StreamdownRenderer({
           animated={streaming ? streamingAnimation : false}
           components={deferImages ? exportComponents : interactive ? components : previewComponents}
           allowedTags={deferImages ? exportTags : colorTags}
-          rehypePlugins={deferImages ? exportRehypePlugins : undefined}
+          rehypePlugins={rehypePlugins}
           controls={interactive && interactiveCodeBlocks ? interactiveControls : false}
           isAnimating={streaming}
           linkSafety={linkSafety}

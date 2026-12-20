@@ -20,6 +20,7 @@ import useArticleStore from '@/stores/article'
 import { toast } from '@/hooks/use-toast'
 import {
   exportMarkdownSource,
+  withExportFeedback,
   type MarkdownExportFormat,
 } from '../markdown-export'
 
@@ -38,13 +39,6 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
   const [isOpen, setIsOpen] = useState(false)
   const [exporting, setExporting] = useState<MarkdownExportFormat | null>(null)
 
-  const showPdfExportStart = useCallback(() => {
-    toast({
-      title: controls('preparePdf'),
-      description: controls('saveAsPdf'),
-    })
-  }, [controls])
-
   const runExport = useCallback(async (format: MarkdownExportFormat) => {
     try {
       setExporting(format)
@@ -52,7 +46,7 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       const isRecord = recordExportName !== undefined
       const activeFilePath = isRecord ? undefined : useArticleStore.getState().activeFilePath
       const readMarkdown = () => getMarkdown?.() ?? markdown ?? editor.getMarkdown()
-      const exported = await exportMarkdownSource(
+      await withExportFeedback(controls, options => exportMarkdownSource(
         format,
         {
           baseName: recordExportName ?? activeFilePath ?? 'document',
@@ -61,12 +55,8 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
           sourcePath: activeFilePath,
           kind: isRecord ? 'record' : undefined,
         },
-        { onPdfRenderStart: showPdfExportStart },
-      )
-
-      if (exported) {
-        toast({ title: format === 'pdf' ? controls('printReady') : controls('exportDone') })
-      }
+        options,
+      ))
     } catch (error) {
       console.error(`${format} export failed:`, error)
       toast({
@@ -78,7 +68,7 @@ export function ExportButton({ editor, markdown, getMarkdown, recordExportName, 
       setExporting(null)
       setIsOpen(false)
     }
-  }, [controls, editor, getMarkdown, markdown, recordExportName, showPdfExportStart])
+  }, [controls, editor, getMarkdown, markdown, recordExportName])
 
   useEffect(() => {
     // Only the active footer owns document exports. A record's dropdown can

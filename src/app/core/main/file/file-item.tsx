@@ -74,13 +74,6 @@ function buildFileRenamePlan({
   } as const
 }
 
-function showPdfExportStartToast() {
-  toast({
-    title: '正在准备 PDF',
-    description: '请在系统打印窗口中选择“另存为 PDF”。',
-  })
-}
-
 export function FileItem({
   item,
   focusSidebar,
@@ -165,6 +158,7 @@ export function FileItem({
 
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
   const tReading = useTranslations('editor.readingMode')
+  const controls = useTranslations('editor.controls')
   const canSetReadOnly = !generating && /\.(md|txt|markdown|py|js|ts|jsx|tsx|css|scss|less|html|xml|json|yaml|yml|sh|bash|java|c|cpp|h|go|rs|sql|rb|php|vue|svelte|astro|toml|ini|conf|cfg|gitignore|env|example|template)$/i.test(item.name)
   const setFileReadOnly = (value: boolean): boolean => {
     if (!useEditorReadingStore.getState().setReadOnly(readingWorkspacePath, path, value)) {
@@ -520,20 +514,12 @@ export function FileItem({
     if (isFileDeletionPending(path, workspacePath)) return
     try {
       setExportingFormat(format)
-      const { exportMarkdownFile } = await import("../editor/markdown/markdown-export")
-      const exported = await exportMarkdownFile(
-        format,
-        path,
-        { onPdfRenderStart: showPdfExportStartToast },
-      )
-
-      if (exported) {
-        toast({ title: format === 'pdf' ? '已打开 PDF 打印窗口' : '导出成功' })
-      }
+      const { exportMarkdownFile, withExportFeedback } = await import("../editor/markdown/markdown-export")
+      await withExportFeedback(controls, options => exportMarkdownFile(format, path, options))
     } catch (error) {
       console.error(`Export selected file failed: ${path}`, error)
       toast({
-        title: '导出失败',
+        title: controls('exportError'),
         description: error instanceof Error ? error.message : String(error),
         variant: 'destructive',
       })

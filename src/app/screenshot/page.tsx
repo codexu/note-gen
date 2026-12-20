@@ -127,7 +127,7 @@ export default function ScreenshotPage() {
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [, refreshHistory] = useState(0)
+  const [{ canUndo, canRedo }, setHistoryAvailability] = useState({ canUndo: false, canRedo: false })
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 })
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const surfaceRef = useRef<HTMLElement>(null)
@@ -152,7 +152,7 @@ export default function ScreenshotPage() {
     history.past = [...history.past.slice(-99), before]
     history.future = []
     updateEditor(next)
-    refreshHistory(value => value + 1)
+    setHistoryAvailability({ canUndo: history.past.length > 0, canRedo: history.future.length > 0 })
   }, [updateEditor])
 
   const updateTextDraft = useCallback((next: typeof textDraft) => {
@@ -245,7 +245,7 @@ export default function ScreenshotPage() {
     const target = redo ? history.past : history.future
     target.push(editorRef.current)
     updateEditor(previous)
-    refreshHistory(value => value + 1)
+    setHistoryAvailability({ canUndo: history.past.length > 0, canRedo: history.future.length > 0 })
   }, [updateEditor])
 
   const reportLoadFailure = useCallback(async (cause: unknown) => {
@@ -556,8 +556,6 @@ export default function ScreenshotPage() {
     width: Math.round((selection.x + selection.width) * context.imageWidth / viewport.width) - Math.round(selection.x * context.imageWidth / viewport.width),
     height: Math.round((selection.y + selection.height) * context.imageHeight / viewport.height) - Math.round(selection.y * context.imageHeight / viewport.height),
   } : null
-  const canUndo = historyRef.current.past.length > 0
-  const canRedo = historyRef.current.future.length > 0
 
   return (
     <main ref={surfaceRef} tabIndex={-1} className="fixed inset-0 isolate touch-none overflow-hidden bg-background text-foreground outline-none select-none"

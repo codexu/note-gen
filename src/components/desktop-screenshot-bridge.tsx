@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { BaseDirectory, mkdir, readFile, writeFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { useTranslations } from 'next-intl'
-import { useCallback, useEffect, useRef } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useRef } from 'react'
 
 import { useRecordCompletion } from '@/app/core/main/mark/use-record-completion'
 import { getMarkById, insertExternalMark, updateMark, type Mark } from '@/db/marks'
@@ -104,7 +104,9 @@ export function DesktopScreenshotBridge({ ready }: { ready: boolean }) {
   const pendingResults = useRef(new Map<string, DesktopScreenshotResult>())
   const pendingStart = useRef(false)
 
-  readyRef.current = ready
+  useLayoutEffect(() => {
+    readyRef.current = ready
+  })
 
   const showCaptureError = useCallback(async (error: unknown) => {
     const failure = readDesktopScreenshotError(error)
@@ -287,7 +289,7 @@ export function DesktopScreenshotBridge({ ready }: { ready: boolean }) {
     return save
   }, [completeRecord, processSavedScreenshot, t])
 
-  const acceptResult = useCallback((result: DesktopScreenshotResult): void => {
+  const acceptResult = useCallback(function acceptResult(result: DesktopScreenshotResult): void {
     if (!isScreenshotResult(result)) return
     if (!readyRef.current) {
       pendingResults.current.set(result.sessionId, result)
@@ -319,8 +321,10 @@ export function DesktopScreenshotBridge({ ready }: { ready: boolean }) {
 
   const acceptResultRef = useRef(acceptResult)
   const showCaptureErrorRef = useRef(showCaptureError)
-  acceptResultRef.current = acceptResult
-  showCaptureErrorRef.current = showCaptureError
+  useLayoutEffect(() => {
+    acceptResultRef.current = acceptResult
+    showCaptureErrorRef.current = showCaptureError
+  })
 
   useEffect(() => {
     let cancelled = false

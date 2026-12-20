@@ -45,17 +45,26 @@ export const inlineMathTokenizer: MarkdownTokenizer = {
   },
 }
 
+// Tiptap escapes literal [1] as \[1\]. Marked consults start before
+// tokenize, so both paths must leave citation text inside its paragraph.
+// Explicit $$ blocks and multiline LaTeX remain unambiguous for numeric math.
+const escapedCitation = /^\\\[[ \t]*\d+(?:[ \t]*[,，、;；–—][ \t]*\d+)*[ \t]*\\\]/
+
 export const blockMathTokenizer: MarkdownTokenizer = {
   name: 'block_math',
   level: 'block',
   start: src => {
     const dollarIndex = src.indexOf('$$')
-    const bracketIndex = src.indexOf('\\[')
+    let bracketIndex = src.indexOf('\\[')
+    while (bracketIndex !== -1 && escapedCitation.test(src.slice(bracketIndex))) {
+      bracketIndex = src.indexOf('\\[', bracketIndex + 2)
+    }
     if (dollarIndex === -1) return bracketIndex
     if (bracketIndex === -1) return dollarIndex
     return Math.min(dollarIndex, bracketIndex)
   },
   tokenize: src => {
+    if (escapedCitation.test(src)) return undefined
     const match = /^(?:\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\])/.exec(src)
     if (!match) return undefined
     return {

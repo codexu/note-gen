@@ -222,7 +222,7 @@ export async function uploadImageByCustomHttp(file: File) {
     .replaceAll('{filename}', encodeURIComponent(fileName))
     .replaceAll('{originalName}', encodeURIComponent(file.name))
   const headers = parseHeaders(config.headers)
-  let body: FormData | Uint8Array
+  let body: FormData | Uint8Array<ArrayBuffer>
 
   if (config.method === 'PUT') {
     if (!headers.has('Content-Type')) {

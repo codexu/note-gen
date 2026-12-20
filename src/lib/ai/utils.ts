@@ -12,7 +12,7 @@ import {
 } from './system-prompt';
 import { loadWebSearchSettings } from '@/lib/web-search/settings';
 import { isBuiltInOpenAIProvider, isMainlandChinaAppStore } from './storefront-policy';
-import { createTranslator, type AbstractIntlMessages } from 'next-intl';
+import { createTranslator } from 'next-intl';
 import { DEFAULT_LOCALE, LANGUAGE_STORAGE_KEY, loadMessagesWithFallback, normalizeLocale } from '@/i18n/config';
 import fallbackCommonMessages from '../../../messages/common/zh.json';
 
@@ -262,7 +262,7 @@ export async function handleAIError(
     return null
   }
   let locale = DEFAULT_LOCALE
-  let messages: AbstractIntlMessages = { common: fallbackCommonMessages }
+  let messages: { common: typeof fallbackCommonMessages } = { common: fallbackCommonMessages }
   try {
     locale = normalizeLocale(typeof window === 'undefined' ? null : localStorage.getItem(LANGUAGE_STORAGE_KEY))
     messages = await loadMessagesWithFallback(locale)

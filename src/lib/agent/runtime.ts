@@ -178,7 +178,7 @@ interface StreamingToolCallAccumulator {
 
 function toToolCallList(
   toolCalls: Map<number, StreamingToolCallAccumulator>
-): OpenAI.Chat.ChatCompletionMessageToolCall[] {
+): OpenAI.Chat.ChatCompletionMessageFunctionToolCall[] {
   return [...toolCalls.values()]
     .sort((a, b) => a.index - b.index)
     .filter((toolCall) => toolCall.function.name)
@@ -258,7 +258,7 @@ function normalizeFilePathForCompare(filePath: string) {
 }
 
 function rewriteWorkspaceReadAsAttachmentRead(
-  toolCall: OpenAI.Chat.ChatCompletionMessageToolCall,
+  toolCall: OpenAI.Chat.ChatCompletionMessageFunctionToolCall,
   context: AgentContextSnapshot
 ) {
   const folderAttachments = (context.attachments || []).filter((attachment) => attachment.kind === 'folder')
@@ -269,7 +269,7 @@ function rewriteWorkspaceReadAsAttachmentRead(
         name: 'attachment_list',
         arguments: JSON.stringify({ attachmentId: folderAttachments[0].id }),
       },
-    } satisfies OpenAI.Chat.ChatCompletionMessageToolCall
+    } satisfies OpenAI.Chat.ChatCompletionMessageFunctionToolCall
   }
 
   if (toolCall.function.name !== 'note_open_file' && toolCall.function.name !== 'note_read_file') {
@@ -300,7 +300,7 @@ function rewriteWorkspaceReadAsAttachmentRead(
         name: 'attachment_read',
         arguments: JSON.stringify({ attachmentId: matches[0].id }),
       },
-    } satisfies OpenAI.Chat.ChatCompletionMessageToolCall
+    } satisfies OpenAI.Chat.ChatCompletionMessageFunctionToolCall
   }
 
   if (folderAttachments.length === 1) {
@@ -315,7 +315,7 @@ function rewriteWorkspaceReadAsAttachmentRead(
         name: 'attachment_read',
         arguments: JSON.stringify({ attachmentId: folder.id, relativePath }),
       },
-    } satisfies OpenAI.Chat.ChatCompletionMessageToolCall
+    } satisfies OpenAI.Chat.ChatCompletionMessageFunctionToolCall
   }
 
   return toolCall

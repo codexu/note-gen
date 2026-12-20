@@ -10,10 +10,12 @@ import {
 export const locales = SUPPORTED_LOCALES;
 export const defaultLocale = DEFAULT_LOCALE;
 
-export default getRequestConfig(async ({locale}) => {
-  if (!locale || !isSupportedLocale(locale)) notFound();
+// Static exports have no [locale] segment. The client loads the saved language.
+export default getRequestConfig(async ({locale = DEFAULT_LOCALE}) => {
+  if (!isSupportedLocale(locale)) notFound();
 
   return {
+    locale,
     messages: await loadMessagesWithFallback(locale)
   };
 });

@@ -840,7 +840,7 @@ function bytesToHex(bytes: Uint8Array) {
 }
 
 async function hashBytes(bytes: Uint8Array) {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice())))
 }
 
 function getExtension(source: string, mimeType?: string) {

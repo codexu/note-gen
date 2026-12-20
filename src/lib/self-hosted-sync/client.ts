@@ -413,7 +413,7 @@ export class SelfHostedClient {
             'content-type': 'application/octet-stream',
             ...(this.accessToken ? { authorization: `Bearer ${this.accessToken}` } : {}),
           },
-          body: bytes,
+          body: bytes.slice(),
         }
       )
       requestSignal.throwIfAborted()

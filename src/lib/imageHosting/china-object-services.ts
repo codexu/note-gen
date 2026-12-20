@@ -1,4 +1,4 @@
-import CryptoJS from 'crypto-js'
+import { md5 } from 'js-md5'
 import { fetch, type Proxy } from '@tauri-apps/plugin-http'
 import { Store } from '@tauri-apps/plugin-store'
 import { v4 as uuid } from 'uuid'
@@ -116,7 +116,7 @@ async function createUpyunAuthorization({
   uri: string
   date: string
 }) {
-  const passwordMd5 = CryptoJS.MD5(config.password).toString()
+  const passwordMd5 = md5(config.password)
   const signature = bytesToBase64(
     await hmacSha1(passwordMd5, `${method}&${uri}&${date}`),
   )

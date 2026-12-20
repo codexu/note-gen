@@ -30,7 +30,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 9
+          version: 10.28.2
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -38,10 +38,10 @@ jobs:
           node-version: 24
           cache: 'pnpm'
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
+      - name: Install Android target for the project Rust toolchain
+        run: |
+          rustc --version
+          rustup target add aarch64-linux-android
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -55,9 +55,9 @@ jobs:
           # The legacy tools package is no longer available in the Android SDK repository.
           packages: 'platform-tools'
 
-      - name: Install Android NDK
+      - name: Install Android SDK and NDK for Tauri
         run: |
-          echo "y" | sdkmanager "ndk;29.0.14206865"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> $GITHUB_ENV
 
@@ -306,7 +306,7 @@ jobs:
 
       - uses: pnpm/action-setup@v6
         with:
-          version: 9
+          version: 10.28.2
           run_install: true
 
       - name: setup node
@@ -315,10 +315,12 @@ jobs:
           node-version: 24
           cache: 'pnpm'
 
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustc --version
+
+      - name: Install macOS Rust targets
+        if: startsWith(matrix.platform, 'macos-')
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: install dependencies (ubuntu only)
         if: startsWith(matrix.platform, 'ubuntu-')
@@ -389,7 +391,7 @@ jobs:
           fi
           echo "apple_signing_identity=$APPLE_SIGNING_IDENTITY" >> $GITHUB_OUTPUT
 
-      - uses: tauri-apps/tauri-action@v0.5.23
+      - uses: tauri-apps/tauri-action@v1.0.1
         id: tauri-action
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

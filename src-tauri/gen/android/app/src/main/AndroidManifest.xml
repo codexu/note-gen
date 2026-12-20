@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
   xmlns:tools="http://schemas.android.com/tools">
+  <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -23,7 +24,7 @@
       android:label="NoteGen"
       android:exported="true"
       android:launchMode="singleTask"
-      android:configChanges="uiMode"
+      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
       android:windowSoftInputMode="adjustResize"
       tools:node="merge"
       tools:replace="android:windowSoftInputMode">
@@ -39,7 +40,7 @@
         <data android:mimeType="text/x-markdown" />
       </intent-filter>
         <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
-
+        
         <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
         <intent-filter>
@@ -52,8 +53,18 @@
             <data android:pathPattern=".*\\.md" />
             <data android:pathPattern=".*\\.markdown" />
         </intent-filter>
-
+        
         <!-- tauri-file-associations. AUTO-GENERATED. DO NOT REMOVE. -->
     </activity>
+
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/file_paths" />
+    </provider>
   </application>
 </manifest>

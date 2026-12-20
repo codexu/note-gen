@@ -3,7 +3,8 @@ import { getPathMoveConfiguration, type PathMoveProvider } from './path-move-con
 export { getWebDAVPathMoveIdentity } from './path-move-configuration'
 
 import { normalizeRemoteVersion } from './remote-content-cache'
-import { getCurrentSyncContext } from './sync-context'
+import { fileSyncProofKeyForMetadata, getFileSyncProof, recordMovedFileSyncProofs, type MovedFileProof } from './file-sync-proof'
+import { getCurrentSyncContext, syncMetadataKey as metadataKey } from './sync-context'
 import { syncStaleError } from './sync-stale-error'
 
 type MetadataValue = string | number
@@ -31,6 +32,8 @@ export interface PathMoveMetadata {
    * account identity guards replay without placing credentials in the journal. */
   context: MetadataContext
   stores: Record<MetadataStoreName, MetadataSnapshot>
+  /** Accepted hashes only. Git renames preserve blob IDs, including during offline replay. */
+  gitProofs?: Record<string, string>
 }
 
 export interface PathMoveRemoteVersion {
@@ -53,10 +56,6 @@ function validPath(path: string): boolean {
 
 function includesPath(root: string, path: string): boolean {
   return root === path || path.startsWith(`${root}/`)
-}
-
-function metadataKey(context: MetadataContext, path: string): string {
-  return JSON.stringify([context.workspaceKey, context.provider || 'github', context.repo, path])
 }
 
 function usesUnscopedMetadata(context: MetadataContext): boolean {
@@ -108,6 +107,10 @@ function captureValues(
 function sameValues(a: Record<string, MetadataValue>, b: Record<string, MetadataValue>): boolean {
   return Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([key, value]) => Object.prototype.hasOwnProperty.call(b, key) && b[key] === value)
+}
+
+function isGitContext(context: MetadataContext) {
+  return ['github', 'gitlab', 'gitea', 'gitee'].includes(context.provider || 'github')
 }
 
 function validateMetadata(metadata: PathMoveMetadata): void {
@@ -191,6 +194,18 @@ export async function capturePathMoveMetadata(source: string, target: string): P
       target: captureValues(values, context, target, name),
     }
   }
+  if (isGitContext(context)) {
+    // Capture before the local move invalidates the old path. A newly edited
+    // local file must never become the accepted snapshot by being renamed.
+    const hashes: Record<string, string> = Object.create(null)
+    for (const [path, version] of Object.entries(metadata.stores.syncedFileShas.source)) {
+      if (!/\.md$/i.test(path) || !version) continue
+      const key = await fileSyncProofKeyForMetadata(metadataKey(context, path), configuration.identity)
+      const proof = await getFileSyncProof(key)
+      if (proof && proof.version === version) hashes[path] = proof.hash
+    }
+    if (Object.keys(hashes).length) metadata.gitProofs = hashes
+  }
   await assertContext(store, metadata)
   return metadata
 }
@@ -228,6 +243,25 @@ export async function applyPathMoveMetadata(metadata: PathMoveMetadata): Promise
     && (!sameValues(currentSource, {}) || !sameValues(currentTarget, mapped))) {
     throw new Error('路径迁移期间同步版本发生变化，已保留当前同步元数据')
   }
+  if (metadata.gitProofs) {
+    const { context, gitProofs } = metadata
+    if (!isGitContext(context) || typeof gitProofs !== 'object' || Array.isArray(gitProofs)) {
+      throw new Error('路径迁移元数据无效')
+    }
+    const proofs: MovedFileProof[] = []
+    for (const [path, hash] of Object.entries(gitProofs)) {
+      const version = snapshot.source[path]
+      if (!Object.hasOwn(snapshot.source, path) || typeof version !== 'string' || !version
+        || !/\.md$/i.test(path) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+        throw new Error('路径迁移元数据无效')
+      }
+      const target = metadata.target + path.slice(metadata.source.length)
+      proofs.push({ metadataKey: metadataKey(context, target), hash, version })
+    }
+    const identity = !context.provider || context.provider === 'github'
+      ? JSON.stringify([context.owner, context.repo]) : context.identity!
+    await recordMovedFileSyncProofs(identity, proofs, () => assertContext(store, metadata))
+  }
   for (const name of METADATA_STORES) {
     const values = name === 'syncedFileShas' ? baselines : readValues(await store.get(name), name)
     const before = metadata.stores[name]
@@ -263,6 +297,7 @@ export async function rebindPathMoveMetadata(
   const activeContext = await assertContext(store, metadata)
   const values = readValues(await store.get('syncedFileShas'), 'syncedFileShas')
   const changes: Record<string, string> = Object.create(null)
+  const proofs: MovedFileProof[] = []
   const seen = new Set<string>()
   for (const entry of versions) {
     if (!entry || !validPath(entry.source) || !validPath(entry.target)
@@ -287,8 +322,16 @@ export async function rebindPathMoveMetadata(
       || !sourceVersion || !targetVersion || typeof current !== 'string'
       || normalizeRemoteVersion(current) !== sourceVersion) continue
     changes[target] = entry.targetVersion
+    // Local links may already have been rewritten. Only the verified MOVE
+    // snapshot describes the remote baseline for the next guarded upload.
+    if (/\.md$/i.test(target)) {
+      proofs.push({ metadataKey: metadataKey(activeContext, target), hash: entry.targetHash, version: entry.targetVersion })
+    }
   }
   if (!Object.keys(changes).length) return
+  if (activeContext.identity) {
+    await recordMovedFileSyncProofs(activeContext.identity, proofs, () => assertContext(store, metadata))
+  }
   await assertContext(store, metadata)
   for (const [path, version] of Object.entries(changes)) values[metadataKey(activeContext, path)] = version
   await store.set('syncedFileShas', values)

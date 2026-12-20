@@ -33,12 +33,16 @@ export async function fileSyncContentHash(content: string | Uint8Array): Promise
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+export function fileSyncProofKeyForMetadata(metadataKey: string, identity: string) {
+  return fileSyncContentHash(JSON.stringify([metadataKey, identity]))
+}
+
 /** Bind a receipt to the actual provider target, never merely a relative path. */
 export async function getFileSyncProofKey(path: string, platform: SyncPlatform): Promise<string | null> {
   const target = await getPathMoveConfiguration()
   if (!target || target.provider !== platform) return null
   const metadataKey = await getSyncMetadataKey(path, platform)
-  return fileSyncContentHash(JSON.stringify([metadataKey, target.identity]))
+  return fileSyncProofKeyForMetadata(metadataKey, target.identity)
 }
 
 export async function getFileSyncProof(key: string): Promise<FileSyncProof | null> {
@@ -66,6 +70,26 @@ export async function recordFileSyncProof(
   return operation
 }
 
+export type MovedFileProof = { metadataKey: string; hash: string; version: string }
+
+/** Serialize with old-path invalidations and persist directory moves in one batch. */
+export async function recordMovedFileSyncProofs(
+  identity: string, files: MovedFileProof[], assertCurrent: () => Promise<unknown>,
+) {
+  if (!files.length) return
+  const operation = writes.then(async () => {
+    const store = await Store.load('sync_file_proofs.json')
+    const keys = await Promise.all(files.map(file => fileSyncProofKeyForMetadata(file.metadataKey, identity)))
+    await assertCurrent()
+    for (const [index, { hash, version }] of files.entries()) {
+      await store.set(keys[index], { hash, version, updatedAt: Date.now() } satisfies FileSyncProof)
+    }
+    await store.save()
+  })
+  writes = operation.catch(() => undefined)
+  return operation
+}
+
 // A deleted file's path may be reused before its remote deletion is processed.
 // Keep the old SHA for the pending DELETE, but never authorize a PUT with it.
 // A tombstone also masks proofs in the old 'entries' store.
@@ -80,7 +104,7 @@ export async function invalidateFileSyncProofs(
     const target = await getPathMoveConfiguration()
     if (!target || target.provider !== platform) return
     const context = await getSyncMetadataKey('', platform)
-    const keyFor = (key: string) => fileSyncContentHash(JSON.stringify([key, target.identity]))
+    const keyFor = (key: string) => fileSyncProofKeyForMetadata(key, target.identity)
     if (expectedScope && await keyFor(context) !== expectedScope) return
     const [workspace, provider, repo] = JSON.parse(context) as string[]
     const paths = new Set([path])

@@ -5,6 +5,7 @@ import { getCurrentEditorWorkspaceRoot } from '@/lib/editor-deactivation'
 import { getFilePathOptions } from "@/lib/workspace"
 import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
 import { withWorkspacePathMove, withWorkspacePathMoves } from '@/lib/sync/workspace-path-moves'
+import { getSyncPushQueue } from '@/lib/sync/sync-push-queue'
 import { rewriteWorkspaceMarkdownMediaPaths, type LinkRewriteOptions, type PendingMediaPathUpdate, type WorkspacePathMove } from '@/lib/markdown-media-path'
 import useArticleStore from '@/stores/article'
 
@@ -188,6 +189,7 @@ export async function moveFileManagerPaths(plans: WorkspacePathMove[], options: 
   await withWorkspacePathMoves(moves.map(plan => ({ source: plan.sourcePath, target: plan.targetPath })), async () => {
     await options.beforeMove?.()
     const moved: WorkspacePathMove[] = []
+    let updates: PendingMediaPathUpdate[]
     try {
       for (const plan of moves) {
         options.assertCurrent?.()
@@ -196,7 +198,7 @@ export async function moveFileManagerPaths(plans: WorkspacePathMove[], options: 
           options.assertCurrent, () => moved.push(plan))
         if (!result.moved) throw new Error(plan.targetPath)
       }
-      const updates = await rewriteWorkspaceMarkdownMediaPaths(moves, options)
+      updates = await rewriteWorkspaceMarkdownMediaPaths(moves, options)
       await options.committed?.(updates)
     } catch (error) {
       let failed = false
@@ -210,6 +212,9 @@ export async function moveFileManagerPaths(plans: WorkspacePathMove[], options: 
       if (failed) throw new MoveRollbackError()
       throw error
     }
+    // MOVE preserves the remote bytes. Queue link edits separately; uploads
+    // wait for the move journal and check the accepted remote version.
+    for (const update of updates) getSyncPushQueue().addTask(update.path)
   }, moves.length === 1)
 }
 

@@ -41,7 +41,10 @@ export async function getCurrentSyncContext(target?: string) {
   }
 }
 
+export function syncMetadataKey(context: { workspaceKey: string; provider?: string; repo: string }, path: string) {
+  return JSON.stringify([context.workspaceKey, context.provider || 'github', context.repo, path])
+}
+
 export async function getSyncMetadataKey(path: string, target?: string) {
-  const context = await getCurrentSyncContext(target)
-  return JSON.stringify([context.workspaceKey, context.provider, context.repo, path])
+  return syncMetadataKey(await getCurrentSyncContext(target), path)
 }

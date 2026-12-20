@@ -5,7 +5,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Store } from '@tauri-apps/plugin-store'
 import { hasText, readText } from 'tauri-plugin-clipboard-api'
 import { useTranslations } from 'next-intl'
-import { ThemeProvider } from '@/components/theme-provider'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
@@ -175,78 +174,76 @@ export default function QuickRecordPage() {
   }
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-      <main className="flex h-dvh flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground">
-        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <form className="flex min-h-0 flex-1 flex-col gap-3" onSubmit={event => {
+    <main className="flex h-dvh flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground">
+      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+      <form className="flex min-h-0 flex-1 flex-col gap-3" onSubmit={event => {
+        event.preventDefault()
+        void save()
+      }} onKeyDown={event => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          void hideQuickRecordWindow()
+        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
           event.preventDefault()
           void save()
-        }} onKeyDown={event => {
-          if (event.defaultPrevented || event.nativeEvent.isComposing) return
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            void hideQuickRecordWindow()
-          } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-            event.preventDefault()
-            void save()
-          }
-        }}>
-          <Field className="min-h-24 flex-1">
-            <FieldLabel htmlFor="quick-record-text" className="sr-only">{t('record.mark.text.title')}</FieldLabel>
-            <Textarea ref={inputRef} id="quick-record-text" className="h-full min-h-24 flex-1 resize-none [field-sizing:fixed]"
-              value={text} disabled={saving || uncertain} onChange={event => changeText(event.target.value)} />
+        }
+      }}>
+        <Field className="min-h-24 flex-1">
+          <FieldLabel htmlFor="quick-record-text" className="sr-only">{t('record.mark.text.title')}</FieldLabel>
+          <Textarea ref={inputRef} id="quick-record-text" className="h-full min-h-24 flex-1 resize-none [field-sizing:fixed]"
+            value={text} disabled={saving || uncertain} onChange={event => changeText(event.target.value)} />
+        </Field>
+        {context && <RecordSaveTarget
+          selectedTagId={tagId}
+          tags={context.tags}
+          disabled={loading || saving || uncertain}
+          onCreatingChange={setCreatingTag}
+          onTagChange={value => {
+            tagRef.current = value
+            setTagId(value)
+            persistDraft()
+          }}
+          onCreateTag={async name => {
+            const response = await requestQuickRecord({ id: crypto.randomUUID(), action: 'createTag', tagName: name })
+            const tag = response.createdTag
+            if (!tag) throw new Error('createTag')
+            tagRef.current = tag.id
+            setTagId(tag.id)
+            setContext(current => current ? {
+              ...current,
+              tags: [...current.tags.filter(item => item.id !== tag.id), tag],
+            } : current)
+            persistDraft()
+            return tag
+          }}
+        />}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+          <Field orientation="horizontal" className="w-auto">
+            <Checkbox id="quick-record-clipboard" checked={autoRead} disabled={loading || saving || uncertain}
+              onCheckedChange={async checked => {
+                const value = checked === true
+                setAutoRead(value)
+                try {
+                  const store = await Store.load('store.json')
+                  await store.set('autoReadClipboard', value)
+                  await store.save()
+                  if (value) await readClipboard()
+                } catch { setError(t('common.error')) }
+              }} />
+            <FieldLabel htmlFor="quick-record-clipboard">{t('record.mark.text.autoReadClipboard')}</FieldLabel>
           </Field>
-          {context && <RecordSaveTarget
-            selectedTagId={tagId}
-            tags={context.tags}
-            disabled={loading || saving || uncertain}
-            onCreatingChange={setCreatingTag}
-            onTagChange={value => {
-              tagRef.current = value
-              setTagId(value)
-              persistDraft()
-            }}
-            onCreateTag={async name => {
-              const response = await requestQuickRecord({ id: crypto.randomUUID(), action: 'createTag', tagName: name })
-              const tag = response.createdTag
-              if (!tag) throw new Error('createTag')
-              tagRef.current = tag.id
-              setTagId(tag.id)
-              setContext(current => current ? {
-                ...current,
-                tags: [...current.tags.filter(item => item.id !== tag.id), tag],
-              } : current)
-              persistDraft()
-              return tag
-            }}
-          />}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
-            <Field orientation="horizontal" className="w-auto">
-              <Checkbox id="quick-record-clipboard" checked={autoRead} disabled={loading || saving || uncertain}
-                onCheckedChange={async checked => {
-                  const value = checked === true
-                  setAutoRead(value)
-                  try {
-                    const store = await Store.load('store.json')
-                    await store.set('autoReadClipboard', value)
-                    await store.save()
-                    if (value) await readClipboard()
-                  } catch { setError(t('common.error')) }
-                }} />
-              <FieldLabel htmlFor="quick-record-clipboard">{t('record.mark.text.autoReadClipboard')}</FieldLabel>
-            </Field>
-            <div className="ml-auto flex items-center gap-3">
-              <span className="text-xs text-muted-foreground">{t('record.mark.text.characterCount', { count: text.length })}</span>
-              {!context && !loading
-                ? <Button type="button" onClick={() => void prepare()}>{t('quickRecordWindow.retry')}</Button>
-                : <Button type="submit" disabled={loading || saving || creatingTag || !text.trim() || !tagId}>
-                  {(loading || saving) && <Spinner data-icon="inline-start" />}
-                  {uncertain ? t('quickRecordWindow.retry') : t('record.mark.text.save')}
-                </Button>}
-            </div>
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-xs text-muted-foreground">{t('record.mark.text.characterCount', { count: text.length })}</span>
+            {!context && !loading
+              ? <Button type="button" onClick={() => void prepare()}>{t('quickRecordWindow.retry')}</Button>
+              : <Button type="submit" disabled={loading || saving || creatingTag || !text.trim() || !tagId}>
+                {(loading || saving) && <Spinner data-icon="inline-start" />}
+                {uncertain ? t('quickRecordWindow.retry') : t('record.mark.text.save')}
+              </Button>}
           </div>
-        </form>
-      </main>
-    </ThemeProvider>
+        </div>
+      </form>
+    </main>
   )
 }

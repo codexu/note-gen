@@ -1,7 +1,6 @@
 'use client'
 
 import { FileOperationDialogs } from './main/file/file-operation-dialogs'
-import { ThemeProvider } from "@/components/theme-provider"
 import { CloseBehaviorGuard } from "@/components/close-behavior-guard"
 import useSettingStore from "@/stores/setting"
 import { useEffect, useRef, useState } from "react";
@@ -530,32 +529,25 @@ export default function RootLayout({
   }, [pathname, router])
 
   return (
-    <ThemeProvider
-      attribute="class"
-      defaultTheme="system"
-      enableSystem
-      disableTransitionOnChange
-    >
-      <TextSizeProvider>
-        <TitleBar minimal={showSetup} menuReady={pluginsReady} />
-        {!showSetup && <AppStatus />}
-        <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
-          <FileOperationDialogs />
-          {children}
-        </main>
-        {!showSetup && <SettingsDialog />}
-        <InitialSetupScreen ready={pluginsReady} />
-        <SyncConfirmDialog />
-        <MemoryAutoNotifications />
-        {pluginsReady && !showSetup && <ChatScheduleRuntime />}
-        <WebClipperBridge />
-        <DesktopScreenshotBridge ready={pluginsReady} />
-        <LocalMcpBridge />
-        <PluginHostBridge ready={pluginsReady} locale={currentLocale} />
-        <PluginCommandPalette />
-        <PluginDialogHost />
-        <CloseBehaviorGuard />
-      </TextSizeProvider>
-    </ThemeProvider>
+    <TextSizeProvider>
+      <TitleBar minimal={showSetup} menuReady={pluginsReady} />
+      {!showSetup && <AppStatus />}
+      <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
+        <FileOperationDialogs />
+        {children}
+      </main>
+      {!showSetup && <SettingsDialog />}
+      <InitialSetupScreen ready={pluginsReady} />
+      <SyncConfirmDialog />
+      <MemoryAutoNotifications />
+      {pluginsReady && !showSetup && <ChatScheduleRuntime />}
+      <WebClipperBridge />
+      <DesktopScreenshotBridge ready={pluginsReady} />
+      <LocalMcpBridge />
+      <PluginHostBridge ready={pluginsReady} locale={currentLocale} />
+      <PluginCommandPalette />
+      <PluginDialogHost />
+      <CloseBehaviorGuard />
+    </TextSizeProvider>
   );
 }

@@ -8,6 +8,7 @@ import emitter from "@/lib/emitter";
 import type { WikiRelatedFilesRequest } from "@/components/wiki/wiki-related-files";
 import { NextIntlProvider } from "@/components/providers/NextIntlProvider";
 import Script from "next/script";
+import { ThemeProvider } from "@/components/theme-provider";
 import { getSyncPushQueue } from "@/lib/sync/sync-push-queue";
 import { ConsoleFilter } from "@/components/console-filter";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -69,16 +70,18 @@ export default function RootLayout({
           <ConsoleFilter />
           <DeveloperModeController />
           <CustomCssController />
-          <Suspense>
-            <TooltipProvider>
-              <NextIntlProvider>
-                <AppLockGate>
-                  <AppRuntime>{children}</AppRuntime>
-                </AppLockGate>
-              </NextIntlProvider>
-            </TooltipProvider>
-          </Suspense>
-          <Toaster closeButton richColors position="top-center" />
+          <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+            <Suspense>
+              <TooltipProvider>
+                <NextIntlProvider>
+                  <AppLockGate>
+                    <AppRuntime>{children}</AppRuntime>
+                  </AppLockGate>
+                </NextIntlProvider>
+              </TooltipProvider>
+            </Suspense>
+            <Toaster closeButton richColors position="top-center" />
+          </ThemeProvider>
         </body>
       </html>
     </>

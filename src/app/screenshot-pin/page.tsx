@@ -10,7 +10,6 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { writeFile } from '@tauri-apps/plugin-fs'
 import { Check, Copy, Download, NotebookPen, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { ThemeProvider } from '@/components/theme-provider'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -303,46 +302,44 @@ export default function ScreenshotPinPage() {
   const sourceScale = context && context.scaleFactor > 0 ? context.scaleFactor : 1
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-      <main className="fixed inset-0 flex overflow-hidden border bg-background text-foreground select-none" aria-label={t('title')} aria-busy={busy}
-        onPointerEnter={() => setToolbarVisible(true)} onPointerLeave={() => setToolbarVisible(false)}
-        onFocusCapture={event => { if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) setToolbarVisible(true) }}>
-        <div role="toolbar" aria-label={t('title')} className={cn('absolute inset-x-0 top-0 z-20 flex h-11 items-center gap-1 border-b bg-background/95 px-1 transition-opacity', toolbarVisible ? 'opacity-100' : 'pointer-events-none opacity-0')}
-          onContextMenu={event => event.preventDefault()} onPointerDown={event => {
-            if (event.button !== 0 || busyRef.current || !(event.target instanceof Element) || event.target.closest('button')) return
-            event.preventDefault()
-            dragWindow()
-          }}>
-          <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
-            <div className="flex min-w-max items-center gap-1">
-              <ActionButton label={t(recordState === 'saved' ? 'recordSaved' : recordState === 'pending' ? 'savingRecord' : 'saveRecord')} disabled={!loaded || busy || recordState === 'saved'} onClick={() => void performAction('record')}>
-                {recordState === 'saved' ? <Check data-icon="inline-start" /> : recordState === 'pending' ? <Spinner aria-label={t('savingRecord')} /> : <NotebookPen data-icon="inline-start" />}
-              </ActionButton>
-              <ActionButton label={t('copy')} disabled={!loaded || busy} onClick={() => void performAction('copy')}>
-                {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-              </ActionButton>
-              <ActionButton label={t('save')} disabled={!loaded || busy} onClick={() => void performAction('save')}><Download data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('zoomOut')} disabled={!loaded || busy} onClick={() => changeZoom(1 / 1.1)}><ZoomOut data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('resetZoom')} disabled={!loaded || busy} onClick={() => resize(1)}><RotateCcw data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('zoomIn')} disabled={!loaded || busy} onClick={() => changeZoom(1.1)}><ZoomIn data-icon="inline-start" /></ActionButton>
-              <span className="px-1 text-xs tabular-nums" aria-label={t('zoomLabel', { percent: Math.round(zoom * 100) })}>{Math.round(zoom * 100)}%</span>
-              {busy && <Spinner aria-label={t('loading')} />}
-            </div>
+    <main className="fixed inset-0 flex overflow-hidden border bg-background text-foreground select-none" aria-label={t('title')} aria-busy={busy}
+      onPointerEnter={() => setToolbarVisible(true)} onPointerLeave={() => setToolbarVisible(false)}
+      onFocusCapture={event => { if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) setToolbarVisible(true) }}>
+      <div role="toolbar" aria-label={t('title')} className={cn('absolute inset-x-0 top-0 z-20 flex h-11 items-center gap-1 border-b bg-background/95 px-1 transition-opacity', toolbarVisible ? 'opacity-100' : 'pointer-events-none opacity-0')}
+        onContextMenu={event => event.preventDefault()} onPointerDown={event => {
+          if (event.button !== 0 || busyRef.current || !(event.target instanceof Element) || event.target.closest('button')) return
+          event.preventDefault()
+          dragWindow()
+        }}>
+        <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+          <div className="flex min-w-max items-center gap-1">
+            <ActionButton label={t(recordState === 'saved' ? 'recordSaved' : recordState === 'pending' ? 'savingRecord' : 'saveRecord')} disabled={!loaded || busy || recordState === 'saved'} onClick={() => void performAction('record')}>
+              {recordState === 'saved' ? <Check data-icon="inline-start" /> : recordState === 'pending' ? <Spinner aria-label={t('savingRecord')} /> : <NotebookPen data-icon="inline-start" />}
+            </ActionButton>
+            <ActionButton label={t('copy')} disabled={!loaded || busy} onClick={() => void performAction('copy')}>
+              {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+            </ActionButton>
+            <ActionButton label={t('save')} disabled={!loaded || busy} onClick={() => void performAction('save')}><Download data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('zoomOut')} disabled={!loaded || busy} onClick={() => changeZoom(1 / 1.1)}><ZoomOut data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('resetZoom')} disabled={!loaded || busy} onClick={() => resize(1)}><RotateCcw data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('zoomIn')} disabled={!loaded || busy} onClick={() => changeZoom(1.1)}><ZoomIn data-icon="inline-start" /></ActionButton>
+            <span className="px-1 text-xs tabular-nums" aria-label={t('zoomLabel', { percent: Math.round(zoom * 100) })}>{Math.round(zoom * 100)}%</span>
+            {busy && <Spinner aria-label={t('loading')} />}
           </div>
-          <ActionButton label={t('close')} className="shrink-0" disabled={busy} onClick={() => void close()}><X data-icon="inline-start" /></ActionButton>
         </div>
-        <div ref={imageAreaRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden" title={t('hint')}
-          onPointerDown={event => { if (event.button === 0) { event.preventDefault(); dragWindow() } }}
-          onDoubleClick={() => resize(1)} onContextMenu={event => event.preventDefault()} style={{ cursor: busy ? 'wait' : 'grab' }}>
-          {context && <img src={convertFileSrc(context.imagePath)} alt={t('imageAlt')} draggable={false} className="pointer-events-none shrink-0 object-contain"
-            style={{ width: context.imageWidth / sourceScale * zoom, height: context.imageHeight / sourceScale * zoom, maxWidth: '100%', maxHeight: '100%' }}
-            onLoad={() => { setLoaded(true); updateZoom(); void showWindow() }}
-            onError={() => { setError(t('loadError')); void showWindow() }} />}
-          {!loaded && !error && <div className="absolute inset-0 flex items-center justify-center"><Spinner aria-label={t('loading')} /></div>}
-          {error && <div className="pointer-events-none absolute inset-x-2 bottom-2 max-h-full overflow-auto"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
-          <span role="status" className="sr-only">{recordState === 'saved' ? t('recordSaved') : recordState === 'pending' ? t('savingRecord') : copied ? t('copied') : ''}</span>
-        </div>
-      </main>
-    </ThemeProvider>
+        <ActionButton label={t('close')} className="shrink-0" disabled={busy} onClick={() => void close()}><X data-icon="inline-start" /></ActionButton>
+      </div>
+      <div ref={imageAreaRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden" title={t('hint')}
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); dragWindow() } }}
+        onDoubleClick={() => resize(1)} onContextMenu={event => event.preventDefault()} style={{ cursor: busy ? 'wait' : 'grab' }}>
+        {context && <img src={convertFileSrc(context.imagePath)} alt={t('imageAlt')} draggable={false} className="pointer-events-none shrink-0 object-contain"
+          style={{ width: context.imageWidth / sourceScale * zoom, height: context.imageHeight / sourceScale * zoom, maxWidth: '100%', maxHeight: '100%' }}
+          onLoad={() => { setLoaded(true); updateZoom(); void showWindow() }}
+          onError={() => { setError(t('loadError')); void showWindow() }} />}
+        {!loaded && !error && <div className="absolute inset-0 flex items-center justify-center"><Spinner aria-label={t('loading')} /></div>}
+        {error && <div className="pointer-events-none absolute inset-x-2 bottom-2 max-h-full overflow-auto"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
+        <span role="status" className="sr-only">{recordState === 'saved' ? t('recordSaved') : recordState === 'pending' ? t('savingRecord') : copied ? t('copied') : ''}</span>
+      </div>
+    </main>
   )
 }

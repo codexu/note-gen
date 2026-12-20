@@ -1,6 +1,5 @@
 'use client'
 
-import { ThemeProvider } from "@/components/theme-provider"
 import useSettingStore from "@/stores/setting"
 import { useEffect, useState } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
@@ -270,69 +269,62 @@ export default function RootLayout({
 
   return (
     <MobileModeProvider mobile>
-      <ThemeProvider
-        attribute="class"
-        defaultTheme="system"
-        enableSystem
-        disableTransitionOnChange
-      >
-        <TextSizeProvider>
-          <MobileViewport />
-          <MobileStatusBar />
-          <AppStatus />
-          <TooltipProvider>
-            <div inert={showSetup} aria-hidden={showSetup} className="mobile-app-shell flex flex-col">
-              <main className="mobile-app-main flex flex-1 w-full overflow-clip">
-                {hasWritingCache ? (
-                  <div
-                    className={isWritingRoute ? "h-full w-full min-w-0" : "hidden"}
-                    aria-hidden={!isWritingRoute}
-                  >
-                    <WritingScreen isActive={isWritingRoute} />
-                  </div>
-                ) : null}
-                {cachedMarkId !== null ? (
-                  <div
-                    className={isRecordDetailRoute ? "h-full w-full min-w-0" : "hidden"}
-                    aria-hidden={!isRecordDetailRoute}
-                  >
-                    <MobileRecordDetail markId={cachedMarkId} isActive={isRecordDetailRoute} />
-                  </div>
-                ) : null}
-                {cachedCanvasId ? (
-                  <div
-                    className={isCanvasEditorRoute ? "h-full w-full min-w-0" : "hidden"}
-                    aria-hidden={!isCanvasEditorRoute}
-                  >
-                    <MobileCanvasEditorScreen canvasId={cachedCanvasId} />
-                  </div>
-                ) : null}
-                {!usesCachedRoute ? children : null}
-              </main>
-              {!hideFootbar ? (
-                <div className="mobile-footbar">
-                  <AppFootbar />
+      <TextSizeProvider>
+        <MobileViewport />
+        <MobileStatusBar />
+        <AppStatus />
+        <TooltipProvider>
+          <div inert={showSetup} aria-hidden={showSetup} className="mobile-app-shell flex flex-col">
+            <main className="mobile-app-main flex flex-1 w-full overflow-clip">
+              {hasWritingCache ? (
+                <div
+                  className={isWritingRoute ? "h-full w-full min-w-0" : "hidden"}
+                  aria-hidden={!isWritingRoute}
+                >
+                  <WritingScreen isActive={isWritingRoute} />
                 </div>
               ) : null}
-            </div>
-            {/* 隐藏的记录工具组件，用于监听事件 */}
-            <div inert={showSetup} className="absolute opacity-0 pointer-events-none -z-50">
-              <ControlText setupCapturePath="/mobile/record" showTrigger={false} />
-              <ControlRecording />
-              <ControlImage />
-              <ControlLink />
-              <ControlFile androidImportReady={pluginsReady && setupHydrated && !setupVisible} />
-              <ControlTodo />
-            </div>
-          </TooltipProvider>
-          <SyncConfirmDialog />
-          <InitialSetupScreen ready={pluginsReady} />
-          <MobileUpdateChecker />
-          <MemoryAutoNotifications />
-          {pluginsReady && !showSetup && <ChatScheduleRuntime />}
-          <PluginHostBridge ready={pluginsReady} locale={currentLocale} />
-        </TextSizeProvider>
-      </ThemeProvider>
+              {cachedMarkId !== null ? (
+                <div
+                  className={isRecordDetailRoute ? "h-full w-full min-w-0" : "hidden"}
+                  aria-hidden={!isRecordDetailRoute}
+                >
+                  <MobileRecordDetail markId={cachedMarkId} isActive={isRecordDetailRoute} />
+                </div>
+              ) : null}
+              {cachedCanvasId ? (
+                <div
+                  className={isCanvasEditorRoute ? "h-full w-full min-w-0" : "hidden"}
+                  aria-hidden={!isCanvasEditorRoute}
+                >
+                  <MobileCanvasEditorScreen canvasId={cachedCanvasId} />
+                </div>
+              ) : null}
+              {!usesCachedRoute ? children : null}
+            </main>
+            {!hideFootbar ? (
+              <div className="mobile-footbar">
+                <AppFootbar />
+              </div>
+            ) : null}
+          </div>
+          {/* 隐藏的记录工具组件，用于监听事件 */}
+          <div inert={showSetup} className="absolute opacity-0 pointer-events-none -z-50">
+            <ControlText setupCapturePath="/mobile/record" showTrigger={false} />
+            <ControlRecording />
+            <ControlImage />
+            <ControlLink />
+            <ControlFile androidImportReady={pluginsReady && setupHydrated && !setupVisible} />
+            <ControlTodo />
+          </div>
+        </TooltipProvider>
+        <SyncConfirmDialog />
+        <InitialSetupScreen ready={pluginsReady} />
+        <MobileUpdateChecker />
+        <MemoryAutoNotifications />
+        {pluginsReady && !showSetup && <ChatScheduleRuntime />}
+        <PluginHostBridge ready={pluginsReady} locale={currentLocale} />
+      </TextSizeProvider>
     </MobileModeProvider>
   );
 }

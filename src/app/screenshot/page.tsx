@@ -9,7 +9,6 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { writeFile } from '@tauri-apps/plugin-fs'
 import { ArrowUpRight, Check, Circle, Copy, Download, MousePointer2, Pencil, Pin, Redo2, ScanLine, Square, Type, Undo2, X } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { ThemeProvider } from '@/components/theme-provider'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -561,110 +560,108 @@ export default function ScreenshotPage() {
   const canRedo = historyRef.current.future.length > 0
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-      <main ref={surfaceRef} tabIndex={-1} className="fixed inset-0 isolate touch-none overflow-hidden bg-background text-foreground outline-none select-none"
-        aria-label={t('title')} aria-busy={busy} style={{ cursor: busy ? 'wait' : tool === 'select' && selection ? 'move' : 'crosshair' }}
-        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={event => pointerUp(event)} onPointerCancel={event => pointerUp(event, true)}
-        onLostPointerCapture={event => pointerUp(event, true)}
-        onContextMenu={event => { event.preventDefault(); void cancel() }}
-        onDoubleClick={event => {
-          if (busy || dragging || !ready || selection && tool !== 'select' || (event.target as HTMLElement).closest('[data-screenshot-controls], [data-selection-handle]')) return
-          if (!selection) commit({ selection: { x: 0, y: 0, ...viewport }, annotations: [] })
-          else if (within({ x: event.clientX, y: event.clientY }, selection)) void performAction('record')
-        }}>
-        <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 size-full" aria-hidden="true" />
+    <main ref={surfaceRef} tabIndex={-1} className="fixed inset-0 isolate touch-none overflow-hidden bg-background text-foreground outline-none select-none"
+      aria-label={t('title')} aria-busy={busy} style={{ cursor: busy ? 'wait' : tool === 'select' && selection ? 'move' : 'crosshair' }}
+      onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={event => pointerUp(event)} onPointerCancel={event => pointerUp(event, true)}
+      onLostPointerCapture={event => pointerUp(event, true)}
+      onContextMenu={event => { event.preventDefault(); void cancel() }}
+      onDoubleClick={event => {
+        if (busy || dragging || !ready || selection && tool !== 'select' || (event.target as HTMLElement).closest('[data-screenshot-controls], [data-selection-handle]')) return
+        if (!selection) commit({ selection: { x: 0, y: 0, ...viewport }, annotations: [] })
+        else if (within({ x: event.clientX, y: event.clientY }, selection)) void performAction('record')
+      }}>
+      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 size-full" aria-hidden="true" />
 
-        {selection && <div className="pointer-events-none absolute border border-primary" style={{ left: selection.x, top: selection.y, width: selection.width, height: selection.height }}>
-          {!dragging && !busy && HANDLES.map(item => (
-            <div key={item.handle} data-selection-handle={item.handle} aria-hidden="true"
-              className="pointer-events-auto absolute size-3 -translate-x-1/2 -translate-y-1/2 border border-primary bg-background"
-              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, cursor: item.cursor }} />
-          ))}
-          {pixels && <Badge variant="secondary" className="absolute left-0" style={{ top: selection.y >= 28 ? -27 : 4 }}>{t('pixelSize', pixels)}</Badge>}
-        </div>}
+      {selection && <div className="pointer-events-none absolute border border-primary" style={{ left: selection.x, top: selection.y, width: selection.width, height: selection.height }}>
+        {!dragging && !busy && HANDLES.map(item => (
+          <div key={item.handle} data-selection-handle={item.handle} aria-hidden="true"
+            className="pointer-events-auto absolute size-3 -translate-x-1/2 -translate-y-1/2 border border-primary bg-background"
+            style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, cursor: item.cursor }} />
+        ))}
+        {pixels && <Badge variant="secondary" className="absolute left-0" style={{ top: selection.y >= 28 ? -27 : 4 }}>{t('pixelSize', pixels)}</Badge>}
+      </div>}
 
-        {!selection && <div data-screenshot-controls className="pointer-events-none absolute inset-x-4 top-4 flex items-center justify-end" style={{ cursor: 'default' }}>
-          <ActionButton label={t('cancel')} variant="secondary" className="pointer-events-auto" onClick={() => void cancel()}><X data-icon="inline-start" /></ActionButton>
-        </div>}
+      {!selection && <div data-screenshot-controls className="pointer-events-none absolute inset-x-4 top-4 flex items-center justify-end" style={{ cursor: 'default' }}>
+        <ActionButton label={t('cancel')} variant="secondary" className="pointer-events-auto" onClick={() => void cancel()}><X data-icon="inline-start" /></ActionButton>
+      </div>}
 
-        {error && <div data-screenshot-controls className="absolute inset-x-4 top-16 mx-auto max-w-lg" style={{ cursor: 'default' }}>
-          <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
-        </div>}
+      {error && <div data-screenshot-controls className="absolute inset-x-4 top-16 mx-auto max-w-lg" style={{ cursor: 'default' }}>
+        <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+      </div>}
 
-        {selection && !dragging && <div ref={toolbarRef} data-screenshot-controls role="region" aria-label={t('title')}
-          className="absolute flex max-h-[calc(100dvh-16px)] flex-col gap-2 overflow-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-xl"
-          style={{ left: toolbarLeft, top: toolbarTop, width: Math.min(660, Math.max(0, viewport.width - 16)), cursor: 'default' }}>
-          <div className="flex flex-wrap items-center gap-1">
-            <ToggleGroup type="single" value={tool} spacing={0} disabled={busy}
-              aria-label={t('title')} onValueChange={value => { if (value) { commitText(); setTool(value as Tool) } }}>
-              {TOOLS.map(({ tool: value, icon: Icon, shortcut }) => (
-                <Tooltip key={value}>
-                  <TooltipTrigger asChild>
-                    <ToggleGroupItem value={value} aria-label={`${t(value)} (${shortcut})`}><Icon data-icon="inline-start" /></ToggleGroupItem>
-                  </TooltipTrigger>
-                  <TooltipContent>{t(value)} ({shortcut})</TooltipContent>
-                </Tooltip>
-              ))}
-            </ToggleGroup>
-            <Separator orientation="vertical" className="h-6" />
-            <ActionButton label={t('undo')} disabled={busy || !canUndo || Boolean(textDraft)} onClick={() => undo()}><Undo2 data-icon="inline-start" /></ActionButton>
-            <ActionButton label={t('redo')} disabled={busy || !canRedo || Boolean(textDraft)} onClick={() => undo(true)}><Redo2 data-icon="inline-start" /></ActionButton>
-            <div className="ml-auto flex items-center gap-1">
-              <ActionButton label={t('cancel')} disabled={busy} onClick={() => void cancel()}><X data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('copy')} disabled={busy} onClick={() => void performAction('copy')}><Copy data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('pin')} disabled={busy} onClick={() => void performAction('pin')}><Pin data-icon="inline-start" /></ActionButton>
-              <ActionButton label={t('saveFile')} disabled={busy} onClick={() => void performAction('file')}><Download data-icon="inline-start" /></ActionButton>
-              <Button type="button" disabled={busy} onClick={() => void performAction('record')}>
-                {busy ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}
-                {busy ? t('saving') : t('saveRecord')}
-              </Button>
-            </div>
+      {selection && !dragging && <div ref={toolbarRef} data-screenshot-controls role="region" aria-label={t('title')}
+        className="absolute flex max-h-[calc(100dvh-16px)] flex-col gap-2 overflow-auto rounded-xl border bg-popover p-2 text-popover-foreground shadow-xl"
+        style={{ left: toolbarLeft, top: toolbarTop, width: Math.min(660, Math.max(0, viewport.width - 16)), cursor: 'default' }}>
+        <div className="flex flex-wrap items-center gap-1">
+          <ToggleGroup type="single" value={tool} spacing={0} disabled={busy}
+            aria-label={t('title')} onValueChange={value => { if (value) { commitText(); setTool(value as Tool) } }}>
+            {TOOLS.map(({ tool: value, icon: Icon, shortcut }) => (
+              <Tooltip key={value}>
+                <TooltipTrigger asChild>
+                  <ToggleGroupItem value={value} aria-label={`${t(value)} (${shortcut})`}><Icon data-icon="inline-start" /></ToggleGroupItem>
+                </TooltipTrigger>
+                <TooltipContent>{t(value)} ({shortcut})</TooltipContent>
+              </Tooltip>
+            ))}
+          </ToggleGroup>
+          <Separator orientation="vertical" className="h-6" />
+          <ActionButton label={t('undo')} disabled={busy || !canUndo || Boolean(textDraft)} onClick={() => undo()}><Undo2 data-icon="inline-start" /></ActionButton>
+          <ActionButton label={t('redo')} disabled={busy || !canRedo || Boolean(textDraft)} onClick={() => undo(true)}><Redo2 data-icon="inline-start" /></ActionButton>
+          <div className="ml-auto flex items-center gap-1">
+            <ActionButton label={t('cancel')} disabled={busy} onClick={() => void cancel()}><X data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('copy')} disabled={busy} onClick={() => void performAction('copy')}><Copy data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('pin')} disabled={busy} onClick={() => void performAction('pin')}><Pin data-icon="inline-start" /></ActionButton>
+            <ActionButton label={t('saveFile')} disabled={busy} onClick={() => void performAction('file')}><Download data-icon="inline-start" /></ActionButton>
+            <Button type="button" disabled={busy} onClick={() => void performAction('record')}>
+              {busy ? <Spinner data-icon="inline-start" /> : <Check data-icon="inline-start" />}
+              {busy ? t('saving') : t('saveRecord')}
+            </Button>
           </div>
-          {tool !== 'select' && tool !== 'mosaic' && <div className="flex flex-wrap items-center gap-2">
-            <ToggleGroup type="single" value={color} spacing={0} size="sm" disabled={busy} aria-label={t('color')} onValueChange={value => { if (value) setColor(value) }}>
-              {COLORS.map(item => (
-                <ToggleGroupItem key={item.value} value={item.value} aria-label={t(item.name)} title={t(item.name)}>
-                  <span className="size-4 rounded-full border border-border" style={{ backgroundColor: item.value }} />
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-            <Field orientation="horizontal" className="ml-auto w-32">
-              <FieldLabel htmlFor="screenshot-width" className="sr-only">{t(tool === 'text' ? 'textSize' : 'lineWidth')}</FieldLabel>
-              <Slider id="screenshot-width" min={1} max={12} step={1} value={[lineWidth]} disabled={busy} aria-label={t(tool === 'text' ? 'textSize' : 'lineWidth')}
-                onValueChange={value => setLineWidth(value[0])} />
-              <span className="w-7 shrink-0 text-center text-xs tabular-nums">{tool === 'text' ? Math.max(14, lineWidth * 6) : lineWidth}</span>
-            </Field>
-          </div>}
-          {tool === 'mosaic' && <Field orientation="horizontal" className="w-44">
-            <FieldLabel htmlFor="screenshot-mosaic-width" className="sr-only">{t('lineWidth')}</FieldLabel>
-            <Slider id="screenshot-mosaic-width" min={1} max={12} step={1} value={[lineWidth]} disabled={busy} aria-label={t('lineWidth')}
+        </div>
+        {tool !== 'select' && tool !== 'mosaic' && <div className="flex flex-wrap items-center gap-2">
+          <ToggleGroup type="single" value={color} spacing={0} size="sm" disabled={busy} aria-label={t('color')} onValueChange={value => { if (value) setColor(value) }}>
+            {COLORS.map(item => (
+              <ToggleGroupItem key={item.value} value={item.value} aria-label={t(item.name)} title={t(item.name)}>
+                <span className="size-4 rounded-full border border-border" style={{ backgroundColor: item.value }} />
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <Field orientation="horizontal" className="ml-auto w-32">
+            <FieldLabel htmlFor="screenshot-width" className="sr-only">{t(tool === 'text' ? 'textSize' : 'lineWidth')}</FieldLabel>
+            <Slider id="screenshot-width" min={1} max={12} step={1} value={[lineWidth]} disabled={busy} aria-label={t(tool === 'text' ? 'textSize' : 'lineWidth')}
               onValueChange={value => setLineWidth(value[0])} />
-            <span className="w-7 shrink-0 text-center text-xs tabular-nums">{Math.max(10, lineWidth * 6)}</span>
-          </Field>}
-        </div>}
-
-        {textDraft && <div data-screenshot-controls className="absolute flex flex-col gap-2 rounded-lg border bg-popover p-2 text-popover-foreground shadow-xl"
-          style={{
-            left: Math.max(8, Math.min(viewport.width - 296, textDraft.point.x)),
-            top: Math.max(8, Math.min(viewport.height - 190, textDraft.point.y)),
-            width: Math.min(288, viewport.width - 16), cursor: 'default',
-          }}>
-          <Field>
-            <FieldLabel htmlFor="screenshot-text" className="sr-only">{t('text')}</FieldLabel>
-            <Textarea id="screenshot-text" ref={textRef} value={textDraft.text} placeholder={t('textPlaceholder')} disabled={busy} maxLength={4000} wrap="off"
-              className="max-h-48 resize-none" style={{ fontSize: Math.max(14, lineWidth * 6), lineHeight: 1.35 }}
-              onChange={event => updateTextDraft({ ...textDraft, text: event.target.value })}
-              onKeyDown={event => {
-                if (event.nativeEvent.isComposing) return
-                if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); commitText() }
-              }} />
+            <span className="w-7 shrink-0 text-center text-xs tabular-nums">{tool === 'text' ? Math.max(14, lineWidth * 6) : lineWidth}</span>
           </Field>
-          <div className="flex justify-end gap-2">
-            <Button type="button" size="sm" variant="ghost" onClick={() => updateTextDraft(null)}>{t('discardText')}</Button>
-            <Button type="button" size="sm" onClick={() => commitText()}>{t('addText')}</Button>
-          </div>
         </div>}
-      </main>
-    </ThemeProvider>
+        {tool === 'mosaic' && <Field orientation="horizontal" className="w-44">
+          <FieldLabel htmlFor="screenshot-mosaic-width" className="sr-only">{t('lineWidth')}</FieldLabel>
+          <Slider id="screenshot-mosaic-width" min={1} max={12} step={1} value={[lineWidth]} disabled={busy} aria-label={t('lineWidth')}
+            onValueChange={value => setLineWidth(value[0])} />
+          <span className="w-7 shrink-0 text-center text-xs tabular-nums">{Math.max(10, lineWidth * 6)}</span>
+        </Field>}
+      </div>}
+
+      {textDraft && <div data-screenshot-controls className="absolute flex flex-col gap-2 rounded-lg border bg-popover p-2 text-popover-foreground shadow-xl"
+        style={{
+          left: Math.max(8, Math.min(viewport.width - 296, textDraft.point.x)),
+          top: Math.max(8, Math.min(viewport.height - 190, textDraft.point.y)),
+          width: Math.min(288, viewport.width - 16), cursor: 'default',
+        }}>
+        <Field>
+          <FieldLabel htmlFor="screenshot-text" className="sr-only">{t('text')}</FieldLabel>
+          <Textarea id="screenshot-text" ref={textRef} value={textDraft.text} placeholder={t('textPlaceholder')} disabled={busy} maxLength={4000} wrap="off"
+            className="max-h-48 resize-none" style={{ fontSize: Math.max(14, lineWidth * 6), lineHeight: 1.35 }}
+            onChange={event => updateTextDraft({ ...textDraft, text: event.target.value })}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); commitText() }
+            }} />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={() => updateTextDraft(null)}>{t('discardText')}</Button>
+          <Button type="button" size="sm" onClick={() => commitText()}>{t('addText')}</Button>
+        </div>
+      </div>}
+    </main>
   )
 }

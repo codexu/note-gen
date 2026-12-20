@@ -10,7 +10,7 @@ import { webdavListObjects } from '@/lib/sync/webdav'
 import { androidCloudFolderWorkspaceList, supportsCloudFolderWorkspace, type CloudFolderObject } from '@/lib/sync/cloud-folder'
 import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import { updateTransfer, useSyncActivity } from './sync-activity'
-import { calculateFileSha, hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-sync'
+import { calculateFileSha, getLocalFileMetadata, getLocalRecordedSha, hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-sync'
 import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-manager'
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
@@ -38,7 +38,9 @@ import { buildRemotePathsToLoad } from './article-remote-sync'
 import { debugSyncPath } from '@/lib/sync/remote-file'
 import type { Mark } from '@/db/marks'
 import { getRecordTabName } from '@/app/core/main/mark/mark-record-tab'
-import { getCurrentSyncContext } from '@/lib/sync/sync-context'
+import { getCurrentSyncContext, getSyncMetadataKey } from '@/lib/sync/sync-context'
+import { getPathMoveConfiguration } from '@/lib/sync/path-move-configuration'
+import { captureFileSyncWorkspaceGuard, fileSyncProofKeyForMetadata, getFileSyncProof, getFileSyncProofKey } from '@/lib/sync/file-sync-proof'
 import {
   getCloudFolderTreeCacheTargetKey,
   readCloudFolderTreeCache,
@@ -68,6 +70,7 @@ type SyncPushCompletedEvent = Events['sync-push-completed']
 type SyncPushCompletedListener = (event: SyncPushCompletedEvent) => void
 
 type ArticleSyncListenerGlobal = typeof globalThis & {
+  __noteGenArticleSyncUnsubscribe?: () => void
   __noteGenArticleSyncPushCompletedListener?: SyncPushCompletedListener
 }
 
@@ -1270,6 +1273,49 @@ interface NoteState {
   loadAllArticle: (signal?: AbortSignal) => Promise<boolean>
 }
 
+// A completed transfer describes a particular revision. A save or a late
+// filesystem notification can arrive before the tree consumes that result.
+const treeSyncChecks = new Map<string, symbol>()
+
+function reconcileSyncedFile(path: string, expectedVersion?: string) {
+  const file = getCurrentFolder(path, useArticleStore.getState().fileTree)
+  if (!file?.isFile || !isSyncTextPath(path)) return
+  if (expectedVersion && !file.syncDirty && !file.syncError && !treeSyncChecks.has(path)) return
+  const { scope, files } = useSyncActivity.getState()
+  const transfer = files.get(path)
+  const workspaceCurrent = captureFileSyncWorkspaceGuard()
+  const token = Symbol()
+  treeSyncChecks.set(path, token)
+
+  const isCurrent = () => {
+    const state = useSyncActivity.getState()
+    const save = state.saves.get(path)
+    return treeSyncChecks.get(path) === token && workspaceCurrent() && state.scope === scope
+      && state.files.get(path) === transfer && (!transfer || transfer.phase === 'synced')
+      && save !== 'saving' && save !== 'failed'
+      && !pendingArticleSaves.has(path) && !inFlightArticleSaves.has(path)
+      && !isFileDeletionPending(path) && !isPendingFileTreeRenamePath(path)
+  }
+
+  // Coalesce the transfer and push-completed notifications for the same file.
+  void Promise.resolve().then(async () => {
+    if (!isCurrent()) return
+    const target = await getPathMoveConfiguration()
+    if (!target || target.provider === 'selfHosted' || !isCurrent()) return
+    const metadataKey = await getSyncMetadataKey(path, target.provider)
+    const key = await fileSyncProofKeyForMetadata(metadataKey, target.identity)
+    const [proof, version] = await Promise.all([getFileSyncProof(key), getLocalRecordedSha(path, metadataKey)])
+    if (!version || proof?.version !== version || (expectedVersion && expectedVersion !== version) || !isCurrent()) return
+    const local = await getLocalFileMetadata(path)
+    if (proof.hash !== local.localSha || key !== await getFileSyncProofKey(path, target.provider) || !isCurrent()) return
+    useArticleStore.getState().markFileRemote(path, version)
+  }).catch(() => {
+    // Missing or unreadable sync evidence must leave local changes visible.
+  }).finally(() => {
+    if (treeSyncChecks.get(path) === token) treeSyncChecks.delete(path)
+  })
+}
+
 const useArticleStore = create<NoteState>((set, get) => ({
   loading: false,
 
@@ -1311,9 +1357,18 @@ const useArticleStore = create<NoteState>((set, get) => ({
       })
       if (success && sha && !event.superseded) {
         get().updateFileSha(path, sha)
+        reconcileSyncedFile(normalizeRelativePath(path), sha)
       }
     }
 
+    globalState.__noteGenArticleSyncUnsubscribe?.()
+    globalState.__noteGenArticleSyncUnsubscribe = useSyncActivity.subscribe((state, previous) => {
+      const item = state.history[0]
+      if (!item || item === previous.history[0] || state.files.get(item.path) !== item) return
+      if (item.phase === 'synced' && item.action !== 'asset' && item.action !== 'delete') {
+        reconcileSyncedFile(item.path)
+      }
+    })
     emitter.on('sync-push-completed', syncPushCompletedListener)
     globalState.__noteGenArticleSyncPushCompletedListener = syncPushCompletedListener
   },
@@ -2237,7 +2292,13 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
   markFileDirty: (relativePath: string) => {
     const current = getCurrentFolder(relativePath, get().fileTree)
-    if (!current?.isFile || !current.sha || current.syncDirty) return false
+    treeSyncChecks.delete(relativePath)
+    if (!current?.isFile || !current.sha) return false
+    if (!pendingArticleSaves.has(relativePath) && !inFlightArticleSaves.has(relativePath)
+      && useSyncActivity.getState().files.get(relativePath)?.phase === 'synced') {
+      reconcileSyncedFile(relativePath)
+    }
+    if (current.syncDirty) return false
     const nextTree = updateTreeEntryByPath(get().fileTree, relativePath, entry => ({
       ...entry,
       syncDirty: true,
@@ -3824,39 +3885,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
   // 更新文件 sha 状态（推送成功后调用）
   updateFileSha: (rawPath: string, sha: string) => {
     const path = normalizeRelativePath(rawPath)
-    const cacheTree = cloneDeep(get().fileTree)
-
-    // 递归查找并更新文件的 sha
-    const updateShaInTree = (items: DirTree[], depth: number = 0): boolean => {
-      for (const item of items) {
-        const itemPath = computedParentPath(item)
-        if (itemPath === path && item.isFile) {
-          item.sha = sha
-          debugSyncPath('article.updateFileSha.match', {
-            path,
-            itemPath,
-            name: item.name,
-            depth,
-            sha,
-          })
-          return true
-        }
-        if (item.children && updateShaInTree(item.children, depth + 1)) {
-          return true
-        }
-      }
-      return false
-    }
-
-    if (updateShaInTree(cacheTree)) {
-      const sortedTree = get().sortFileTree(cacheTree)
-      set({ fileTree: sortedTree })
-    } else {
-      debugSyncPath('article.updateFileSha.miss', {
-        path,
-        sha,
-      })
-    }
+    const tree = updateTreeEntryByPath(get().fileTree, path, entry =>
+      entry.isFile && entry.sha !== sha ? { ...entry, sha } : entry
+    )
+    if (tree) set({ fileTree: tree })
   },
 
   saveCurrentArticle: async (content: string, pathOverride?: string, diskState?: EditorTextSaveState) => {

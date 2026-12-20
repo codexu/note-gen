@@ -15,7 +15,7 @@ import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-delet
 import { CloudFolderConfig } from '@/types/sync'
 import { debugSyncPerf } from './remote-file'
 import { buildSyncCommitMessage, generateGitSyncCommitMessage } from './commit-message'
-import { decodeSyncText, sameFileBytes } from './file-content'
+import { decodeSyncText, isSyncTextPath, sameFileBytes } from './file-content'
 import { getSyncMetadataKey } from './sync-context'
 import { invalidateFileSyncProofs, fileSyncProofInvalidated, captureFileSyncWorkspaceGuard, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
 import { prepareWorkspacePathUpload, resumeWorkspacePathMoves } from './workspace-path-moves'
@@ -534,7 +534,7 @@ class SyncPushQueue {
           ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
           : await readFile(pathOptions.path)
         const textContent = decodeSyncText(path, content)
-        const proofKey = /\.md$/i.test(path)
+        const proofKey = isSyncTextPath(path)
           ? await getFileSyncProofKey(path, provider).catch(() => null) : null
         logPerf('readLocalFile', {
           attempt,

@@ -105,7 +105,7 @@ export function useWorkspaceFileWatcher() {
         }
 
         if (!isStructuralEvent(event)) {
-          for (const relativePath of relativePaths) {
+          for (const relativePath of changedPaths) {
             useArticleStore.getState().markFileDirty(relativePath)
           }
           for (const path of notePaths) emitNoteChange({ type: 'changed', path })

@@ -26,7 +26,7 @@ import { BaseDirectory, exists, readFile } from '@tauri-apps/plugin-fs'
 import { join } from '@tauri-apps/api/path'
 import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
 import { normalizeRelativePath } from '@/lib/path'
-import { decodeSyncText, isBinaryFilePath, sameFileBytes, syncContentBytes } from './file-content'
+import { decodeSyncText, isSyncTextPath, isBinaryFilePath, sameFileBytes, syncContentBytes } from './file-content'
 import { isBM25CacheFile, shouldExclude } from '@/config/sync-exclusions'
 import emitter from '@/lib/emitter'
 import {
@@ -234,7 +234,7 @@ export class SyncManager {
       const platform = await this.getCurrentPlatform() as 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder'
       await prepareWorkspacePathUpload(path)
       const metadataKey = await getSyncMetadataKey(path, platform)
-      const proofKey = /\.md$/i.test(path)
+      const proofKey = isSyncTextPath(path)
         ? await getFileSyncProofKey(path, platform).catch(() => null) : null
       const acceptedVersion = overwrite
         ? await getWorkspaceOverwriteVersion(path, platform)

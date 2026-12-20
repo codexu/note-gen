@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { motion, useReducedMotion, type Variants } from 'framer-motion'
@@ -26,7 +27,7 @@ import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
 import { cn } from '@/lib/utils'
 import { MobileMeActivityDrawer } from './mobile-me-activity-drawer'
-import { buildActivityDaySummaryText, buildProfileCardData, getBackupMethodStatus, getBackupProviderName, getCurrentActivityStreak, getCurrentWeekActivityCount } from './mobile-me-helpers'
+import { buildProfileCardData, getBackupMethodStatus, getBackupProviderName, getCurrentActivityStreak, getCurrentWeekActivityCount } from './mobile-me-helpers'
 import { MobileMeProfileCard } from './mobile-me-profile-card'
 import { MobileUpdateSettings } from './mobile-update-settings'
 import { SettingTab } from './setting-tab'
@@ -153,7 +154,7 @@ export function MobileMePage({
     ) {
       return
     }
-    refreshActivity()
+    return scheduleInitialLoad(refreshActivity)
   }, [settingsReady])
 
   useEffect(() => {
@@ -424,13 +425,12 @@ export function MobileMePage({
     fallbackName: tMe('profile.deviceName'),
     fallbackSubtitle: tMe('profile.deviceSubtitle'),
     streak: currentStreak,
-    streakLabel: tMe('profile.streak'),
+    streakLabel: tMe('profile.streak', { count: currentStreak }),
   }), [primaryBackupMethod, userInfo, giteeUserInfo, gitlabUserInfo, giteaUserInfo, tMe, currentStreak])
 
-  const daySummary = useMemo(() => buildActivityDaySummaryText(selectedDay, {
-    empty: tMe('activity.drawerEmpty'),
-    summary: tMe('activity.drawerSummary'),
-  }), [selectedDay, tMe])
+  const daySummary = selectedDay && selectedDay.totalCount > 0
+    ? tMe('activity.drawerSummary', { total: selectedDay.totalCount, ...selectedDay.counts })
+    : tMe('activity.drawerEmpty')
 
   const syncStatus = useMemo(() => getBackupMethodStatus({
     primaryBackupMethod,

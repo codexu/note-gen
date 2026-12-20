@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 
 import { loadActivityCalendarData } from '@/lib/activity'
@@ -12,10 +13,13 @@ export function useActivityData(active = true) {
   const [loading, setLoading] = useState(false)
   const settingsLoading = useSettingsHydrationStore(state => state.status === 'loading')
 
+  if (useInputsChanged([active, settingsLoading], true) && active && !settingsLoading) {
+    setLoading(true)
+  }
+
   useEffect(() => {
     if (!active || settingsLoading) return
     let disposed = false
-    setLoading(true)
     void loadActivityCalendarData().then(nextData => {
       if (disposed) return
       setData(nextData)

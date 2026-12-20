@@ -1,6 +1,6 @@
 import { endOfWeek, startOfWeek } from 'date-fns'
 
-import type { ActivityCalendarData, ActivityDaySummary } from '@/lib/activity/types'
+import type { ActivityCalendarData } from '@/lib/activity/types'
 import { SyncStateEnum } from '@/lib/sync/github.types'
 
 type SyncProvider = 'local' | 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'
@@ -89,25 +89,6 @@ export function getCurrentActivityStreak(data: ActivityCalendarData | null) {
   return streak
 }
 
-export function buildActivityDaySummaryText(
-  day: ActivityDaySummary | undefined,
-  labels: {
-    empty: string
-    summary: string
-  }
-) {
-  if (!day || day.totalCount <= 0) {
-    return labels.empty
-  }
-
-  return labels.summary
-    .replace('{total}', String(day.totalCount))
-    .replace('{record}', String(day.counts.record))
-    .replace('{writing}', String(day.counts.writing))
-    .replace('{chat}', String(day.counts.chat))
-    .replace('{canvas}', String(day.counts.canvas))
-}
-
 export function buildProfileCardData({
   primaryBackupMethod,
   githubUser,
@@ -124,7 +105,7 @@ export function buildProfileCardData({
       if (githubUser?.login || githubUser?.name) {
         return {
           name: githubUser.name || githubUser.login || fallbackName,
-          subtitle: streak > 0 ? streakLabel.replace('{count}', String(streak)) : '@' + (githubUser.login || githubUser.name),
+          subtitle: streak > 0 ? streakLabel : '@' + (githubUser.login || githubUser.name),
           avatarUrl: githubUser.avatar_url || '',
         }
       }
@@ -133,7 +114,7 @@ export function buildProfileCardData({
       if (giteeUser?.login || giteeUser?.name) {
         return {
           name: giteeUser.name || giteeUser.login || fallbackName,
-          subtitle: streak > 0 ? streakLabel.replace('{count}', String(streak)) : '@' + (giteeUser.login || giteeUser.name),
+          subtitle: streak > 0 ? streakLabel : '@' + (giteeUser.login || giteeUser.name),
           avatarUrl: giteeUser.avatar_url || '',
         }
       }
@@ -142,7 +123,7 @@ export function buildProfileCardData({
       if (gitlabUser?.username || gitlabUser?.name) {
         return {
           name: gitlabUser.name || gitlabUser.username || fallbackName,
-          subtitle: streak > 0 ? streakLabel.replace('{count}', String(streak)) : '@' + (gitlabUser.username || gitlabUser.name),
+          subtitle: streak > 0 ? streakLabel : '@' + (gitlabUser.username || gitlabUser.name),
           avatarUrl: gitlabUser.avatar_url || '',
         }
       }
@@ -151,7 +132,7 @@ export function buildProfileCardData({
       if (giteaUser?.login || giteaUser?.full_name) {
         return {
           name: giteaUser.full_name || giteaUser.login || fallbackName,
-          subtitle: streak > 0 ? streakLabel.replace('{count}', String(streak)) : '@' + (giteaUser.login || giteaUser.full_name),
+          subtitle: streak > 0 ? streakLabel : '@' + (giteaUser.login || giteaUser.full_name),
           avatarUrl: giteaUser.avatar_url || '',
         }
       }
@@ -162,7 +143,7 @@ export function buildProfileCardData({
 
   return {
     name: fallbackName,
-    subtitle: streak > 0 ? streakLabel.replace('{count}', String(streak)) : fallbackSubtitle,
+    subtitle: streak > 0 ? streakLabel : fallbackSubtitle,
     avatarUrl: '',
   }
 }

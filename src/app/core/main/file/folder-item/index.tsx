@@ -736,7 +736,7 @@ export function FolderItem({
           activePath={activeFilePath}
           selected={isSelected}
           selectionCount={selectionEntries.length}
-          aria-busy={operationPending}
+          aria-busy={operationPending || item.loading}
           className={renamePending ? 'pointer-events-none' : undefined}
           dropTarget={isDragging}
           dropLabel={isDragging
@@ -834,7 +834,7 @@ export function FolderItem({
                     ) : (
                       <Folder className={`${iconSize} shrink-0`} />
                     )} />}
-                    <span className={`text-${fileManagerTextSize} min-w-0 flex-1 truncate ${item.loading ? 'text-muted-foreground' : ''}`}>{item.name}</span>
+                    <span className={`text-${fileManagerTextSize} min-w-0 flex-1 truncate`}>{item.name}</span>
                   </div>
                   <FileTreeDecorations
                     path={path}

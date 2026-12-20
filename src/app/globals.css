@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../");
 @import "shadcn/tailwind.css";
 @import "@xyflow/react/dist/style.css";
 @import "streamdown/styles.css";

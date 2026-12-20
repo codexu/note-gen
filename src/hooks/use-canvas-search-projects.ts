@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { getCanvasProjects } from '@/db/canvases'
 import useCanvasStore from '@/stores/canvas'
@@ -16,10 +17,13 @@ export function useCanvasSearchProjects(enabled: boolean) {
   const summaries = useCanvasStore(state => state.projects)
   const [projects, setProjects] = useState<SearchCanvas[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  if (useInputsChanged([enabled, summaries]) && !enabled) {
+    setStatus('loading')
+    setProjects([])
+  }
+
   useEffect(() => {
     if (!enabled) {
-      setStatus('loading')
-      setProjects([])
       return
     }
     let cancelled = false

@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import Image from 'next/image'
 import { convertFileSrc } from '@tauri-apps/api/core'
@@ -31,9 +32,11 @@ export function CanvasThumbnail({ project, compact = false, mobile = false }: {
     return () => observer.disconnect()
   }, [])
 
+  if (useInputsChanged([visible, current, failedKey, key]) && (!visible || (current && failedKey !== key))) {
+    setFallback(undefined)
+  }
   useEffect(() => {
     if (!visible || (current && failedKey !== key)) {
-      setFallback(undefined)
       return
     }
     let cancelled = false
@@ -68,6 +71,7 @@ export function CanvasThumbnail({ project, compact = false, mobile = false }: {
           src={source}
           alt=""
           fill
+          loading="eager"
           unoptimized
           sizes={mobile ? '(min-width: 700px) 30vw, 50vw' : compact ? '56px' : '140px'}
           className={cn('object-contain', compact ? 'p-1' : 'p-2')}

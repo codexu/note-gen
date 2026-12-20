@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addEdge,
@@ -15,8 +16,8 @@ import {
   useViewport,
   type Connection,
   type Edge,
-  type EdgeChange,
-  type NodeChange,
+  type EdgeChangeset,
+  type NodeChangeset,
   type NodeTypes,
   SelectionMode,
 } from '@xyflow/react'
@@ -380,12 +381,21 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const [edgeLabelDraft, setEdgeLabelDraft] = useState('')
   const [importContentOpen, setImportContentOpen] = useState(false)
   const [importContentDraft, setImportContentDraft] = useState('')
-  const [customComponents, setCustomComponents] = useState<CanvasCustomComponent[]>([])
+  const [customComponents, setCustomComponents] = useState<CanvasCustomComponent[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CUSTOM_COMPONENTS_KEY) || '[]')
+      return Array.isArray(saved) ? saved : []
+    } catch {
+      return []
+    }
+  })
   const [customComponentDialogOpen, setCustomComponentDialogOpen] = useState(false)
   const [customComponentName, setCustomComponentName] = useState('')
   const [preferredNodeType, setPreferredNodeType] = useState<InsertableCanvasNodeType>('process')
   const [pendingConnection, setPendingConnection] = useState<{
     sourceId: string
+    left: number
+    top: number
     clientX: number
     clientY: number
   } | null>(null)
@@ -512,10 +522,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     })
   }, [activeCanvasId, canvasId, edges, nodes, projects, setCanvasSelectionContext, t])
 
-  useEffect(() => {
-    if (!mobile || (selectedCount > 0 && tool === 'select')) return
-    setMobileSelectionCommitted(false)
-  }, [mobile, selectedCount, tool])
+  if (mobile && mobileSelectionCommitted && (selectedCount === 0 || tool !== 'select')) setMobileSelectionCommitted(false)
 
   useEffect(() => {
     if (mobile) return
@@ -526,15 +533,6 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       }
     }
   }, [canvasId, mobile])
-
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CUSTOM_COMPONENTS_KEY) || '[]')
-      setCustomComponents(Array.isArray(saved) ? saved : [])
-    } catch {
-      setCustomComponents([])
-    }
-  }, [])
 
   const editingChartRequest = useMemo(() => {
     if (!editingChartNodeId) return null
@@ -649,8 +647,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const preferenceKey = `${canvasId}:${canvasDefaultZoom}`
     if (appliedDefaultZoomRef.current === preferenceKey) return
     appliedDefaultZoomRef.current = preferenceKey
-    suppressViewportPersistRef.current = true
     const currentViewport = getViewport()
+    // The initial viewport already uses this zoom. Animating a no-op while
+    // a tab has no layout can produce invalid intermediate transforms.
+    if (isFiniteCanvasViewport(currentViewport) && currentViewport.zoom === canvasDefaultZoom) return
+    suppressViewportPersistRef.current = true
     const safeViewport = isFiniteCanvasViewport(currentViewport)
       ? currentViewport
       : getSafeCanvasViewport(document.viewport, canvasDefaultZoom)
@@ -899,7 +900,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     emitter.emit('canvas-undo-redo-changed', { canvasId, undo: canUndo, redo: canRedo })
   }, [canRedo, canUndo, canvasId])
 
-  const onNodesChange = useCallback((changes: NodeChange<FlowCanvasNode>[]) => {
+  const onNodesChange = useCallback((changeset: NodeChangeset<FlowCanvasNode>) => {
+    const changes = changeset.toArray()
     const startsResize = changes.some(change => change.type === 'dimensions' && change.resizing === true)
     if (changes.some(change => change.type === 'remove') || (startsResize && !resizingRef.current)) {
       pushHistory()
@@ -910,11 +912,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       resizingRef.current = false
       endCanvasLocalInteraction(canvasId, 'resize')
     }
-    onNodesChangeBase(changes)
+    onNodesChangeBase(changeset)
   }, [canvasId, onNodesChangeBase, pushHistory])
 
-  const onEdgesChangeTracked = useCallback((changes: EdgeChange<Edge>[]) => {
-    if (changes.some(change => change.type === 'remove')) pushHistory()
+  const onEdgesChangeTracked = useCallback((changes: EdgeChangeset<Edge>) => {
+    if (changes.toArray().some(change => change.type === 'remove')) pushHistory()
     onEdgesChange(changes)
   }, [onEdgesChange, pushHistory])
 
@@ -939,7 +941,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     clipboardRef.current = snapshot
     pasteOffsetRef.current = 0
     setHasClipboard(true)
-  }, [getSelectedSnapshot])
+  }, [getSelectedSnapshot, setHasClipboard])
 
   const insertSnapshot = useCallback((snapshot: CanvasSnapshot) => {
     pushHistory()
@@ -1070,7 +1072,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
 
   const completeNodeInsertion = useCallback(() => {
     if (canvasInsertBehavior === 'select') setTool('select')
-  }, [canvasInsertBehavior])
+  }, [canvasInsertBehavior, setTool])
 
   const getNodeLabel = useCallback((nodeType: InsertableCanvasNodeType) => {
     const definition = CANVAS_SHAPE_DEFINITIONS.find(item => item.type === nodeType)
@@ -1254,7 +1256,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const openChartCreator = useCallback(() => {
     setEditingChartNodeId(null)
     setChartEditorOpen(true)
-  }, [])
+  }, [setEditingChartNodeId, setChartEditorOpen])
 
   const saveChartNode = useCallback((request: CanvasChartRequest) => {
     pushHistory()
@@ -1522,14 +1524,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setEditingEdgeId(selected.id)
     setEdgeLabelDraft(typeof selected.label === 'string' ? selected.label : '')
     setEdgeEditorOpen(true)
-  }, [edges])
+  }, [edges, setEditingEdgeId, setEdgeLabelDraft, setEdgeEditorOpen])
 
   const saveEdgeLabel = useCallback(() => {
     if (!editingEdgeId) return
     pushHistory()
     setEdges(current => current.map(edge => edge.id === editingEdgeId ? { ...edge, label: edgeLabelDraft.trim() } : edge))
     setEdgeEditorOpen(false)
-  }, [edgeLabelDraft, editingEdgeId, pushHistory, setEdges])
+  }, [edgeLabelDraft, editingEdgeId, pushHistory, setEdges, setEdgeEditorOpen])
 
   const updateSelectedNodeStyle = useCallback((style: Partial<Pick<CanvasNode['data'], 'color' | 'borderStyle' | 'borderWidth' | 'fillColor' | 'fillStyle'>>) => {
     if (selectedNodeCount === 0) return
@@ -1552,7 +1554,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     styleClipboardRef.current = { color, borderStyle, borderWidth, fillColor, fillStyle }
     setHasStyleClipboard(true)
     toast.success(t('selection.styleCopied'))
-  }, [nodes, t])
+  }, [nodes, t, setHasStyleClipboard])
 
   const pasteSelectedNodeStyle = useCallback(() => {
     if (!styleClipboardRef.current || selectedNodeCount === 0) return
@@ -1577,7 +1579,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     if (selectedNodeCount === 0) return
     setCustomComponentName(t('toolbox.customComponentDefaultName'))
     setCustomComponentDialogOpen(true)
-  }, [selectedNodeCount, t])
+  }, [selectedNodeCount, t, setCustomComponentName, setCustomComponentDialogOpen])
 
   const saveCustomComponent = useCallback(() => {
     const selectedNodes = nodes.filter(node => node.selected)
@@ -1606,13 +1608,13 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     localStorage.setItem(CUSTOM_COMPONENTS_KEY, JSON.stringify(next))
     setCustomComponentDialogOpen(false)
     toast.success(t('toolbox.customComponentSaved'))
-  }, [customComponentName, customComponents, edges, nodes, t])
+  }, [customComponentName, customComponents, edges, nodes, t, setCustomComponents, setCustomComponentDialogOpen])
 
   const deleteCustomComponent = useCallback((id: string) => {
     const next = customComponents.filter(component => component.id !== id)
     setCustomComponents(next)
     localStorage.setItem(CUSTOM_COMPONENTS_KEY, JSON.stringify(next))
-  }, [customComponents])
+  }, [customComponents, setCustomComponents])
 
   const updateSelectedChartAppearance = useCallback((appearance: Partial<CanvasChartAppearance>) => {
     if (!selectedChartNode) return
@@ -1721,17 +1723,17 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     }))
   }, [pushHistory, selectedFreehandNodes.length, setNodes])
 
-  useEffect(() => {
+  if (useInputsChanged([selectedFreehandWidth, selectedOnlyFreehand], true)) {
     if (selectedOnlyFreehand) setSelectedStrokeWidth(selectedFreehandWidth)
-  }, [selectedFreehandWidth, selectedOnlyFreehand])
+  }
 
   useEffect(() => {
     freehandWidthHistoryRef.current = false
   }, [selectedFreehandIds])
 
-  useEffect(() => {
+  if (useInputsChanged([selectedBoxNode?.data.borderWidth, selectedBoxNode?.id], true)) {
     setSelectedNodeBorderWidth(selectedBoxNode?.data.borderWidth || 1)
-  }, [selectedBoxNode?.data.borderWidth, selectedBoxNode?.id])
+  }
 
   const layoutNodes = useCallback(async (recordHistory = true) => {
     if (nodes.length === 0) return
@@ -1943,7 +1945,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     } finally {
       setIsExporting(false)
     }
-  }, [canvasId, projects, renderCanvasImage, t])
+  }, [canvasId, projects, renderCanvasImage, t, setIsExporting])
 
   const exportCanvasAsRecord = useCallback(async () => {
     setIsExporting(true)
@@ -1978,7 +1980,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     } finally {
       setIsExporting(false)
     }
-  }, [canvasId, projects, renderCanvasImage, t])
+  }, [canvasId, projects, renderCanvasImage, t, setIsExporting])
 
   const getCurrentDocument = useCallback((): CanvasDocument => ({
     ...document,
@@ -2058,7 +2060,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           : undefined,
       })
     }
-  }, [applyImportedContent, importContentDraft, t])
+  }, [applyImportedContent, importContentDraft, t, setImportContentOpen, setImportContentDraft])
 
   const drawOverlayEnabled = tool === 'pen' || tool === 'highlighter' || tool === 'eraser'
 
@@ -2089,7 +2091,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     if (tool === 'eraser') eraseAtPoint(flowPoint)
     setDrawingPoints([localPoint])
     drawingFlowPointsRef.current = [point]
-  }, [canvasId, drawOverlayEnabled, eraseAtPoint, pushHistory, screenToFlowPosition, tool])
+  }, [canvasId, drawOverlayEnabled, eraseAtPoint, pushHistory, screenToFlowPosition, tool, setDrawingPoints])
 
   const handleDrawingPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
@@ -2109,7 +2111,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setDrawingPoints(nextLocalPoints)
     const outline = getFreehandOutline(nextLocalPoints, activeBrushStyle)
     setPreviewPath(getSvgPathFromStroke(outline))
-  }, [activeBrushStyle, drawingPoints, eraseAtPoint, screenToFlowPosition, tool])
+  }, [activeBrushStyle, drawingPoints, eraseAtPoint, screenToFlowPosition, tool, setDrawingPoints, setPreviewPath])
 
   const handleDrawingPointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
@@ -2144,7 +2146,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     drawingFlowPointsRef.current = []
     setPreviewPath('')
     endCanvasLocalInteraction(canvasId, 'drawing')
-  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setNodes, tool])
+  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setNodes, tool, setDrawingPoints, setPreviewPath])
 
   const persistViewport = useCallback((viewport: CanvasDocument['viewport']) => {
     if (!document || suppressViewportPersistRef.current || !isFiniteCanvasViewport(viewport)) return
@@ -2281,7 +2283,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       >
         <ContextMenu>
           <ContextMenuTrigger asChild>
-            <div className="size-full">
+            <div className="size-full min-h-px min-w-px">
               <ReactFlow
         className={cn(
           'notegen-canvas',
@@ -2337,7 +2339,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           const clientX = 'clientX' in event ? event.clientX : event.changedTouches[0]?.clientX
           const clientY = 'clientY' in event ? event.clientY : event.changedTouches[0]?.clientY
           if (clientX === undefined || clientY === undefined) return
+          const bounds = containerRef.current?.getBoundingClientRect()
           setPendingConnection({
+            left: clientX - (bounds?.left ?? 0),
+            top: clientY - (bounds?.top ?? 0),
             sourceId: connectionState.fromNode.id,
             clientX,
             clientY,
@@ -2421,7 +2426,6 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         nodesConnectable={!previewSnapshot && tool === 'select'}
         elementsSelectable={!previewSnapshot && tool === 'select' && !mobile}
         nodeDragThreshold={mobile ? 6 : 1}
-        nodeClickDistance={mobile ? 6 : 0}
         panOnDrag={mobile ? tool === 'select' : tool === 'hand'}
         selectionOnDrag={!mobile && tool === 'select'}
         selectionMode={SelectionMode.Partial}
@@ -2435,7 +2439,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         zoomOnPinch
         panOnScroll={canvasWheelBehavior === 'pan'}
         onlyRenderVisibleElements={!isExporting && nodes.length >= 150}
-        colorMode={resolvedTheme === 'dark' ? 'dark' : 'light'}
+        forceColorMode={resolvedTheme === 'dark' ? 'dark' : 'light'}
         >
           {isActive && viewportIsFinite && canvasGridVisible && (
             <Background
@@ -2444,7 +2448,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
               size={1}
             />
           )}
-          {isActive && canvasMinimapVisible && <MiniMap pannable zoomable />}
+          {isActive && viewportIsFinite && canvasMinimapVisible && <MiniMap pannable zoomable />}
               </ReactFlow>
             </div>
           </ContextMenuTrigger>
@@ -2535,8 +2539,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
                 aria-label={t('toolbox.connectionShape')}
                 className="absolute size-1"
                 style={{
-                  left: pendingConnection.clientX - (containerRef.current?.getBoundingClientRect().left || 0),
-                  top: pendingConnection.clientY - (containerRef.current?.getBoundingClientRect().top || 0),
+                  left: pendingConnection.left,
+                  top: pendingConnection.top,
                 }}
               />
             </PopoverTrigger>

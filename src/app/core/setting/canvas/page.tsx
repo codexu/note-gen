@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useState } from 'react'
 import {
   ArrowDownNarrowWide,
   Grid3X3,
@@ -72,8 +73,12 @@ export default function CanvasSettingPage({ mobile = false }: { mobile?: boolean
   const [gridGapDraft, setGridGapDraft] = useState(canvasGridGap)
   const [zoomDraft, setZoomDraft] = useState(canvasDefaultZoom)
 
-  useEffect(() => setGridGapDraft(canvasGridGap), [canvasGridGap])
-  useEffect(() => setZoomDraft(canvasDefaultZoom), [canvasDefaultZoom])
+  if (useInputsChanged([canvasGridGap])) {
+    setGridGapDraft(canvasGridGap)
+  }
+  if (useInputsChanged([canvasDefaultZoom])) {
+    setZoomDraft(canvasDefaultZoom)
+  }
 
   const selectedGridStyle: GridStyleOption = canvasGridVisible
     ? canvasGridStyle

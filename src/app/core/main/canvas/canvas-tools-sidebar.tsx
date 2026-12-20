@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArrowRightLeft,
   Box,
@@ -142,12 +142,10 @@ export function CanvasToolsSidebar({
     ]
   }, [t])
 
-  useEffect(() => {
-    if (panel === 'customComponents' && customComponents.length === 0) {
-      setPanel(null)
-      onPanelOpenChange(false)
-    }
-  }, [customComponents.length, onPanelOpenChange, panel])
+  if (panel === 'customComponents' && customComponents.length === 0) {
+    setPanel(null)
+    onPanelOpenChange(false)
+  }
 
   const openPanel = (nextPanel: ToolPanel) => {
     onCloseChart()

@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { ChevronRight, ChevronsUpDown, FileText, Folder, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -184,14 +185,13 @@ export function ChartEditorPanel({
   const [noteSearch, setNoteSearch] = useState('')
   const [requestedType, setRequestedType] = useState<CanvasChartRequest['requestedType']>('auto')
 
-  useEffect(() => {
-    if (!open) return
+  if (useInputsChanged([initialRequest, open], true) && open) {
     setTitle(initialRequest?.title || '')
     setSource(initialRequest?.source || '')
     setNotePaths(initialRequest?.notePaths || [])
     setNoteSearch('')
     setRequestedType(initialRequest?.requestedType || 'auto')
-  }, [initialRequest, open])
+  }
 
   const selectedNotes = notePaths.map(path => (
     availableNotes.find(note => note.path === path) || {

@@ -483,12 +483,10 @@ export const TodoCanvasNode = memo(function TodoCanvasNode({ id, data }: NodePro
 export const ImageCanvasNode = memo(function ImageCanvasNode({ data }: NodeProps<FlowCanvasNode>) {
   const [imageUrl, setImageUrl] = useState('')
 
+  if (!data.imagePath && imageUrl) setImageUrl('')
   useEffect(() => {
     let cancelled = false
-    if (!data.imagePath) {
-      setImageUrl('')
-      return
-    }
+    if (!data.imagePath) return
     void convertImageByWorkspace(data.imagePath).then(url => {
       if (!cancelled) setImageUrl(url)
     })

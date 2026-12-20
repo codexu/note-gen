@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import dynamic from 'next/dynamic'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Redo2, Undo2 } from 'lucide-react'
@@ -72,9 +73,12 @@ export function MobileCanvasEditorScreen({ canvasId }: MobileCanvasEditorScreenP
     })
   }, [canvasId])
 
-  useEffect(() => {
+  if (useInputsChanged([canvasId, queryCanUndoRedo])) {
     setCanUndo(false)
     setCanRedo(false)
+  }
+
+  useEffect(() => {
 
     const handleUndoRedoChanged = ({
       canvasId: changedCanvasId,

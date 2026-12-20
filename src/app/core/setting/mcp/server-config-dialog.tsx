@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useState } from 'react'
 import { useTranslations } from 'next-intl'
 import {
   Dialog,
@@ -63,7 +64,19 @@ export function ServerConfigDialog({ open, onOpenChange, editingServer }: Server
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  const resetForm = () => {
+    setName('')
+    setType(isActualMobile ? 'http' : 'stdio')
+    setCommand('')
+    setArgs('')
+    setEnv('')
+    setUrl('')
+    setHeaders('')
+    setEnabled(true)
+    setTrustToolAnnotations(false)
+  }
+
+  if (useInputsChanged([editingServer, open], true)) {
     if (open) {
       setStructured(false)
       setRaw(null)
@@ -82,18 +95,6 @@ export function ServerConfigDialog({ open, onOpenChange, editingServer }: Server
         resetForm()
       }
     }
-  }, [editingServer, open])
-
-  const resetForm = () => {
-    setName('')
-    setType(isActualMobile ? 'http' : 'stdio')
-    setCommand('')
-    setArgs('')
-    setEnv('')
-    setUrl('')
-    setHeaders('')
-    setEnabled(true)
-    setTrustToolAnnotations(false)
   }
 
   const isUnsupportedMobileStdio = isActualMobile && type === 'stdio'

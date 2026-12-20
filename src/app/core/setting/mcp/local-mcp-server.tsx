@@ -1,5 +1,7 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { invoke } from '@tauri-apps/api/core'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { AlertTriangle, Copy, KeyRound, Network, Plus, Settings2 } from 'lucide-react'
@@ -146,13 +148,13 @@ export function LocalMcpServer() {
 
   useEffect(() => {
     if (!desktop) return
-    void refresh().catch((error) =>
+    const cancelInitial = scheduleInitialLoad(() => refresh().catch((error) =>
       toast({ title: t('loadFailed'), description: String(error), variant: 'destructive' }),
-    )
+    ))
     const timer = window.setInterval(() => {
       void refresh().catch(() => undefined)
     }, 5000)
-    return () => window.clearInterval(timer)
+    return () => { cancelInitial(); window.clearInterval(timer) }
   }, [desktop])
 
   useEffect(() => {
@@ -162,18 +164,17 @@ export function LocalMcpServer() {
     })
   }, [desktop, workspacePath])
 
-  useEffect(() => {
+  if (useInputsChanged([status?.port, status?.tls?.cert, status?.tls?.key])) {
     setCert(status?.tls?.cert ?? '')
     setKeyPath(status?.tls?.key ?? '')
     if (status) setPortDraft(String(status.port))
-  }, [status?.port, status?.tls?.cert, status?.tls?.key])
+  }
 
-  useEffect(() => {
-    if (!status?.host) return
+  if (useInputsChanged([status?.host], true) && status?.host) {
     const preset = status.host === DEFAULT_HOST || status.host === ALL_IPV4
     setScope(preset ? status.host : 'custom')
     setCustomHost(preset ? '' : status.host)
-  }, [status?.host])
+  }
 
   async function toggle(enabled: boolean) {
     setPendingAction('toggle')

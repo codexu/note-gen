@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { AlertTriangle, Download } from 'lucide-react'
@@ -56,11 +57,14 @@ export function RecommendedSkillInstallDialog({ skill, onClose }: RecommendedSki
     return () => { mounted.current = false }
   }, [])
 
+  if (useInputsChanged([skill, attempt, t])) {
+    setPreview(null)
+    setError(null)
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     let active = true
-    setPreview(null)
-    setError(null)
     void inspectRemoteSkill(skill.sourceUrl, controller.signal)
       .then(result => {
         if (!active) return

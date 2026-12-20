@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -43,10 +44,13 @@ export function RecommendedSkills() {
   const [selected, setSelected] = useState<RecommendedSkill | null>(null)
   const installedIds = new Set([...globalSkills, ...projectSkills].map((skill) => skill.id))
 
-  useEffect(() => {
-    let active = true
+  if (useInputsChanged([refreshKey])) {
     setLoading(true)
     setError(null)
+  }
+
+  useEffect(() => {
+    let active = true
     void loadRecommendedSkills()
       .then((result) => {
         if (!active) return

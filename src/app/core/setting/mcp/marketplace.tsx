@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -111,9 +112,12 @@ export function Marketplace() {
   const [loading, setLoading] = useState(true)
   const [refreshKey, setRefreshKey] = useState(0)
 
+  if (useInputsChanged([refreshKey])) {
+    setLoading(true)
+  }
+
   useEffect(() => {
     let active = true
-    setLoading(true)
     void loadRecommendedMcpServers()
       .then((servers) => {
         if (active) setFeatured(servers)

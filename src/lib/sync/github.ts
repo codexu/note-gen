@@ -316,7 +316,6 @@ export async function deleteFile(
 
       throw new Error(`删除文件失败: ${response.status} ${response.statusText}`);
     });
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   } catch (error) {
     if (guarded) throw error
     return false
@@ -367,8 +366,7 @@ export async function getFileCommits({ path, repo }: { path: string, repo: strin
     if (response.status === 404) {
       return [];
     }
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  } catch (error) {
+  } catch {
     return false
   }
 }
@@ -409,8 +407,7 @@ export async function getUserInfo(token?: string) {
     }
     
     throw new Error('获取用户信息失败');
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  } catch (error) {
+  } catch {
     return false;
   }
 }
@@ -515,8 +512,7 @@ export async function createSyncRepo(name: string, isPrivate?: boolean) {
       const data = await response.json() as GithubRepoInfo;
       return data;
     }
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  } catch (error) {
+  } catch {
     return undefined;
   }
 }
@@ -557,8 +553,7 @@ export async function getRelease(): Promise<GithubRelease | false | undefined> {
     }
     
     throw new Error('获取 release 失败');
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  } catch (error) {
+  } catch {
     return false
   }
 }
@@ -613,8 +608,7 @@ export async function getReleases(options: GetReleasesOptions = {}): Promise<Git
     }
 
     throw new Error('获取 release 列表失败');
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  } catch (error) {
+  } catch {
     if (cachedReleases?.releases?.length) {
       return cachedReleases.releases;
     }

@@ -1,3 +1,4 @@
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import * as React from "react"
 import { useEffect, useState } from "react"
 import { AiConfig, ModelConfig } from "../../setting/config"
@@ -253,7 +254,7 @@ export function ModelSelect({
   }, {} as Record<string, GroupedModel[]>)
 
   useEffect(() => {
-    if (!configs) void initModelList()
+    if (!configs) return scheduleInitialLoad(initModelList)
   }, [])
   
   return (

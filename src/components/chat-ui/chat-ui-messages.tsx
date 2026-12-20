@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { JSONUIProvider, Renderer } from '@json-render/react'
@@ -100,20 +101,22 @@ function ChatUiCard({ block, active, checking, embedded }: { block: ChatUiBlock;
   const fields = useMemo(() => getChatUiFields(block.spec), [block.spec])
   const needsDomain = fields.some(field => ['NotePicker', 'FolderPicker', 'TagPicker'].includes(field.type))
 
+  if (useInputsChanged([block.status, block.state, block.submittedValues, block.spec]) && block.status !== 'pending') {
+    setValues({ ...getChatUiInitialValues(block.spec), ...block.state, ...block.submittedValues })
+  }
   useEffect(() => {
-    if (block.status !== 'pending') {
-      const next = { ...getChatUiInitialValues(block.spec), ...block.state, ...block.submittedValues }
-      draftValues.current = next
-      setValues(next)
-    }
-  }, [block.status, block.state, block.submittedValues, block.spec])
+    if (block.status !== 'pending') draftValues.current = values
+  }, [block.status, values])
+
+  if (useInputsChanged([active, needsDomain, reload, fields], true) && active && needsDomain) {
+    setDomainLoading(true)
+    setDomainReady(false)
+    setDomainFailed(false)
+  }
 
   useEffect(() => {
     if (!active || !needsDomain) return
     let cancelled = false
-    setDomainLoading(true)
-    setDomainReady(false)
-    setDomainFailed(false)
     void loadChatUiDomainOptions(fields.map(field => field.type)).then(options => {
       if (!cancelled) {
         setDomainOptions(options)

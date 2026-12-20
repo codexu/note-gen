@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useState, useEffect, useRef } from "react"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -22,51 +23,34 @@ interface FileSelectorProps {
 
 export function FileSelector({ onFileSelect, onClose, isOpen }: FileSelectorProps) {
   const [files, setFiles] = useState<MarkdownFile[]>([])
-  const [filteredFiles, setFilteredFiles] = useState<MarkdownFile[]>([])
   const [searchQuery, setSearchQuery] = useState("")
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(isOpen)
+  if (useInputsChanged([isOpen])) setLoading(isOpen)
   const inputRef = useRef<HTMLInputElement>(null)
   const t = useTranslations('record.chat.input.fileLink')
 
-  // 加载所有Markdown文件
+  const query = searchQuery.toLowerCase()
+  const filteredFiles = !query.trim() ? files : files.filter(file =>
+    file.name.toLowerCase().includes(query) || file.relativePath.toLowerCase().includes(query)
+  )
+
   useEffect(() => {
-    if (isOpen) {
-      loadFiles()
-      // 自动聚焦搜索框
-      setTimeout(() => {
-        inputRef.current?.focus()
-      }, 100)
+    if (!isOpen) return
+    let active = true
+    const timer = setTimeout(() => inputRef.current?.focus(), 100)
+    void getAllMarkdownFiles().then(result => {
+      if (active) {
+        setFiles(result)
+        setSelectedIndex(0)
+      }
+    }).catch(error => console.error('加载文件失败:', error))
+      .finally(() => { if (active) setLoading(false) })
+    return () => {
+      active = false
+      clearTimeout(timer)
     }
   }, [isOpen])
-
-  // 过滤文件
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      setFilteredFiles(files)
-    } else {
-      const query = searchQuery.toLowerCase()
-      const filtered = files.filter(file => 
-        file.name.toLowerCase().includes(query) ||
-        file.relativePath.toLowerCase().includes(query)
-      )
-      setFilteredFiles(filtered)
-    }
-    setSelectedIndex(0)
-  }, [searchQuery, files])
-
-  const loadFiles = async () => {
-    setLoading(true)
-    try {
-      const allFiles = await getAllMarkdownFiles()
-      setFiles(allFiles)
-      setFilteredFiles(allFiles)
-    } catch (error) {
-      console.error('加载文件失败:', error)
-    } finally {
-      setLoading(false)
-    }
-  }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
@@ -90,6 +74,7 @@ export function FileSelector({ onFileSelect, onClose, isOpen }: FileSelectorProp
     onFileSelect(file)
     onClose()
     setSearchQuery("")
+    setSelectedIndex(0)
   }
 
   return (
@@ -102,7 +87,7 @@ export function FileSelector({ onFileSelect, onClose, isOpen }: FileSelectorProp
             type="text"
             placeholder={t('searchPlaceholder')}
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => { setSearchQuery(e.target.value); setSelectedIndex(0) }}
             className="w-full"
             onKeyDown={handleKeyDown}
           />

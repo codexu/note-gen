@@ -1,5 +1,6 @@
 "use client";
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from "react";
 import {
   CheckCircle2,
@@ -209,19 +210,15 @@ export function AgentPlan({
   }, [extractFinalAnswer, getThoughtBody]);
 
   // 实时更新当前步骤的耗时
+  if (useInputsChanged([mode, isRunning, currentStepStartTime])) setCurrentStepDuration(0)
   React.useEffect(() => {
-    if (mode === "live" && isRunning && currentStepStartTime) {
-      // 立即更新一次
-      setCurrentStepDuration(Date.now() - currentStepStartTime);
-
-      // 设置定时器，每 100ms 更新一次
-      const interval = setInterval(() => {
-        setCurrentStepDuration(Date.now() - currentStepStartTime);
-      }, 100);
-
-      return () => clearInterval(interval);
-    } else {
-      setCurrentStepDuration(0);
+    if (mode !== 'live' || !isRunning || !currentStepStartTime) return
+    const tick = () => setCurrentStepDuration(Date.now() - currentStepStartTime)
+    const frame = requestAnimationFrame(tick)
+    const interval = setInterval(tick, 100)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearInterval(interval)
     }
   }, [mode, isRunning, currentStepStartTime]);
 
@@ -479,19 +476,13 @@ export function AgentPlan({
   }, [currentThought, mode, autoScrollEnabled]);
 
   // Auto-expand current step in live mode - keep current step always expanded while running
+  const runningStepId = mode === 'live' && isRunning ? displaySteps.at(-1)?.id : undefined
+  if (runningStepId && !expandedTasks.includes(runningStepId)) {
+    setExpandedTasks([...expandedTasks, runningStepId])
+  }
   React.useEffect(() => {
-    if (mode === "live" && displaySteps.length > 0 && isRunning) {
-      const currentStepId = displaySteps[displaySteps.length - 1]?.id;
-      if (currentStepId && !expandedTasks.includes(currentStepId)) {
-        setExpandedTasks((prev) => {
-          const newState = [...prev, currentStepId];
-          // 非嵌入模式下自动展开后滚动到该步骤
-          scrollStepIntoView(currentStepId);
-          return newState;
-        });
-      }
-    }
-  }, [displaySteps.length, currentThought, currentObservation, isRunning, mode, expandedTasks, scrollStepIntoView]);
+    if (runningStepId) scrollStepIntoView(runningStepId)
+  }, [runningStepId, scrollStepIntoView]);
 
   const confirmationPreview = React.useMemo(() => {
     if (!pendingConfirmation) {

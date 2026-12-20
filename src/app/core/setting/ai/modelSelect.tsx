@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState, useRef } from "react";
 import useSettingStore from "@/stores/setting";
 import { createOpenAIClient } from "@/lib/ai/utils";
@@ -142,16 +143,19 @@ export default function ModelSelect(
   }, [manualFetch])
 
   // 只在初始化和模型变化时设置输入值
-  useEffect(() => {
+  if (useInputsChanged([model])) {
     if (model) {
       setInputValue(model)
     }
-  }, [model])
+  }
 
-  useEffect(() => {
+  if (useInputsChanged([currentAi, manualFetch])) {
     setList([])
     setInputValue('')
     setLoading(false)
+  }
+
+  useEffect(() => {
     if (!manualFetch) void initModelList()
     return () => {
       currentRequestIdRef.current++

@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import React from 'react'
 import useChatStore, { currentArchivedConversation } from '@/stores/chat'
 import useTagStore from '@/stores/tag'
@@ -184,15 +185,15 @@ const ChatContent = React.memo(function ChatContent() {
     return () => emitter.off('chat-history-focus', setSearchTarget)
   }, [])
 
-  useEffect(() => {
+  if (useInputsChanged([currentConversationId])) {
     setSearchTarget(current => current?.conversationId === currentConversationId ? current : null)
-  }, [currentConversationId])
-
-  useEffect(() => {
-    let cancelled = false
     setCompactionRunning(false)
     setLatestCompaction(null)
     setExpandedCompactionRevision(null)
+  }
+
+  useEffect(() => {
+    let cancelled = false
 
     if (!currentConversationId) {
       return

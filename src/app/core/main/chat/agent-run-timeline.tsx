@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from "react"
 import {
   AlertTriangle,
@@ -347,14 +348,14 @@ export function AgentRunTimeline({
     || Boolean(responsePreview)
   const [processOpen, setProcessOpen] = React.useState(!hasFinalResponse)
   const runId = traceEvents[0]?.runId
-  React.useEffect(() => {
+  if (useInputsChanged([hasFinalResponse, runId, chat?.id])) {
     setProcessOpen(!hasFinalResponse)
-  }, [hasFinalResponse, runId, chat?.id])
+  }
   const [completedText, setCompletedText] = React.useState<Record<string, string>>({})
   const [presentedLive, setPresentedLive] = React.useState(isRunning)
-  React.useEffect(() => {
+  if (useInputsChanged([isRunning])) {
     if (isRunning) setPresentedLive(true)
-  }, [isRunning])
+  }
   const completeText = React.useCallback((id: string, text: string) => {
     setCompletedText(current => current[id] === text ? current : { ...current, [id]: text })
   }, [])
@@ -472,12 +473,12 @@ export function AgentRunTimeline({
       return
     }
 
-    setLiveNow(Date.now())
+    const frame = requestAnimationFrame(() => setLiveNow(Date.now()))
     const timer = window.setInterval(() => {
       setLiveNow(Date.now())
     }, 100)
 
-    return () => window.clearInterval(timer)
+    return () => { cancelAnimationFrame(frame); window.clearInterval(timer) }
   }, [hasRunningEvent, isRunning])
 
   const toggleEvent = (id: string, expanded: boolean) => {

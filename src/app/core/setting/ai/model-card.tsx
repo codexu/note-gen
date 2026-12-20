@@ -1,4 +1,5 @@
 'use client'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { NoteGenModelLabel } from '@/components/notegen-model-label'
 import { Button } from "@/components/ui/button"
 import { ButtonGroup } from "@/components/ui/button-group"
@@ -93,8 +94,11 @@ export default function ModelCard({
   const [checkState, setCheckState] = useState<'ok' | 'error' | 'checking' | 'init'>('init')
   const abortControllerRef = useRef<AbortController | null>(null)
 
-  useEffect(() => {
+  if (useInputsChanged([modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders])) {
     setCheckState('init')
+  }
+
+  useEffect(() => {
     return () => abortControllerRef.current?.abort()
   }, [modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders])
 

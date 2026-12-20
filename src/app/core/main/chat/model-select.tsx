@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useEffect, useState } from "react"
+import { useMemo } from "react"
 import useSettingStore from "@/stores/setting"
 import useChatStore from "@/stores/chat"
 import { BotMessageSquare, BotOff } from "lucide-react"
@@ -36,8 +36,8 @@ interface ModelSelectProps {
 }
 
 export function ModelSelect({ display = 'icon', disabled = false }: ModelSelectProps) {
-  const [groupedModels, setGroupedModels] = useState<GroupedChatModel[]>([])
   const { primaryModel, aiModelList } = useSettingStore()
+  const groupedModels = useMemo(() => collectGroupedChatModels(aiModelList), [aiModelList])
   const { loading, agentState } = useChatStore()
   const [open, setOpen] = React.useState(false)
   const t = useTranslations('record.chat.input.modelSelect')
@@ -73,9 +73,6 @@ export function ModelSelect({ display = 'icon', disabled = false }: ModelSelectP
   }
 
   // 监听 aiModelList 变化，处理新的模型配置结构
-  useEffect(() => {
-    setGroupedModels(collectGroupedChatModels(aiModelList))
-  }, [aiModelList])
 
   // 按配置分组模型
   const groupedByConfig = groupedModels.reduce((acc, item) => {

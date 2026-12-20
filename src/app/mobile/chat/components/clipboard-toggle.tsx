@@ -1,5 +1,6 @@
 "use client"
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import * as React from 'react'
 import { useEffect, useState } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
@@ -36,7 +37,7 @@ export function ClipboardToggle() {
   }
 
   useEffect(() => {
-    initClipboardMonitor()
+    return scheduleInitialLoad(initClipboardMonitor)
   }, [])
 
   return (

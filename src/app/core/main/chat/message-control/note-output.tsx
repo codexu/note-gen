@@ -1,4 +1,6 @@
 'use client'
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -81,10 +83,13 @@ export function NoteOutput({chat}: {chat: Chat}) {
     setFolders(folders)
   }
 
-  useEffect(() => {
+  if (useInputsChanged([chat], true)) {
     setIsRemove(chat?.tagId !== 1)
     setTitle(extractTitle(chat?.content || '') + '.md')
-    readArticleDir()
+  }
+
+  useEffect(() => {
+    return scheduleInitialLoad(readArticleDir)
   }, [chat])
 
   return (

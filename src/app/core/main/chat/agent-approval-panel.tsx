@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from "react"
 import { CheckCircle2, ChevronDown, ChevronRight, ShieldAlert, XCircle } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -69,8 +70,11 @@ export function AgentApprovalPanel({
   const [previewSkipped, setPreviewSkipped] = React.useState(false)
   const [previewStale, setPreviewStale] = React.useState(false)
 
-  React.useEffect(() => {
+  if (useInputsChanged([pendingConfirmation, readOnly])) {
     setPreviewStale(false)
+  }
+
+  React.useEffect(() => {
     if (readOnly) return
     const stale = ({ filePath, version }: { filePath: string; version?: number }) => {
       if (pendingConfirmation?.filePath === filePath
@@ -80,12 +84,15 @@ export function AgentApprovalPanel({
     return () => emitter.off('editor-agent-diff-stale', stale)
   }, [pendingConfirmation, readOnly])
 
-  React.useEffect(() => {
+  if (useInputsChanged([pendingConfirmation?.id, pendingConfirmation?.toolName, readOnly], true)) {
     setExpanded(!readOnly && pendingConfirmation?.toolName === "skill_exec_command")
-  }, [pendingConfirmation?.id, pendingConfirmation?.toolName, readOnly])
+  }
+
+  if (useInputsChanged([pendingConfirmation, readOnly])) {
+    setPreviewSkipped(false)
+  }
 
   React.useEffect(() => {
-    setPreviewSkipped(false)
     if (readOnly || pendingConfirmation?.kind === "file") return
     agentDebugLog("editor_diff_approval_state", {
       toolName: pendingConfirmation?.toolName,

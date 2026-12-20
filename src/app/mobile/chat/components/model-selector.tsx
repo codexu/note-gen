@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useEffect, useState } from "react"
+import { useMemo, useEffect, useState } from "react"
 import useSettingStore from "@/stores/setting"
 import { supportsNoteGenModels } from '@/app/model-config'
 import { useInitialSetupStore } from '@/stores/initial-setup'
@@ -73,9 +73,9 @@ function ModelListContent({
 }
 
 export function ModelSelector() {
-  const [groupedModels, setGroupedModels] = useState<GroupedChatModel[]>([])
   const [open, setOpen] = useState(false)
   const { primaryModel, aiModelList, initSettingData } = useSettingStore()
+  const groupedModels = useMemo(() => collectGroupedChatModels(aiModelList), [aiModelList])
   const { loading, agentState } = useChatStore()
   const t = useTranslations('record.chat.input.modelSelect')
   const tTools = useTranslations('record.chat.input.toolsMenu')
@@ -108,10 +108,6 @@ export function ModelSelector() {
   useEffect(() => {
     initSettingData()
   }, [])
-
-  useEffect(() => {
-    setGroupedModels(collectGroupedChatModels(aiModelList))
-  }, [aiModelList])
 
   const groupedByConfig = groupedModels.reduce((acc, item) => {
     if (!acc[item.configTitle]) {

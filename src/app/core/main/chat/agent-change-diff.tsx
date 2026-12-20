@@ -1,5 +1,6 @@
 "use client"
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from "react"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, WrapText } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -63,12 +64,12 @@ export function EditorChangeDiff({ before, after, defaultOpen = false, proposed 
   }, [lines])
   const hunks = segments.filter(segment => !segment.hidden)
 
-  React.useEffect(() => {
+  if (useInputsChanged([before, after, defaultOpen])) {
     setRevealed({})
     setShownChanges({})
     setActiveHunk(0)
     setOpen(defaultOpen)
-  }, [before, after, defaultOpen])
+  }
 
   const navigateHunk = (index: number) => {
     const hunk = hunks[index]

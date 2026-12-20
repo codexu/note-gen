@@ -1,6 +1,6 @@
 'use client'
 
-import { useFormatter, useTranslations } from 'next-intl'
+import { useNow, useFormatter, useTranslations } from 'next-intl'
 import useChatStore from '@/stores/chat'
 import { useMemo, useState } from 'react'
 import { FileEdit, FileText, Lightbulb, ArrowRight, MessageCircle, MessageSquareDashed } from 'lucide-react'
@@ -21,6 +21,7 @@ import emitter from '@/lib/emitter'
 export default function ChatEmpty() {
   const t = useTranslations('record.chat.empty')
   const format = useFormatter()
+  const now = useNow({ updateInterval: 60_000 })
   const tasks = useConversationTasks()
   const history = useTranslations('record.chat.history')
   const [opening, setOpening] = useState(false)
@@ -161,7 +162,7 @@ export default function ChatEmpty() {
                 conversation={conversation}
                 preview={recent?.previews.get(conversation.id)?.preview}
                 task={tasks.get(conversation.id)}
-                time={format.relativeTime(conversation.updatedAt, Date.now())}
+                time={format.relativeTime(conversation.updatedAt, now)}
                 onOpen={() => void openRecent(conversation.id)}
               />
             ))}

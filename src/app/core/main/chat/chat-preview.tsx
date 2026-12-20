@@ -48,7 +48,10 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
   const lastFrameTimeRef = useRef<number | null>(null)
   const lastRenderTimeRef = useRef(0)
   const streamingRef = useRef(streaming)
-  const hasStreamedRef = useRef(streaming)
+  // Keep the streaming renderer active while the final buffered characters drain.
+  const [hasStreamed, setHasStreamed] = useState(streaming)
+  const animating = streaming || (hasStreamed && displayedText.length < text.length)
+  if (hasStreamed !== animating) setHasStreamed(animating)
 
   const renderDisplayedText = useCallback((nextText: string) => {
     displayedTextRef.current = nextText
@@ -65,7 +68,7 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
     carryCharsRef.current = 0
   }, [])
 
-  const tickStreaming = useCallback((frameTime: number) => {
+  const tickStreaming = useCallback(function tickStreaming(frameTime: number) {
     if (frameTime - lastRenderTimeRef.current < MIN_RENDER_INTERVAL_MS) {
       animationRef.current = requestAnimationFrame(tickStreaming)
       return
@@ -100,9 +103,6 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
       animationRef.current = null
       lastFrameTimeRef.current = null
       carryCharsRef.current = 0
-      if (!streamingRef.current && next.displayedLength >= targetTextRef.current.length) {
-        hasStreamedRef.current = false
-      }
       return
     }
 
@@ -119,19 +119,15 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
 
   useEffect(() => {
     streamingRef.current = streaming
-    if (streaming) {
-      hasStreamedRef.current = true
-    }
 
     if (!streaming) {
       targetTextRef.current = text
 
-      if (hasStreamedRef.current && text.length > displayedTextRef.current.length) {
+      if (animating) {
         ensureStreamingAnimation()
       } else {
         stopAnimation()
         renderDisplayedText(text)
-        hasStreamedRef.current = false
       }
       return
     }
@@ -152,7 +148,7 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
     }
 
     ensureStreamingAnimation()
-  }, [text, streaming, ensureStreamingAnimation, renderDisplayedText, stopAnimation])
+  }, [text, streaming, animating, ensureStreamingAnimation, renderDisplayedText, stopAnimation])
 
   useEffect(() => {
     return () => {
@@ -213,7 +209,7 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
       >
         <StreamdownRenderer
           markdown={displayedText}
-          streaming={streaming || (hasStreamedRef.current && displayedText.length < text.length)}
+          streaming={animating}
           translations={streamdownTranslations}
           artifacts={artifacts}
           interactive={interactive}

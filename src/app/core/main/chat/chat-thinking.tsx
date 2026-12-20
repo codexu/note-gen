@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Chat } from "@/db/chats";
 import { useState, useEffect, useRef } from "react";
 import { Brain, ChevronRight, Loader2 } from "lucide-react";
@@ -12,14 +13,10 @@ export default function ChatThinking({chat}: { chat: Chat }) {
   const contentRef = useRef<HTMLDivElement>(null)
   
   // 当思考状态改变时，自动展开或折叠
-  useEffect(() => {
-    if (isThinking) {
-      setIsExpanded(true)
-    } else {
-      setIsExpanded(false)
-    }
-  }, [isThinking])
-  
+  if (useInputsChanged([isThinking])) {
+    setIsExpanded(isThinking)
+  }
+
   // 思考内容更新时，自动滚动到底部
   useEffect(() => {
     if (isThinking && isExpanded && contentRef.current) {

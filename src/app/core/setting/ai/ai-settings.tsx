@@ -1,4 +1,5 @@
 'use client'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { consentStatus, providerOrigin, resetConsent, subscribeConsent } from "@/lib/ai/provider-consent";
 import { useTranslations } from 'next-intl';
@@ -399,7 +400,6 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     }
   }
 
-
   // 迁移旧配置到新格式
   const migrateOldConfig = (config: AiConfig): AiConfig => {
     // 如果已经有models数组，直接返回
@@ -435,14 +435,14 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
   }
 
   // 当选中的配置改变时，更新headers
-  useEffect(() => {
+  if (useInputsChanged([currentConfig], true)) {
     if (currentConfig) {
       setHeaderPairs(parseHeadersToKeyValue(currentConfig.customHeaders))
       setApiKeyVisible(false)
     } else {
       setHeaderPairs([])
     }
-  }, [currentConfig])
+  }
 
   useEffect(() => {
     let active = true

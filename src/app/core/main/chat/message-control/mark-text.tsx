@@ -5,7 +5,7 @@ import useChatStore from "@/stores/chat"
 import useMarkStore from "@/stores/mark"
 import useTagStore from "@/stores/tag"
 import { CheckCircle, Highlighter } from "lucide-react"
-import {useEffect, useState} from "react";
+
 import { useTranslations } from 'next-intl';
 
 export function MarkText({chat}: {chat: Chat}) {
@@ -13,45 +13,24 @@ export function MarkText({chat}: {chat: Chat}) {
   const { currentTagId, fetchTags, getCurrentTag } = useTagStore()
   const { fetchMarks, marks } = useMarkStore()
   const { updateInsert, chats } = useChatStore()
-  const [isRecorded, setIsRecorded] = useState(chat.inserted)
   const t = useTranslations('record.queue')
 
-  useEffect(() => {
-    const currentIndex = chats.findIndex(item => item.id === chat.id)
-    const prevChat = chats[currentIndex - 1]
-
-    if (!prevChat || !chat.content) {
-       setIsRecorded(false)
-       return
-    }
-
-    const contentToCheck = `
-${prevChat?.content}
+  const previous = chats[chats.findIndex(item => item.id === chat.id) - 1]
+  const contentToCheck = `
+${previous?.content}
 ${chat.content}
 `.replace(/'/g, '')
-
-    const markExists = marks.some(mark =>
-       mark.type === 'text' &&
-       mark.content === contentToCheck
-    )
-
-    setIsRecorded(markExists)
-  }, [marks, chat.id, chats])
+  const isRecorded = Boolean(previous && chat.content && marks.some(mark =>
+    mark.type === 'text' && mark.content === contentToCheck
+  ))
 
   async function handleSuccess() {
-    const currentIndex = chats.findIndex(item => item.id === chat.id)
-    const prevChat = chats[currentIndex - 1]
-    const res = `
-${prevChat?.content}
-${chat.content}
-`
-    const resetText = res.replace(/'/g, '')
+    const resetText = contentToCheck
     await insertMark({ tagId: currentTagId, type: 'text', desc: resetText, content: resetText })
     updateInsert(chat.id)
     await fetchMarks()
     await fetchTags()
     getCurrentTag()
-    setIsRecorded(true)
   }
 
   return (

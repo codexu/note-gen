@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 import { useTranslations } from 'next-intl'
 import { defineCatalog, type Spec } from '@json-render/core'
 import { defineRegistry, JSONUIProvider, Renderer, type Components } from '@json-render/react'
@@ -148,13 +148,11 @@ function createQuestionSpec(props: QuestionUiProps, labels: {
 /** Live selection and recorded answers share the same host-owned JSON vocabulary. */
 export function QuestionUi(props: QuestionUiProps) {
   const t = useTranslations('record.chat.input.agent')
-  const current = useRef(props)
-  current.current = props
   const renderers = useMemo(() => defineRegistry(questionCatalog, {
     components,
     actions: {
       select_option: async params => {
-        const latest = current.current
+        const latest = props
         if (!params || latest.readOnly || latest.disabled || params.questionIndex !== (latest.questionIndex ?? 0)) return
         const question = latest.questions[params.questionIndex]
         if (!question?.options.some(option => option.label === params.option)) return
@@ -164,15 +162,15 @@ export function QuestionUi(props: QuestionUiProps) {
           : [params.option])
       },
       complete_question: async params => {
-        const latest = current.current
+        const latest = props
         if (params && !latest.readOnly && !latest.disabled && params.questionIndex === (latest.questionIndex ?? 0)) latest.onAdvance?.()
       },
       cancel_questions: async () => {
-        const latest = current.current
+        const latest = props
         if (!latest.readOnly && !latest.disabled) latest.onCancel?.()
       },
     },
-  }), [])
+  }), [props])
   const handlers = useMemo(() => renderers.handlers(() => undefined, () => ({})), [renderers])
   const spec = createQuestionSpec(props, {
     single: t('question.single'), multiple: t('question.multiple'), done: t('question.done'), cancel: t('ui.cancel'),

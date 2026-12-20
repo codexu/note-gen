@@ -1,4 +1,5 @@
 'use client'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useState, useEffect } from 'react';
 import { BaseDirectory, copyFile, exists, mkdir, readFile } from '@tauri-apps/plugin-fs';
 import useTagStore from "@/stores/tag";
@@ -27,11 +28,14 @@ export function ChatClipboard({ chat, archived }: { chat: Chat; archived: boolea
   const { fetchMarks, addQueue, setQueue, removeQueue } = useMarkStore()
   const { updateInsert, deleteChat } = useChatStore()
   const t = useTranslations()
-  
+
+  if (useInputsChanged([chat.id, chat.inserted, deleteChat, isCountingDown])) {
+    setCountdown(5)
+  }
+
   useEffect(() => {
     if (!isCountingDown) return
-    setCountdown(5)
-    
+
     const timer = setTimeout(() => {
       if (!chat.inserted) {
         deleteChat(chat.id);

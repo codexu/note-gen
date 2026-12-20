@@ -1,5 +1,7 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import * as React from 'react'
 import { useTranslations } from 'next-intl'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, FolderPlus, MoreHorizontal, Pencil, TagIcon, Trash2 } from 'lucide-react'
@@ -93,23 +95,22 @@ export function TagManage() {
     }
   }, [initTags, fetchTags, fetchAllMarks, fetchMarks, setCurrentTagId, getCurrentTag])
 
-  React.useEffect(() => { void initialize() }, [initialize])
+  React.useEffect(() => { return scheduleInitialLoad(initialize) }, [initialize])
   React.useEffect(() => {
     if (ready) void fetchAllMarks().catch(report)
   // A record edit updates marks; allMarks supplies the independent browsing list.
   }, [marks, ready, fetchAllMarks, report])
 
-  React.useEffect(() => {
+  if (useInputsChanged([tagLayout.tags], true)) {
     const collapsed = tagLayout.tags <= 6
     setTagsCollapsed(collapsed)
     setShowTags(!collapsed)
-  }, [tagLayout.tags])
+  }
 
-  React.useEffect(() => {
-    if (!selectedPath) return
+  if (useInputsChanged([selectedPath], true) && selectedPath) {
     const parts = selectedPath.split('/')
     setExpanded(current => new Set([...current, ...parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))]))
-  }, [selectedPath])
+  }
 
   const scopedMarks = React.useMemo(() => {
     if (!selectedPath) return []

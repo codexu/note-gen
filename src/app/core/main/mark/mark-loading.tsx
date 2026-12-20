@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 export function MarkLoading({mark}: {mark: MarkQueue}){
-  const [timeNow, setTimeNow] = useState(Date.now())
+  const [timeNow, setTimeNow] = useState(() => Date.now())
   const timer = useRef<NodeJS.Timeout | null>(null)
   const typeT = useTranslations('record.mark.type');
   const captureT = useTranslations('record.capture');

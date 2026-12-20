@@ -76,7 +76,7 @@ export function MobileRecordDetailHeader({
 }: MobileRecordDetailHeaderProps) {
   const t = useTranslations()
   const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const dialogAfterDrawer = useRef<DetailDialog | null>(null)
+  const [dialogAfterDrawer, setDialogAfterDrawer] = useState<DetailDialog | null>(null)
   const [activeDialog, setActiveDialog] = useState<DetailDialog | null>(null)
   const setTagsOpen = useCallback((open: boolean) => setActiveDialog(open ? 'tags' : null), [])
   const setDescriptionOpen = useCallback((open: boolean) => setActiveDialog(open ? 'description' : null), [])
@@ -94,6 +94,8 @@ export function MobileRecordDetailHeader({
   const isWebSource = Boolean(source && isHttpUrl(source))
   const sourceActionLabel = mark?.type === 'link' && source && getLinkDomain(source)
     ? t('record.mark.detail.openOriginalPage') : undefined
+  const editTags = () => { setDialogAfterDrawer('tags') }
+  const editDescription = () => { setDialogAfterDrawer('description') }
   const actions: MobileActionDrawerItem[] = []
 
   if (mark) {
@@ -111,7 +113,7 @@ export function MobileRecordDetailHeader({
         key: 'edit-tags',
         label: t('record.tagging.manage'),
         icon: <Tags aria-hidden="true" />,
-        onSelect: () => { dialogAfterDrawer.current = 'tags' },
+        onSelect: editTags,
         disabled: actionsLocked,
       })
     }
@@ -120,7 +122,7 @@ export function MobileRecordDetailHeader({
         key: 'edit-description',
         label: t('record.mark.detail.editDescription'),
         icon: <Pencil aria-hidden="true" />,
-        onSelect: () => { dialogAfterDrawer.current = 'description' },
+        onSelect: editDescription,
         disabled: actionsLocked,
       })
     }
@@ -211,9 +213,9 @@ export function MobileRecordDetailHeader({
         </div>
       )}
       onCloseAutoFocus={(event) => {
-        const nextDialog = dialogAfterDrawer.current
+        const nextDialog = dialogAfterDrawer
         if (!nextDialog) return
-        dialogAfterDrawer.current = null
+        setDialogAfterDrawer(null)
         event.preventDefault()
         setActiveDialog(nextDialog)
       }}

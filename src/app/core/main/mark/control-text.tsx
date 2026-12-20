@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { usePathname } from 'next/navigation'
 import { TooltipButton } from "@/components/tooltip-button"
 import { Button } from "@/components/ui/button"
@@ -99,9 +100,10 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
     if (practiceCapture && practiceCapture.attempt.id !== practiceAttemptId && !saveInProgress.current) closeCapture()
   }, [closeCapture, practiceAttemptId])
 
+  if (useInputsChanged([captureRequested], true) && captureRequested) setOpen(true)
+
   useEffect(() => {
     if (captureRequested) {
-      setOpen(true)
       useInitialSetupStore.getState().consumeCapture()
     }
   }, [captureRequested])
@@ -227,11 +229,10 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
     else if (!saveInProgress.current) closeCapture()
   }, [closeCapture, handleOpen])
 
+  if (useInputsChanged([open]) && !open) setCreatingTag(false)
+
   useEffect(() => {
-    if (!open) {
-      setCreatingTag(false)
-      return
-    }
+    if (!open) return
 
     let cancelled = false
     const prepareTags = async () => {

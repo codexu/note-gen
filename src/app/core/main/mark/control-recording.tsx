@@ -21,6 +21,11 @@ import { useRecordCompletion } from './use-record-completion'
 import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 
 export function ControlRecording() {
+function recordingQueueEntry() {
+  const startTime = Date.now()
+  return { queueId: `recording-${startTime}`, startTime }
+}
+
   const t = useTranslations();
   const sttModel = useSettingStore(selectedSttId);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -38,22 +43,6 @@ export function ControlRecording() {
     startRecording,
     stopRecording,
   } = useRecordingStore()
-  
-  // 监听快捷键
-  useEffect(() => {
-    const handleToggleRecording = () => {
-      if (useRecordingStore.getState().isRecording) {
-        void handleStop()
-      } else {
-        void handleStart()
-      }
-    }
-    
-    emitter.on('toolbar-shortcut-recording', handleToggleRecording)
-    return () => {
-      emitter.off('toolbar-shortcut-recording', handleToggleRecording)
-    }
-  })
 
   // 格式化录音时长
   const formatDuration = (seconds: number) => {
@@ -87,7 +76,7 @@ export function ControlRecording() {
       const wavBlob = await convertToWav(audioBlob)
       
       // 创建队列ID
-      const queueId = `recording-${Date.now()}`
+      const { queueId, startTime } = recordingQueueEntry()
       const tagId = await getDefaultRecordSaveTagId()
       
       // 添加到队列中显示识别中的状态
@@ -96,7 +85,7 @@ export function ControlRecording() {
         tagId,
         type: 'recording',
         progress: t('recording.processing'),
-        startTime: Date.now()
+        startTime
       })
 
       // 后台异步识别（使用转换后的 WAV）
@@ -251,7 +240,7 @@ export function ControlRecording() {
       const audioBlob = new Blob([buffer], { type: mimeType })
 
       // 创建队列ID
-      const queueId = `recording-${Date.now()}`
+      const { queueId, startTime } = recordingQueueEntry()
       const tagId = await getDefaultRecordSaveTagId()
       
       // 添加到队列中显示识别中的状态
@@ -260,7 +249,7 @@ export function ControlRecording() {
         tagId,
         type: 'recording',
         progress: t('recording.processing'),
-        startTime: Date.now()
+        startTime
       })
       
       // 后台异步识别
@@ -283,7 +272,7 @@ export function ControlRecording() {
 
     try {
       // 创建队列ID
-      const queueId = `recording-${Date.now()}`
+      const { queueId, startTime } = recordingQueueEntry()
       const tagId = await getDefaultRecordSaveTagId()
       
       // 添加到队列中显示识别中的状态
@@ -292,7 +281,7 @@ export function ControlRecording() {
         tagId,
         type: 'recording',
         progress: t('recording.processing'),
-        startTime: Date.now()
+        startTime
       })
       
       // 后台异步识别（File 对象就是 Blob，直接传递）
@@ -311,6 +300,22 @@ export function ControlRecording() {
   }
 
   // 处理点击事件（单击录音，双击选择文件）
+  // 监听快捷键
+  useEffect(() => {
+    const handleToggleRecording = () => {
+      if (useRecordingStore.getState().isRecording) {
+        void handleStop()
+      } else {
+        void handleStart()
+      }
+    }
+
+    emitter.on('toolbar-shortcut-recording', handleToggleRecording)
+    return () => {
+      emitter.off('toolbar-shortcut-recording', handleToggleRecording)
+    }
+  })
+
   const handleClick = () => {
     const now = Date.now()
     const timeSinceLastClick = now - lastClickTime.current

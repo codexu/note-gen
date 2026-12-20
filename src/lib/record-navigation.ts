@@ -24,7 +24,7 @@ export function handleRecordComplete(router?: RecordRouter) {
     if (router) {
       router.push('/mobile/record')
     } else if (typeof window !== 'undefined') {
-      window.location.href = '/mobile/record'
+      window.location.assign(new URL('/mobile/record', window.location.href))
     }
   } else {
     // 桌面端：切换到记录 tab

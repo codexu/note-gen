@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Mark } from "@/db/marks"
 import { useTranslations } from 'next-intl'
 import {
@@ -13,7 +14,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useCallback, useRef } from "react"
 import useMarkStore from "@/stores/mark"
 import useTagStore from "@/stores/tag"
 import { ArrowDown, ArrowUp, CheckSquare, Minus } from "lucide-react"
@@ -41,11 +42,11 @@ export function TodoEditDialog({ mark, open, onOpenChange }: TodoEditDialogProps
   const [todoData, setTodoData] = useState<TodoData>(() => parseTodoMarkContent(mark))
   const titleInputRef = useRef<HTMLInputElement | null>(null)
 
-  useEffect(() => {
+  if (useInputsChanged([open, mark])) {
     if (open && mark) {
       setTodoData(parseTodoMarkContent(mark))
     }
-  }, [open, mark])
+  }
 
   const persistTodoData = useCallback(async (nextTodoData: TodoData) => {
     setTodoData(nextTodoData)

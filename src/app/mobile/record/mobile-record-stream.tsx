@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { useTranslations } from 'next-intl'
@@ -183,9 +184,9 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     return groups
   }, [renderedRecords])
 
-  useEffect(() => {
+  if (useInputsChanged([mobileRecordFilters, trashState])) {
     setVisibleRecordCount(INITIAL_RENDER_COUNT)
-  }, [mobileRecordFilters, trashState])
+  }
 
   useEffect(() => {
     if (visibleRecordCount >= filteredRecords.length) return
@@ -214,12 +215,14 @@ export function MobileRecordStream({ preview = false }: MobileRecordStreamProps 
     return () => setVisibleMarkIds([])
   }, [filteredRecords, mobileRecordFilters, preview, setVisibleMarkIds])
 
+  const revealIndex = pendingScrollMarkId && !preview
+    ? filteredRecords.findIndex((mark: Mark) => mark.id === pendingScrollMarkId) : -1
+  if (revealIndex >= visibleRecordCount) setVisibleRecordCount(revealIndex + 1)
+
   useEffect(() => {
     if (!pendingScrollMarkId || preview) return
     const targetIndex = filteredRecords.findIndex((mark: Mark) => mark.id === pendingScrollMarkId)
     if (targetIndex < 0) return
-
-    setVisibleRecordCount((count) => Math.max(count, targetIndex + 1))
 
     let cancelled = false
     let attempts = 0

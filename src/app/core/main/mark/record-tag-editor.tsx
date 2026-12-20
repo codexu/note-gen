@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
@@ -41,9 +42,12 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
     ? tags.filter(tag => tag.name.toLocaleLowerCase().includes(query)).sort((a, b) => a.name.localeCompare(b.name))
     : []
 
+  if (useInputsChanged([common, fetchTags, mark.id, onOpenChange, open])) {
+    setLoading(true)
+  }
+
   useLayoutEffect(() => {
     if (!open) return
-    setLoading(true)
     let cancelled = false
     void Promise.all([getMarkById(mark.id), fetchTags()]).then(([fresh]) => {
       if (cancelled) return

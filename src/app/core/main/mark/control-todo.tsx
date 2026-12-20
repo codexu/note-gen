@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { TooltipButton } from "@/components/tooltip-button"
 import { Button } from "@/components/ui/button"
 import { useTranslations } from 'next-intl'
@@ -97,11 +98,10 @@ export function ControlTodo() {
   }, [handleOpen])
 
   // Sync selectedTagId with currentTagId when dialog opens
+  if (useInputsChanged([open]) && !open) setCreatingTag(false)
+
   useEffect(() => {
-    if (!open) {
-      setCreatingTag(false)
-      return
-    }
+    if (!open) return
 
     let cancelled = false
     const prepareTags = async () => {

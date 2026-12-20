@@ -1,3 +1,4 @@
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { TooltipButton } from "@/components/tooltip-button"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -47,6 +48,16 @@ import {
 } from '@/lib/web-capture/images'
 
 type BrowserPageContent = { title: string; url: string; text: string; truncated: boolean }
+
+// 检查是否是有效的 URL
+function isValidUrl(text: string): boolean {
+  if (!text || text.trim().length === 0) return false
+  const trimmed = text.trim()
+  // 支持带或不带协议的 URL
+  const urlPattern = /^https?:\/\/.+/i
+  const domainPattern = /^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}/i
+  return urlPattern.test(trimmed) || domainPattern.test(trimmed)
+}
 
 export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: { pageUrl?: string; browserTabId?: string; browserToolbar?: boolean } = {}) {
   const t = useTranslations();
@@ -153,11 +164,10 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
     }
   }, [browserToolbar, handleOpen])
 
+  if (useInputsChanged([open]) && !open) setCreatingTag(false)
+
   useEffect(() => {
-    if (!open) {
-      setCreatingTag(false)
-      return
-    }
+    if (!open) return
 
     let cancelled = false
     const prepareTags = async () => {
@@ -181,16 +191,6 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
       cancelled = true
     }
   }, [fetchTags, initTags, open])
-
-  // 检查是否是有效的 URL
-  function isValidUrl(text: string): boolean {
-    if (!text || text.trim().length === 0) return false
-    const trimmed = text.trim()
-    // 支持带或不带协议的 URL
-    const urlPattern = /^https?:\/\/.+/i
-    const domainPattern = /^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}/i
-    return urlPattern.test(trimmed) || domainPattern.test(trimmed)
-  }
 
   // 清空输入框
   function handleClear() {

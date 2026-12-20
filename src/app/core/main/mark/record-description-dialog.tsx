@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react'
 import { useTranslations } from 'next-intl'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -39,10 +40,13 @@ export function RecordDescriptionDialog({ mark, open, onOpenChange, onSaved, onC
   const value = draft?.value.trim() ?? ''
   const canSave = draft !== null && value !== draft.initialValue.trim() && error !== 'descriptionChanged' && !isSaving
 
-  useLayoutEffect(() => {
-    if (!open) return
+  if (useInputsChanged([mark.id, open, t])) {
     setDraft(null)
     setError(null)
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return
     let cancelled = false
     void readRecordAfterPendingWrites(mark.id).then(current => {
       if (cancelled) return

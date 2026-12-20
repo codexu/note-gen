@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useState } from 'react'
 import { Link } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { getRecordImageSrc } from '@/app/core/main/mark/record-image-asset'
@@ -26,7 +27,7 @@ function RecordImage({ src, alt, isActive }: { src: string; alt: string; isActiv
   const t = useTranslations('record.mark.detail')
   const [open, setOpen] = useState(false)
 
-  useEffect(() => { if (!isActive) setOpen(false) }, [isActive])
+  if (useInputsChanged([isActive])) { if (!isActive) setOpen(false) }
 
   return (
     <Dialog open={isActive && open} onOpenChange={setOpen}>

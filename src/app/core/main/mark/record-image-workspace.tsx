@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { Info, X } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -46,7 +46,9 @@ export function RecordImageWorkspace({ mark, isActive, caption, toolbarTarget, s
   const loaded = useRef<Mark | null>(null)
   const loadRequest = useRef(0)
   const callbacks = useRef({ t, onSaved })
-  callbacks.current = { t, onSaved }
+  useLayoutEffect(() => {
+    callbacks.current = { t, onSaved }
+  })
   const { id, url } = mark
   const description = caption?.trim()
   const showDescription = hiddenDescriptionRecord !== id

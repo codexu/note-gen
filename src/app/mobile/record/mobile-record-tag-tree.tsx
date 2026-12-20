@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Plus, TagIcon } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
@@ -25,11 +26,10 @@ export function MobileRecordTagTree({ tags, selectedId, onSelect, disabledId, on
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    if (!selectedPath) return
+  if (useInputsChanged([selectedPath], true) && selectedPath) {
     const parts = selectedPath.split('/')
     setExpanded(current => new Set([...current, ...parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))]))
-  }, [selectedPath])
+  }
 
   function renderNode(node: RecordTagNode): ReactNode {
     const open = expanded.has(node.path)

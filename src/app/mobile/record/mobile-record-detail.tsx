@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
@@ -198,7 +199,9 @@ function MobileRecordDetailEditor({
   const wasInactive = useRef(false)
   const discarding = useRef(false)
   const committedMark = useRef(mark)
-  committedMark.current = mark
+  useLayoutEffect(() => {
+    committedMark.current = mark
+  })
   const isReadOnly = draft.deleted === 1
   const body = getRecordBodyMarkdown(draft)
   const hasBody = Boolean(body.trim())
@@ -254,12 +257,16 @@ function MobileRecordDetailEditor({
     }
   }, [beforeBackRef, beginAction, confirmation, endAction, flushPending, getStatus])
 
+  if (useInputsChanged([isActive]) && !isActive) {
+    setConfirmation(null)
+    if (pendingAction === 'leaving') setPendingAction(null)
+  }
+
   useLayoutEffect(() => {
     activeRef.current = isActive
     if (!isActive) {
       wasInactive.current = true
-      setConfirmation(null)
-      if (pendingActionRef.current === 'leaving') endAction()
+      if (pendingActionRef.current === 'leaving') pendingActionRef.current = null
       if (!discarding.current) void flushPending()
     }
     return () => { activeRef.current = false }

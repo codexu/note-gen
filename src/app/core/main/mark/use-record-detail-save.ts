@@ -107,7 +107,9 @@ export function useRecordDetailSave(mark: Mark, onCommitted?: (mark: Mark) => vo
   const writing = useRef(false)
   const statusRef = useRef<SaveStatus>('idle')
   const onCommittedRef = useRef(onCommitted)
-  onCommittedRef.current = onCommitted
+  useLayoutEffect(() => {
+    onCommittedRef.current = onCommitted
+  })
   const [state, setState] = useState<{ status: SaveStatus; pending: QueuedChange[] }>({ status: 'idle', pending: [] })
 
   const publish = useCallback((status: SaveStatus) => {

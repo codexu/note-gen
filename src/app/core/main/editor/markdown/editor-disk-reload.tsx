@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslations } from 'next-intl'
 import { dirname, join } from '@tauri-apps/api/path'
@@ -79,6 +80,11 @@ export function EditorDiskReload(props: DiskReloadProps) {
   const latest = useRef({ ...props, notice })
   const request = useRef<((mode: ReloadRequest | 'keep') => void) | null>(null)
   useLayoutEffect(() => { latest.current = { ...props, notice } })
+
+  if (useInputsChanged([active, collaborating, path, ready, t, workspacePath])) {
+    setChecking(false)
+    setMissing(false)
+  }
 
   useEffect(() => {
     if (!active || !path || !checkIsTauri()) return
@@ -250,8 +256,6 @@ export function EditorDiskReload(props: DiskReloadProps) {
       }
       void check(mode)
     }
-    setChecking(false)
-    setMissing(false)
     emitter.on('editor-reload-from-disk', manualReload)
     emitter.on('editor-disk-change', changed)
     emitter.on('editor-external-change-preserved', preserved)

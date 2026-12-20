@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import {
   NodeViewContent,
   NodeViewWrapper,
@@ -7,7 +8,7 @@ import {
   type ReactNodeViewProps,
 } from '@tiptap/react'
 import { useTranslations } from 'next-intl'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { ResponsiveSelect } from '@/components/responsive-select'
 import { updateNodeViewOnMarkupChange } from './node-view-update'
 import {
@@ -52,9 +53,9 @@ function GitHubAlertBlockquoteView({ node, updateAttributes }: ReactNodeViewProp
   const [titleDraft, setTitleDraft] = useState(displayedTitle)
   const cancelTitleEditRef = useRef(false)
 
-  useEffect(() => {
+  if (useInputsChanged([displayedTitle])) {
     setTitleDraft(displayedTitle)
-  }, [displayedTitle])
+  }
 
   const commitTitle = () => {
     if (!alertType) return

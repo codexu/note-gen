@@ -91,12 +91,12 @@ export const SlashCommandPortal = ({ editor }: { editor: Editor }) => {
   }, [])
 
   useLayoutEffect(() => {
-    hideMenu()
-    hideCustomPrompt()
+    const frame = requestAnimationFrame(() => { hideMenu(); hideCustomPrompt() })
     const closeOwnedMenus = () => { hideMenu(); hideCustomPrompt() }
     editor.on('destroy', closeOwnedMenus)
     editor.on('unmount', closeOwnedMenus)
     return () => {
+      cancelAnimationFrame(frame)
       menuSessionRef.current += 1
       editor.off('destroy', closeOwnedMenus)
       editor.off('unmount', closeOwnedMenus)

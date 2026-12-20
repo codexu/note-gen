@@ -158,12 +158,8 @@ export default function EditorWindowPage() {
 
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('session')
-    if (!id) {
-      setError(t('missing'))
-      return
-    }
-
-    void loadEditorWindowSession(id).then(async storedSession => {
+    const session = id ? loadEditorWindowSession(id) : Promise.resolve(null)
+    void session.then(async storedSession => {
       if (!storedSession) {
         setError(t('missing'))
         return
@@ -185,7 +181,7 @@ export default function EditorWindowPage() {
       setSession(storedSession)
       setContent(initialContent)
     }).catch(async reason => {
-      await removeEditorWindowSession(id).catch(() => undefined)
+      if (id) await removeEditorWindowSession(id).catch(() => undefined)
       setError(reason instanceof Error ? reason.message : String(reason))
     })
 

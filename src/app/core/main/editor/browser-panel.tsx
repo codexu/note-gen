@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react'
 import Image from 'next/image'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -180,7 +180,9 @@ export function BrowserPanel({ tabId, url, visible }: { tabId: string; url?: str
   const geometryVisibleRef = useRef(true)
   const visibilityPromiseRef = useRef<Promise<void>>(Promise.resolve())
   const latestThemeRef = useRef(nativeTheme)
-  latestThemeRef.current = nativeTheme
+  useLayoutEffect(() => {
+    latestThemeRef.current = nativeTheme
+  })
 
   const requestNativeVisibility = useCallback((requested: boolean) => {
     visibilityPromiseRef.current = visibilityPromiseRef.current.catch(() => {}).then(async () => {
@@ -208,9 +210,11 @@ export function BrowserPanel({ tabId, url, visible }: { tabId: string; url?: str
   const canNavigateForward = nativeReady && (homeVisible ? !!url : historyState.canGoForward)
   const isBookmarked = !homeVisible && bookmarks.some(entry => entry.url === url)
   const selectedSearchEngine = searchEngines.find(item => item.id === searchEngine) ?? searchEngines[0]
-  visibleRef.current = shown
-  homeVisibleRef.current = homeVisible
-  desiredUrlRef.current = url ?? ''
+  useLayoutEffect(() => {
+    visibleRef.current = shown
+    homeVisibleRef.current = homeVisible
+    desiredUrlRef.current = url ?? ''
+  })
 
   useEffect(() => {
     void loadLibrary().catch(reason => setError(String(reason)))
@@ -218,9 +222,9 @@ export function BrowserPanel({ tabId, url, visible }: { tabId: string; url?: str
 
   useEffect(() => {
     if (!visible || (url && !homeVisible)) return
-    setHistoryNow(Date.now())
+    const frame = requestAnimationFrame(() => setHistoryNow(Date.now()))
     const timer = window.setInterval(() => setHistoryNow(Date.now()), 60_000)
-    return () => window.clearInterval(timer)
+    return () => { cancelAnimationFrame(frame); window.clearInterval(timer) }
   }, [visible, url, homeVisible])
 
   useEffect(() => {

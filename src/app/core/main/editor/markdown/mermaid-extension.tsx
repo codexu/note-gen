@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { ReactNodeViewRenderer, NodeViewWrapper, ReactNodeViewProps } from '@tiptap/react'
 import { useState, useEffect, useRef, useCallback } from 'react'
@@ -109,11 +110,10 @@ function MermaidDiagramView({ editor, node, updateAttributes }: ReactNodeViewPro
     }
   }, [isActive, isEditing, renderDiagram])
 
-  useEffect(() => {
-    if (isEditing) return
+  if (useInputsChanged([isEditing, node.attrs.code, node.attrs.type]) && !isEditing) {
 
     setCode(node.attrs.code || '')
-  }, [isEditing, node.attrs.code, node.attrs.type])
+  }
 
   const edit = () => {
     if (editor.isDestroyed || !editor.isEditable) return

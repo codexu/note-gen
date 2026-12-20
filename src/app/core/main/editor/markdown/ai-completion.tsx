@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Editor } from '@tiptap/core'
 import { ReactRenderer } from '@tiptap/react'
 import tippy from 'tippy.js'
@@ -26,9 +27,9 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
   const [selectedIndex, setSelectedIndex] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
+  if (useInputsChanged([items])) {
     setSelectedIndex(0)
-  }, [items])
+  }
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
@@ -98,8 +99,17 @@ export function AICompletionPopup({ items, onSelect, onDismiss }: {
 
 export function useAIAutocomplete({ editor, isEnabled, onComplete }: AICompletionProps) {
   const popupRef = useRef<any>(null)
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [_suggestions, setSuggestions] = useState<SuggestionItem[]>([])
+
+  const hidePopup = useCallback(() => {
+    if (popupRef.current) {
+      popupRef.current.destroy()
+      popupRef.current = null
+    }
+  }, [])
+
+  const insertCompletion = useCallback((text: string) => {
+    editor.commands.insertContent(text, { contentType: 'markdown' })
+  }, [editor])
 
   const showPopup = useCallback((items: SuggestionItem[], clientRect: DOMRect) => {
     if (popupRef.current) {
@@ -110,7 +120,6 @@ export function useAIAutocomplete({ editor, isEnabled, onComplete }: AICompletio
     document.body.appendChild(popup)
 
     // ReactRenderer references the component by name for Tippy.js integration
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const reactRenderer: any = new ReactRenderer(AICompletionPopup, {
       props: {
         items,
@@ -135,28 +144,14 @@ export function useAIAutocomplete({ editor, isEnabled, onComplete }: AICompletio
 
     // Mount React component
     ;(reactRenderer as any).mount?.(popup)
-  }, [editor])
-
-  const hidePopup = useCallback(() => {
-    if (popupRef.current) {
-      popupRef.current.destroy()
-      popupRef.current = null
-    }
-    setSuggestions([])
-  }, [])
-
-  const insertCompletion = useCallback((text: string) => {
-    editor.commands.insertContent(text, { contentType: 'markdown' })
-  }, [editor])
+  }, [editor, hidePopup, insertCompletion])
 
   // Trigger AI completion manually (e.g., via keyboard shortcut)
   const triggerCompletion = useCallback(async () => {
     if (!isEnabled) return
 
     const { from } = editor.state.selection
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const textBefore = (editor.state.doc as any).textBefore(from, 50)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const lineBefore = (editor.state.doc as any).textAfter(from, '\n')
 
     // Show loading state
@@ -166,7 +161,6 @@ export function useAIAutocomplete({ editor, isEnabled, onComplete }: AICompletio
     ], rect)
 
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const result = await onComplete((textBefore || '') + (lineBefore || ''))
 
       // Parse suggestions from result

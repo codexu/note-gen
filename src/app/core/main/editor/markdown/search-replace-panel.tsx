@@ -206,10 +206,13 @@ export function SearchReplacePanel({ editor, readOnly = false, open, focusReques
 
   useEffect(() => {
     if (!editor || !open) return
-    const storage = getSearchAndReplaceStorage(editor)
-    const activeSearchTerm = storage?.searchTerm || ''
-    if (activeSearchTerm) setSearchText(activeSearchTerm)
-    updateResults()
+    const frame = requestAnimationFrame(() => {
+      const storage = getSearchAndReplaceStorage(editor)
+      const activeSearchTerm = storage?.searchTerm || ''
+      if (activeSearchTerm) setSearchText(activeSearchTerm)
+      updateResults()
+    })
+    return () => cancelAnimationFrame(frame)
   }, [editor, open, updateResults])
 
   useEffect(() => {

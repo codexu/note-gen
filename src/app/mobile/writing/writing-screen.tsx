@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { MobileEditor, type MobileEditorHandle } from './mobile-editor'
 import { MobileFileBrowser } from './custom-header'
 import { EditorHeader } from './editor-header'
@@ -29,7 +30,7 @@ export function WritingScreen({ isActive }: { isActive: boolean }) {
   const initCollapsibleList = useArticleStore(state => state.initCollapsibleList)
   const initSortSettings = useArticleStore(state => state.initSortSettings)
   const [view, setView] = useState<WritingView>('files')
-  const initializedRef = useRef(false)
+  const [initialized, setInitialized] = useState(false)
   const editorRef = useRef<MobileEditorHandle>(null)
   const closingEditorRef = useRef(false)
   const isWritingRoute = pathname === '/mobile/writing'
@@ -48,7 +49,7 @@ export function WritingScreen({ isActive }: { isActive: boolean }) {
       await initCollapsibleList()
       await initSortSettings()
       if (cancelled) return
-      initializedRef.current = true
+      setInitialized(true)
       const restoredPath = useArticleStore.getState().activeFilePath
       setView(restoredPath ? 'editor' : 'files')
       if (isWritingRoute) {
@@ -62,25 +63,27 @@ export function WritingScreen({ isActive }: { isActive: boolean }) {
     }
   }, [initCollapsibleList, initSortSettings])
 
+  if (useInputsChanged([initialized, isWritingRoute, activeFilePath])) {
+    if (isWritingRoute && initialized) setView(activeFilePath ? 'editor' : 'files')
+    else if (!activeFilePath) setView('files')
+  }
   useEffect(() => {
-    if (isWritingRoute && initializedRef.current) {
-      setView(activeFilePath ? 'editor' : 'files')
+    if (isWritingRoute && initialized) {
       useChatStore.getState().setMobileActiveContexts({ articlePath: activeFilePath || null })
-    } else if (!activeFilePath) {
-      setView('files')
     }
-  }, [activeFilePath, isWritingRoute])
+  }, [activeFilePath, isWritingRoute, initialized])
 
-  useEffect(() => {
-    if (!requestedConflictId || !isWritingRoute) return
-    const state = useSelfHostedConflictStore.getState()
+  const conflictRequested = useSelfHostedConflictStore(state => {
+    if (!requestedConflictId || !isWritingRoute || state.workspacePath !== workspacePath) return false
     const conflict = state.conflicts.find(item => item.id === requestedConflictId)
-    if (state.workspacePath === workspacePath && conflict
-      && editorPathsReferToSameFile(activeFilePath, conflict.relativePath, conflict.localRoot)) {
-      setView('editor')
-      useChatStore.getState().setMobileActiveContexts({ articlePath: activeFilePath })
-    }
-  }, [activeFilePath, isWritingRoute, requestedConflictId, workspacePath])
+    return Boolean(conflict && editorPathsReferToSameFile(activeFilePath, conflict.relativePath, conflict.localRoot))
+  })
+  if (useInputsChanged([conflictRequested, requestedConflictId, activeFilePath], true) && conflictRequested) {
+    setView('editor')
+  }
+  useEffect(() => {
+    if (conflictRequested) useChatStore.getState().setMobileActiveContexts({ articlePath: activeFilePath })
+  }, [activeFilePath, conflictRequested, requestedConflictId])
 
   const closeEditor = useCallback(async () => {
     if (closingEditorRef.current) return

@@ -2,7 +2,7 @@
 
 import Image from 'next/image'
 import type { Editor } from '@tiptap/core'
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useLayoutEffect, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -109,7 +109,9 @@ export function BlockHandleControls({
   const blockCount = getBlockCount()
   const activeType = getActiveType() ?? undefined
   const conversionDisabled = !canConvert()
-  onMenuOpenChangeRef.current = onMenuOpenChange
+  useLayoutEffect(() => {
+    onMenuOpenChangeRef.current = onMenuOpenChange
+  })
 
   useEffect(() => () => {
     if (openRef.current) {

@@ -12,6 +12,7 @@ const EDGE_GAP = 4
 const CLIPPING_OVERFLOW = /^(auto|scroll|hidden|clip|overlay)$/
 
 interface TableScrollPosition {
+  viewportId: string
   table: HTMLElement
   left: number
   top: number
@@ -111,6 +112,7 @@ export function TableScrollbar({
             || rect.bottom <= bounds.bottom + 1 || right - left <= 1) continue
 
           next = {
+            viewportId: viewport.id,
             table,
             left,
             top: bounds.bottom - SCROLLBAR_HEIGHT - EDGE_GAP,
@@ -121,7 +123,7 @@ export function TableScrollbar({
         }
       }
 
-      setPosition(current => current?.table === next?.table
+      setPosition(current => current?.viewportId === next?.viewportId && current?.table === next?.table
         && current?.left === next?.left && current?.top === next?.top
         && current?.width === next?.width && current?.maxScrollLeft === next?.maxScrollLeft
         && current?.scrollLeft === next?.scrollLeft ? current : next)
@@ -175,7 +177,7 @@ export function TableScrollbar({
   const syncTableScroll = (scrollLeft: number) => {
     if (!position?.table.isConnected) return
     const table = position.table
-    table.scrollLeft = Math.max(0, Math.min(position.maxScrollLeft, scrollLeft))
+    table.scrollTo({ left: Math.max(0, Math.min(position.maxScrollLeft, scrollLeft)), behavior: 'instant' })
     setPosition(current => current?.table === table && current.scrollLeft !== table.scrollLeft
       ? { ...current, scrollLeft: table.scrollLeft } : current)
   }
@@ -222,7 +224,7 @@ export function TableScrollbar({
         className="data-horizontal:h-4"
         role="scrollbar"
         aria-label={t('tableHorizontalScrollbar')}
-        aria-controls={scrollContainerRef.current?.id}
+        aria-controls={position.viewportId || undefined}
         aria-orientation="horizontal"
         aria-valuemin={0}
         aria-valuemax={Math.round(position.maxScrollLeft)}

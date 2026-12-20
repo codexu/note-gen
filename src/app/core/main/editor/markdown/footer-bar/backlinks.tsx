@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Link2, Loader2 } from 'lucide-react'
@@ -23,12 +24,15 @@ export function Backlinks({ path }: { path: string }) {
   const [incomplete, setIncomplete] = useState(false)
   const [loading, setLoading] = useState(false)
 
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
+  if (useInputsChanged([open, path, workspace], true) && open) {
     setMatches([])
     setLoading(true)
     setIncomplete(false)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
     async function collect() {
       const target = normalizePathForCompare(await toWorkspaceRelativePath(path))
       const files = await getAllMarkdownFiles(false, true)

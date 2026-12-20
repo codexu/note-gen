@@ -77,6 +77,15 @@ export interface CodeBlockViewProps {
 }
 
 export function CodeBlockView({ editor, node, updateAttributes, getPos, element, initialShowSource, shouldRevealSource, onSourceVisibilityChange }: CodeBlockViewProps) {
+  const t = useTranslations('editor.controls')
+  const [languagesOpen, setLanguagesOpen] = useState(false)
+  const [recent, setRecent] = useState<string[]>([])
+  const [numbered, setNumbered] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [wrap, setWrap] = useState(false)
+  const [copied, setCopied] = useState(false)
+
   const focusFrameRef = useRef<number | null>(null)
   const focusEpochRef = useRef(0)
   const lifetimeRef = useRef({ active: true })
@@ -96,14 +105,6 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
       if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current)
     }
   }, [editor])
-  const t = useTranslations('editor.controls')
-  const [languagesOpen, setLanguagesOpen] = useState(false)
-  const [recent, setRecent] = useState<string[]>([])
-  const [numbered, setNumbered] = useState(false)
-  const [expanded, setExpanded] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
-  const [wrap, setWrap] = useState(false)
-  const [copied, setCopied] = useState(false)
   const language = normalizeLanguage(node.attrs.language)
   const selectedLanguageValue = language ?? AUTO_LANGUAGE_VALUE
   const selectedLanguageOption = getLanguageOption(language)
@@ -271,7 +272,7 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
       language: value === AUTO_LANGUAGE_VALUE ? null : value,
     })
     restoreEditorFocus()
-  }, [editor, restoreEditorFocus, updateAttributes])
+  }, [editor, restoreEditorFocus, updateAttributes, setLanguagesOpen])
 
   const handleCopy = useCallback(async (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()

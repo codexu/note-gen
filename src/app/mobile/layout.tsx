@@ -117,11 +117,7 @@ export default function RootLayout({
   const setupHydrated = useInitialSetupStore(state => state.hydrated)
   const setupVisible = useInitialSetupStore(state => state.visible)
   const showSetup = pluginsReady && setupVisible
-  useEffect(() => {
-    if (isWritingRoute) {
-      setHasWritingCache(true)
-    }
-  }, [isWritingRoute])
+  if (isWritingRoute && !hasWritingCache) setHasWritingCache(true)
 
   useEffect(() => {
     const activeElement = document.activeElement

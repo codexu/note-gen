@@ -9,7 +9,7 @@ import { isWikiFolderPath } from '@/lib/wiki/path'
 import { isWritingAssetsFolder } from '@/lib/writing-assets-path'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, FileLock, FilePlus2, FileText, Folder, Globe2, LockKeyholeOpen, Maximize2, MessageSquareText, MoreHorizontal, PackageOpen, Palette, PanelBottom, PanelLeft, PanelRight, PanelTop, Pin, PinOff, Plus, Redo2, RotateCw, Undo2, X } from 'lucide-react'
-import { platform } from '@tauri-apps/plugin-os'
+import { useDesktopPlatform } from '@/hooks/use-desktop-platform'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { checkIsTauri } from '@/lib/check'
 import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
@@ -293,7 +293,7 @@ export function TabBar({
   }).sort((a, b) => ((a.view as { order?: number }).order ?? 0) - ((b.view as { order?: number }).order ?? 0)
     || a.plugin.manifest.id.localeCompare(b.plugin.manifest.id)
     || a.view.id.localeCompare(b.view.id))
-  const [currentPlatform, setCurrentPlatform] = useState('')
+  const currentPlatform = useDesktopPlatform()
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
   const [scrollIndicator, setScrollIndicator] = useState({ left: 0, width: 0, visible: false })
@@ -332,10 +332,6 @@ export function TabBar({
     else emitter.emit('editor-can-undo-redo', { resolve })
     if (!answered) resolve({ undo: false, redo: false })
   }, [activeCanvasId, showTabHistory])
-
-  useEffect(() => {
-    try { setCurrentPlatform(platform()) } catch { setCurrentPlatform('') }
-  }, [])
 
   useEffect(() => {
     if (!showTabHistory) return

@@ -78,7 +78,7 @@ export function WordCount({ editor, sourceMarkdown, sourceRange, selectionOnly =
       }, 400)
     }
 
-    setStatistics(blockStatistics(editor.state.doc))
+    updateCharacters()
     editor.on('create', updateCharacters)
     editor.on('update', updateCharacters)
 

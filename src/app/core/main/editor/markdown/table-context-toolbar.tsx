@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { CellSelection, cellAround } from '@tiptap/pm/tables'
 import { useEditorState, type Editor } from '@tiptap/react'
 import {
@@ -109,9 +110,9 @@ export function TableContextToolbar({ editor, pluginsEnabled = false }: TableCon
   const tablePosition = tableState?.tablePosition
   const tableActive = tableState?.active ?? false
 
-  useLayoutEffect(() => {
+  if (useInputsChanged([tablePosition, tableActive, position.visible])) {
     setConfirmDelete(false)
-  }, [tablePosition, tableActive, position.visible])
+  }
 
   useLayoutEffect(() => {
     if (!tableActive || tablePosition == null || editor.isDestroyed) return
@@ -125,7 +126,7 @@ export function TableContextToolbar({ editor, pluginsEnabled = false }: TableCon
     const frame = table.closest<HTMLElement>('.tableWrapper') ?? table
     const menu = menuRef.current
     if (!menu) return
-    editorElement.dataset.tableMenuOwner = menuOwner
+    editorElement.setAttribute('data-table-menu-owner', menuOwner)
 
     const updatePosition = () => {
       if (editor.isDestroyed || !frame.isConnected) return
@@ -185,7 +186,7 @@ export function TableContextToolbar({ editor, pluginsEnabled = false }: TableCon
       document.removeEventListener('scroll', updatePosition, true)
       document.removeEventListener('mousedown', handleOutsideClick)
       window.removeEventListener('resize', updatePosition)
-      if (editorElement.dataset.tableMenuOwner === menuOwner) delete editorElement.dataset.tableMenuOwner
+      if (editorElement.dataset.tableMenuOwner === menuOwner) editorElement.removeAttribute('data-table-menu-owner')
     }
   }, [editor, menuOwner, tableActive, tablePosition])
 

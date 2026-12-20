@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Editor } from '@tiptap/react'
 import {
   ChevronDown,
@@ -456,7 +457,7 @@ export function Outline({
   // Use ref to always get latest headings in event handlers
   const headingsRef = useRef<HeadingItem[]>([])
   const headingIndexRef = useRef<OutlineHeadingIndex | null>(null)
-  if (!headingIndexRef.current) headingIndexRef.current = new OutlineHeadingIndex()
+  if (headingIndexRef.current === null) headingIndexRef.current = new OutlineHeadingIndex()
   const outlineScrollContainerRef = useRef<HTMLDivElement>(null)
   const activeHeadingSourceRef = useRef<'cursor' | 'viewport'>('viewport')
   const headingScrollTargetRef = useRef<number | null>(null)
@@ -493,9 +494,12 @@ export function Outline({
   }, [editor, documentKey])
 
   // Check if editor is ready - wait for view to be available
+  if (useInputsChanged([editor])) {
+    setIsReady(false)
+  }
+
   useEffect(() => {
     isEditorReadyRef.current = false
-    setIsReady(false)
     if (!editor) {
       return
     }
@@ -540,7 +544,7 @@ export function Outline({
     editor.on('mount', checkEditor)
     editor.on('unmount', resetReadiness)
     editor.on('destroy', resetReadiness)
-    checkEditor()
+    retryTimer = setTimeout(checkEditor, 0)
     return () => {
       cancelled = true
       clearTimeout(retryTimer)
@@ -678,7 +682,7 @@ export function Outline({
     return headings.filter((heading) => visibleIds.has(heading.id))
   }, [collapsedHeadingIds, headings, normalizedSearchQuery, outlineMeta])
 
-  useEffect(() => {
+  if (useInputsChanged([headings])) {
     const headingIds = new Set(headings.map((heading) => heading.id))
 
     setCollapsedHeadingIds((previous) => {
@@ -695,7 +699,7 @@ export function Outline({
 
       return changed ? next : previous
     })
-  }, [headings])
+  }
 
   const visibleHeadingIds = useMemo(() => new Set(visibleHeadings.map((heading) => heading.id)), [visibleHeadings])
 
@@ -830,18 +834,14 @@ export function Outline({
     editor.commands.focus(Math.min(mappedInsertPos + 1, editor.state.doc.content.size))
   }, [editor, outlineMeta])
 
-  useEffect(() => {
+  if (useInputsChanged([documentKey])) {
     cancelHeadingEdit()
     setCollapsedHeadingIds(new Set())
-  }, [cancelHeadingEdit, documentKey])
+  }
 
-  useEffect(() => {
-    if (!editingHeadingId) return
-
-    if (!headings.some((heading) => heading.id === editingHeadingId)) {
-      cancelHeadingEdit()
-    }
-  }, [cancelHeadingEdit, editingHeadingId, headings])
+  if (editingHeadingId && !headings.some(heading => heading.id === editingHeadingId)) {
+    cancelHeadingEdit()
+  }
 
   const updateOutlineWidth = useCallback((nextWidth: number, commit = false) => {
     const normalizedWidth = normalizeOutlineWidth(nextWidth)

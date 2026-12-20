@@ -1,9 +1,10 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import type { Editor } from '@tiptap/react'
 import { FileText, Folder, Loader2, Sparkles } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Command,
@@ -94,7 +95,9 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
   const automaticSearchEnabled = useRagSettingsStore(state => state.automaticSearchEnabled)
   const [context, setContext] = useState<LinkContext | null>(null)
   const contextRef = useRef(context)
-  contextRef.current = context
+  useLayoutEffect(() => {
+    contextRef.current = context
+  })
   const [files, setFiles] = useState<MarkdownFile[]>([])
   const [currentRelativePath, setCurrentRelativePath] = useState<string | null>(null)
   const [enhancedSuggestions, setEnhancedSuggestions] = useState<MarkdownFileLinkSuggestion[]>([])
@@ -220,16 +223,17 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
     ...(canEnhance ? [{ id: 'enhance', type: 'enhance' as const }] : []),
   ], [canEnhance, enhancedSuggestions, pathSuggestions, secondaryQuickSuggestions])
 
-  useEffect(() => {
-    requestIdRef.current++
+  if (useInputsChanged([context?.linkText, context?.targetText])) {
     setEnhancedSuggestions([])
     setIsEnhancing(false)
     setSelectedIndex(0)
-  }, [context?.linkText, context?.targetText])
+  }
 
   useEffect(() => {
-    setSelectedIndex(previous => Math.min(previous, Math.max(entries.length - 1, 0)))
-  }, [entries.length])
+    requestIdRef.current++
+  }, [context?.linkText, context?.targetText])
+
+  if (selectedIndex >= entries.length && selectedIndex > 0) setSelectedIndex(Math.max(entries.length - 1, 0))
 
   const insertSuggestion = useCallback((suggestion: MarkdownFileLinkSuggestion) => {
     if (!context || !editor.isEditable || editor.view.composing) return

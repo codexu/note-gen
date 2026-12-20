@@ -448,6 +448,26 @@ export function SourceMarkdownEditor({
     onFocusChangeRef.current = onFocusChange
   }, [onFocusChange])
 
+  const followMobileCaret = useMobileCaret(useCallback(() => {
+    const view = viewRef.current
+    if (!mobileActive || !editable || !view) return null
+    return {
+      content: view.contentDOM,
+      scroller: view.scrollDOM,
+      canFollow: () => viewRef.current === view && !isApplyingExternalValueRef.current
+        && !view.state.facet(EditorState.readOnly),
+      isComposing: () => view.compositionStarted,
+      readCaret: () => {
+        const { main } = view.state.selection
+        if (!main.empty) return null
+        const rect = view.coordsAtPos(main.head, main.assoc || 1)
+        // A virtualized line may not have a DOM position yet.
+        if (!rect) view.dispatch({ effects: EditorView.scrollIntoView(main.head, { y: 'nearest' }) })
+        return rect
+      },
+    }
+  }, [editable, mobileActive]))
+
   const applyExternalSnapshot = useCallback((
     view: EditorView,
     snapshot: SourceSnapshot,
@@ -718,26 +738,6 @@ export function SourceMarkdownEditor({
       view.destroy()
     }
   }, [applyExternalSnapshot])
-
-  const followMobileCaret = useMobileCaret(useCallback(() => {
-    const view = viewRef.current
-    if (!mobileActive || !editable || !view) return null
-    return {
-      content: view.contentDOM,
-      scroller: view.scrollDOM,
-      canFollow: () => viewRef.current === view && !isApplyingExternalValueRef.current
-        && !view.state.facet(EditorState.readOnly),
-      isComposing: () => view.compositionStarted,
-      readCaret: () => {
-        const { main } = view.state.selection
-        if (!main.empty) return null
-        const rect = view.coordsAtPos(main.head, main.assoc || 1)
-        // A virtualized line may not have a DOM position yet.
-        if (!rect) view.dispatch({ effects: EditorView.scrollIntoView(main.head, { y: 'nearest' }) })
-        return rect
-      },
-    }
-  }, [editable, mobileActive]))
 
   useEffect(() => {
     const view = viewRef.current

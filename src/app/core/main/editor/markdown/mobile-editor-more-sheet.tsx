@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { useTranslations } from 'next-intl'
 import { TEXT_COLORS, HIGHLIGHT_COLORS } from './color-marks'
@@ -95,7 +96,7 @@ export function MobileEditorMoreSheet({
 }: MobileEditorMoreSheetProps) {
   const controls = useTranslations('editor.controls')
   const [confirmDelete, setConfirmDelete] = useState(false)
-  useEffect(() => { setConfirmDelete(false) }, [open, mode, editor])
+  if (useInputsChanged([open, mode, editor])) { setConfirmDelete(false) }
   const colorLabel = useTranslations('editor.bubbleMenu.colors')
   const contributions = usePluginEditorCommands('mobile/writing/overflow', editor)
   const pluginCommands = pluginsEnabled ? contributions : []

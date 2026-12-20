@@ -395,7 +395,7 @@ export function BubbleMenu({
   useEffect(() => {
     hasUserSelectionIntentRef.current = false
     isPointerSelectingRef.current = false
-    hideMenu()
+    schedulePositionUpdate()
 
     if (editor.isDestroyed) return
     const editorElement = editor.view.dom
@@ -473,41 +473,50 @@ export function BubbleMenu({
 
   useEffect(() => {
     if (!openAiMenuSignal) return
+    const frame = requestAnimationFrame(() => {
 
-    if (!updatePosition()) {
-      return
-    }
+      if (!updatePosition()) {
+        return
+      }
 
-    setShowAISubmenu(true)
-    setShowTranslateSubmenu(false)
-    setLinkEditor(null)
+      setShowAISubmenu(true)
+      setShowTranslateSubmenu(false)
+      setLinkEditor(null)
+    })
+    return () => cancelAnimationFrame(frame)
   }, [openAiMenuSignal, updatePosition])
 
   useEffect(() => {
     if (!openTranslateMenuSignal) return
+    const frame = requestAnimationFrame(() => {
 
-    if (!updatePosition()) {
-      return
-    }
+      if (!updatePosition()) {
+        return
+      }
 
-    setShowAISubmenu(true)
-    setShowTranslateSubmenu(true)
-    setLinkEditor(null)
+      setShowAISubmenu(true)
+      setShowTranslateSubmenu(true)
+      setLinkEditor(null)
+    })
+    return () => cancelAnimationFrame(frame)
   }, [openTranslateMenuSignal, updatePosition])
 
   useEffect(() => {
     if (!openLinkInputSignal) return
+    const frame = requestAnimationFrame(() => {
 
-    const { from, to } = editor.state.selection
-    const text = getSelectedText(editor)
-    if (!text.trim()) return
+      const { from, to } = editor.state.selection
+      const text = getSelectedText(editor)
+      if (!text.trim()) return
 
-    const url = editor.getAttributes('link').href
-    hasUserSelectionIntentRef.current = true
-    setLinkEditor({ from, to, text, url: typeof url === 'string' ? url : '', existing: Boolean(url) })
-    setShow(true)
-    setShowAISubmenu(false)
-    setShowTranslateSubmenu(false)
+      const url = editor.getAttributes('link').href
+      hasUserSelectionIntentRef.current = true
+      setLinkEditor({ from, to, text, url: typeof url === 'string' ? url : '', existing: Boolean(url) })
+      setShow(true)
+      setShowAISubmenu(false)
+      setShowTranslateSubmenu(false)
+    })
+    return () => cancelAnimationFrame(frame)
   }, [editor, openLinkInputSignal])
 
   useEffect(() => {
@@ -549,7 +558,7 @@ export function BubbleMenu({
 
   useLayoutEffect(() => {
     if (!show || editor.isDestroyed) return
-    updatePosition()
+    schedulePositionUpdate()
     const observer = new ResizeObserver(schedulePositionUpdate)
     const container = editor.view.dom.closest('.editor-scroll-container')
     if (container) observer.observe(container)
@@ -567,11 +576,7 @@ export function BubbleMenu({
   }, [isLinkEditorOpen, show])
 
   useEffect(() => {
-    if (hasTextSelection(editor)) {
-      updatePosition()
-    } else {
-      hideMenu()
-    }
+    schedulePositionUpdate()
 
     editor.on('selectionUpdate', schedulePositionUpdate)
     editor.on('transaction', schedulePositionUpdate)
@@ -580,7 +585,7 @@ export function BubbleMenu({
       editor.off('selectionUpdate', schedulePositionUpdate)
       editor.off('transaction', schedulePositionUpdate)
     }
-  }, [editor, hideMenu, schedulePositionUpdate, updatePosition])
+  }, [editor, schedulePositionUpdate])
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

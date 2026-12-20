@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
@@ -57,7 +58,7 @@ import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-vi
 import { FooterBar } from './footer-bar/index'
 import { MobileRecordEditorTools, RecordEditorHistory } from './footer-bar/record-editor-tools'
 import { Outline } from './outline'
-import { SlashCommand, suggestionOptions } from './slash-command'
+import { SlashCommand } from './slash-command'
 import { SlashCommandPortal } from './slash-command/slash-command-portal'
 import { useEditorAi } from './use-editor-ai'
 import { fetchAiPolishStream, fetchAiConciseStream, fetchAiExpandStream } from '@/lib/ai/rewrite'
@@ -460,10 +461,10 @@ export function TipTapEditor({
   ))
   // This is an editor-session reading preference, not a filesystem permission.
   const readingWorkspacePath = useSettingStore(state => state.workspacePath)
-  useEffect(() => {
+  if (useInputsChanged([activeFilePath, isActive, readingWorkspacePath])) {
     setWikiCitation(null)
     setRecordSources(undefined)
-  }, [activeFilePath, isActive, readingWorkspacePath])
+  }
   const fileReadOnly = useEditorReadingStore(state => Boolean(
     state.readOnlyFiles[readingKey(readingWorkspacePath, activeFilePath)],
   ))
@@ -593,10 +594,13 @@ export function TipTapEditor({
     || hasUnparsedSourceChanges
   ) ? 'source' : documentViewMode
   const isSourceView = effectiveViewMode === 'source'
+  if (useInputsChanged([activeFilePath, developerMode, developerPerformanceInfo]) && developerMode && developerPerformanceInfo) {
+    setEditorRenderDurationMs(null)
+  }
+
   useEffect(() => {
     if (!developerMode || !developerPerformanceInfo) return
     editorRenderStartedAtRef.current = performance.now()
-    setEditorRenderDurationMs(null)
   }, [activeFilePath, developerMode, developerPerformanceInfo])
   const isSourceViewRef = useRef(isSourceView)
   isSourceViewRef.current = isSourceView
@@ -622,13 +626,13 @@ export function TipTapEditor({
   const [mobileSheetMode, setMobileSheetMode] = useState<MobileSheetMode>(null)
   const mobileColorSelectionRef = useRef<{ from: number; to: number; doc: CoreEditor['state']['doc'] } | null>(null)
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(isMobile && !hasMobileRecordFormat && enableOutline)
-  useEffect(() => {
+  if (useInputsChanged([hasMobileRecordFormat, isActive, isSourceView])) {
     if (hasMobileRecordFormat && (!isActive || isSourceView)) {
       setMobileSheetMode(null)
       setMobileOutlineOpen(false)
       setSearchReplaceOpen(false)
     }
-  }, [hasMobileRecordFormat, isActive, isSourceView])
+  }
   const [showMobileScrollTop, setShowMobileScrollTop] = useState(false)
   const [imageSrcDraft, setImageSrcDraft] = useState('')
   const [imageAltDraft, setImageAltDraft] = useState('')
@@ -766,9 +770,7 @@ export function TipTapEditor({
         label: (collapsed) => t(collapsed ? 'headingFolding.expand' : 'headingFolding.collapse'),
       }),
       ...writingExtensions,
-      SlashCommand.configure({
-        suggestion: suggestionOptions,
-      }),
+      SlashCommand,
       QuoteMark,
       AISuggestion,
       AiSuggestionHighlight,
@@ -1036,10 +1038,13 @@ export function TipTapEditor({
   const editorRequestsRef = useRef(new Set<AbortController>())
   const editorOperationCleanupsRef = useRef(new Set<() => void>())
 
-  useEffect(() => {
-    editorOperationEpochRef.current += 1
+  if (useInputsChanged([editor, activeFilePath, isActive, isSourceView])) {
     setIsCanvasDropPending(false)
     setIsCanvasDragOver(false)
+  }
+
+  useEffect(() => {
+    editorOperationEpochRef.current += 1
     const invalidate = () => {
       editorOperationEpochRef.current += 1
       for (const controller of editorRequestsRef.current) controller.abort()
@@ -1730,12 +1735,11 @@ export function TipTapEditor({
     setIsPreparingLargeDocumentVisual(true)
   }, [editor, isActive, isPreparingLargeDocumentVisual])
 
+  if (!isActive && editor && isPreparingLargeDocumentVisual) setIsPreparingLargeDocumentVisual(false)
+
   useEffect(() => {
     if (!editor || !isPreparingLargeDocumentVisual) return
-    if (!isActive) {
-      setIsPreparingLargeDocumentVisual(false)
-      return
-    }
+    if (!isActive) return
 
     const currentPath = activeFilePath
     const controller = new AbortController()
@@ -1830,7 +1834,7 @@ export function TipTapEditor({
       setSourceMarkdown(nextSourceMarkdown)
       setHasUnparsedSourceChanges(false)
       if (useLargeDocumentSourceFallback) {
-        setLargeDocumentVisualOverride(false)
+        // With the large-document fallback, source mode already implies no visual override.
         if (activeFilePath) {
           setEditorViewState(activeFilePath, { largeDocumentVisualOverride: false })
         }
@@ -1993,20 +1997,16 @@ export function TipTapEditor({
     setShowMobileScrollTop(event.currentTarget.scrollTop > MOBILE_SCROLL_TOP_THRESHOLD)
   }, [isMobile, persistEditorViewState])
 
+  if (useInputsChanged([isMobile, editor, activeFilePath])) setShowMobileScrollTop(false)
+
   useEffect(() => {
-    if (!isMobile || !editor || editor.isDestroyed) {
-      setShowMobileScrollTop(false)
-      return
-    }
+    if (!isMobile || !editor || editor.isDestroyed) return
 
     const scrollContainer = scrollContainerRef.current
     const proseMirror = editor.view.dom
     const scrollTargets = [scrollContainer, proseMirror].filter((target): target is HTMLElement => !!target)
 
-    if (!scrollTargets.length) {
-      setShowMobileScrollTop(false)
-      return
-    }
+    if (!scrollTargets.length) return
 
     let animationFrame: number | null = null
 
@@ -2023,7 +2023,7 @@ export function TipTapEditor({
       animationFrame = window.requestAnimationFrame(updateScrollTopVisibility)
     }
 
-    updateScrollTopVisibility()
+    scheduleUpdate()
     scrollTargets.forEach((target) => {
       target.addEventListener('scroll', scheduleUpdate, { passive: true })
     })
@@ -2844,11 +2844,12 @@ export function TipTapEditor({
   useEffect(() => {
     if (!editor || editor.isDestroyed || !isMobile) return
 
-    updateMobileContext()
+    const frame = requestAnimationFrame(() => { if (!editor.isDestroyed) updateMobileContext() })
     editor.on('selectionUpdate', updateMobileContext)
     editor.on('transaction', updateMobileContext)
 
     return () => {
+      cancelAnimationFrame(frame)
       editor.off('selectionUpdate', updateMobileContext)
       editor.off('transaction', updateMobileContext)
     }

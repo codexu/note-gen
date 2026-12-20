@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Editor } from '@tiptap/react'
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import { undo } from '@tiptap/pm/history'
@@ -157,11 +158,11 @@ export function AISuggestionFloating({ editor, onPendingChange }: AISuggestionFl
     updatePosition()
   }, [thinkingText, isThinkingExpanded, isStreaming, suggestion?.suggestedText, updatePosition])
 
-  useEffect(() => {
+  if (useInputsChanged([isStreaming, thinkingText])) {
     if (isStreaming && thinkingText) {
       setIsThinkingExpanded(true)
     }
-  }, [isStreaming, thinkingText])
+  }
 
   useEffect(() => {
     if (!isStreaming || !isThinkingExpanded || !thinkingContentRef.current) {

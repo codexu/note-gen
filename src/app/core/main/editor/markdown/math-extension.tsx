@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { Extension, InputRule, Node, mergeAttributes, nodeInputRule, type Editor } from '@tiptap/core'
 import { ReactNodeViewRenderer, NodeViewWrapper, useEditorState, type ReactNodeViewProps } from '@tiptap/react'
 import { Plugin, PluginKey, Selection } from '@tiptap/pm/state'
@@ -44,26 +45,28 @@ function useLazyKatex<ElementType extends HTMLElement>(
   latex: string,
   displayMode: boolean
 ) {
-  const [renderedHtml, setRenderedHtml] = useState<string | null>(null)
+  const cacheKey = `${displayMode ? 'block' : 'inline'}:${latex}`
   const [error, setError] = useState<string | null>(null)
   const renderVersionRef = useRef(0)
   const { elementRef, isActive, activate } = useViewportActivation<ElementType>()
 
+  const [renderedHtml, setRenderedHtml] = useState<string | null>(() => isActive ? katexHtmlCache.get(cacheKey) ?? null : null)
+  if (useInputsChanged([displayMode, latex, isActive]) && isActive) {
+    setRenderedHtml(katexHtmlCache.get(cacheKey) ?? null)
+    setError(null)
+  }
+
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || renderedHtml !== null) return
 
     const renderVersion = ++renderVersionRef.current
-    const cacheKey = `${displayMode ? 'block' : 'inline'}:${latex}`
-    const cachedHtml = katexHtmlCache.get(cacheKey)
-    if (cachedHtml) {
-      setRenderedHtml(cachedHtml)
-      setError(null)
-      return
-    }
-
-    setRenderedHtml(null)
-    setError(null)
     const cancelWork = scheduleKatexWork(async () => {
+      const cachedHtml = katexHtmlCache.get(cacheKey)
+      if (renderVersionRef.current !== renderVersion) return
+      if (cachedHtml) {
+        setRenderedHtml(cachedHtml)
+        return
+      }
       try {
         const katex = await getKatex()
         if (renderVersionRef.current !== renderVersion) return
@@ -89,7 +92,7 @@ function useLazyKatex<ElementType extends HTMLElement>(
       cancelWork()
       renderVersionRef.current++
     }
-  }, [displayMode, isActive, latex])
+  }, [cacheKey, displayMode, isActive, latex, renderedHtml])
 
   return { activate, elementRef, error, renderedHtml }
 }

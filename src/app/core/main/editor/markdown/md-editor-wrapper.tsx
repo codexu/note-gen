@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import useArticleStore from '@/stores/article'
 import { useEffect, useState, useCallback, useRef, RefObject } from 'react'
 import { TipTapEditor } from './tiptap-editor'
@@ -247,43 +248,97 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   // Apply active-document updates only after that document has finished loading.
   useEffect(() => {
     if (activeFilePath !== filePath || articleLoading) return
+    let cancelled = false
+    queueMicrotask(() => {
+      const live = useArticleStore.getState()
+      if (cancelled || live.activeFilePath !== filePath || live.loading || live.currentArticle !== currentArticle) return
+      // Reactivating a mounted tab reads the file again. Only the guarded reload
+      // may replace its cached draft with a different local disk version.
+      const cached = tabContentsRef.current[filePath]
+      if (!justPulledFile && !aiStreaming && cached && cached.content !== currentArticle) {
+        // Context consumers must see the open draft until the disk version is accepted.
+        const article = useArticleStore.getState()
+        if (article.activeFilePath === filePath && !article.loading && article.currentArticle === currentArticle) {
+          article.setCurrentArticle(cached.content)
+        }
+        return
+      }
+      if (currentArticle !== initialContent) {
+        // Bug fix: Set expected content BEFORE updating initialContent
+        // This ensures handleContentChange knows what to expect
+        expectedContentRef.current = currentArticle
+        setInitialContent(currentArticle)
+        // Mark as initialized so that subsequent saves are allowed
+        contentInitializedRef.current = true
 
-    // Reactivating a mounted tab reads the file again. Only the guarded reload
-    // may replace its cached draft with a different local disk version.
-    const cached = tabContentsRef.current[filePath]
-    if (!justPulledFile && !aiStreaming && cached && cached.content !== currentArticle) {
-      // Context consumers must see the open draft until the disk version is accepted.
-      const article = useArticleStore.getState()
-      if (article.activeFilePath === filePath && !article.loading && article.currentArticle === currentArticle) {
-        article.setCurrentArticle(cached.content)
+        // Fix cursor jump: Only trigger remote content update if this is a remote pull
+        // This prevents unnecessary setContent during local saves
+        if (justPulledFile) {
+          diskStateRef.current = { content: currentArticle }
+          emitter.emit('editor-content-from-remote', { content: currentArticle })
+        }
+        if (diskStateRef.current) {
+          tabContentsRef.current[filePath] = { content: currentArticle, diskState: diskStateRef.current }
+        }
+      } else if (currentArticle === '' && initialContent === '') {
+        // Genuinely empty file - hide loading and mark as initialized
+        // Bug fix: Set expected content for empty file
+        expectedContentRef.current = ''
+        // Mark as initialized for empty files so user can start typing
+        contentInitializedRef.current = true
       }
-      return
-    }
-    if (currentArticle !== initialContent) {
-      // Bug fix: Set expected content BEFORE updating initialContent
-      // This ensures handleContentChange knows what to expect
-      expectedContentRef.current = currentArticle
-      setInitialContent(currentArticle)
-      // Mark as initialized so that subsequent saves are allowed
-      contentInitializedRef.current = true
-
-      // Fix cursor jump: Only trigger remote content update if this is a remote pull
-      // This prevents unnecessary setContent during local saves
-      if (justPulledFile) {
-        diskStateRef.current = { content: currentArticle }
-        emitter.emit('editor-content-from-remote', { content: currentArticle })
-      }
-      if (diskStateRef.current) {
-        tabContentsRef.current[filePath] = { content: currentArticle, diskState: diskStateRef.current }
-      }
-    } else if (currentArticle === '' && initialContent === '') {
-      // Genuinely empty file - hide loading and mark as initialized
-      // Bug fix: Set expected content for empty file
-      expectedContentRef.current = ''
-      // Mark as initialized for empty files so user can start typing
-      contentInitializedRef.current = true
-    }
+    })
+    return () => { cancelled = true }
   }, [activeFilePath, aiStreaming, articleLoading, currentArticle, filePath, tabContentsRef, initialContent, justPulledFile])
+
+  // Auto-create untitled.md file
+  async function createUntitledFile(content: string) {
+    try {
+      const articleState = useArticleStore.getState()
+      if (!await prepareActiveEditorDeactivationDurably(articleState.activeFilePath)) {
+        return
+      }
+      const { exists, writeTextFile } = await import('@tauri-apps/plugin-fs')
+      const workspace = await import('@/lib/workspace').then(m => m.getWorkspacePath())
+      const { getFilePathOptions } = await import('@/lib/workspace')
+
+      let fileName = 'untitled.md'
+      let counter = 1
+      let path = fileName
+
+      while (true) {
+        const pathOptions = await getFilePathOptions(fileName)
+        let fileExists = false
+        if (workspace.isCustom) {
+          fileExists = await exists(pathOptions.path)
+        } else {
+          fileExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
+        }
+        if (!fileExists) break
+        fileName = `untitled-${counter}.md`
+        path = fileName
+        counter++
+      }
+
+      const pathOptions = await getFilePathOptions(path)
+      if (await writeSelfHostedWorkspaceText(path, content)) {
+        // Rust journal already persisted the file.
+      } else if (workspace.isCustom) {
+        await writeTextFile(pathOptions.path, content)
+      } else {
+        await writeTextFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
+      }
+
+      await articleState.setActiveFilePath(
+        path,
+        true,
+        { deactivationAlreadyPrepared: true },
+      )
+      articleState.setCurrentArticle(content)
+      await articleState.loadFileTree()
+    } catch {
+    }
+  }
 
   // Handle content changes for this editor's document. Split groups may edit a
   // document before the global active-file transition has finished, so always
@@ -337,58 +392,9 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
   }, [])
 
   // Reset editor instance and ready state when file changes
-  useEffect(() => {
+  if (useInputsChanged([filePath])) {
     setEditorInstance(null)
     setEditorReady(false)
-  }, [filePath])
-
-  // Auto-create untitled.md file
-  async function createUntitledFile(content: string) {
-    try {
-      const articleState = useArticleStore.getState()
-      if (!await prepareActiveEditorDeactivationDurably(articleState.activeFilePath)) {
-        return
-      }
-      const { exists, writeTextFile } = await import('@tauri-apps/plugin-fs')
-      const workspace = await import('@/lib/workspace').then(m => m.getWorkspacePath())
-      const { getFilePathOptions } = await import('@/lib/workspace')
-
-      let fileName = 'untitled.md'
-      let counter = 1
-      let path = fileName
-
-      while (true) {
-        const pathOptions = await getFilePathOptions(fileName)
-        let fileExists = false
-        if (workspace.isCustom) {
-          fileExists = await exists(pathOptions.path)
-        } else {
-          fileExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
-        }
-        if (!fileExists) break
-        fileName = `untitled-${counter}.md`
-        path = fileName
-        counter++
-      }
-
-      const pathOptions = await getFilePathOptions(path)
-      if (await writeSelfHostedWorkspaceText(path, content)) {
-        // Rust journal already persisted the file.
-      } else if (workspace.isCustom) {
-        await writeTextFile(pathOptions.path, content)
-      } else {
-        await writeTextFile(pathOptions.path, content, { baseDir: pathOptions.baseDir })
-      }
-
-      await articleState.setActiveFilePath(
-        path,
-        true,
-        { deactivationAlreadyPrepared: true },
-      )
-      articleState.setCurrentArticle(content)
-      await articleState.loadFileTree()
-    } catch {
-    }
   }
 
   const isThisEditorPulling = isPulling && activeFilePath === filePath

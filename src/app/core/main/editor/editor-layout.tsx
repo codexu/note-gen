@@ -1,7 +1,7 @@
 'use client'
 
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import {
   DndContext,
@@ -140,9 +140,7 @@ const CanvasEditor = dynamic(
 // Restored background tabs can wait. Once visible, keep their drafts and editor state mounted.
 function EditorTabContent({ visible, children }: { visible: boolean; children: React.ReactNode }) {
   const [visited, setVisited] = useState(visible)
-  useEffect(() => {
-    if (visible) setVisited(true)
-  }, [visible])
+  if (visible && !visited) setVisited(true)
   return visible || visited ? children : null
 }
 
@@ -367,12 +365,11 @@ export function EditorLayout({
   const tRecordDetail = useTranslations('record.mark.detail')
   const tCommon = useTranslations('common')
 
-  const tabContentsRef = useRef<Record<string, MarkdownTabSnapshot>>({})
-  const tabContentsWorkspacePathRef = useRef(workspacePath)
-  if (tabContentsWorkspacePathRef.current !== workspacePath) {
-    tabContentsWorkspacePathRef.current = workspacePath
-    tabContentsRef.current = {}
-  }
+  const [cache, setCache] = useState(() => ({
+    workspacePath, contents: { current: {} as Record<string, MarkdownTabSnapshot> },
+  }))
+  if (cache.workspacePath !== workspacePath) setCache({ workspacePath, contents: { current: {} } })
+  const tabContentsRef = cache.contents
   const [layout, setLayoutState] = useState<EditorWorkspaceLayout>(() => createEditorWorkspaceLayout([]))
   const layoutRef = useRef<EditorWorkspaceLayout>(layout)
   const layoutPersistQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -628,7 +625,7 @@ export function EditorLayout({
       emitter.off('editor-navigation-path-moved', handleNavigationPathMoved)
       emitter.off('editor-navigation-path-deleted', handleNavigationPathDeleted)
     }
-  }, [setLayout])
+  }, [setLayout, tabContentsRef])
 
   const isRecordEditorTab = useCallback((tab: TabInfo) => tab.kind === 'record' || isRecordTabPath(tab.path), [])
   const isCanvasEditorTab = useCallback((tab: TabInfo) => tab.kind === 'canvas' || isCanvasTabPath(tab.path), [])
@@ -812,6 +809,7 @@ export function EditorLayout({
       }
     }
   }, [
+    tabContentsRef,
     activeFilePath,
     activeFileTabReady,
     checkPathExists,
@@ -1035,7 +1033,7 @@ export function EditorLayout({
       if (openRequest) consumeFileTabOpenRequest(openRequest.id)
     })()
     return () => { disposed = true }
-  }, [activateTab, activeFilePath, activeTabId, addTab, consumeFileTabOpenRequest, fileTree, isFolderPath, layoutReady, openTabs, pendingFileTabOpenRequest, replaceTab, setActiveFilePath, setLayout, setTabDisposition])
+  }, [activateTab, activeFilePath, activeTabId, addTab, consumeFileTabOpenRequest, fileTree, isFolderPath, layoutReady, openTabs, pendingFileTabOpenRequest, replaceTab, setActiveFilePath, setLayout, setTabDisposition, tabContentsRef])
 
   useEffect(() => {
     if (
@@ -1093,13 +1091,13 @@ export function EditorLayout({
       }
       void removeTab(tabId, { deactivationAlreadyPrepared: true })
     }
-  }, [removeTab])
+  }, [removeTab, tabContentsRef])
 
-  const handleCloseTab = useCallback((
+  const handleCloseTab = useCallback(function handleCloseTab(
     groupId: string,
     tabId: string,
     confirmed: readonly RecordTabCloseGuard[] = [],
-  ): void => {
+  ): void {
     const group = layoutRef.current.groups[groupId]
     if (!group?.tabIds.includes(tabId)) return
     const { openTabs: currentTabs, activeTabId: currentActiveTabId } = useArticleStore.getState()
@@ -1127,7 +1125,9 @@ export function EditorLayout({
   }, [activateTab, canCloseRecordTabs, canDeactivateActiveEditor, removeGlobalTabIfUnused, setLayout])
 
   const handleCloseTabRef = useRef(handleCloseTab)
-  handleCloseTabRef.current = handleCloseTab
+  useLayoutEffect(() => {
+    handleCloseTabRef.current = handleCloseTab
+  })
 
   useEffect(() => {
     const closeMissing = ({ path }: Events['editor-close-missing-file']) => {
@@ -1169,11 +1169,11 @@ export function EditorLayout({
     }
   }, [])
 
-  const handleKeepTabs = useCallback((
+  const handleKeepTabs = useCallback(function handleKeepTabs(
     groupId: string,
     keptTabIds: string[],
     confirmed: readonly RecordTabCloseGuard[] = [],
-  ): void => {
+  ): void {
     const group = layoutRef.current.groups[groupId]
     if (!group) return
     const { openTabs: currentTabs } = useArticleStore.getState()
@@ -1201,7 +1201,7 @@ export function EditorLayout({
     void setTabDisposition(tabId, 'regular')
   }, [setTabDisposition])
 
-  const handleCloseGroup = useCallback((groupId: string, confirmed: readonly RecordTabCloseGuard[] = []): void => {
+  const handleCloseGroup = useCallback(function handleCloseGroup(groupId: string, confirmed: readonly RecordTabCloseGuard[] = []): void {
     const group = layoutRef.current.groups[groupId]
     if (!group) return
     const { openTabs: currentTabs } = useArticleStore.getState()
@@ -1235,11 +1235,11 @@ export function EditorLayout({
     void activateTab(next.activeGroupId, openTabs.find(tab => tab.id === tabId))
   }, [activateTab, canDeactivateActiveEditor, openTabs, setLayout, setTabDisposition])
 
-  const handleMoveToNewWindow = useCallback(async (
+  const handleMoveToNewWindow = useCallback(async function handleMoveToNewWindow(
     groupId: string,
     tabId: string,
     confirmed: readonly RecordTabCloseGuard[] = [],
-  ): Promise<void> => {
+  ): Promise<void> {
     const tab = openTabs.find(item => item.id === tabId)
     if (!tab || !canOpenInEditorWindow(tab)) return
     if (!canCloseRecordTabs(groupId, [tabId], confirmed, guards => void handleMoveToNewWindow(groupId, tabId, guards))) return
@@ -1280,7 +1280,7 @@ export function EditorLayout({
     } finally {
       setDetachingTabId('')
     }
-  }, [activateTab, canCloseRecordTabs, openTabs, setLayout, setOpenTabs, setTabDisposition, tGroups])
+  }, [activateTab, canCloseRecordTabs, openTabs, setLayout, setOpenTabs, setTabDisposition, tGroups, tabContentsRef])
 
   const handleToggleMaximize = useCallback((groupId: string) => {
     suppressPanelLayoutUntilRef.current = Date.now() + 200
@@ -1353,7 +1353,9 @@ export function EditorLayout({
   }, [activateTab, addTab, canDeactivateActiveEditor, setLayout, tGroups])
 
   const handleNewBrowserRef = useRef(handleNewBrowser)
-  handleNewBrowserRef.current = handleNewBrowser
+  useLayoutEffect(() => {
+    handleNewBrowserRef.current = handleNewBrowser
+  })
 
   useEffect(() => {
     if (!layoutReady || !checkIsTauri()) return
@@ -1872,7 +1874,7 @@ export function EditorLayout({
         </div>
       </TabContentErrorBoundary>
     )
-  }, [layout.activeGroupId, layout.groups, layout.maximizedGroupId, dragging, detachingTabId, getItemType, getRecordIdForTab, handleCloseTab, isCanvasEditorTab, isRecordEditorTab, isPluginEditorTab, isBrowserEditorTab, pluginTabRevisions, workspacePath])
+  }, [layout.activeGroupId, layout.groups, layout.maximizedGroupId, dragging, detachingTabId, getItemType, getRecordIdForTab, handleCloseTab, isCanvasEditorTab, isRecordEditorTab, isPluginEditorTab, isBrowserEditorTab, pluginTabRevisions, workspacePath, tabContentsRef])
 
   const revealOnboardingChecklist = useCallback(async () => {
     await revealEditorPanel()
@@ -1938,7 +1940,7 @@ export function EditorLayout({
     onboardingReveal, tGroups,
   ])
 
-  const renderLayoutNode = useCallback((node: EditorLayoutNode): React.ReactNode => {
+  const renderLayoutNode = useCallback(function renderLayoutNode(node: EditorLayoutNode): React.ReactNode {
     if (node.type === 'group') {
       const group = layout.groups[node.groupId]
       if (!group) return null

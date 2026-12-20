@@ -38,7 +38,8 @@ export function LocalImage({
   ...props
 }: LocalImageProps) {
   const [resolvedImage, setResolvedImage] = useState<{ src: string; originalSrc: string } | null>(null)
-  const [shouldResolve, setShouldResolve] = useState(loading === 'eager')
+  const [inView, setInView] = useState(false)
+  const shouldResolve = loading === 'eager' || inView
   const [resolveVersion, setResolveVersion] = useState(0)
   const imageRef = useRef<HTMLImageElement | null>(null)
 
@@ -58,12 +59,6 @@ export function LocalImage({
       emitter.off('record-assets-downloaded', handleAssetsDownloaded)
     }
   }, [src])
-
-  useEffect(() => {
-    if (loading === 'eager') {
-      setShouldResolve(true)
-    }
-  }, [loading])
 
   useEffect(() => {
     if (!onResolvedSrc) {
@@ -95,13 +90,13 @@ export function LocalImage({
 
     const imageElement = imageRef.current
     if (!imageElement || typeof IntersectionObserver === 'undefined') {
-      setShouldResolve(true)
+      setInView(true)
       return
     }
 
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setShouldResolve(true)
+        setInView(true)
         observer.disconnect()
       }
     }, {

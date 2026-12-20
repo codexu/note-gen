@@ -1,5 +1,6 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import { useEffect, useState } from 'react'
 import { getWorkspacePath, getFilePathOptions } from '@/lib/workspace'
 import { stat } from '@tauri-apps/plugin-fs'
@@ -17,10 +18,6 @@ interface ImageFooterProps {
 export function ImageFooter({ filePath, imageWidth, imageHeight, embedded = false }: ImageFooterProps) {
   const [fileSize, setFileSize] = useState<string>('')
   const [fileName, setFileName] = useState<string>('')
-
-  useEffect(() => {
-    loadFileInfo()
-  }, [filePath])
 
   async function loadFileInfo() {
     if (!filePath) return
@@ -53,6 +50,10 @@ export function ImageFooter({ filePath, imageWidth, imageHeight, embedded = fals
       console.error('Failed to load file info:', error)
     }
   }
+
+  useEffect(() => {
+    return scheduleInitialLoad(loadFileInfo)
+  }, [filePath])
 
   return (
     <div className={cn(

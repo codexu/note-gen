@@ -136,11 +136,14 @@ export function ImageAnnotationCanvas({
     )
     const bufferWidth = Math.max(1, Math.floor(displayWidth * ratio))
     const bufferHeight = Math.max(1, Math.floor(displayHeight * ratio))
-    const base = baseRef.current?.canvas ?? document.createElement('canvas')
+    let base = baseRef.current?.canvas
+    if (!base || base.width !== bufferWidth || base.height !== bufferHeight) {
+      base = document.createElement('canvas')
+      base.width = bufferWidth
+      base.height = bufferHeight
+    }
     if (canvas.width !== bufferWidth) canvas.width = bufferWidth
     if (canvas.height !== bufferHeight) canvas.height = bufferHeight
-    if (base.width !== bufferWidth) base.width = bufferWidth
-    if (base.height !== bufferHeight) base.height = bufferHeight
 
     // Cache the committed frame so moves only redraw the current stroke.
     const context = base.getContext('2d')

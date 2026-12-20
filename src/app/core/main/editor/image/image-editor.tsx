@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslations } from 'next-intl'
@@ -175,6 +176,16 @@ export function ImageEditor(props: ImageEditorProps) {
     if (previewTab) void articleState.setTabDisposition(previewTab.id, 'regular')
   }
 
+  if (useInputsChanged([sourceKey])) {
+    setOperation(null)
+    setOriginalImage(null)
+    setHasChanges(false)
+    setAnnotationTool(null)
+    setAnnotations([])
+    setImageHistory(EMPTY_IMAGE_HISTORY)
+    setPreview(null)
+  }
+
   useEffect(() => {
     editingRef.current = false
     drawingRef.current = false
@@ -182,14 +193,7 @@ export function ImageEditor(props: ImageEditorProps) {
     loadedRecordRevision.current = undefined
     sourceRef.current = null
     operationRef.current = false
-    setOperation(null)
-    setOriginalImage(null)
-    setHasChanges(false)
-    setAnnotationTool(null)
-    setAnnotations([])
-    setImageHistory(EMPTY_IMAGE_HISTORY)
     changeCropMode(false)
-    setPreview(null)
     void loadImage()
     return () => {
       loadVersionRef.current += 1

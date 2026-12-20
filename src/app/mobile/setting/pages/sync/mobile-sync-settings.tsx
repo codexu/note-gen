@@ -1,9 +1,10 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { supportsSelfHostedSync } from '@/lib/check'
 import { FileDown, Loader2, RefreshCcw } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { platform } from '@tauri-apps/plugin-os'
 import { Store } from '@tauri-apps/plugin-store'
@@ -99,14 +100,15 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
   const [activeCloudFolderProvider, setActiveCloudFolderProvider] = useState<'folder' | 'oneDrive' | null>(null)
   const [workspaceRepos, setWorkspaceRepos] = useState<Record<string, WorkspaceSyncRepos>>({})
   const selectedTabRef = useRef(tab)
-  selectedTabRef.current = tab
+  useLayoutEffect(() => {
+    selectedTabRef.current = tab
+  })
 
-  useEffect(() => {
+  if (useInputsChanged([embedded, isLoading, setupReturnRequest], true)) {
     if (supportsSelfHostedSync() && !embedded && !isLoading && setupReturnRequest) setTab('selfHosted')
-  }, [embedded, isLoading, setupReturnRequest])
+  }
 
   const providerOptions = useSyncProviderOptions(currentPlatform)
-
 
   const workspaceOptions = useMemo(
     () => Array.from(new Set([workspacePath, '', ...workspaceHistory])),

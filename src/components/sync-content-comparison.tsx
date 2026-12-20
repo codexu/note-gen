@@ -66,17 +66,19 @@ function compareLines(localContent: string, remoteContent: string): DifferenceLi
   }))
 }
 
-function useComparison(localContent: string, remoteContent: string) {
-  return useMemo(() => {
-    if (localContent.length + remoteContent.length > 500_000) return null
-    let lineCount = 2
-    for (const content of [localContent, remoteContent]) {
-      for (let index = 0; index < content.length; index++) {
-        if (content.charCodeAt(index) === 10 && ++lineCount > 4_000) return null
-      }
+function compareWithinLimit(localContent: string, remoteContent: string) {
+  if (localContent.length + remoteContent.length > 500_000) return null
+  let lineCount = 2
+  for (const content of [localContent, remoteContent]) {
+    for (let index = 0; index < content.length; index++) {
+      if (content.charCodeAt(index) === 10 && ++lineCount > 4_000) return null
     }
-    return compareLines(localContent, remoteContent)
-  }, [localContent, remoteContent])
+  }
+  return compareLines(localContent, remoteContent)
+}
+
+function useComparison(localContent: string, remoteContent: string) {
+  return useMemo(() => compareWithinLimit(localContent, remoteContent), [localContent, remoteContent])
 }
 
 export function MergeEditor({ local, remote, value, onChange, disabled }: {

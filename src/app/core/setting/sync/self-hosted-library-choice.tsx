@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useId, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
@@ -38,10 +39,13 @@ export function SelfHostedLibraryChoice({ profileId, onReadyChange, onSavingChan
   const [saving, setSaving] = useState(false)
   const [retry, setRetry] = useState(0)
 
-  useEffect(() => {
-    let active = true
+  if (useInputsChanged([profileId, workspacePath, retry, t])) {
     setOptions(null)
     setError('')
+  }
+
+  useEffect(() => {
+    let active = true
     void (async () => {
       const { localRoot, isDefault } = await getInitialLibraryLocation()
       const [libraries, workspaceId, bindings] = await Promise.all([

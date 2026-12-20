@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { openPath } from '@tauri-apps/plugin-opener'
 import {
@@ -124,7 +125,7 @@ export function WorkspaceRepoMapping({
   const [repositoryPickerWorkspace, setRepositoryPickerWorkspace] = useState<string | null>(null)
   const [repositorySearch, setRepositorySearch] = useState('')
   const [defaultWorkspacePath, setDefaultWorkspacePath] = useState('')
-  const [mutationRevision, setMutationRevision] = useState(0)
+  const [mutations, setMutations] = useState(() => new Map<string, RepositoryMutation>())
   const [repositoryCheckRevision, setRepositoryCheckRevision] = useState(0)
   const [confirmation, setConfirmation] = useState<RepositoryConfirmation | null>(null)
   const [confirmationOpen, setConfirmationOpen] = useState(false)
@@ -142,8 +143,10 @@ export function WorkspaceRepoMapping({
   const platformRef = useRef(platform)
   const currentWorkspacePathRef = useRef(currentWorkspacePath)
 
-  platformRef.current = platform
-  currentWorkspacePathRef.current = currentWorkspacePath
+  useLayoutEffect(() => {
+    platformRef.current = platform
+    currentWorkspacePathRef.current = currentWorkspacePath
+  })
 
   function getConfiguredRepo(workspacePath: string) {
     return workspaceRepos[workspacePath]?.[platform]?.trim()
@@ -178,11 +181,11 @@ export function WorkspaceRepoMapping({
     const key = getMutationKey(workspacePath, targetPlatform)
     if (mutationsRef.current.has(key)) return
     mutationsRef.current.set(key, operation)
-    setMutationRevision(revision => revision + 1)
+    setMutations(new Map(mutationsRef.current))
 
     return () => {
       mutationsRef.current.delete(key)
-      setMutationRevision(revision => revision + 1)
+      setMutations(new Map(mutationsRef.current))
     }
   }
 
@@ -308,20 +311,23 @@ export function WorkspaceRepoMapping({
     }
   }, [])
 
-  useEffect(() => {
+  if (useInputsChanged([platform])) {
     setDraftRepos({})
-  }, [platform])
+  }
 
   useEffect(() => subscribeRepositoryChecks(() => {
     setRepositoryCheckRevision(revision => revision + 1)
   }), [])
 
+  if (useInputsChanged([accessToken, active, connectionScope, currentWorkspacePath, platform])) {
+    setOperations({})
+    setResults({})
+  }
+
   useEffect(() => {
     operationsRef.current = {}
     composingWorkspacesRef.current.clear()
     focusedWorkspaceRef.current = null
-    setOperations({})
-    setResults({})
     Object.keys(requestIdsRef.current).forEach(invalidateRequest)
 
     return () => {
@@ -331,12 +337,15 @@ export function WorkspaceRepoMapping({
     }
   }, [accessToken, active, connectionScope, currentWorkspacePath, platform])
 
-  useEffect(() => {
-    repositoryListRequestIdRef.current += 1
+  if (useInputsChanged([accessToken, active, connectionScope, platform])) {
     setRepositoryNames([])
     setRepositoryListStatus('idle')
     setRepositoryPickerWorkspace(null)
     setRepositorySearch('')
+  }
+
+  useEffect(() => {
+    repositoryListRequestIdRef.current += 1
 
     return () => {
       repositoryListRequestIdRef.current += 1
@@ -370,7 +379,7 @@ export function WorkspaceRepoMapping({
 
     void restoreCachedResults().catch(error => console.warn('Failed to restore repository status:', error))
     return () => { cancelled = true }
-  }, [accessToken, active, connectionScope, currentWorkspacePath, defaultRepoName, draftRepos, mutationRevision, platform, repositoryCheckRevision, workspaceOptions, workspaceRepos])
+  }, [accessToken, active, connectionScope, currentWorkspacePath, defaultRepoName, draftRepos, mutations, platform, repositoryCheckRevision, workspaceOptions, workspaceRepos])
 
   async function handleClearRepository(workspacePath: string, configuredRepo: string) {
     if (!configuredRepo || !workspacePath) return
@@ -595,7 +604,7 @@ export function WorkspaceRepoMapping({
                 const hasBinding = Boolean(configuredRepo)
                 const hasPendingChanges = resolvedDraftRepo !== configuredRepo
                 const result = results[workspacePath]
-                const operation = mutationsRef.current.get(getMutationKey(workspacePath)) || operations[workspacePath]
+                const operation = mutations.get(getMutationKey(workspacePath)) || operations[workspacePath]
                 const isBusy = operation !== undefined
                 const isLocked = isBusy && operation !== 'checking'
                 const hasConnectionError = Boolean(result && result !== 'success')

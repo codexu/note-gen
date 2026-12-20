@@ -1,7 +1,8 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { ArrowUpCircle, CheckCircle, Loader2, XCircle } from 'lucide-react'
-import { useCallback, useEffect, useState, useRef } from 'react'
+import { useId, useLayoutEffect, useCallback, useEffect, useState, useRef } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
@@ -45,16 +46,13 @@ function getDocumentSyncContext(state: ReturnType<typeof useSettingStore.getStat
   }
 }
 
-let documentSyncContextRevision = 0
-
 export function useDocumentSyncConfiguration() {
   const context = useSettingStore(useShallow(getDocumentSyncContext))
-  const contextSnapshotRef = useRef<{ context: typeof context; key: string } | null>(null)
-  if (!contextSnapshotRef.current || contextSnapshotRef.current.context !== context) {
-    contextSnapshotRef.current = { context, key: `document-sync:${++documentSyncContextRevision}` }
-  }
+  const instance = useId()
+  const [snapshot, setSnapshot] = useState({ context, revision: 0 })
+  if (snapshot.context !== context) setSnapshot({ context, revision: snapshot.revision + 1 })
   const scope = useSyncActivity(state => state.scope)
-  const contextKey = contextSnapshotRef.current.key + (scope ?? '')
+  const contextKey = `document-sync:${instance}:${snapshot.revision}:${scope ?? ''}`
   const providerCheck = useSyncStore(state => state.providerChecks[context.primaryBackupMethod])
   const settingsOpen = useSettingsDialogStore(state => state.open)
   const [configuration, setConfiguration] = useState({ key: '', configured: false })
@@ -62,7 +60,6 @@ export function useDocumentSyncConfiguration() {
   useEffect(() => {
     let cancelled = false
     if (context.primaryBackupMethod === 'local' || context.primaryBackupMethod === 'selfHosted') {
-      setConfiguration({ key: contextKey, configured: false })
       return
     }
     isSyncConfigured().then(configured => {
@@ -88,7 +85,9 @@ export function usePushSync({ getMarkdown, prepareExternalAction }: PushSyncOpti
   const { configured: isConfigured, contextKey, isContextCurrent } = useDocumentSyncConfiguration()
   const activeContext = `${contextKey}:${activeFilePath ?? ''}`
   const activeContextRef = useRef(activeContext)
-  activeContextRef.current = activeContext
+  useLayoutEffect(() => {
+    activeContextRef.current = activeContext
+  })
   const mountedRef = useRef(false)
   const pushInFlightRef = useRef(false)
   const [showSuccess, setShowSuccess] = useState(false)
@@ -102,11 +101,14 @@ export function usePushSync({ getMarkdown, prepareExternalAction }: PushSyncOpti
     return () => { mountedRef.current = false }
   }, [])
 
-  useEffect(() => {
+  if (useInputsChanged([activeContext])) {
     setIsLoading(false)
     setShowSuccess(false)
     setShowError(false)
     setLastPushTime(null)
+  }
+
+  useEffect(() => {
     return () => {
       if (successTimerRef.current) clearTimeout(successTimerRef.current)
       if (errorTimerRef.current) clearTimeout(errorTimerRef.current)

@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { CircleAlert, RefreshCw, X } from 'lucide-react'
 
@@ -52,25 +53,13 @@ export function SelfHostedConflictDialog({
   const { text: mergedContent, changed, edit } = useMergeDraft(draftKey, localContent, remoteContent)
   const [resolving, setResolving] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
-  const initializedPathRef = useRef<string | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const operationRef = useRef(false)
   const working = busy || resolving
   const visibleError = error || resolutionError
   const disabled = loading || working || Boolean(visibleError)
 
-  useEffect(() => {
-    if (!open) {
-      initializedPathRef.current = null
-      setResolutionError('')
-      return
-    }
-    if (loading) initializedPathRef.current = null
-    if (loading || error || initializedPathRef.current === relativePath) return
-
-    initializedPathRef.current = relativePath
-    setResolutionError('')
-  }, [error, loading, localContent, open, relativePath])
+  if (useInputsChanged([open, loading, relativePath])) setResolutionError('')
 
   const resolve = async (content: string, keepBoth = false) => {
     if (disabled || operationRef.current) return

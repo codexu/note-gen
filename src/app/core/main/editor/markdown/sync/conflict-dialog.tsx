@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useState, useEffect, useRef } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useLayoutEffect, useCallback, useState, useEffect, useRef } from 'react'
 import { Editor } from '@tiptap/react'
 import {
   ResponsiveDialog as Dialog,
@@ -84,10 +85,15 @@ export function ConflictDialog({
   const [isLoading, setIsLoading] = useState(false)
   const mountedRef = useRef(false)
   const operationRef = useRef(false)
+  const [operating, setOperating] = useState(false)
   const callbacksRef = useRef({ getMarkdown, localMarkdown, prepareExternalAction, isScopeCurrent, onKeepRemote })
-  callbacksRef.current = { getMarkdown, localMarkdown, prepareExternalAction, isScopeCurrent, onKeepRemote }
+  useLayoutEffect(() => {
+    callbacksRef.current = { getMarkdown, localMarkdown, prepareExternalAction, isScopeCurrent, onKeepRemote }
+  })
   const openRef = useRef(open)
-  openRef.current = open
+  useLayoutEffect(() => {
+    openRef.current = open
+  })
   const readMarkdown = () => callbacksRef.current.getMarkdown?.()
     ?? callbacksRef.current.localMarkdown
     ?? editor.getMarkdown()
@@ -100,12 +106,15 @@ export function ConflictDialog({
     return () => { mountedRef.current = false }
   }, [])
 
-  useEffect(() => {
-    if (!open || !activeFilePath) return
-    let cancelled = false
+  if (useInputsChanged([open, activeFilePath, editor, isCurrent, t, a, c, revision], true) && open && activeFilePath) {
     setPreview(null)
     setLoadError('')
     setIsLoading(true)
+  }
+
+  useEffect(() => {
+    if (!open || !activeFilePath) return
+    let cancelled = false
     const current = () => !cancelled && isCurrent()
     const fetchContents = async () => {
       try {
@@ -151,6 +160,7 @@ export function ConflictDialog({
     if (!activeFilePath || !preview?.writable || operationRef.current || !isCurrent()) return
     if (prepareExternalAction && !prepareExternalAction()) return
     operationRef.current = true
+    setOperating(true)
     setIsLoading(true)
     let installed = false
     let started = false
@@ -241,6 +251,7 @@ export function ConflictDialog({
         emitter.emit('sync-push-completed', { path: activeFilePath, success: false, conflict: true, superseded: !isCurrent() })
       }
       operationRef.current = false
+      setOperating(false)
       if (mountedRef.current) setIsLoading(false)
     }
   }
@@ -249,6 +260,7 @@ export function ConflictDialog({
     if (!activeFilePath || !preview || preview.missing || operationRef.current || !isCurrent()) return
     if (prepareExternalAction && !prepareExternalAction()) return
     operationRef.current = true
+    setOperating(true)
     setIsLoading(true)
     try {
       if (preview.proofKey !== await getFileSyncProofKey(activeFilePath, preview.platform)) throw new Error(a('changed'))
@@ -263,6 +275,7 @@ export function ConflictDialog({
       if (isCurrent()) toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : error instanceof Error ? error.message : String(error), variant: 'destructive' })
     } finally {
       operationRef.current = false
+      setOperating(false)
       if (mountedRef.current) setIsLoading(false)
     }
   }
@@ -270,6 +283,7 @@ export function ConflictDialog({
   async function saveRemoteCopy() {
     if (!activeFilePath || !preview || preview.missing || operationRef.current || !isCurrent()) return
     operationRef.current = true
+    setOperating(true)
     setIsLoading(true)
     try {
       const copy = await saveNoteCopy(activeFilePath, preview.content, a('remote'), isCurrent)
@@ -278,6 +292,7 @@ export function ConflictDialog({
       if (isCurrent()) toast({ title: t('failed'), description: String(error), variant: 'destructive' })
     } finally {
       operationRef.current = false
+      setOperating(false)
       if (mountedRef.current) setIsLoading(false)
     }
   }
@@ -294,7 +309,7 @@ export function ConflictDialog({
         <DialogHeader className="max-h-[40%] shrink-0 gap-2 overflow-y-auto overscroll-contain p-4 text-left">
           <div className="flex items-center justify-between gap-3">
             <DialogTitle>{c('title')}</DialogTitle>
-            <Button type="button" variant="ghost" size="icon-sm" disabled={operationRef.current} aria-label={c('close')} onClick={() => onOpenChange(false)}><X /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" disabled={operating} aria-label={c('close')} onClick={() => onOpenChange(false)}><X /></Button>
           </div>
           <DialogDescription>{preview?.missing ? a(preview.writable ? 'remoteGone' : 'noRemote') : a(preview && !preview.writable ? 'unsupported' : 'copyHint')}</DialogDescription>
           <p className="line-clamp-2 break-words text-sm text-muted-foreground [overflow-wrap:anywhere]" title={activeFilePath ?? undefined}>{activeFilePath}</p>

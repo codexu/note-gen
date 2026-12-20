@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { platform } from '@tauri-apps/plugin-os'
@@ -436,12 +437,11 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
     && normalizedWorkspacePath === normalizedOneDriveWorkspacePath,
   )
 
-  useEffect(() => {
-    if (!initialized || pendingAction || panelStatusRef.current === 'error') return
-    if (oneDriveConnected) {
-      updatePanelStatus(connectionMode === 'active' && workspaceActive ? 'connected' : 'workspaceRequired')
-    }
-  }, [connectionMode, initialized, oneDriveConnected, pendingAction, workspaceActive])
+  if (useInputsChanged([connectionMode, initialized, oneDriveConnected, pendingAction, workspaceActive], true)
+    && initialized && !pendingAction && panelStatus !== 'error' && oneDriveConnected) {
+    setPanelStatus(connectionMode === 'active' && workspaceActive ? 'connected' : 'workspaceRequired')
+  }
+  useLayoutEffect(() => { panelStatusRef.current = panelStatus }, [panelStatus])
 
   if (!initialized) {
     return (

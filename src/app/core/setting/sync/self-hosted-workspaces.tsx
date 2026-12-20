@@ -75,6 +75,22 @@ interface ConflictRow {
   localRoot: string | null
 }
 
+async function markConflictResolved(id: string) {
+  const database = await getDb()
+  await database.execute(
+    "update self_hosted_conflicts set state = 'resolved-local-kept', resolved_at = $1 where id = $2",
+    [Date.now(), id]
+  )
+}
+
+function viewerCopyPath(path: string) {
+  const dot = path.lastIndexOf('.')
+  const suffix = `.viewer-copy-${Date.now()}`
+  return dot > path.lastIndexOf('/')
+    ? `${path.slice(0, dot)}${suffix}${path.slice(dot)}`
+    : `${path}${suffix}`
+}
+
 export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
   const t = useTranslations('settings.sync.selfHosted')
   const workspacePath = useSettingStore(state => state.workspacePath)
@@ -332,11 +348,7 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
   }
 
   async function resolveConflict(id: string) {
-    const database = await getDb()
-    await database.execute(
-      "update self_hosted_conflicts set state = 'resolved-local-kept', resolved_at = $1 where id = $2",
-      [Date.now(), id]
-    )
+    await markConflictResolved(id)
     await refresh()
     // Confirming the preserved copy must also release its rejected command;
     // mobile has no desktop status-bar retry button to perform this step.
@@ -371,11 +383,7 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
       const bytes = await readFile(await join(source.localRoot, conflict.localCopyPath))
       let targetPath = conflict.localCopyPath
       if (await exists(await join(target.localRoot, targetPath))) {
-        const dot = targetPath.lastIndexOf('.')
-        const suffix = `.viewer-copy-${Date.now()}`
-        targetPath = dot > targetPath.lastIndexOf('/')
-          ? `${targetPath.slice(0, dot)}${suffix}${targetPath.slice(dot)}`
-          : `${targetPath}${suffix}`
+        targetPath = viewerCopyPath(targetPath)
       }
       const expectedHash = await hashBytes(bytes)
       await invoke('self_hosted_atomic_write', {

@@ -1,6 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { SyncStateEnum } from '@/lib/sync/github.types'
 import { checkSyncProviderStatus } from '@/lib/sync/provider-status'
@@ -35,7 +37,9 @@ export function useSyncAvailability() {
   const providerCheck = useSyncStore(state => state.providerChecks[credentials.primaryBackupMethod])
   const context = useMemo(() => ({ credentials, settingsOpen, providerCheck }), [credentials, settingsOpen, providerCheck])
   const contextRef = useRef(context)
-  contextRef.current = context
+  useLayoutEffect(() => {
+    contextRef.current = context
+  })
   const providerStates = useSyncStore(useShallow(state => ({
     github: state.syncRepoState,
     gitee: state.giteeSyncRepoState,
@@ -89,13 +93,18 @@ export function useSyncAvailability() {
     }
   }, [])
 
+  if (useInputsChanged([context, settingsStatus], true) && settingsStatus === 'ready') {
+    setConfigurationRevision(revision => revision + 1)
+  }
   useEffect(() => {
     if (settingsStatus !== 'ready') return
-    setConfigurationRevision(revision => revision + 1)
-    void refresh(false).catch(error => {
+    const cancelInitial = scheduleInitialLoad(() => refresh(false).catch(error => {
       console.warn('[sync-availability] Configuration refresh failed', error)
-    })
-    return () => { configurationRequestRef.current += 1 }
+    }))
+    return () => {
+      cancelInitial()
+      configurationRequestRef.current += 1
+    }
   }, [context, refresh, settingsStatus])
 
   const configurationCurrent = state.context === context && state.platform === credentials.primaryBackupMethod

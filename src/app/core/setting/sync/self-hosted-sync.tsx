@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -119,7 +120,7 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
   const [savingLibraryChoice, setSavingLibraryChoice] = useState(false)
   const [savingPersonalOptions, setSavingPersonalOptions] = useState(false)
   const savingSetupOptions = savingLibraryChoice || savingPersonalOptions
-  const promptedSetupProfile = useRef<string | null>(null)
+  const [promptedSetupProfile, setPromptedSetupProfile] = useState<string | null>(null)
   const loginHistoryUrl = discovered?.resolvedUrl ?? connectionUrl
   const loginHistoryInstance = discovered?.capabilities.instanceId
   const recentAccounts = loginHistory?.serverUrl === loginHistoryUrl && loginHistory.instanceId === loginHistoryInstance
@@ -176,15 +177,12 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
     }).catch(error => console.warn('[self-hosted-sync] Could not save deferred setup', error))
   }
 
-  useEffect(() => {
-    if (!pendingSetupProfileId) {
-      setSetupOpen(false)
-      return
-    }
-    if (switchInProgress || deferredSetupProfileId === pendingSetupProfileId || promptedSetupProfile.current === pendingSetupProfileId) return
-    promptedSetupProfile.current = pendingSetupProfileId
+  if (!pendingSetupProfileId && setupOpen) setSetupOpen(false)
+  if (pendingSetupProfileId && !switchInProgress && deferredSetupProfileId !== pendingSetupProfileId
+    && promptedSetupProfile !== pendingSetupProfileId) {
+    setPromptedSetupProfile(pendingSetupProfileId)
     openSetup()
-  }, [deferredSetupProfileId, openSetup, pendingSetupProfileId, switchInProgress])
+  }
 
   useEffect(() => {
     if (!active || !connectionReady || source !== 'official' || showingConnection) return
@@ -202,8 +200,11 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
     return () => controller.abort()
   }, [active, connectionReady, showingConnection, source])
 
-  useEffect(() => {
+  if (useInputsChanged([profileId])) {
     setSyncErrors([])
+  }
+
+  useEffect(() => {
     if (!profileId) return
     let disposed = false
     let resultVersion = 0
@@ -254,10 +255,11 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
     return () => { cancelled = true }
   }, [profileId, switchStep])
 
+  if (!active && connectionReady) setConnectionReady(false)
+
   useEffect(() => {
     if (!active) {
       authorizationAttempt.current?.abort()
-      setConnectionReady(false)
       return
     }
     let cancelled = false
@@ -320,7 +322,7 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
         setPreviousConnection(current?.profile.id !== target.profile.id ? current : null)
         setConnectionReviewRequired(Boolean(pending?.profile.id === target.profile.id || setupReturnRequest.intent === 'setup'))
         if (!needsLogin) {
-          promptedSetupProfile.current = target.profile.id
+          setPromptedSetupProfile(target.profile.id)
           openSetup()
         }
       } else if (target) {
@@ -350,14 +352,14 @@ export function SelfHostedSync({ active = true, isActive: isCallerActive = () =>
     return () => clearInterval(timer)
   }, [authorization])
 
-  useEffect(() => {
-    if (!active || showingConnection) return
+  if (useInputsChanged([active, showingConnection, loginHistoryUrl, loginHistoryInstance, loginHistoryRevision], true)
+    && active && !showingConnection) {
     setLoginHistory({
       serverUrl: loginHistoryUrl,
       instanceId: loginHistoryInstance,
       accounts: listSelfHostedLogins(loginHistoryUrl, loginHistoryInstance),
     })
-  }, [active, showingConnection, loginHistoryUrl, loginHistoryInstance, loginHistoryRevision])
+  }
 
   useEffect(() => {
     if (!profileId || reauthenticationRequired) return

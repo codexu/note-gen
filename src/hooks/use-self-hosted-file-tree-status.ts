@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState } from 'react'
 import { initAllDatabases } from '@/db'
 import emitter from '@/lib/emitter'
@@ -17,9 +18,12 @@ export function useSelfHostedFileTreeStatus() {
     status: ReadonlyMap<string, SelfHostedFileStatus>
   } | null>(null)
 
+  if (useInputsChanged([platform, workspacePath]) && platform !== 'selfHosted') {
+    setSnapshot(null)
+  }
+
   useEffect(() => {
     if (platform !== 'selfHosted') {
-      setSnapshot(null)
       return
     }
 

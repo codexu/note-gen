@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Store } from '@tauri-apps/plugin-store'
 import { getDb } from '@/db'
@@ -156,12 +157,15 @@ export function useSelfHostedSyncStatus() {
   const refreshRef = useRef<() => void>(() => {})
   const refresh = useCallback(() => refreshRef.current(), [])
 
-  useEffect(() => {
+  if (useInputsChanged([method, settingsReady, workspacePath, connected])) {
     setSummary(EMPTY_SUMMARY)
     setLoaded(false)
     setError(false)
     setProgress(null)
     setEngineErrors([])
+  }
+
+  useEffect(() => {
     if (!settingsReady || method !== 'selfHosted') return
     let disposed = false
     let request = 0

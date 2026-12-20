@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supportsSelfHostedSync } from '@/lib/check'
 import { confirm } from '@tauri-apps/plugin-dialog'
@@ -152,13 +153,10 @@ export function SyncSettings({ selectedPlatform, onActivate, onSetupLater }: {
   const checkRequestRef = useRef(0)
   const [workspaceRepos, setWorkspaceRepos] = useState<Record<string, WorkspaceSyncRepos>>({})
 
-  useEffect(() => {
-    if (!active || isLoading || !setupReturnRequest || embedded && selectedPlatform !== 'selfHosted') return
+  if (useInputsChanged([active, embedded, isLoading, selectedPlatform, setupReturnRequest], true) && active && !isLoading && setupReturnRequest && (!embedded || selectedPlatform === 'selfHosted')) {
     if (!embedded) setPlatform('selfHosted')
     setActiveTab('connection')
-  }, [active, embedded, isLoading, selectedPlatform, setupReturnRequest])
-
-
+  }
 
   const workspaceOptions = useMemo(
     () => Array.from(new Set([workspacePath, '', ...workspaceHistory])),

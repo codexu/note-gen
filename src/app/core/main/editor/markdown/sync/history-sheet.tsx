@@ -1,8 +1,10 @@
 'use client'
 
+import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { getGiteaConnection, getGiteaEndpoint } from '@/lib/sync/gitea-connection'
 import { History, ExternalLink, RotateCcw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { cn } from '@/lib/utils'
 import useArticleStore from '@/stores/article'
@@ -76,7 +78,9 @@ export function HistorySheet({ editor, getMarkdown, prepareExternalAction, onMar
   const request = useRef(0)
   const busy = useRef(false)
   const read = useRef(() => getMarkdown?.() ?? editor.getMarkdown())
-  read.current = () => getMarkdown?.() ?? editor.getMarkdown()
+  useLayoutEffect(() => {
+    read.current = () => getMarkdown?.() ?? editor.getMarkdown()
+  })
   const [applying, setApplying] = useState(false)
   const historyScope = useRef<string | null>(null)
   const current = useCallback((token: number) => request.current === token && !editor.isDestroyed
@@ -284,7 +288,6 @@ export function HistorySheet({ editor, getMarkdown, prepareExternalAction, onMar
         }
       }
 
-
       const scope = await getFileSyncProofKey(activeFilePath, primaryBackupMethod)
       if (!current(token)) return
       if (content === undefined || !scope || historyScope.current !== scope) throw new Error(a('unreadable'))
@@ -351,13 +354,13 @@ export function HistorySheet({ editor, getMarkdown, prepareExternalAction, onMar
   }
 
   useEffect(() => {
-    if (isOpen) void loadHistory()
+    if (isOpen) return scheduleInitialLoad(loadHistory)
     return () => { request.current++ }
   }, [isOpen, loadHistory])
-  useEffect(() => {
+  if (useInputsChanged([isOpen, activeFilePath, workspace, primaryBackupMethod])) {
     setPreview(null)
     setRestoringSha(null)
-  }, [isOpen, activeFilePath, workspace, primaryBackupMethod])
+  }
 
   const supportsHistory = primaryBackupMethod === 'github'
     || primaryBackupMethod === 'gitee'

@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
@@ -77,12 +78,11 @@ function useSwitchStage(state: ReturnType<typeof usePlatformSwitchStore.getState
   const stage = activeStep === 'completed' ? 4 : ['review', 'confirm'].includes(activeStep) ? 1
     : phase === 'verify' || phase === 'start' || ['saving', 'starting'].includes(activeStep) ? 4
       : phase === 'apply' ? 3 : phase === 'backup' || phase === 'validate' || activeStep === 'preparing' ? 2 : mutated ? 3 : 0
-  useEffect(() => {
-    setHighest(previous => !platform || inspecting ? stage : Math.max(previous, stage))
-  }, [platform, inspecting, stage])
+  const nextStage = !platform || inspecting ? stage : Math.max(highest, stage)
+  if (nextStage !== highest) setHighest(nextStage)
   // Final platform activation reports preparing/starting/saving again after
   // verification. Keep this attempt's steps moving forward; a rescan resets it.
-  return !platform || inspecting ? stage : Math.max(highest, stage)
+  return nextStage
 }
 
 function SwitchSteps({ active, failed, completed }: { active: number; failed: boolean; completed: boolean }) {
@@ -115,9 +115,12 @@ function SwitchCurrentOperation({ progress, listing, activity }: {
 }) {
   const p = useTranslations('settings.sync.switchPlan')
   const [elapsed, setElapsed] = useState(0)
+  if (useInputsChanged([progress?.phase, progress?.source, progress?.startupTask])) {
+    setElapsed(0)
+  }
+
   useEffect(() => {
     const started = Date.now()
-    setElapsed(0)
     const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000)
     return () => clearInterval(timer)
   }, [progress?.phase, progress?.source, progress?.startupTask])
@@ -414,23 +417,23 @@ export function PlatformSwitchProgress({ autoOpen = true }: { autoOpen?: boolean
     if (pathname.startsWith('/mobile')) router.push('/mobile/setting/pages/sync')
     else useSettingsDialogStore.getState().openSettings('sync')
   }, [autoOpen, returnRequest, router])
-  useEffect(() => {
+  if (useInputsChanged([platform, hideCancelled, autoOpen], true)) {
     setOpen(autoOpen && Boolean(platform) && !hideCancelled)
-    if (platform) setOrigin(useSettingStore.getState().primaryBackupMethod)
-  }, [platform, hideCancelled, autoOpen])
-  useEffect(() => {
+    if (platform) setOrigin(primary)
+  }
+  if (useInputsChanged([platform, step], true)) {
     // Retrying an intentionally skipped target starts a new attempt even when
     // the target ID is unchanged; its current primary is now the origin.
-    if (platform && step === 'local') setOrigin(useSettingStore.getState().primaryBackupMethod)
-  }, [platform, step])
-  useEffect(() => {
+    if (platform && step === 'local') setOrigin(primary)
+  }
+  if (useInputsChanged([platform, step, state.recoveringSelfHostedBackup, hideCancelled, autoOpen], true)) {
     if (autoOpen && platform && !hideCancelled && (state.recoveringSelfHostedBackup || ['review', 'confirm', 'error'].includes(step))) setOpen(true)
     setSkipAcknowledged(false)
-  }, [platform, step, state.recoveringSelfHostedBackup, hideCancelled, autoOpen])
-  useEffect(() => { setConfirmation(null) }, [platform])
-  useEffect(() => { if (step === 'completed' || step === 'cancelled') setConfirmation(null) }, [step])
-  useEffect(() => { setAcknowledged(false) }, [step, strategy, plan, resolutions])
-  useEffect(() => { setDraftStrategy(strategy) }, [platform, step, strategy, plan])
+  }
+  if (useInputsChanged([platform])) { setConfirmation(null) }
+  if (useInputsChanged([step])) { if (step === 'completed' || step === 'cancelled') setConfirmation(null) }
+  if (useInputsChanged([step, strategy, plan, resolutions])) { setAcknowledged(false) }
+  if (useInputsChanged([platform, step, strategy, plan], true)) { setDraftStrategy(strategy) }
   useEffect(() => {
     if (!open) return
     scroller.current?.scrollTo({ top: 0 })

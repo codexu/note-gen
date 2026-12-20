@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useLayoutEffect, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { CircleAlert } from 'lucide-react'
 
@@ -62,7 +63,9 @@ export function SelfHostedNoteConflicts({
   const busyRef = useRef(false)
   const loadedRef = useRef<LoadedConflict | null>(null)
   const scopeRef = useRef({ activeFilePath, isActive, disabled, workspacePath, method, getMarkdown })
-  scopeRef.current = { activeFilePath, isActive, disabled, workspacePath, method, getMarkdown }
+  useLayoutEffect(() => {
+    scopeRef.current = { activeFilePath, isActive, disabled, workspacePath, method, getMarkdown }
+  })
 
   const describeError = useCallback((cause: unknown) => {
     const message = cause instanceof Error ? cause.message : String(cause)
@@ -91,9 +94,16 @@ export function SelfHostedNoteConflicts({
     }
   }, [])
 
-  useEffect(() => {
-    resetDialog()
-  }, [activeFilePath, disabled, isActive, method, resetDialog, workspacePath])
+  if (useInputsChanged([activeFilePath, disabled, isActive, method, workspacePath])) {
+    setSelected(null)
+    setPreview(null)
+    setLoading(false)
+    setError('')
+  }
+  useLayoutEffect(() => {
+    generationRef.current++
+    loadedRef.current = null
+  }, [activeFilePath, disabled, isActive, method, workspacePath])
 
   const loadConflict = useCallback(async (conflict: SelfHostedNoteConflictSummary) => {
     if (busyRef.current) return

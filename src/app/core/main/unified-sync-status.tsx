@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
@@ -257,26 +258,33 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
 
   useEffect(() => subscribeAutoDataSyncState(setDataState), [])
   useEffect(() => { void restorePlatformSwitchRecovery() }, [])
-  useEffect(() => {
-    failedDirectories.current.clear()
-    notifiedErrors.current.clear()
-    lastEngineErrors.current = ''
-    engineErrorMessages.current.clear()
+  if (useInputsChanged([method, workspacePath, scope])) {
     setErrorMessages([])
-    failureToast.current?.dismiss()
-    failureToast.current = null
     setDirectoryError('')
     setEngineFailed(false)
     setEngineConflict(false)
     setLastSuccess(null)
     setOpen(false)
+  }
+
+  useEffect(() => {
+    failedDirectories.current.clear()
+    notifiedErrors.current.clear()
+    lastEngineErrors.current = ''
+    engineErrorMessages.current.clear()
+    failureToast.current?.dismiss()
+    failureToast.current = null
     activeDomains.current = []
     lastCompletedAt.current = dataState.lastCompletedAt
   }, [method, workspacePath, scope])
 
   useEffect(() => {
     if (switchStep !== 'error') return
-    notifyFailure(switchError || p('failed'))
+    let active = true
+    queueMicrotask(() => {
+      if (active) notifyFailure(switchError || p('failed'))
+    })
+    return () => { active = false }
   }, [switchStep, switchError, method, workspacePath, notifyFailure, p])
 
   useEffect(() => {
@@ -338,9 +346,12 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   }, [notifyFailure, p, t])
 
   useEffect(() => {
-    if (method !== 'selfHosted' && dataState.phase === 'failed') {
-      notifyFailure(dataState.lastError || t('failed'))
-    }
+    if (method === 'selfHosted' || dataState.phase !== 'failed') return
+    let active = true
+    queueMicrotask(() => {
+      if (active) notifyFailure(dataState.lastError || t('failed'))
+    })
+    return () => { active = false }
   }, [method, dataState.phase, dataState.lastError, notifyFailure, t])
 
   const retrySync = useCallback(async () => {
@@ -470,10 +481,11 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const canContinuePendingSetup = settingsReady && Boolean(pendingSetupProfileId)
     && (switchPlatform === null || switchPlatform === 'selfHosted')
     && !switchBusy && !switchNeedsReview && !switchHasMutations && !recoveryNeedsReview && !switchSkipped
+  if (useInputsChanged([hasFailure, switchSkipped]) && (!hasFailure || switchSkipped)) setErrorMessages([])
+
   useEffect(() => {
     if (hasFailure && !switchSkipped) return
     notifiedErrors.current.clear()
-    setErrorMessages([])
     failureToast.current?.dismiss()
     failureToast.current = null
   }, [hasFailure, switchSkipped])

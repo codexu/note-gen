@@ -23,9 +23,16 @@ const DEFAULT_TODO: ParsedTodoMark = {
   priority: 'medium',
 }
 
+const displayEntities: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+}
+
 function compactText(value?: string) {
   return value
-    ?.replace(/&#(x[\da-f]+|\d+);/gi, (entity, code) => {
+    // Decode a single layer for plain-text previews. Keep the saved Markdown intact.
+    ?.replace(/&(amp|lt|gt|quot|apos|nbsp|#(?:x[\da-f]+|\d+));/gi, (entity, name: string) => {
+      if (!name.startsWith('#')) return displayEntities[name.toLowerCase()]
+      const code = name.slice(1)
       const codePoint = code[0].toLowerCase() === 'x'
         ? Number.parseInt(code.slice(1), 16)
         : Number.parseInt(code, 10)
@@ -33,7 +40,6 @@ function compactText(value?: string) {
         ? String.fromCodePoint(codePoint)
         : entity
     })
-    .replace(/&nbsp;/gi, ' ')
     .replace(/\u00a0/g, ' ')
     .replace(/\s+/g, ' ')
     .trim() || ''

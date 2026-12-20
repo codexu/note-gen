@@ -9,9 +9,11 @@ const lockInfo = new TextEncoder().encode(
 const checked = new Map<string, Promise<void>>()
 const unsupported = () => new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
 
-async function underLock(url: string, request: DavRequest, write: (token: string) => Promise<Response>) {
+export async function underLock(
+  url: string, request: DavRequest, write: (token: string) => Promise<Response>, depth: '0' | 'infinity' = '0',
+) {
   const lock = await request(url, 'LOCK', {
-    Depth: '0', Timeout: 'Second-120', 'Content-Type': 'application/xml; charset=utf-8',
+    Depth: depth, Timeout: 'Second-120', 'Content-Type': 'application/xml; charset=utf-8',
   }, lockInfo)
   const token = lock.headers.get('Lock-Token')
   if (lock.status === 423) throw new Error('SYNC_SWITCH_STALE')
@@ -26,6 +28,16 @@ async function underLock(url: string, request: DavRequest, write: (token: string
       throw new Error('SYNC_SWITCH_STALE')
     }
     if (lock.status !== 200) throw unsupported()
+    if (depth === 'infinity') {
+      const doc = new DOMParser().parseFromString(await lock.text(), 'application/xml')
+      const active = Array.from(doc.getElementsByTagNameNS('DAV:', 'activelock'))
+      const recursive = active.some(entry =>
+        entry.getElementsByTagNameNS('DAV:', 'exclusive').length
+        && entry.getElementsByTagNameNS('DAV:', 'write').length
+        && entry.getElementsByTagNameNS('DAV:', 'depth')[0]?.textContent?.trim() === 'infinity'
+        && entry.getElementsByTagNameNS('DAV:', 'locktoken')[0]?.textContent?.trim() === token.slice(1, -1))
+      if (!recursive) throw unsupported()
+    }
     return await write(token)
   } finally {
     await request(url, 'UNLOCK', { 'Lock-Token': token }).catch(() => undefined)

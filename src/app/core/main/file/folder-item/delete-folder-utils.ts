@@ -10,9 +10,10 @@ import { getDirectoryFiles as getGiteeDirectoryFiles } from "@/lib/sync/gitee";
 import { getDirectoryFiles as getGitlabDirectoryFiles } from "@/lib/sync/gitlab";
 import { getDirectoryFiles as getGiteaDirectoryFiles } from "@/lib/sync/gitea";
 import { s3ListObjects } from "@/lib/sync/s3";
-import { webdavDelete } from "@/lib/sync/webdav";
+import { webdavDeleteFolder } from "@/lib/sync/webdav";
 import { androidCloudFolderWorkspaceDelete, supportsCloudFolderWorkspace } from "@/lib/sync/cloud-folder";
 import { deleteRemoteFile } from "@/lib/sync/remote-library";
+import { getCurrentSyncContext, syncMetadataKey } from "@/lib/sync/sync-context";
 import { captureWorkspaceRemoteWriteGuard } from "@/lib/sync/workspace-remote-write-guard";
 import type { RemoteDirectoryEntry } from "@/lib/sync/directory-listing";
 
@@ -345,6 +346,10 @@ export async function deleteRemoteFolder(
   if (platform !== "webdav") throw new Error("Remote folder deletion is unavailable");
   const config = await store.get<WebDAVConfig>("webdavSyncConfig");
   if (!config) throw new Error("WebDAV is not configured");
-  const deleted = await webdavDelete(config, folderPath, undefined, undefined, guard);
+  // Never authorize recursive deletion from a freshly discovered remote ETag.
+  const context = await getCurrentSyncContext(platform);
+  const versions = await store.get<Record<string, string>>("syncedFileShas") ?? {};
+  const deleted = await webdavDeleteFolder(config, folderPath,
+    (path, etag) => versions[syncMetadataKey(context, path)] === etag, guard);
   return { attempted: true, deletedPaths: deleted ? [folderPath] : [], failedPaths: deleted ? [] : [folderPath] };
 }

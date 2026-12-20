@@ -1,11 +1,11 @@
-import { lockedWebDAVMutation } from './webdav-locked-write'
+import { lockedWebDAVMutation, underLock } from './webdav-locked-write'
 import { requireConditionalSupport, conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { fetch, type Proxy } from '@tauri-apps/plugin-http'
 import { WebDAVConfig } from '@/types/sync'
 import { buildRepoContentPath, debugSyncPath, debugSyncPerf } from './remote-file'
 import { withRemotePathWriteLock } from './remote-write-lock'
 import {
-  isRemoteConnectionError, recoverRemoteMutation, recoverRemoteRead, RemoteMutationTransportError,
+  isRemoteConnectionError, recoverRemoteRead, recoverRemoteMutation, RemoteMutationTransportError,
   type RemoteMutationObservation,
 } from './remote-mutation-recovery'
 
@@ -757,9 +757,127 @@ export async function webdavDownload(
   return file ? { ...file, content: new TextDecoder().decode(file.content) } : null
 }
 
-/**
- * 删除 WebDAV 文件
- */
+function strongEtag(value: string | null | undefined) {
+  const trimmed = value?.trim()
+  return hasStrongWebDAVEtag(trimmed) ? trimmed : undefined
+}
+
+interface Resource {
+  key: string
+  type: 'file' | 'directory'
+  etag?: string
+}
+
+function webDAVResources(failure: (stage: string, detail: string) => Error) {
+  const parseResources = (xml: string, url: string, key: string, depth: '0' | '1'): Resource[] => {
+    const document = new DOMParser().parseFromString(xml, 'application/xml')
+    if (document.getElementsByTagNameNS('*', 'parsererror').length
+      || document.documentElement.localName !== 'multistatus'
+      || document.documentElement.namespaceURI !== 'DAV:') throw failure('读取资源信息', 'WebDAV 响应格式无效')
+    const children = (element: Element, name: string) => Array.from(element.children)
+      .filter(child => child.namespaceURI === 'DAV:' && child.localName === name)
+    const text = (element: Element, name: string) => children(element, name)[0]?.textContent?.trim() || ''
+    const status = (value: string) => Number(/^HTTP\/\S+\s+(\d{3})\b/.exec(value)?.[1] || 0)
+    const requested = new URL(url)
+    const requestedPath = decodeURIComponent(requested.pathname).replace(/\/+$/, '')
+    const seen = new Set<string>()
+    const resources: Resource[] = []
+    for (const response of children(document.documentElement, 'response')) {
+      const resourceStatus = status(text(response, 'status'))
+      if (resourceStatus >= 400) throw failure('读取资源信息', `目录成员请求失败（HTTP ${resourceStatus}）`)
+      const properties = children(response, 'propstat')
+        .filter(propstat => {
+          const code = status(text(propstat, 'status'))
+          return code >= 200 && code < 300
+        }).flatMap(propstat => children(propstat, 'prop'))
+      const resourceTypes = properties.flatMap(prop => children(prop, 'resourcetype'))
+      if (!resourceTypes.length) throw failure('读取资源信息', '资源类型缺失，无法确认完整目录')
+      const href = text(response, 'href')
+      if (!href) throw failure('读取资源信息', '目录成员缺少路径')
+      const actual = new URL(href, `${url.replace(/\/+$/, '')}/`)
+      const actualPath = decodeURIComponent(actual.pathname).replace(/\/+$/, '')
+      if (actual.origin !== requested.origin) throw failure('读取资源信息', '目录成员来源异常')
+      const relative = actualPath === requestedPath ? '' : actualPath.startsWith(`${requestedPath}/`)
+        ? actualPath.slice(requestedPath.length + 1) : null
+      if (relative === null || relative.includes('/') || (depth === '0' && relative)
+        || relative === '.' || relative === '..' || seen.has(relative)) {
+        throw failure('读取资源信息', '目录成员路径重复或超出请求范围')
+      }
+      seen.add(relative)
+      const etag = strongEtag(properties.map(prop => text(prop, 'getetag')).find(Boolean))
+      resources.push({
+        key: relative ? `${key}/${relative}` : key,
+        type: resourceTypes.some(type => children(type, 'collection').length) ? 'directory' : 'file',
+        etag,
+      })
+    }
+    if (!seen.has('')) throw failure('读取资源信息', '响应缺少请求资源，无法确认路径状态')
+    return resources
+  }
+  const properties = '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>'
+  return { properties, parseResources }
+}
+
+/** A collection's ETag does not protect its children. Inventory the complete
+ * subtree under an exclusive DAV lock, then require the same token at DELETE. */
+export async function webdavDeleteFolder(
+  config: WebDAVConfig, key: string, isAcceptedVersion: (path: string, etag: string) => boolean,
+  beforeWrite: () => Promise<void>, proxy?: Proxy,
+): Promise<boolean> {
+  if (!key || key.includes('\\') || key.split('/').some(part => !part || part.startsWith('.'))) {
+    throw new Error('Invalid WebDAV folder path')
+  }
+  config = { ...config }
+  const authorization = buildAuthHeader(config.username, config.password)
+  const request = async (url: string, method: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) => {
+    if (method !== 'UNLOCK') {
+      if (shouldSkipForTemporaryBlock(config, 'deleteFolder', { key })) throw new Error('WebDAV temporarily blocked')
+      await beforeWrite()
+    }
+    const response = await fetch(url, {
+      method, headers: { ...headers, Authorization: authorization }, body, proxy, maxRedirections: 0, connectTimeout: 15_000,
+    })
+    markTemporaryBlocked(config, response, 'deleteFolder')
+    return response
+  }
+  const { properties, parseResources } = webDAVResources((stage, detail) => new Error(stage + '：' + detail))
+  const readDirectory = async (path: string, depth: '0' | '1') => {
+    const url = buildWebDAVUrl(config, path) + '/'
+    const response = await request(url, 'PROPFIND', {
+      Depth: depth, 'Content-Type': 'application/xml; charset=utf-8',
+    }, new TextEncoder().encode(properties))
+    if (response.status === 404) return null
+    if (!isPropfindSuccess(response.status)) throw new Error('WebDAV PROPFIND HTTP ' + response.status)
+    const entries = parseResources(await response.text(), url, path, depth)
+    if (!entries.some(entry => entry.key === path && entry.type === 'directory')) throw new Error('SYNC_SWITCH_STALE')
+    return entries
+  }
+  return withWebDAVPathWriteLock(config, [key], async () => {
+    if (!await readDirectory(key, '0')) return true
+    const url = buildWebDAVUrl(config, key) + '/'
+    const response = await underLock(url, request, async token => {
+      const folders = [key]
+      for (const path of folders) {
+        const entries = await readDirectory(path, '1')
+        if (!entries) throw new Error('SYNC_SWITCH_STALE')
+        for (const entry of entries) {
+          if (entry.key === path) continue
+          if (entry.type === 'directory') {
+            if (folders.length >= 100_000) throw new Error('Too many WebDAV folders')
+            folders.push(entry.key)
+          } else {
+            if (!entry.etag) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
+            if (!isAcceptedVersion(entry.key, entry.etag)) throw new Error('SYNC_SWITCH_STALE')
+          }
+        }
+      }
+      return request(url, 'DELETE', { Depth: 'infinity', If: '(' + token + ')' })
+    }, 'infinity')
+    return [200, 204, 404].includes(response.status) && await readDirectory(key, '0') === null
+  })
+}
+
+/** 删除 WebDAV 文件 */
 export async function webdavDelete(
   config: WebDAVConfig, key: string, proxy?: Proxy, condition?: RemoteWriteCondition,
   beforeWrite?: () => Promise<void>,
@@ -1132,11 +1250,6 @@ async function webdavMovePathRaw(
   const current = async () => {
     if (!await assertCurrent()) throw failure('校验上下文', '同步配置或本地迁移状态已变化，待办已保留')
   }
-  const strongEtag = (value: string | null | undefined): string | undefined => {
-    const trimmed = value?.trim()
-    // Preserve the server's quoted value: weak validators cannot guard MOVE.
-    return trimmed && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(trimmed) ? trimmed : undefined
-  }
   const hash = async (bytes: Uint8Array) => {
     const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
     return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
@@ -1216,57 +1329,7 @@ async function webdavMovePathRaw(
       clearTimeout(timeout)
     }
   }
-  interface Resource {
-    key: string
-    type: 'file' | 'directory'
-    etag?: string
-  }
-  const parseResources = (xml: string, url: string, key: string, depth: '0' | '1'): Resource[] => {
-    const document = new DOMParser().parseFromString(xml, 'application/xml')
-    if (document.getElementsByTagNameNS('*', 'parsererror').length
-      || document.documentElement.localName !== 'multistatus'
-      || document.documentElement.namespaceURI !== 'DAV:') throw failure('读取资源信息', 'WebDAV 响应格式无效')
-    const children = (element: Element, name: string) => Array.from(element.children)
-      .filter(child => child.namespaceURI === 'DAV:' && child.localName === name)
-    const text = (element: Element, name: string) => children(element, name)[0]?.textContent?.trim() || ''
-    const status = (value: string) => Number(/^HTTP\/\S+\s+(\d{3})\b/.exec(value)?.[1] || 0)
-    const requested = new URL(url)
-    const requestedPath = decodeURIComponent(requested.pathname).replace(/\/+$/, '')
-    const seen = new Set<string>()
-    const resources: Resource[] = []
-    for (const response of children(document.documentElement, 'response')) {
-      const resourceStatus = status(text(response, 'status'))
-      if (resourceStatus >= 400) throw failure('读取资源信息', `目录成员请求失败（HTTP ${resourceStatus}）`)
-      const properties = children(response, 'propstat')
-        .filter(propstat => {
-          const code = status(text(propstat, 'status'))
-          return code >= 200 && code < 300
-        }).flatMap(propstat => children(propstat, 'prop'))
-      const resourceTypes = properties.flatMap(prop => children(prop, 'resourcetype'))
-      if (!resourceTypes.length) throw failure('读取资源信息', '资源类型缺失，无法确认完整目录')
-      const href = text(response, 'href')
-      if (!href) throw failure('读取资源信息', '目录成员缺少路径')
-      const actual = new URL(href, `${url.replace(/\/+$/, '')}/`)
-      const actualPath = decodeURIComponent(actual.pathname).replace(/\/+$/, '')
-      if (actual.origin !== requested.origin) throw failure('读取资源信息', '目录成员来源异常')
-      const relative = actualPath === requestedPath ? '' : actualPath.startsWith(`${requestedPath}/`)
-        ? actualPath.slice(requestedPath.length + 1) : null
-      if (relative === null || relative.includes('/') || (depth === '0' && relative)
-        || relative === '.' || relative === '..' || seen.has(relative)) {
-        throw failure('读取资源信息', '目录成员路径重复或超出请求范围')
-      }
-      seen.add(relative)
-      const etag = strongEtag(properties.map(prop => text(prop, 'getetag')).find(Boolean))
-      resources.push({
-        key: relative ? `${key}/${relative}` : key,
-        type: resourceTypes.some(type => children(type, 'collection').length) ? 'directory' : 'file',
-        etag,
-      })
-    }
-    if (!seen.has('')) throw failure('读取资源信息', '响应缺少请求资源，无法确认路径状态')
-    return resources
-  }
-  const properties = '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>'
+  const { properties, parseResources } = webDAVResources(failure)
   const readResources = async (key: string, depth: '0' | '1') => {
     const url = buildWebDAVUrl(config, key)
     const response = await request(url, 'PROPFIND', '读取资源信息', {

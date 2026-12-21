@@ -1779,7 +1779,7 @@ ${previewLines.join('\n')}
             className={cn(
               "relative resize-none overflow-y-auto border-none p-2 shadow-none focus-visible:ring-0",
               isMobile
-                ? "flex-initial min-h-[40px] max-h-[220px] bg-transparent text-sm placeholder:text-sm"
+                ? "flex-initial min-h-[40px] max-h-[220px] rounded-none bg-transparent text-sm placeholder:text-sm disabled:bg-transparent dark:bg-transparent dark:disabled:bg-transparent"
                 : "flex-1 min-h-[36px] max-h-[240px] text-xs placeholder:text-sm md:placeholder:text-sm md:text-sm dark:bg-transparent dark:text-third-foreground"
             )}
             rows={1}

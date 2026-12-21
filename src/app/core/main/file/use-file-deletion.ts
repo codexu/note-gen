@@ -54,6 +54,8 @@ export function useFileDeletion() {
     const entries = getDeletionEntries(selection)
     if (entries.length === 0 || deletionRequested || useFileDeletionStore.getState().progress) return
     deletionRequested = true
+    const sidebar = isMobileDevice() ? null : document.getElementById('article-sidebar')
+    const fromSidebar = sidebar?.contains(document.activeElement) || document.activeElement?.closest('[role="menu"]')
 
     const workspacePath = useSettingStore.getState().workspacePath || ''
     const paths = entries.map(entry => entry.path)
@@ -296,6 +298,9 @@ export function useFileDeletion() {
     } finally {
       unlock?.()
       if (started) useFileDeletionStore.getState().finish()
+      if (fromSidebar && sidebar) requestAnimationFrame(() => {
+        if (document.activeElement === document.body && sidebar.isConnected) sidebar.focus({ preventScroll: true })
+      })
       deletionRequested = false
     }
   }, [t])

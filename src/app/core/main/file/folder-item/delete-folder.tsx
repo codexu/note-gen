@@ -25,7 +25,7 @@ export function DeleteFolder({ item, shortcut }: DeleteFolderProps) {
     <ContextMenuItem
       inset
       disabled={item.name === '' || item.loading || item.isEditing || deletionPending}
-      className="text-destructive"
+      variant="destructive"
       onClick={event => {
         event.stopPropagation()
         void deleteEntries([entry])

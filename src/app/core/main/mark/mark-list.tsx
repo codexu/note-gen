@@ -66,7 +66,7 @@ export const MarkList = React.memo(function MarkList({ records, queueTagIds, sco
   return (
     <PhotoPreviewProvider>
       <PluginEmbeddedViews location="record-list" active={!trashState} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-record-list tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="px-0">
           <div>
             {!trashState && filterSummary.hasFilters ? (

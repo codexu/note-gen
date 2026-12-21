@@ -1,5 +1,6 @@
 'use client'
 
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { PluginEmbeddedView, useEmbeddedPluginViews } from '@/components/plugins/plugin-embedded-views'
 import { FileText, MessageSquareText, Search, FolderOpen, GripVertical, SlidersHorizontal } from 'lucide-react'
 import useArticleStore from '@/stores/article'
@@ -279,6 +280,8 @@ export function EmptyState({
   }
 
   const handleCreateNote = async () => {
+    const sidebar = useSidebarStore.getState()
+    if (!sidebar.leftSidebarVisible) await sidebar.toggleLeftSidebar()
     await createNewNoteFromEmptyState({
       setLeftSidebarTab,
       newFile,
@@ -292,7 +295,7 @@ export function EmptyState({
       if (e.defaultPrevented || e.isComposing || e.repeat || useInitialSetupStore.getState().visible) return
       // Cmd/Ctrl + N 创建笔记
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === 'n') {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
+        if (desktopShortcutBlocked(e)) return
         e.preventDefault()
         void handleCreateNote()
       }

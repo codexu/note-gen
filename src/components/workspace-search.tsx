@@ -44,6 +44,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   const listId = useId()
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const sidebarContent = useRef<HTMLDivElement>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
   const activation = useRef<AbortController | null>(null)
   const previewTimer = useRef<number | undefined>(undefined)
@@ -54,7 +55,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   const [focused, setFocused] = useState(false)
   const [filter, setFilter] = useState<SearchFilter>('all')
   const [order, setOrder] = useState<SearchOrder>('relevance')
-  const [leaveTarget, setLeaveTarget] = useState<SearchResult>()
+  const [leaveTarget, setLeaveTarget] = useState<{ item: SearchResult; keep: boolean }>()
   const workspace = useSettingStore(state => state.workspacePath)
   const fileTextSize = useSettingStore(state => state.fileManagerTextSize)
   const titleClassName = mobile ? 'text-sm' : titleSizes[fileTextSize] ?? 'text-sm'
@@ -87,6 +88,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   function cancelOpen() {
     window.clearTimeout(previewTimer.current)
     activation.current?.abort()
+    activation.current = null
     setOpening(undefined)
   }
 
@@ -117,15 +119,20 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
   useEffect(() => {
     if (onClose || !focusRequest) return
     const frame = requestAnimationFrame(() => {
-      input.current?.focus()
-      input.current?.select()
+      if (useSidebarStore.getState().sidebarSearchFocusRequest !== focusRequest) return
+      useSidebarStore.setState({ sidebarSearchFocusRequest: 0 })
+      if (!input.current?.getClientRects().length || input.current.closest('[inert]')) return
+      input.current.focus()
+      input.current.select()
     })
     return () => cancelAnimationFrame(frame)
   }, [focusRequest, onClose])
 
   useEffect(() => {
     if (reveal && !onClose) {
+      const pending = activation.current
       const frame = requestAnimationFrame(() => {
+        if (activation.current !== pending || composing.current) return
         clear()
         input.current?.blur()
       })
@@ -201,7 +208,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
       const chat = useChatStore.getState()
       if (chat.isTemporaryConversation && chat.chats.length) {
         cancelOpen()
-        setLeaveTarget(item)
+        setLeaveTarget({ item, keep })
         return
       }
     }
@@ -220,8 +227,27 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
       } else if (target === 'download' || target === 'blocked') {
         toast.error(t(target === 'download' ? 'search.downloadFailed' : 'search.openFailed'))
       } else {
-        if (keep && !mobile && !onClose && item.type === 'article' && item.path) {
-          useArticleStore.getState().setPendingFileRevealPath(item.path)
+        if (keep && !mobile && !onClose) {
+          // Preview keeps the input focused. Only an explicit open transfers focus.
+          const tab = useArticleStore.getState().activeTabId
+          requestAnimationFrame(() => {
+            if (controller.signal.aborted) return
+            const canFocus = document.activeElement === input.current || document.activeElement === document.body
+            if (item.type === 'conversation') {
+              if (!canFocus || useChatStore.getState().currentConversationId !== item.conversationId) return
+              const composer = document.querySelector<HTMLElement>('#right #onboarding-chat-composer:not(:disabled)')
+              const chat = composer ?? document.getElementById('right')
+              chat?.focus({ preventScroll: true })
+            } else if (useArticleStore.getState().activeTabId === tab) {
+              // Revealing a file clears the search session on the following frame.
+              if (item.type === 'article' && item.path) useArticleStore.getState().setPendingFileRevealPath(item.path)
+              if (!canFocus) return
+              const pane = document.querySelector<HTMLElement>('#center .editor-group-active [data-active-document]')
+              const editor = pane?.querySelector<HTMLElement>('[data-canvas-editor], .cm-content, .ProseMirror')
+              const target = editor?.getClientRects().length ? editor : pane
+              target?.focus({ preventScroll: true })
+            }
+          })
         }
         if (mobile && target !== '/mobile/chat') router.push(target)
         onClose?.()
@@ -259,16 +285,27 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     if (event.key === 'Escape') {
       if (draft) {
         clear()
-        if (!mobile && !onClose) {
-          input.current?.blur()
-          requestAnimationFrame(() => document.getElementById('article-sidebar')?.focus({ preventScroll: true }))
-        }
-      }
-      else {
+        if (!mobile && !onClose) setFocused(true)
+      } else {
         cancelOpen()
         input.current?.blur()
         if (onClose) onClose()
-        else previousFocus.current?.focus({ preventScroll: true })
+        else {
+          const target = previousFocus.current
+          previousFocus.current = null
+          requestAnimationFrame(() => {
+            if (document.activeElement !== document.body) return
+            if (target?.isConnected && target.getClientRects().length && !target.closest('[inert]')) {
+              target.focus({ preventScroll: true })
+            }
+            if (document.activeElement === document.body) {
+              const content = sidebarContent.current
+              const panel = content?.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')
+              const fallback = panel?.querySelector<HTMLElement>('#article-sidebar') ?? panel ?? content
+              fallback?.focus({ preventScroll: true })
+            }
+          })
+        }
       }
     } else if (event.key === 'Enter') {
       if (!event.repeat && active) void open(active, false, true)
@@ -313,12 +350,13 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
     >
       {leaveTarget && <LeaveTemporaryConversationDialog
         onClose={() => setLeaveTarget(undefined)}
-        onConfirm={() => { setLeaveTarget(undefined); void open(leaveTarget, true) }}
+        onConfirm={() => { setLeaveTarget(undefined); void open(leaveTarget.item, true, leaveTarget.keep) }}
       />}
       <div className="shrink-0 space-y-2 p-2">
         <InputGroup focusRing="subtle" className={cn('bg-background shadow-none', mobile && 'h-10')}>
           <InputGroupAddon>{busy ? <Spinner /> : <Search />}</InputGroupAddon>
           <InputGroupInput
+            data-workspace-search
             ref={input} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
             aria-controls={expanded ? listId : undefined}
             aria-activedescendant={active ? `${listId}-${index}` : undefined}
@@ -327,7 +365,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
             className={mobile ? 'text-base' : 'text-sm'}
             onClick={() => setFocused(true)}
             onFocus={event => {
-              if (!focused && event.relatedTarget instanceof HTMLElement) previousFocus.current = event.relatedTarget
+              if (!focused) previousFocus.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null
               setFocused(true)
             }}
             onCompositionStart={() => {
@@ -414,7 +452,7 @@ function SearchSession({ children, mobile = false, onClose }: Props) {
           </div>
         )}
       </div>
-      {children && <div className={cn('min-h-0 flex-1 flex-col', expanded ? 'hidden' : 'flex')}>{children}</div>}
+      {children && <div ref={sidebarContent} tabIndex={-1} className={cn('min-h-0 flex-1 flex-col', expanded ? 'hidden' : 'flex')}>{children}</div>}
       {!expanded && onClose && !draft && (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-10 text-sm text-muted-foreground">
           <Search className="size-5" />{t('search.placeholder')}

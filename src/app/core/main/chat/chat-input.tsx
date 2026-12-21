@@ -1791,7 +1791,7 @@ ${previewLines.join('\n')}
               ? approvalPlaceholder
               : loading ? pendingPlaceholder : defaultPlaceholder}
             onKeyDown={(e) => {
-              if (voiceActive || (isMobile && (isComposing || e.nativeEvent.isComposing || e.keyCode === 229))) return
+              if (voiceActive || isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return
               const textarea = e.target as HTMLTextAreaElement
               const cursorPosition = textarea.selectionStart
               const isAtStart = cursorPosition === 0

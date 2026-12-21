@@ -86,7 +86,7 @@ function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary)
 }
 
-export function ControlScan() {
+export function ControlScan({ shortcut }: { shortcut?: string } = {}) {
   const t = useTranslations();
   const [open, setOpen] = useState(false)
   const [selectedImageSrc, setSelectedImageSrc] = useState('')
@@ -545,7 +545,7 @@ export function ControlScan() {
 
   return (
     <div className="hidden md:block">
-      <TooltipButton icon={<ScanText />} tooltipText={t('record.capture.screenshotRecordTitle')} onClick={openScreenshotDialog} />
+      <TooltipButton shortcut={shortcut} icon={<ScanText />} tooltipText={t('record.capture.screenshotRecordTitle')} onClick={openScreenshotDialog} />
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent
           className="max-w-none translate-x-0 translate-y-0 border-none bg-black p-4 text-white sm:max-w-none sm:rounded-none"

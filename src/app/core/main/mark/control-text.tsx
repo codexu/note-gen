@@ -31,7 +31,7 @@ import useTagStore from "@/stores/tag"
 import { CopySlash } from "lucide-react"
 import { useEffect, useState, useCallback, useRef, type ChangeEvent } from "react"
 import emitter from "@/lib/emitter"
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { isMobileDevice as checkIsMobileDevice } from '@/lib/check'
 import { hasText, readText } from 'tauri-plugin-clipboard-api'
 import { Store } from '@tauri-apps/plugin-store'
@@ -44,11 +44,12 @@ import { useInitialSetupStore } from '@/stores/initial-setup'
 import { getDesktopOnboardingWorkspaceIdentity, useDesktopOnboardingStore, type CreateRecordOnboardingAttempt } from '@/stores/desktop-onboarding'
 
 interface ControlTextProps {
+  shortcut?: string
   setupCapturePath?: '/core/main' | '/mobile/record'
   showTrigger?: boolean
 }
 
-export function ControlText({ setupCapturePath, showTrigger = true }: ControlTextProps = {}) {
+export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: ControlTextProps = {}) {
   const t = useTranslations();
   const pathname = usePathname()
   const captureRequested = useInitialSetupStore(
@@ -61,7 +62,7 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
   const [creatingTag, setCreatingTag] = useState(false)
   const [saving, setSaving] = useState(false)
   const [autoReadClipboard, setAutoReadClipboard] = useState(true)
-  const isMobile = useIsMobile() || checkIsMobileDevice()
+  const isMobile = useIsMobileApp() || checkIsMobileDevice()
   const practiceCaptureRef = useRef<{ attempt: CreateRecordOnboardingAttempt; previousDraft: string } | null>(null)
   const saveInProgress = useRef(false)
   const clipboardReadId = useRef(0)
@@ -284,6 +285,7 @@ export function ControlText({ setupCapturePath, showTrigger = true }: ControlTex
     <TooltipButton
       buttonId={desktopCapture ? 'onboarding-target-record-text' : undefined}
       icon={<CopySlash />}
+      shortcut={shortcut}
       tooltipText={t('record.mark.type.text')}
       onClick={desktopCapture ? handlePracticeTrigger : undefined}
     />

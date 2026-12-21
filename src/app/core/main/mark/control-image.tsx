@@ -135,7 +135,7 @@ function getImageMimeType(extension: string) {
   }
 }
 
-export function ControlImage() {
+export function ControlImage({ shortcut }: { shortcut?: string } = {}) {
   const t = useTranslations();
   const { primaryModel, enableImageRecognition } = useSettingStore()
   const { addQueue, setQueue, removeQueue } = useMarkStore()
@@ -383,7 +383,7 @@ export function ControlImage() {
           className="hidden"
         />
       )}
-      <TooltipButton icon={<ImagePlus />} tooltipText={t('record.mark.type.image')} onClick={selectImages} />
+      <TooltipButton shortcut={shortcut} icon={<ImagePlus />} tooltipText={t('record.mark.type.image')} onClick={selectImages} />
     </>
   )
 }

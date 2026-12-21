@@ -1010,6 +1010,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (useCanvasStore.getState().activeCanvasId !== canvasId) return
       const root = containerRef.current
       if (!root || !(event.target instanceof globalThis.Node) || !root.contains(event.target)) return
@@ -2272,7 +2273,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }
 
   return (
-    <div ref={containerRef} tabIndex={-1} className="flex size-full min-h-0 flex-col bg-background outline-none">
+    <div data-canvas-editor ref={containerRef} tabIndex={-1} className="flex size-full min-h-0 flex-col bg-background outline-none">
       <div
         className="relative min-h-0 flex-1 overflow-hidden"
         onPointerDownCapture={event => {

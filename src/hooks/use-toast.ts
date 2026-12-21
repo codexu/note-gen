@@ -3,6 +3,8 @@
 import type { ReactNode } from "react"
 import { toast as sonnerToast, type ExternalToast } from "sonner"
 
+export const UNDO_TOAST_DURATION = 6000
+
 type ToastOptions = Omit<ExternalToast, "id"> & {
   title?: ReactNode
   variant?: "default" | "destructive"

@@ -1,3 +1,4 @@
+import { useRenameFocus } from './use-rename-focus'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEditorReadingStore } from '@/stores/editor-reading'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
@@ -20,7 +21,7 @@ import useClipboardStore from "@/stores/clipboard";
 import { appDataDir, join } from '@tauri-apps/api/path';
 import { generateUniqueFilename } from "@/lib/default-filename";
 import { MobileActionMenu, MobileMenuItem, MobileSeparator } from "./mobile-action-menu";
-import { useIsMobile } from "@/hooks/use-mobile";
+import { useIsMobileApp } from "@/hooks/use-mobile";
 import useSettingStore from "@/stores/setting";
 import { VectorKnowledgeMenu } from "./vector-knowledge-menu";
 import { isSkillsFolder } from "@/lib/skills/utils";
@@ -96,8 +97,7 @@ export function FileItem({
   const [isRenaming, setIsRenaming] = useState(false)
   const renameInProgressRef = useRef(false)
   const renameCancelledRef = useRef(false)
-  const [, setIsComposing] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [isComposing, setIsComposing] = useState(false)
   const {
     activeFilePath,
     setActiveFilePath,
@@ -137,7 +137,7 @@ export function FileItem({
   const t = useTranslations('article.file')
   const tCommon = useTranslations('common')
   const tTabs = useTranslations('tabContext')
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
   const [exportingFormat, setExportingFormat] = useState<MarkdownExportFormat | null>(null)
   const [isUploading, setIsUploading] = useState(false)
 
@@ -314,28 +314,14 @@ export function FileItem({
     await deleteEntries([toFileSelectionEntry(item)])
   }
 
-  async function handleStartRename() {
-    if (operationPending) return
-    // 延迟执行，确保上下文菜单完全关闭
-    setTimeout(() => {
+  const { inputRef, requestRename: handleStartRename, onOpenChange, onCloseAutoFocus } =
+    useRenameFocus(isEditing, false, () => {
+      if (operationPending) return
       renameCancelledRef.current = false
+      setName(item.name)
       setIsEditing(true)
       setRenameError(null)
-      setTimeout(() => {
-        const input = inputRef.current
-        if (input) {
-          input.focus()
-          // 只选中文件名，不包含扩展名
-          const lastDotIndex = item.name.lastIndexOf('.')
-          if (lastDotIndex > 0) {
-            input.setSelectionRange(0, lastDotIndex)
-          } else {
-            input.select()
-          }
-        }
-      }, 100)
-    }, 300)
-  }
+    })
 
   async function handleRename() {
     if (renameInProgressRef.current || renameCancelledRef.current || pendingRenameTarget) return
@@ -574,6 +560,10 @@ export function FileItem({
   function handleEditEnd() {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
+    setIsComposing(false)
+    setName(item.name)
+    setRenameError(null)
+    focusSidebar?.()
     finishNewEntry(item)
     setIsEditing(false)
   }
@@ -586,8 +576,6 @@ export function FileItem({
   useEffect(() => {
     if (!item.isEditing) return
     renameCancelledRef.current = false
-    const timer = setTimeout(() => inputRef.current?.focus(), 300)
-    return () => clearTimeout(timer)
   }, [item.isEditing, item.name])
 
   // 监听文件管理器统一快捷键触发的自定义事件
@@ -634,7 +622,7 @@ export function FileItem({
   const renameKey = currentPlatform === 'macos' ? '↩' : 'F2'
   return (
     <>
-      <ContextMenu>
+      <ContextMenu onOpenChange={onOpenChange}>
         <ContextMenuTrigger asChild>
           <FileTreeRow
             path={path}
@@ -680,15 +668,15 @@ export function FileItem({
                   onCompositionEnd={handleCompositionEnd}
                   onClick={(event) => event.stopPropagation()}
                   onKeyDown={(e) => {
-                    // 阻止删除快捷键冒泡到全局快捷键处理器
+                    if (isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return
                     if (e.key === 'Backspace' || e.key === 'Delete') {
                       e.stopPropagation()
                     }
-                    if (e.code === 'Enter' && !e.nativeEvent.isComposing) {
+                    if (e.key === 'Enter') {
                       e.preventDefault()
                       e.stopPropagation()
                       handleRename()
-                    } else if (e.code === 'Escape') {
+                    } else if (e.key === 'Escape') {
                       e.preventDefault()
                       e.stopPropagation()
                       handleEditEnd()
@@ -754,7 +742,7 @@ export function FileItem({
                     <MobileMenuItem disabled={!item.isLocale} onClick={handleStartRename}>
                       {t('context.rename')}
                     </MobileMenuItem>
-                    <MobileMenuItem disabled={operationPending || item.loading || item.name === ''} className="text-destructive" onClick={handleDeleteFile}>
+                    <MobileMenuItem disabled={operationPending || item.loading || item.name === ''} variant="destructive" onClick={handleDeleteFile}>
                       {t('context.delete')}
                     </MobileMenuItem>
                   </MobileActionMenu>
@@ -812,7 +800,7 @@ export function FileItem({
                     <MobileMenuItem disabled={!item.isLocale} onClick={handleStartRename}>
                       {t('context.rename')}
                     </MobileMenuItem>
-                    <MobileMenuItem disabled={operationPending || item.loading || item.name === ''} className="text-destructive" onClick={handleDeleteFile}>
+                    <MobileMenuItem disabled={operationPending || item.loading || item.name === ''} variant="destructive" onClick={handleDeleteFile}>
                       {t('context.delete')}
                     </MobileMenuItem>
                   </MobileActionMenu>
@@ -821,7 +809,7 @@ export function FileItem({
             }
           </FileTreeRow>
         </ContextMenuTrigger>
-        <ContextMenuContent
+        <ContextMenuContent onCloseAutoFocus={onCloseAutoFocus}
           onClickCapture={event => {
             if (!operationPending) return
             event.preventDefault()
@@ -962,7 +950,7 @@ export function FileItem({
                   <Kbd>{renameKey}</Kbd>
                 </ContextMenuShortcut>
               </ContextMenuItem>
-              <ContextMenuItem disabled={operationPending || item.loading || item.name === ''} inset className="text-destructive" onClick={handleDeleteFile} menuType="file">
+              <ContextMenuItem disabled={operationPending || item.loading || item.name === ''} inset variant="destructive" onClick={handleDeleteFile} menuType="file">
                 <Trash2 className="mr-2 h-4 w-4" />
                 {t('context.delete')}
                 <ContextMenuShortcut menuType="file">

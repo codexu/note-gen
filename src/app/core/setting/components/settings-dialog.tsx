@@ -39,6 +39,7 @@ export function SettingsDialog() {
     setActiveSection,
   } = useSettingsDialogStore()
   const contentRef = useRef<HTMLDivElement>(null)
+  const previousFocus = useRef<HTMLElement | null>(null)
   const [mountedSections, setMountedSections] = useState<SettingSection[]>([activeSection])
   if (!mountedSections.includes(activeSection)) setMountedSections([...mountedSections, activeSection])
   const pluginSectionAvailable = useCallback((section: string) => settingsPlugins.some(plugin =>
@@ -92,6 +93,19 @@ export function SettingsDialog() {
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && closeSettings()}>
       <DialogContent
         showCloseButton
+        onOpenAutoFocus={() => {
+          const active = document.activeElement
+          previousFocus.current = active instanceof HTMLElement && active !== document.body ? active : null
+        }}
+        onCloseAutoFocus={event => {
+          const target = previousFocus.current
+          previousFocus.current = null
+          if (document.activeElement !== document.body && document.activeElement?.closest('[role="dialog"][data-state="open"]')) return
+          event.preventDefault()
+          const fallback = document.querySelector<HTMLElement>('[data-settings-trigger]')
+          const trigger = target?.isConnected && target.getClientRects().length ? target : fallback
+          trigger?.focus({ preventScroll: true })
+        }}
         className="flex h-[min(840px,calc(100vh-2rem))] w-[calc(100vw-3rem)] max-w-[1280px] gap-0 overflow-hidden p-0 sm:w-[calc(100vw-3rem)] sm:max-w-[1280px]"
       >
         <DialogTitle className="sr-only">{t('title')}</DialogTitle>

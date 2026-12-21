@@ -556,6 +556,32 @@ export async function updateMarks(marks: Mark[]) {
   }
 }
 
+// Undo only the exact deletion. If sync or another action changed even one
+// target, the transaction rolls back instead of restoring a partial selection.
+export async function trashMarksWithUndo(ids: number[]) {
+  const targets = [...new Set(ids)]
+  const selection = JSON.stringify(targets)
+  const deletedAt = Date.now()
+  await executeRecordTransaction([{
+    sql: 'update marks set deleted = 1, createdAt = $1 where deleted = 0 and id in (select value from json_each($2))',
+    values: [deletedAt, selection],
+    expectedRows: targets.length,
+  }])
+  enqueueRecordsAutoSync('mark:bulk-delete')
+  await Promise.all(targets.map(id => removeMarkKnowledgeIndex(id))).catch(reconcileRecordKnowledgeIndex)
+
+  return async () => {
+    await executeRecordTransaction([{
+      sql: `update marks set deleted = 0, createdAt = $1
+        where deleted = 1 and createdAt = $2 and id in (select value from json_each($3))`,
+      values: [Date.now(), deletedAt, selection],
+      expectedRows: targets.length,
+    }])
+    enqueueRecordsAutoSync('mark:bulk-restore')
+    targets.forEach(enqueueMarkKnowledgeIndex)
+  }
+}
+
 export async function deleteMarks(ids: number[]) {
   const db = await getDb();
   const createdAt = Date.now();

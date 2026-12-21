@@ -1,5 +1,6 @@
 'use client'
 
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Menu } from 'lucide-react'
@@ -9,17 +10,15 @@ import {
   DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub,
   DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { canTogglePanel, useSidebarStore } from '@/stores/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { DesktopMenuEntry } from './desktop-menu-items'
 
 interface MenuProps {
   items: DesktopMenuEntry[]
   run: (id: string) => void
-  importing: boolean
 }
 
-function MenuRows({ items, run, importing }: MenuProps) {
-  const sidebar = useSidebarStore()
+function MenuRows({ items, run }: MenuProps) {
   return items.map((item, index) => {
     if (!item) return <DropdownMenuSeparator key={index} />
     const Icon = item.icon
@@ -30,19 +29,15 @@ function MenuRows({ items, run, importing }: MenuProps) {
             <Icon />{item.text}
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
-            <DropdownMenuSubContent sideOffset={4} alignOffset={-4} collisionPadding={6}
+            <DropdownMenuSubContent sideOffset={4} alignOffset={-4} collisionPadding={8}
               className="max-h-(--radix-dropdown-menu-content-available-height) min-w-42 overflow-y-auto">
-              <MenuRows items={item.items} run={run} importing={importing} />
+              <MenuRows items={item.items} run={run} />
             </DropdownMenuSubContent>
           </DropdownMenuPortal>
         </DropdownMenuSub>
       )
     }
-    const { id } = item
-    const panel = id.replace(/^workspace-menu-/, '')
-    const disabled = panel === 'left' || panel === 'center' || panel === 'right'
-      ? !canTogglePanel(sidebar, panel)
-      : importing && (id.startsWith('workspace-menu-import-') || id === 'workspace-menu-convert')
+    const { id, disabled } = item
     return (
       <DropdownMenuItem key={id} onSelect={() => run(id)} disabled={disabled} className="h-8 gap-2 whitespace-nowrap px-2">
         <Icon />{item.text}
@@ -52,12 +47,12 @@ function MenuRows({ items, run, importing }: MenuProps) {
   })
 }
 
-export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
+export function DesktopMenuDropdown({ items, run }: MenuProps) {
   const t = useTranslations('desktopMenu')
   const [open, setOpen] = useState(false)
   const previousFocus = useRef<HTMLElement | null>(null)
   const previousRange = useRef<Range | null>(null)
-  const selected = useRef(false)
+  const selected = useRef<string | null>(null)
 
   useEffect(() => {
     // Editing and Ctrl+W are already handled by the focused editor and tab bar.
@@ -67,7 +62,7 @@ export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
       const id = key === 'n' ? (event.shiftKey ? 'new-folder' : 'new-note')
         : !event.shiftKey && key === 'o' ? 'workspace-menu-open'
         : !event.shiftKey && key === ',' ? 'settings' : null
-      if (!id || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
+      if (!id || desktopShortcutBlocked(event)) return
       event.preventDefault()
       if (!event.repeat) run(id)
     }
@@ -76,7 +71,9 @@ export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
   }, [run])
 
   function select(id: string) {
-    selected.current = true
+    selected.current = id
+    // Clipboard commands must run in the original user gesture.
+    if (!['cut', 'copy', 'paste', 'selectAll', 'editor-undo', 'editor-redo'].includes(id)) return
     const target = previousFocus.current
     if (target?.isConnected) target.focus({ preventScroll: true })
     const range = previousRange.current
@@ -85,6 +82,7 @@ export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
       selection?.removeAllRanges()
       selection?.addRange(range)
     }
+    selected.current = null
     run(id)
   }
 
@@ -93,7 +91,7 @@ export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
       <DropdownMenu modal={false} open={open} onOpenChange={nextOpen => {
         // Capture before Radix moves focus to the first menu item.
         if (nextOpen) {
-          selected.current = false
+          selected.current = null
           previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           const selection = window.getSelection()
           previousRange.current = !previousFocus.current?.matches('input,textarea') && selection?.rangeCount && !selection.isCollapsed
@@ -101,14 +99,28 @@ export function DesktopMenuDropdown({ items, run, importing }: MenuProps) {
         }
         setOpen(nextOpen)
       }}>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="icon" aria-label={t('main')} title={t('main')}>
-            <Menu className="size-[18px]" />
-          </Button>
-        </DropdownMenuTrigger>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" aria-label={t('main')}>
+                <Menu className="size-[18px]" />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t('main')}</TooltipContent>
+        </Tooltip>
         <DropdownMenuContent align="start" sideOffset={5} className="min-w-43"
-          onCloseAutoFocus={event => { if (selected.current) event.preventDefault() }}>
-          <MenuRows items={items} run={select} importing={importing} />
+          onCloseAutoFocus={event => {
+            const id = selected.current
+            if (!id) {
+              if (document.activeElement === previousFocus.current) event.preventDefault()
+              return
+            }
+            selected.current = null
+            event.preventDefault()
+            run(id)
+          }}>
+          <MenuRows items={items} run={select} />
         </DropdownMenuContent>
       </DropdownMenu>
       <span aria-hidden className="ml-1.5 h-4 w-px bg-border" />

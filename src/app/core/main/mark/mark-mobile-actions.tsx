@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Mark } from '@/db/marks'
 import { Tag } from '@/db/tags'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 
 interface MarkMobileActionsProps {
   mark: Mark
@@ -53,7 +53,7 @@ export function MarkMobileActions({
   onDeleteForever
 }: MarkMobileActionsProps) {
   const t = useTranslations()
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
 
   // 只在移动端显示
   if (!isMobile) return null

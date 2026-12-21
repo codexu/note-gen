@@ -88,7 +88,7 @@ export function BatchSelectionContextMenu({
       <ContextMenuItem
         inset
         disabled={deletionEntries.length === 0 || selectionBusy}
-        className="text-destructive"
+        variant="destructive"
         onClick={() => void deleteEntries(deletionEntries)}
         menuType="file"
       >

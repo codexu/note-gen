@@ -1,5 +1,6 @@
 'use client'
 
+import { UNDO_TOAST_DURATION } from '@/hooks/use-toast'
 import { useRef, useState } from 'react'
 import { Archive, ArchiveRestore, Ellipsis, Loader2, Pencil, Pin, PinOff, Trash2, Undo2, WandSparkles } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -224,6 +225,7 @@ export function ConversationActions({ conversation, disabled, onArchived }: {
               }
               const scheduled = useChatScheduleStore.getState().plans.has(conversation.syncId)
               toast.success(scheduled ? t('record.chat.history.archivedSchedule', { title: conversation.title }) : t('record.chat.history.archived'), {
+                duration: UNDO_TOAST_DURATION,
                 action: {
                   label: t('record.chat.history.undo'),
                   onClick: () => {

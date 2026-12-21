@@ -4,7 +4,7 @@ import * as React from "react"
 import { Pin, PinOff } from "lucide-react"
 import { useTranslations } from 'next-intl'
 
-import { Button } from "@/components/ui/button"
+import { TooltipButton } from "@/components/tooltip-button"
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useState, useEffect } from "react";
 import { Store } from "@tauri-apps/plugin-store";
@@ -45,14 +45,14 @@ export function PinToggle() {
   }
 
   return (
-    <Button
+    <TooltipButton
       variant="ghost"
       size="icon"
-      className="h-8 w-8"
+      side="bottom"
+      aria-pressed={isPin}
       onClick={togglePin}
-      title={isPin ? t('common.unpin') : t('common.pin')}
-    >
-      {isPin ? <Pin className="h-4 w-4" /> : <PinOff className="h-4 w-4" />}
-    </Button>
+      tooltipText={isPin ? t('common.unpin') : t('common.pin')}
+      icon={isPin ? <Pin className="h-4 w-4" /> : <PinOff className="h-4 w-4" />}
+    />
   )
 }

@@ -1,3 +1,4 @@
+import { migrateCollapsedLayout, visiblePanelKey } from '@/app/core/main/panel-layout'
 import { Store } from '@tauri-apps/plugin-store'
 import { create } from 'zustand'
 
@@ -20,12 +21,15 @@ export interface SidebarState {
   toggleRightSidebar: () => Promise<void>
   leftSidebarTab: string
   setLeftSidebarTab: (tab: string) => Promise<void>
+  setPanelVisibility: (visibility: PanelVisibility) => Promise<void>
   initSidebarState: () => Promise<void>
 }
 
 export type Panel = 'left' | 'center' | 'right'
 
-export function canTogglePanel(state: Pick<SidebarState, 'leftSidebarVisible' | 'centerPanelVisible' | 'rightSidebarVisible'>, panel: Panel) {
+type PanelVisibility = Pick<SidebarState, 'leftSidebarVisible' | 'centerPanelVisible' | 'rightSidebarVisible'>
+
+export function canTogglePanel(state: PanelVisibility, panel: Panel) {
   // The editor or the right panel must stay open. The left sidebar alone
   // cannot host a document or conversation.
   if (panel === 'center') return !state.centerPanelVisible || state.rightSidebarVisible
@@ -73,7 +77,7 @@ const getInitialState = () => {
   
   return {
     left: leftState !== null ? leftState === 'true' : true,
-    center: centerState !== null ? centerState === 'true' : true,
+    center: centerState !== 'false' || rightState === 'false',
     right: rightState !== null ? rightState === 'true' : true,
     tab: normalizedLeftTab,
   }
@@ -110,61 +114,39 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   },
   leftSidebarVisible: initialState.left,
   sidebarSearchFocusRequest: 0,
+  centerPanelVisible: initialState.center,
+  rightSidebarVisible: initialState.right,
+  setPanelVisibility: async ({ leftSidebarVisible, centerPanelVisible, rightSidebarVisible }) => {
+    if (!centerPanelVisible && !rightSidebarVisible) return
+    const visibility = { leftSidebarVisible, centerPanelVisible, rightSidebarVisible }
+    const keys = (['leftSidebarVisible', 'centerPanelVisible', 'rightSidebarVisible'] as const)
+      .filter(key => visibility[key] !== get()[key])
+    if (!keys.length) return
+    set(visibility)
+    for (const key of keys) localStorage.setItem(key, String(visibility[key]))
+    const store = await Store.load('store.json')
+    await Promise.all(keys.map(key => store.set(key, get()[key])))
+    await store.save()
+  },
   requestSidebarSearchFocus: async () => {
-    // The outline has its own heading search; global search belongs to files.
     const tab = get().leftSidebarTab
     const leftSidebarTab = isBuiltInLeftSidebarTab(tab) && tab !== 'outline' ? tab : 'files'
-    set((state) => ({
-      leftSidebarVisible: true,
-      leftSidebarTab,
-      sidebarSearchFocusRequest: state.sidebarSearchFocusRequest + 1,
-    }))
-    localStorage.setItem('leftSidebarVisible', 'true')
-    localStorage.setItem('leftSidebarTab', leftSidebarTab)
-    const store = await Store.load('store.json')
-    await store.set('leftSidebarVisible', true)
-    await store.set('leftSidebarTab', leftSidebarTab)
-    await store.save()
+    const reveal = get().setPanelVisibility({ ...get(), leftSidebarVisible: true })
+    set(state => ({ sidebarSearchFocusRequest: state.sidebarSearchFocusRequest + 1 }))
+    await Promise.all([reveal, get().setLeftSidebarTab(leftSidebarTab)])
   },
   toggleLeftSidebar: async () => {
-    if (!canTogglePanel(get(), 'left')) return
-    const newState = !get().leftSidebarVisible
-    set({ leftSidebarVisible: newState })
-    localStorage.setItem('leftSidebarVisible', String(newState))
-    const store = await Store.load('store.json')
-    await store.set('leftSidebarVisible', newState)
-    await store.save()
+    const state = get()
+    if (canTogglePanel(state, 'left')) await state.setPanelVisibility({ ...state, leftSidebarVisible: !state.leftSidebarVisible })
   },
-  centerPanelVisible: initialState.center,
-  showCenterPanel: async () => {
-    if (get().centerPanelVisible) {
-      return
-    }
-
-    set({ centerPanelVisible: true })
-    localStorage.setItem('centerPanelVisible', 'true')
-    const store = await Store.load('store.json')
-    await store.set('centerPanelVisible', true)
-    await store.save()
-  },
+  showCenterPanel: () => get().setPanelVisibility({ ...get(), centerPanelVisible: true }),
   toggleCenterPanel: async () => {
-    if (!canTogglePanel(get(), 'center')) return
-    const newState = !get().centerPanelVisible
-    set({ centerPanelVisible: newState })
-    localStorage.setItem('centerPanelVisible', String(newState))
-    const store = await Store.load('store.json')
-    await store.set('centerPanelVisible', newState)
-    await store.save()
+    const state = get()
+    if (canTogglePanel(state, 'center')) await state.setPanelVisibility({ ...state, centerPanelVisible: !state.centerPanelVisible })
   },
-  rightSidebarVisible: initialState.right,
   toggleRightSidebar: async () => {
-    if (!canTogglePanel(get(), 'right')) return
-    const newState = !get().rightSidebarVisible
-    set({ rightSidebarVisible: newState })
-    localStorage.setItem('rightSidebarVisible', String(newState))
-    const store = await Store.load('store.json')
-    await store.set('rightSidebarVisible', newState)
-    await store.save()
+    const state = get()
+    if (canTogglePanel(state, 'right')) await state.setPanelVisibility({ ...state, rightSidebarVisible: !state.rightSidebarVisible })
   },
   leftSidebarTab: initialState.tab,
   setLeftSidebarTab: async (tab: string) => {
@@ -176,25 +158,31 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     await store.save()
   },
   initSidebarState: async () => {
+    const before = get()
     const store = await Store.load('store.json')
     const leftState = await store.get<boolean>('leftSidebarVisible')
     const centerState = await store.get<boolean>('centerPanelVisible')
     const rightState = await store.get<boolean>('rightSidebarVisible')
     const storedLeftTab = await store.get<unknown>('leftSidebarTab')
     
-    if (leftState !== null && leftState !== undefined) {
-      set({ leftSidebarVisible: leftState })
-      localStorage.setItem('leftSidebarVisible', String(leftState))
+    const current = get()
+    if (before === current && !current.sidebarSearchFocusRequest) {
+      const rightSidebarVisible = rightState ?? current.rightSidebarVisible
+      const visibility = {
+        leftSidebarVisible: leftState ?? current.leftSidebarVisible,
+        centerPanelVisible: (centerState ?? current.centerPanelVisible) || !rightSidebarVisible,
+        rightSidebarVisible,
+      }
+      const migrated = migrateCollapsedLayout(visiblePanelKey(visibility))
+      const panels = migrated ?? visibility
+      set(panels)
+      for (const [key, value] of Object.entries(panels)) localStorage.setItem(key, String(value))
+      if (migrated) {
+        await Promise.all(Object.entries(migrated).map(([key, value]) => store.set(key, value)))
+        await store.save()
+      }
     }
-    if (centerState !== null && centerState !== undefined) {
-      set({ centerPanelVisible: centerState })
-      localStorage.setItem('centerPanelVisible', String(centerState))
-    }
-    if (rightState !== null && rightState !== undefined) {
-      set({ rightSidebarVisible: rightState })
-      localStorage.setItem('rightSidebarVisible', String(rightState))
-    }
-    if (storedLeftTab !== null && storedLeftTab !== undefined) {
+    if (storedLeftTab != null && before.leftSidebarTab === get().leftSidebarTab && !get().sidebarSearchFocusRequest) {
       const leftTab = normalizeLeftSidebarTab(storedLeftTab)
       set({ leftSidebarTab: leftTab })
       localStorage.setItem('leftSidebarTab', leftTab)

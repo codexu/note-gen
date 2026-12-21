@@ -1,5 +1,5 @@
 import { lstat, readDir, readTextFile } from '@tauri-apps/plugin-fs'
-import { toast } from '@/hooks/use-toast'
+import { toast, UNDO_TOAST_DURATION } from '@/hooks/use-toast'
 import { prepareActiveEditorPathMutationDurably } from '@/lib/editor-deactivation'
 import { LinkRollbackError, type LinkRewriteOptions, type PendingMediaPathUpdate, type WorkspacePathMove } from '@/lib/markdown-media-path'
 import { getCurrentFolder } from '@/lib/path'
@@ -163,7 +163,7 @@ async function execute(moves: WorkspacePathMove[], rename: boolean, undo?: UndoR
         !undo && !history ? t('noUndo') : ''].filter(Boolean).join(' · '),
       action: history ? { label: t('undo'), onClick: () => void undoLastMove(history) } : undefined,
       cancel: changed.length ? { label: t('details'), onClick: () => useFileDialogs.setState({ updated: changed }) } : undefined,
-      duration: 7000,
+      duration: history ? UNDO_TOAST_DURATION : undefined,
     })
   } catch (error) {
     if (error instanceof MoveRollbackError || error instanceof LinkRollbackError) {

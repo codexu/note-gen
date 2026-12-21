@@ -71,7 +71,7 @@ export default function ShortcutsInput({ name, disabled }: { name: string; disab
   }
 
   async function handleKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
-    if (!isRecording || event.repeat) return
+    if (!isRecording || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) return
     event.preventDefault()
     event.stopPropagation()

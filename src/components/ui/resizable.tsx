@@ -97,6 +97,7 @@ function ResizableHandle({
           expandDirection === "left" &&
           "after:right-0 after:left-auto after:w-8 after:translate-x-0",
         collapsed && "pointer-events-none",
+        withHandle && !collapsed && "hover:bg-ring focus-visible:bg-ring after:w-2",
         className
       )}
       onPointerDown={(event) => {

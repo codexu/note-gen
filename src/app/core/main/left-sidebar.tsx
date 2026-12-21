@@ -107,6 +107,7 @@ export function LeftSidebar() {
           <div className={cn("grid shrink-0", (activePluginTab || leftSidebarTab === 'outline') && "hidden")}>
             <motion.div
               initial={false}
+              inert={leftSidebarTab !== "files"}
               animate={leftSidebarTab === "files"
                 ? { opacity: 1, x: 0 }
                 : { opacity: 0, x: -10 }}
@@ -120,6 +121,7 @@ export function LeftSidebar() {
             </motion.div>
             <motion.div
               initial={false}
+              inert={leftSidebarTab !== "notes"}
               animate={leftSidebarTab === "notes"
                 ? { opacity: 1, x: 0 }
                 : { opacity: 0, x: 10 }}
@@ -133,6 +135,7 @@ export function LeftSidebar() {
             </motion.div>
             <motion.div
               initial={false}
+              inert={leftSidebarTab !== "canvases"}
               animate={leftSidebarTab === "canvases"
                 ? { opacity: 1, x: 0 }
                 : { opacity: 0, x: 10 }}

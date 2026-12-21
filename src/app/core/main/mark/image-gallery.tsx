@@ -1,6 +1,7 @@
 'use client'
 
-import { Mark, delMark, deleteMarks, updateMark } from "@/db/marks"
+import { useTrashRecords } from './use-trash-records'
+import { Mark, updateMark } from "@/db/marks"
 import { useEffect, useMemo, useState } from "react"
 import { cn, convertImage, isHttpUrl } from "@/lib/utils"
 import { PhotoView } from "react-photo-view"
@@ -34,6 +35,7 @@ const COLLAPSED_IMAGE_LIMIT = 8
 
 // 单个图片项组件
 function ImageItem({ mark }: { mark: Mark }) {
+  const trashRecords = useTrashRecords()
   const t = useTranslations()
   const {
     marks,
@@ -75,13 +77,9 @@ function ImageItem({ mark }: { mark: Mark }) {
 
   async function handleDelMark(e?: React.MouseEvent) {
     e?.stopPropagation()
-    if (isBatchOperation) {
-      const selectedMarks = Array.from(selectedMarkIds)
-      await deleteMarks(selectedMarks)
-      clearSelection()
-    } else {
-      await delMark(mark.id)
-    }
+    const targets = isBatchOperation ? Array.from(selectedMarkIds) : [mark.id]
+    if (!await trashRecords(targets)) return
+    if (isMultiSelectMode) clearSelection()
     await fetchMarks()
     await fetchTags()
     getCurrentTag()

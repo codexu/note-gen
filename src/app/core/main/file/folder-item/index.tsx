@@ -1,3 +1,4 @@
+import { useRenameFocus } from '../use-rename-focus'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { PluginFileIcon } from '@/components/plugins/plugin-file-icon'
 import { WikiFolderIcon } from '@/components/wiki/wiki-folder-icon'
@@ -31,7 +32,7 @@ import { RenameFolder } from './rename-folder'
 import { DeleteFolder } from './delete-folder'
 import useClipboardStore from "@/stores/clipboard"
 import { MobileActionMenu, MobileMenuItem, MobileSeparator } from "../mobile-action-menu"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { useIsMobileApp } from "@/hooks/use-mobile"
 import { useTranslations } from "next-intl"
 import { FolderVectorMenu } from './folder-vector-menu'
 import { pasteIntoFolder } from './paste-into-folder'
@@ -91,16 +92,15 @@ export function FolderItem({
   const [isRenaming, setIsRenaming] = useState(false)
   const renameInProgressRef = useRef(false)
   const renameCancelledRef = useRef(false)
-  const [, setIsComposing] = useState(false)
+  const [isComposing, setIsComposing] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [dragItemCount, setDragItemCount] = useState(0)
-  const inputRef = useRef<HTMLInputElement>(null)
   const dragExpandTimeoutRef = useRef<number | null>(null)
 
   const { assetsPath, fileManagerTextSize, workspacePath } = useSettingStore()
   const deleteEntries = useFileDeletion()
   const pendingDeletionPaths = useFileDeletionStore(state => state.pendingPaths)
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
   const t = useTranslations('article.file')
   const tCommon = useTranslations('common')
 
@@ -263,28 +263,14 @@ export function FolderItem({
     }
   }
 
-  function handleStartRename() {
-    if (operationPending) return
-    // 延迟执行，确保上下文菜单完全关闭
-    setTimeout(() => {
+  const { inputRef, requestRename: handleStartRename, onOpenChange, onCloseAutoFocus } =
+    useRenameFocus(isEditing, true, () => {
+      if (operationPending) return
       renameCancelledRef.current = false
+      setName(item.name)
       setIsEditing(true)
       setRenameError(null)
-      setTimeout(() => {
-        const input = inputRef.current
-        if (input) {
-          input.focus()
-          // 只选中文件名，不包含扩展名
-          const lastDotIndex = item.name.lastIndexOf('.')
-          if (lastDotIndex > 0) {
-            input.setSelectionRange(0, lastDotIndex)
-          } else {
-            input.select()
-          }
-        }
-      }, 100)
-    }, 300)
-  }
+    })
 
   // 粘贴到文件夹
   async function handlePasteInFolder() {
@@ -639,6 +625,10 @@ export function FolderItem({
   function handleEditEnd() {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
+    setIsComposing(false)
+    setName(item.name)
+    setRenameError(null)
+    focusSidebar?.()
     finishNewEntry(item)
     setIsEditing(false)
   }
@@ -651,8 +641,6 @@ export function FolderItem({
   useEffect(() => {
     if (!item.isEditing) return
     renameCancelledRef.current = false
-    const timer = setTimeout(() => inputRef.current?.focus(), 300)
-    return () => clearTimeout(timer)
   }, [item.isEditing, item.name])
 
   useEffect(() => {
@@ -727,7 +715,7 @@ export function FolderItem({
   const isExpanded = expanded ?? collapsibleList.includes(path)
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={onOpenChange}>
       <ContextMenuTrigger asChild>
         <FileTreeRow
           path={path}
@@ -797,15 +785,15 @@ export function FolderItem({
                     onCompositionEnd={handleCompositionEnd}
                     onClick={(event) => event.stopPropagation()}
                     onKeyDown={(e) => {
-                      // 阻止删除快捷键冒泡到全局快捷键处理器
+                      if (isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return
                       if (e.key === 'Backspace' || e.key === 'Delete') {
                         e.stopPropagation()
                       }
-                      if (e.code === 'Enter' && !e.nativeEvent.isComposing) {
+                      if (e.key === 'Enter') {
                         e.preventDefault()
                         e.stopPropagation()
                         handleRename()
-                      } else if (e.code === 'Escape') {
+                      } else if (e.key === 'Escape') {
                         e.preventDefault()
                         e.stopPropagation()
                         handleEditEnd()
@@ -888,7 +876,7 @@ export function FolderItem({
             }
         </FileTreeRow>
       </ContextMenuTrigger>
-      <ContextMenuContent
+      <ContextMenuContent onCloseAutoFocus={onCloseAutoFocus}
         onClickCapture={event => {
           if (!operationPending) return
           event.preventDefault()

@@ -16,7 +16,7 @@ import { useRecordToolbarOrder } from '@/hooks/use-record-toolbar-order'
 import { DraggableToolbarItem } from './draggable-toolbar-item'
 
 const controls = {
-  text: () => <ControlText setupCapturePath="/core/main" />,
+  text: ({ shortcut }: { shortcut?: string }) => <ControlText setupCapturePath="/core/main" shortcut={shortcut} />,
   recording: ControlRecording,
   scan: ControlScan,
   image: ControlImage,
@@ -49,7 +49,9 @@ export function RecordToolbar({ platform }: { platform: 'macos' | 'windows' | 'l
             const Control = controls[id]
             return (
               <DraggableToolbarItem key={id} id={id} shortcutNumber={index + 1} showShortcut={showShortcuts && index < 9}>
-                <Control />
+                <Control
+                  shortcut={index < 9 ? (platform === 'macos' ? '⌘ ' : 'Alt+') + (index + 1) : undefined}
+                />
               </DraggableToolbarItem>
             )
           })}

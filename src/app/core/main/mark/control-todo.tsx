@@ -25,14 +25,14 @@ import useTagStore from "@/stores/tag"
 import { CheckSquare } from "lucide-react"
 import { useState, useCallback, useEffect, useRef } from "react"
 import emitter from "@/lib/emitter"
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { isMobileDevice as checkIsMobileDevice } from '@/lib/check'
 import { TodoForm, TodoFormData } from "./todo-form"
 import { useRecordCompletion } from './use-record-completion'
 import useSettingStore from '@/stores/setting'
 import { getRecordSaveTagIdFromTags } from '@/lib/record-save-target'
 
-export function ControlTodo() {
+export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const [formData, setFormData] = useState<TodoFormData>({
@@ -40,7 +40,7 @@ export function ControlTodo() {
     description: '',
     priority: 'medium'
   })
-  const isMobile = useIsMobile() || checkIsMobileDevice()
+  const isMobile = useIsMobileApp() || checkIsMobileDevice()
   const titleInputRef = useRef<HTMLInputElement | null>(null)
   const completeRecord = useRecordCompletion()
 
@@ -148,7 +148,7 @@ export function ControlTodo() {
       {isMobile ? (
         <Drawer open={open} onOpenChange={handleOpenChange}>
           <DrawerTrigger asChild>
-            <TooltipButton icon={<CheckSquare />} tooltipText={t('record.mark.type.todo')} />
+            <TooltipButton shortcut={shortcut} icon={<CheckSquare />} tooltipText={t('record.mark.type.todo')} />
           </DrawerTrigger>
           <DrawerContent
             onOpenAutoFocus={event => {
@@ -181,7 +181,7 @@ export function ControlTodo() {
       ) : (
         <Dialog open={open} onOpenChange={handleOpenChange}>
           <DialogTrigger asChild>
-            <TooltipButton icon={<CheckSquare />} tooltipText={t('record.mark.type.todo')} />
+            <TooltipButton shortcut={shortcut} icon={<CheckSquare />} tooltipText={t('record.mark.type.todo')} />
           </DialogTrigger>
           <DialogContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }} className="min-w-full md:min-w-[650px]">
             <DialogHeader>

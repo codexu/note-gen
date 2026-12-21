@@ -58,7 +58,7 @@ function dispatchShortcut(key: string, source: ShortcutSource) {
 }
 
 export function handleForegroundShortcut(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || !event.isTrusted) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !event.isTrusted) return
   const { activeShortcuts, recordingShortcut } = useShortcutStore.getState()
   if (recordingShortcut) return
   const value = globalShortcutFromKeyboardEvent(event)

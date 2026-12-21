@@ -1,5 +1,6 @@
 'use client'
 
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { getPluginIcon } from './plugin-icon'
 import { useEffect, useState } from 'react'
@@ -36,13 +37,14 @@ export function PluginCommandPalette() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (useInitialSetupStore.getState().visible || event.isComposing || event.repeat || event.altKey) return
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'p') {
+        if (!open && desktopShortcutBlocked(event)) return
         event.preventDefault()
         setOpen((current) => !current)
       }
     }
     window.addEventListener('keydown', onKeyDown, { capture: true })
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [])
+  }, [open])
 
   const runCommand = async (command: RegisteredPluginCommand) => {
     if (useInitialSetupStore.getState().visible) return

@@ -14,7 +14,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
 const ResponsivePopoverContext = createContext({
@@ -31,7 +31,7 @@ export function ResponsivePopover({
   mobileTitle,
   ...props
 }: ResponsivePopoverProps) {
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
 
   return (
     <ResponsivePopoverContext.Provider value={{ isMobile, mobileTitle }}>

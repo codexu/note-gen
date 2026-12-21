@@ -29,7 +29,7 @@ interface AndroidMarkdownFile {
   name: string
 }
 
-export function ControlFile({ androidImportReady = false }: { androidImportReady?: boolean }) {
+export function ControlFile({ shortcut, androidImportReady = false }: { shortcut?: string; androidImportReady?: boolean }) {
   const t = useTranslations();
   const router = useRouter()
   const { addQueue, setQueue, removeQueue } = useMarkStore()
@@ -172,6 +172,6 @@ export function ControlFile({ androidImportReady = false }: { androidImportReady
   }
 
   return (
-    <TooltipButton icon={<FilePlus />} tooltipText={t('record.mark.type.file')} onClick={selectFile} />
+    <TooltipButton shortcut={shortcut} icon={<FilePlus />} tooltipText={t('record.mark.type.file')} onClick={selectFile} />
   )
 }

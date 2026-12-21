@@ -21,7 +21,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Separator } from '@/components/ui/separator'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 
 export type ResponsiveActionMenuItem = {
@@ -54,7 +54,7 @@ export function ResponsiveActionMenu({
   desktopAlign = 'end',
   desktopClassName,
 }: ResponsiveActionMenuProps) {
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
   const [open, setOpen] = useState(false)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
 
@@ -62,7 +62,15 @@ export function ResponsiveActionMenu({
     return (
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-        <DropdownMenuContent align={desktopAlign} className={desktopClassName}>
+        <DropdownMenuContent align={desktopAlign} className={desktopClassName}
+          onCloseAutoFocus={event => {
+            // A menu action may already have moved focus into a child dialog.
+            const active = document.activeElement
+            if (active?.closest('[role="dialog"], [role="alertdialog"]') &&
+                event.currentTarget instanceof HTMLElement && !event.currentTarget.contains(active)) {
+              event.preventDefault()
+            }
+          }}>
           <DropdownMenuGroup>
             {items.map(item => (
               <Fragment key={item.key}>

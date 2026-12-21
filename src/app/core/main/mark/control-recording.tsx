@@ -5,6 +5,7 @@ import useSettingStore from "@/stores/setting"
 import useRecordingStore from "@/stores/recording"
 import { Mic } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
@@ -20,7 +21,7 @@ import { getTranscriptionFallbackMessage } from '@/lib/speech/transcription-fall
 import { useRecordCompletion } from './use-record-completion'
 import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 
-export function ControlRecording() {
+export function ControlRecording({ shortcut }: { shortcut?: string } = {}) {
 function recordingQueueEntry() {
   const startTime = Date.now()
   return { queueId: `recording-${startTime}`, startTime }
@@ -377,6 +378,7 @@ function recordingQueueEntry() {
           variant="ghost" 
           size="icon"
           onClick={handleClick}
+          aria-label={getTooltipText()}
           className={`relative ${isRecording ? 'text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950' : ''}`}
         >
           <Mic className="size-4" />
@@ -389,7 +391,8 @@ function recordingQueueEntry() {
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        <p>{getTooltipText()}</p>
+        {getTooltipText()}
+        {shortcut && <Kbd>{shortcut}</Kbd>}
       </TooltipContent>
       </Tooltip>
     </>

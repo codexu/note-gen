@@ -1,5 +1,6 @@
 'use client'
 
+import { composingKey, desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { FileOperationDialogs } from './main/file/file-operation-dialogs'
 import { CloseBehaviorGuard } from "@/components/close-behavior-guard"
 import useSettingStore from "@/stores/setting"
@@ -52,7 +53,7 @@ import { PluginDialogHost } from "@/components/plugins/plugin-dialog-host"
 import { DesktopScreenshotBridge } from "@/components/desktop-screenshot-bridge"
 import { InitialSetupScreen } from '@/components/initial-setup/initial-setup-screen'
 import { useInitialSetupStore } from '@/stores/initial-setup'
-import { getRecordIdFromTabPath, getRecordTabPath } from './main/mark/mark-record-tab'
+import { getRecordTabPath } from './main/mark/mark-record-tab'
 
 export default function RootLayout({
   children,
@@ -237,6 +238,7 @@ export default function RootLayout({
     }
 
     const handleTrayAction = async (action: string) => {
+      if ((action === 'new-note' || action === 'new-folder') && desktopShortcutBlocked()) return
       switch (action) {
         case 'new-note':
           await showSidebarTab('files')
@@ -293,7 +295,7 @@ export default function RootLayout({
         void handleTrayAction(event.payload)
       })
       const openSettingsUnlisten = await window.listen<string>('open-settings', () => {
-        openSettings()
+        if (!desktopShortcutBlocked()) openSettings()
       })
 
       if (cancelled) {
@@ -466,6 +468,17 @@ export default function RootLayout({
 
   // 记录编辑快捷键、编辑器和侧栏搜索，以及浏览器后退键拦截。
   useEffect(() => {
+    // Radix listens for Escape at document capture, before a field's own key handler.
+    const protectEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (composingKey(event)) {
+        event.stopPropagation()
+      } else if (useShortcutStore.getState().recordingShortcut) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.target instanceof HTMLElement) event.target.blur()
+      }
+    }
     const handleRecordShortcut = (e: KeyboardEvent) => {
       if (pathname !== '/core/main' || useInitialSetupStore.getState().visible
         || e.defaultPrevented || e.isComposing || (!e.metaKey && !e.ctrlKey) || e.altKey || e.shiftKey) return
@@ -474,14 +487,9 @@ export default function RootLayout({
       if (key !== 'f' && key !== 's') return
 
       const target = e.target instanceof Element ? e.target : null
-      if (target?.closest('[role="dialog"], [role="alertdialog"]')) return
-
-      const { activeTabId, openTabs } = useArticleStore.getState()
-      const activeTab = openTabs.find((tab) => tab.id === activeTabId)
-      if (!activeTab) return
-      const pathMarkId = getRecordIdFromTabPath(activeTab.path)
-      const markId = activeTab.kind === 'record' ? activeTab.markId ?? pathMarkId : pathMarkId
-      if (markId === null || !Number.isSafeInteger(markId) || markId <= 0) return
+      const markId = Number(target?.closest<HTMLElement>('[data-record-detail]')?.dataset.recordDetail)
+      if (!Number.isSafeInteger(markId) || markId <= 0 || desktopShortcutBlocked(e)) return
+      if (target?.closest('.math-draft')) return
 
       e.preventDefault()
       e.stopPropagation()
@@ -490,13 +498,14 @@ export default function RootLayout({
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (useInitialSetupStore.getState().visible) return
+      if (useInitialSetupStore.getState().visible || composingKey(e)) return
       // 搜索快捷键：Cmd+F (macOS) 或 Ctrl+F (Windows/Linux)
-      if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
-        if (e.defaultPrevented) return
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        if (desktopShortcutBlocked(e)) return
 
         // 检查焦点是否在编辑器内
         const target = e.target instanceof Element ? e.target : null
+        if (target?.closest('.math-draft')) return
         const isFocusInEditor = Boolean(target?.closest('#aritcle-md-editor'))
 
         // 如果焦点在编辑器内，触发编辑器搜索
@@ -506,6 +515,8 @@ export default function RootLayout({
           emitter.emit('editor-search-trigger')
           return
         }
+
+        if (isEditableKeyboardTarget(target) && !target?.closest('[data-workspace-search]')) return
 
         // 否则聚焦左侧栏搜索
         e.preventDefault()
@@ -527,9 +538,11 @@ export default function RootLayout({
 
     }
 
+    window.addEventListener('keydown', protectEscape, true)
     window.addEventListener('keydown', handleRecordShortcut, true)
     window.addEventListener('keydown', handleKeyDown)
     return () => {
+      window.removeEventListener('keydown', protectEscape, true)
       window.removeEventListener('keydown', handleRecordShortcut, true)
       window.removeEventListener('keydown', handleKeyDown)
     }

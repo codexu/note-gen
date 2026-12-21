@@ -35,6 +35,7 @@
   --color-accent: hsl(var(--accent));
   --color-accent-foreground: hsl(var(--accent-foreground));
   --color-destructive: hsl(var(--destructive));
+  --color-danger-text: var(--danger-text);
   --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-warning: hsl(var(--warning));
   --color-warning-foreground: hsl(var(--warning-foreground));
@@ -197,6 +198,7 @@
     --accent: 240 4.8% 95.9%;
     --accent-foreground: 240 5.9% 10%;
     --destructive: 0 84.2% 60.2%;
+    --danger-text: color-mix(in srgb, hsl(var(--destructive)) 72%, black);
     --destructive-foreground: 0 0% 98%;
     --warning: 38 92% 50%;
     --warning-foreground: 32 95% 25%;
@@ -256,6 +258,7 @@
     --accent: 0 0% 19.6%;
     --accent-foreground: 0 0% 93%;
     --destructive: 0 62.8% 30.6%;
+    --danger-text: color-mix(in srgb, hsl(var(--destructive)) 40%, white);
     --destructive-foreground: 0 0% 98%;
     --warning: 38 92% 50%;
     --warning-foreground: 48 96% 65%;
@@ -517,6 +520,10 @@ html, body {
   color: hsl(var(--sidebar-accent-foreground));
 }
 
+[role="menu"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):focus-visible {
+  box-shadow: inset 0 0 0 1px hsl(var(--ring));
+}
+
 .file-manager-item:hover::after {
   background-color: hsl(var(--foreground) / 0.04);
 }
@@ -526,7 +533,7 @@ html, body {
 }
 
 .file-manager-item:focus-visible::after {
-  box-shadow: inset 0 0 0 1px hsl(var(--sidebar-ring) / 0.65);
+  box-shadow: inset 0 0 0 2px hsl(var(--ring));
 }
 
 [data-file-manager-status] {

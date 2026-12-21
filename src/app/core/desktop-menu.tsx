@@ -11,6 +11,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { exit } from '@tauri-apps/plugin-process'
 import { readText } from 'tauri-plugin-clipboard-api'
 import { toast } from '@/hooks/use-toast'
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { useDocumentMenu } from '@/hooks/use-document-menu'
 import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivation'
 import emitter from '@/lib/emitter'
@@ -36,6 +37,7 @@ function historyAction(redo: boolean) {
     if (!redo) void undoLastMove()
     return
   }
+  if (target?.closest('#left, #right')) return
   const { activeTabId, openTabs } = useArticleStore.getState()
   const active = openTabs.find(tab => tab.id === activeTabId)
   const canvasId = active && (active.canvasId || getCanvasIdFromTabPath(active.path))
@@ -47,10 +49,10 @@ export default function DesktopMenu({ mac }: { mac: boolean }) {
   const t = useTranslations('desktopMenu')
   const tray = useTranslations('tray')
   const locale = useLocale()
-  const items = useDesktopMenuItems(mac)
   const documentAction = useDocumentMenu()
   const [converting, setConverting] = useState(false)
   const { isImporting, importMarkdown, importNotionZip, convertDocumentsToMarkdown } = useMarkdownImport({ separateFolders: true })
+  const items = useDesktopMenuItems(mac, isImporting)
 
   useEffect(() => {
     if (!mac) return
@@ -157,14 +159,14 @@ export default function DesktopMenu({ mac }: { mac: boolean }) {
   useEffect(() => {
     if (!mac) return
     const unlisten = getCurrentWindow().listen<string>('workspace-menu-action', ({ payload }) => {
-      void run('workspace-menu-' + payload)
+      if (!desktopShortcutBlocked()) void run('workspace-menu-' + payload)
     })
     return () => { void unlisten.then(dispose => dispose()) }
   }, [mac, run])
 
   return (
     <>
-      {!mac && <DesktopMenuDropdown items={items} run={run} importing={isImporting} />}
+      {!mac && <DesktopMenuDropdown items={items} run={run} />}
       <DocumentToMarkdownDialog
         open={converting}
         importing={isImporting}

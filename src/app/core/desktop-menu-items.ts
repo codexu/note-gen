@@ -1,3 +1,4 @@
+import { canTogglePanel, useSidebarStore } from '@/stores/sidebar'
 import { useMemo } from 'react'
 import { useTranslations } from 'next-intl'
 import type { MenuOptions, PredefinedMenuItemOptions } from '@tauri-apps/api/menu'
@@ -12,10 +13,13 @@ import {
 type MenuLabel = { text: string; icon: LucideIcon }
 export type DesktopMenuEntry = null | (MenuLabel & (
   | { items: DesktopMenuEntry[]; id?: string }
-  | { id: string; shortcut?: string; native?: PredefinedMenuItemOptions['item'] }
+  | { id: string; disabled?: boolean; shortcut?: string; native?: PredefinedMenuItemOptions['item'] }
 ))
 
-export function useDesktopMenuItems(mac: boolean) {
+export function useDesktopMenuItems(mac: boolean, importing: boolean) {
+  const canToggleLeft = useSidebarStore(state => canTogglePanel(state, 'left'))
+  const canToggleCenter = useSidebarStore(state => canTogglePanel(state, 'center'))
+  const canToggleRight = useSidebarStore(state => canTogglePanel(state, 'right'))
   const t = useTranslations('desktopMenu')
   const tray = useTranslations('tray')
   return useMemo<DesktopMenuEntry[]>(() => {
@@ -26,10 +30,10 @@ export function useDesktopMenuItems(mac: boolean) {
         { id: 'workspace-menu-open', text: t('open'), icon: FolderOpen, shortcut: 'O' },
         null,
         { text: t('import'), icon: FileInput, items: [
-          { id: 'workspace-menu-import-files', text: t('markdownFiles'), icon: FileText },
-          { id: 'workspace-menu-import-folder', text: t('markdownFolder'), icon: FolderInput },
-          { id: 'workspace-menu-import-notion', text: 'Notion (.zip)…', icon: FileArchive },
-          { id: 'workspace-menu-convert', text: t('convert'), icon: FileType },
+          { id: 'workspace-menu-import-files', disabled: importing, text: t('markdownFiles'), icon: FileText },
+          { id: 'workspace-menu-import-folder', disabled: importing, text: t('markdownFolder'), icon: FolderInput },
+          { id: 'workspace-menu-import-notion', disabled: importing, text: 'Notion (.zip)…', icon: FileArchive },
+          { id: 'workspace-menu-convert', disabled: importing, text: t('convert'), icon: FileType },
         ] },
         { text: t('export'), icon: FileOutput, items: [
           { id: 'document-menu-markdown', text: 'Markdown (.md)…', icon: FileText },
@@ -54,9 +58,9 @@ export function useDesktopMenuItems(mac: boolean) {
         { id: 'workspace-menu-search', text: t('search'), icon: Files },
       ] },
       { text: t('view'), icon: PanelsTopLeft, items: [
-        { id: 'workspace-menu-left', text: t('left'), icon: PanelLeft },
-        { id: 'workspace-menu-center', text: t('center'), icon: SquarePen },
-        { id: 'workspace-menu-right', text: t('right'), icon: PanelRight },
+        { id: 'workspace-menu-left', disabled: !canToggleLeft, text: t('left'), icon: PanelLeft },
+        { id: 'workspace-menu-center', disabled: !canToggleCenter, text: t('center'), icon: SquarePen },
+        { id: 'workspace-menu-right', disabled: !canToggleRight, text: t('right'), icon: PanelRight },
         null,
         { id: 'fullscreen', text: t('fullscreen'), icon: Maximize, native: 'Fullscreen' },
       ] },
@@ -79,7 +83,7 @@ export function useDesktopMenuItems(mac: boolean) {
       { id: 'quit', text: tray('quit'), icon: LogOut },
     )
     return items
-  }, [mac, t, tray])
+  }, [mac, t, tray, importing, canToggleLeft, canToggleCenter, canToggleRight])
 }
 
 // Tauri handles the predefined items natively. Other IDs are routed to the
@@ -89,6 +93,6 @@ export function nativeMenuItems(entries: DesktopMenuEntry[]): NonNullable<MenuOp
     if (!entry) return { item: 'Separator' as const }
     if ('items' in entry) return { id: entry.id, text: entry.text, items: nativeMenuItems(entry.items) }
     if (entry.native) return { item: entry.native, text: entry.text }
-    return { id: entry.id, text: entry.text, accelerator: entry.shortcut && `Cmd+${entry.shortcut}` }
+    return { id: entry.id, text: entry.text, enabled: !entry.disabled, accelerator: entry.shortcut && `Cmd+${entry.shortcut}` }
   })
 }

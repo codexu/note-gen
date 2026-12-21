@@ -126,7 +126,7 @@ function useFileManagerShortcuts() {
 
   // 处理快捷键
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (!canHandleEvent(e) || e.isComposing) return
+    if (!canHandleEvent(e) || e.isComposing || e.keyCode === 229) return
 
     const modPressed = isModKey(e)
     if (e.key === 'Escape' && selectedFilePaths.length) {

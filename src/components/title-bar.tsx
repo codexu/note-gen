@@ -14,6 +14,7 @@ import { useWikiNavigation } from '@/components/wiki/use-wiki-navigation'
 import { PluginTitleBar } from './plugins/plugin-title-bar'
 import { PinToggle } from './pin-toggle'
 import { RecordToolbar } from './record-toolbar'
+import { Kbd } from './ui/kbd'
 import { Button } from './ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 
@@ -58,7 +59,7 @@ function PanelControls() {
   })
 }
 
-function TitleBarActions() {
+function TitleBarActions({ mac }: { mac: boolean }) {
   const t = useTranslations()
   const settingsOpen = useSettingsDialogStore(state => state.open)
   const updateVersion = useUpdateStore(state => state.hasUpdate ? state.update?.version : undefined)
@@ -95,7 +96,7 @@ function TitleBarActions() {
       </div>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label={label}
+          <Button data-settings-trigger variant="ghost" size="icon" aria-label={label}
             className={settingsOpen ? 'bg-primary/50 hover:bg-primary/60' : undefined}
             onClick={() => {
               const settings = useSettingsDialogStore.getState()
@@ -105,7 +106,10 @@ function TitleBarActions() {
             {settingsOpen ? <Cog /> : <Settings />}
           </Button>
         </TooltipTrigger>
-        <TooltipContent side="bottom">{label}</TooltipContent>
+        <TooltipContent side="bottom">
+          {label}
+          {!settingsOpen && <Kbd>{mac ? '⌘ ,' : 'Ctrl+,'}</Kbd>}
+        </TooltipContent>
       </Tooltip>
     </div>
   )
@@ -133,7 +137,7 @@ export const TitleBar = memo(function TitleBar({ minimal = false, menuReady }: {
         {!minimal && (
           <>
             <PluginTitleBar location="title-bar-right" />
-            <TitleBarActions />
+            <TitleBarActions mac={mac} />
           </>
         )}
       </WindowTitleBar>

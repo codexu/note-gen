@@ -31,7 +31,7 @@ import { Link, CircleX } from "lucide-react"
 import { useState, useEffect, useCallback } from "react"
 import { v4 as uuidv4 } from 'uuid'
 import emitter from '@/lib/emitter'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { isMobileDevice as checkIsMobileDevice } from '@/lib/check'
 import { hasText, readText } from 'tauri-plugin-clipboard-api'
 import { Store } from '@tauri-apps/plugin-store'
@@ -59,14 +59,14 @@ function isValidUrl(text: string): boolean {
   return urlPattern.test(trimmed) || domainPattern.test(trimmed)
 }
 
-export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: { pageUrl?: string; browserTabId?: string; browserToolbar?: boolean } = {}) {
+export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = false }: { shortcut?: string; pageUrl?: string; browserTabId?: string; browserToolbar?: boolean } = {}) {
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState('')
   const [loading, setLoading] = useState(false)
   const [autoReadClipboard, setAutoReadClipboard] = useState(true)
-  const mobileViewport = useIsMobile()
-  const isMobile = !browserToolbar && (mobileViewport || checkIsMobileDevice())
+  const mobileApp = useIsMobileApp()
+  const isMobile = !browserToolbar && (mobileApp || checkIsMobileDevice())
   const completeRecord = useRecordCompletion()
 
   const { currentTagId, tags, fetchTags, initTags } = useTagStore()
@@ -296,7 +296,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
       {isMobile ? (
         <Drawer open={open} onOpenChange={handleOpenChange}>
           <DrawerTrigger asChild>
-            <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
+            <TooltipButton shortcut={shortcut} icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
           </DrawerTrigger>
           <DrawerContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
             <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
@@ -387,7 +387,7 @@ export function ControlLink({ pageUrl, browserTabId, browserToolbar = false }: {
             </Tooltip>
           ) : (
             <DialogTrigger asChild>
-              <TooltipButton icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
+              <TooltipButton shortcut={shortcut} icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
             </DialogTrigger>
           )}
           <DialogContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }} className="min-w-full md:min-w-[500px]">

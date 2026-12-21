@@ -1,5 +1,6 @@
 'use client'
 
+import { useTrashRecords } from './use-trash-records'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from '@tiptap/react'
@@ -58,7 +59,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { delMark, delMarkForever, getMarkLocalAssetPath, restoreMark, type Mark } from '@/db/marks'
+import { delMarkForever, getMarkLocalAssetPath, restoreMark, type Mark } from '@/db/marks'
 import type { Tag as RecordTag } from '@/db/tags'
 import { cn, isHttpUrl } from '@/lib/utils'
 import { getEditorContentContainerClass } from '@/lib/editor-layout-styles'
@@ -159,6 +160,7 @@ type SaveRecord = ReturnType<typeof useRecordDetailSave>['save']
 type EditTask = 'description' | 'recognition' | null
 
 function useRecordActions(mark: Mark, onClose: () => void, save: SaveRecord) {
+  const trashRecords = useTrashRecords()
   const t = useTranslations()
   const [isChangingTrash, setIsChangingTrash] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -223,7 +225,7 @@ function useRecordActions(mark: Mark, onClose: () => void, save: SaveRecord) {
     try {
       if (action === 'restore') await restoreMark(mark.id)
       else if (mark.deleted) await delMarkForever(mark.id)
-      else await delMark(mark.id)
+      else if (!await trashRecords([mark.id])) return
 
       try {
         if (mark.deleted) {
@@ -940,7 +942,7 @@ function MarkDetailView({ mark, groupId, tabId, onClose, isActive }: RecordDetai
 
   return (
     <PhotoPreviewProvider>
-      <div className="@container/record-detail flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">
+      <div data-record-detail={mark.id} className="@container/record-detail flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">
         <header className="flex min-h-12 min-w-0 shrink-0 items-center gap-2 border-b bg-muted/25 px-3 py-1.5 @max-sm/record-detail:gap-1 @max-sm/record-detail:px-2">
           <div className="flex min-w-0 items-center gap-1">
             <div ref={setRecordToolsTarget} className="flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain p-1 [scrollbar-width:none] empty:hidden [&>*]:shrink-0" />

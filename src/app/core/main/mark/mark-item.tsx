@@ -1,6 +1,7 @@
 'use client'
+import { useTrashRecords } from './use-trash-records'
 import React from "react"
-import { delMark, deleteMarks, delMarkForever, Mark, restoreMark, updateMark } from "@/db/marks";
+import { delMarkForever, Mark, restoreMark, updateMark } from "@/db/marks";
 import { useTranslations } from 'next-intl';
 import {
   ContextMenu,
@@ -33,7 +34,7 @@ import { markToMarkdown } from "@/lib/mark-to-markdown";
 import { selectedSttId } from "@/lib/speech/preferences"
 import useSettingStore from "@/stores/setting";
 import { TodoItemContent } from "./todo-item-content";
-import { useIsMobile } from "@/hooks/use-mobile";
+import { useIsMobileApp } from "@/hooks/use-mobile";
 import { BaseDirectory, readFile } from "@tauri-apps/plugin-fs";
 import { useRouter } from "next/navigation";
 import { NO_TRANSCRIPTION_MESSAGE, transcribeRecording, transcriptionErrorKey } from "@/lib/audio";
@@ -241,7 +242,7 @@ export const MarkWrapper = React.memo(({mark, variant = 'list', interactive = tr
   const sttModel = useSettingStore(selectedSttId);
   const { fetchMarks } = useMarkStore();
   const router = useRouter();
-  const isMobile = useIsMobile();
+  const isMobile = useIsMobileApp();
   const [isRetryingTranscription, setIsRetryingTranscription] = useState(false);
   const [isReparsingFile, setIsReparsingFile] = useState(false);
   const imageStatusLabels: ImageRecordStatusLabels = useMemo(() => ({
@@ -721,8 +722,9 @@ export const MarkItem = React.memo(({
   interactive?: boolean
   grouped?: boolean
 }) => {
+  const trashRecords = useTrashRecords()
   const t = useTranslations();
-  const isMobile = useIsMobile()
+  const isMobile = useIsMobileApp()
   const {
     marks,
     fetchMarks,
@@ -809,22 +811,27 @@ export const MarkItem = React.memo(({
 
   const handleDelMark = useCallback(async (e?: React.MouseEvent) => {
     e?.stopPropagation()
-    if (isMultiSelectMode && selectedMarkIds.size > 0) {
-      // 多选删除
-      const selectedMarks = Array.from(selectedMarkIds)
-      await deleteMarks(selectedMarks)
-      clearSelection()
-    } else {
-      // 单个删除
-      await delMark(mark.id)
-    }
+    const targets = isMultiSelectMode && selectedMarkIds.size > 0 ? Array.from(selectedMarkIds) : [mark.id]
+    const list = isMobile ? null : card.current?.closest<HTMLElement>('[data-record-list]')
+    const rows = list ? Array.from(list.querySelectorAll<HTMLElement>('[data-mark-id]')) : []
+    const position = rows.findIndex(row => row === card.current)
+    const removed = new Set(targets)
+    const next = rows.slice(position + 1).concat(rows.slice(0, position).reverse())
+      .find(row => !removed.has(Number(row.dataset.markId)))
+    if (!await trashRecords(targets)) return
+    if (isMultiSelectMode) clearSelection()
     await fetchMarks()
+    if (list) requestAnimationFrame(() => {
+      if (document.activeElement !== document.body || !list.isConnected) return
+      const target = next?.isConnected ? next : list
+      target.focus({ preventScroll: true })
+    })
     await fetchTags()
     getCurrentTag()
     if (shouldClearActiveMark()) {
       clearActiveMark()
     }
-  }, [isMultiSelectMode, selectedMarkIds, clearSelection, fetchMarks, fetchTags, getCurrentTag, mark.id, shouldClearActiveMark, clearActiveMark])
+  }, [trashRecords, isMobile, isMultiSelectMode, selectedMarkIds, clearSelection, fetchMarks, fetchTags, getCurrentTag, mark.id, shouldClearActiveMark, clearActiveMark])
 
   const handleDelForever = useCallback(async (e?: React.MouseEvent) => {
     e?.stopPropagation()
@@ -949,8 +956,8 @@ export const MarkItem = React.memo(({
 
   const markCard = (
     <div
-      ref={canEditDescription ? card : undefined}
-      tabIndex={canEditDescription ? -1 : undefined}
+      ref={card}
+      tabIndex={interactive ? -1 : undefined}
       data-mark-item="true"
       data-mark-id={mark.id}
       className={cn(

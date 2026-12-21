@@ -1,5 +1,6 @@
 'use client'
 
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import { useLayoutEffect, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
@@ -272,7 +273,12 @@ function EditorGroupPane({
         onTabSwitch={tabId => onActivateGroup(group.id, tabId)}
         onNewTab={() => onNewTab(group.id)}
         onNewBrowser={() => onNewBrowser(group.id)}
-        onNewNote={() => { void setLeftSidebarTab('files').then(() => newFile()) }}
+        onNewNote={async () => {
+          const sidebar = useSidebarStore.getState()
+          if (!sidebar.leftSidebarVisible) await sidebar.toggleLeftSidebar()
+          await setLeftSidebarTab('files')
+          await newFile()
+        }}
         onNewRecord={() => emitter.emit('quickRecordTextHandler')}
         onNewCanvas={() => { void createProject('blank', tCanvas('templates.blank')).then(project => { if (project) void addTab(createCanvasTab(project)) }) }}
         onCloseTab={tabId => onCloseTab(group.id, tabId)}
@@ -299,7 +305,9 @@ function EditorGroupPane({
         {groupTabs.map(tab => (
           <div
             key={`${tab.id}:${tab.path}`}
-            className="min-h-0 min-w-0 w-full flex-1 overflow-hidden"
+            data-active-document={tab.id === activeTab?.id ? tab.path : undefined}
+            tabIndex={-1}
+            className="min-h-0 min-w-0 w-full flex-1 overflow-hidden focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             style={{ display: tab.id === activeTab?.id ? 'flex' : 'none' }}
           >
             {tab.kind !== 'blank'
@@ -1147,7 +1155,7 @@ export function EditorLayout({
 
     let disposed = false
     const unlistenPromise = listenTauriEvent('editor-close-tab-requested', () => {
-      if (disposed) return
+      if (disposed || !useSidebarStore.getState().centerPanelVisible || desktopShortcutBlocked()) return
       const currentLayout = layoutRef.current
       const group = currentLayout.groups[currentLayout.activeGroupId]
       const tab = useArticleStore.getState().openTabs.find(item => item.id === group?.activeTabId)
@@ -1769,7 +1777,11 @@ export function EditorLayout({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (useInitialSetupStore.getState().visible) return
-      if (event.defaultPrevented || event.isComposing) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) return
+      if (!useSidebarStore.getState().centerPanelVisible) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('[data-panel]') && !target.closest('#center')) return
       let currentPlatform = ''
       try { currentPlatform = platform() } catch { currentPlatform = '' }
       const isMac = currentPlatform === 'macos'
@@ -1789,6 +1801,7 @@ export function EditorLayout({
               : null
           : null
       if (navigationDirection) {
+        if (desktopShortcutBlocked(event)) return
         event.preventDefault()
         const target = navigationDirection === 'back'
           ? getEditorBackNavigationTarget(layoutRef.current)
@@ -1798,6 +1811,7 @@ export function EditorLayout({
         return
       }
       if (event.ctrlKey && event.key === 'Tab') {
+        if (desktopShortcutBlocked(event)) return
         const group = layoutRef.current.groups[layoutRef.current.activeGroupId]
         if (!group || group.tabIds.length < 2) return
         const currentIndex = group.tabIds.indexOf(group.activeTabId)
@@ -1808,7 +1822,9 @@ export function EditorLayout({
         return
       }
       const modifier = event.metaKey || event.ctrlKey
-      if (!modifier) return
+      if (!modifier || event.altKey || event.shiftKey) return
+      if (event.key !== '\\' && !/^[1-9]$/.test(event.key)) return
+      if (desktopShortcutBlocked(event)) return
       if (event.key === '\\') {
         const group = layoutRef.current.groups[layoutRef.current.activeGroupId]
         if (!group?.activeTabId) return
@@ -1817,8 +1833,9 @@ export function EditorLayout({
         return
       }
       const groupIndex = Number(event.key) - 1
-      if (groupIndex < 0 || groupIndex > 8) return
-      const groupId = getEditorGroupIds(layoutRef.current.root)[groupIndex]
+      const groups = getEditorGroupIds(layoutRef.current.root)
+      if (groups.length < 2) return
+      const groupId = groups[groupIndex]
       const group = layoutRef.current.groups[groupId]
       if (!group) return
       event.preventDefault()

@@ -1,5 +1,7 @@
 'use client'
 
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
+import { useSidebarStore } from '@/stores/sidebar'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 import useArticleStore from '@/stores/article'
 
@@ -415,10 +417,11 @@ export function TabBar({
         || event.shiftKey
         || !(event.metaKey || event.ctrlKey)
         || event.key.toLowerCase() !== 'w'
+        || desktopShortcutBlocked(event)
       ) return
       event.preventDefault()
       event.stopPropagation()
-      if (event.repeat) return
+      if (event.repeat || !useSidebarStore.getState().centerPanelVisible) return
       if (!canCloseActiveTab) {
         if (checkIsTauri()) void getCurrentWindow().hide()
         return
@@ -440,8 +443,8 @@ export function TabBar({
     <div className="flex h-12 shrink-0 items-center border-b bg-background">
       {showTabHistory && (
         <div className="flex shrink-0 items-center gap-0.5 border-r px-1">
-          <TooltipButton icon={<Undo2 />} tooltipText={`${t('undo')} (${modKey}Z)`} side="bottom" buttonClassName="size-7" disabled={!canUndo} onClick={() => runUndoRedo(false)} />
-          <TooltipButton icon={<Redo2 />} tooltipText={`${t('redo')} (${modKey}Shift+Z)`} side="bottom" buttonClassName="size-7" disabled={!canRedo} onClick={() => runUndoRedo(true)} />
+          <TooltipButton icon={<Undo2 />} tooltipText={t('undo')} shortcut={`${modKey}Z`} side="bottom" buttonClassName="size-7" disabled={!canUndo} onClick={() => runUndoRedo(false)} />
+          <TooltipButton icon={<Redo2 />} tooltipText={t('redo')} shortcut={currentPlatform === 'macos' ? '⇧⌘Z' : 'Ctrl+Shift+Z'} side="bottom" buttonClassName="size-7" disabled={!canRedo} onClick={() => runUndoRedo(true)} />
         </div>
       )}
       <div className="tab-scrollbar-wrapper min-w-0 flex-1 self-stretch">

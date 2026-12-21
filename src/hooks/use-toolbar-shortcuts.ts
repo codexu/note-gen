@@ -1,3 +1,4 @@
+import { desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { useEffect, useState } from 'react'
 import emitter from '@/lib/emitter'
 import { useInitialSetupStore } from '@/stores/initial-setup'
@@ -20,7 +21,7 @@ export function useToolbarShortcuts(
       updateModifier(event)
       if (event.defaultPrevented || event.isComposing) return
       const index = resolveToolbarShortcutIndex(event, platform, Math.min(items.length, 9))
-      if (index === null) return
+      if (index === null || desktopShortcutBlocked(event)) return
       event.preventDefault()
       emitter.emit(`toolbar-shortcut-${items[index].id}`)
     }

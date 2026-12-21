@@ -1,8 +1,9 @@
 "use client"
 
+import { Kbd } from "@/components/ui/kbd"
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useIsMobileApp } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 
 export function ButtonTooltip({ label, children }: { label: string; children: React.ReactElement }) {
@@ -16,43 +17,36 @@ export function ButtonTooltip({ label, children }: { label: string; children: Re
   )
 }
 
-export function TooltipButton(
-  {
-    icon,
-    tooltipText, 
-    onClick,
-    disabled = false,
-    variant = "ghost",
-    size = "icon",
-    side = "top",
-    buttonClassName,
-    buttonId,
-    ...props 
-  }:
-  {
-    icon: React.ReactNode;
-    tooltipText: string;
-    onClick?: () => void;
-    disabled?: boolean;
-    variant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link" | null | undefined;
-    size?: "icon" | "icon-sm" | "icon-xs" | "sm" | "default" | "lg";
-    side?: "top" | "right" | "bottom" | "left";
-    buttonClassName?: string;
-    buttonId?: string;
-  })
-{
-  const isMobile = useIsMobile()
+export function TooltipButton({
+  icon,
+  tooltipText,
+  shortcut,
+  variant = "ghost",
+  size = "icon",
+  side = "top",
+  buttonClassName,
+  buttonId,
+  className,
+  ...props
+}: React.ComponentProps<typeof Button> & {
+  icon: React.ReactNode
+  tooltipText: string
+  shortcut?: string
+  side?: "top" | "right" | "bottom" | "left"
+  buttonClassName?: string
+  buttonId?: string
+}) {
+  const isMobile = useIsMobileApp()
   const button = (
     <Button
       type="button"
       id={buttonId}
-      className={cn("relative", buttonClassName)}
-      disabled={disabled}
       size={size}
       variant={variant}
       aria-label={tooltipText}
+      {...props}
+      className={cn("relative", buttonClassName, className)}
       title={isMobile ? tooltipText : undefined}
-      onClick={onClick}
     >
       {icon}
     </Button>
@@ -61,15 +55,12 @@ export function TooltipButton(
   if (isMobile) return button
 
   return (
-    <TooltipProvider>
-      <Tooltip {...props}>
-        <TooltipTrigger asChild>
-          {button}
-        </TooltipTrigger>
-        <TooltipContent side={side}>
-          <p>{tooltipText}</p>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip disableHoverableContent>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side={side} className="pointer-events-none">
+        {tooltipText}
+        {shortcut && <Kbd>{shortcut}</Kbd>}
+      </TooltipContent>
+    </Tooltip>
   )
 }

@@ -1,7 +1,7 @@
 import { BaseDirectory, exists, mkdir, readFile, writeFile } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import { deleteFile as deleteGithubFile, getFiles as githubGetFiles, uploadFile as uploadGithubFile } from './github'
-import { deleteFile as deleteGiteeFile, getFiles as giteeGetFiles, uploadFile as uploadGiteeFile } from './gitee'
+import { deleteFile as deleteGiteeFile, getFileCommits as getGiteeFileCommits, getFiles as giteeGetFiles, uploadFile as uploadGiteeFile } from './gitee'
 import { deleteFile as deleteGitlabFile, getFileContent as gitlabGetFileContent, getFiles as gitlabGetFiles, uploadFile as uploadGitlabFile } from './gitlab'
 import { deleteFile as deleteGiteaFile, getFileContent as giteaGetFileContent, getFiles as giteaGetFiles, uploadFile as uploadGiteaFile } from './gitea'
 import { s3Delete, s3Download, s3Upload } from './s3'
@@ -123,6 +123,7 @@ export interface ConversationSyncIndex {
 
 interface ConversationRemoteStorage {
   read: (path: string) => Promise<string | null>
+  readAtIndexCommit?: (path: string, indexContent: string) => Promise<string | null>
   write: (path: string, content: string, expectedContent?: string | null) => Promise<boolean>
   remove: (path: string) => Promise<boolean>
 }
@@ -262,8 +263,21 @@ async function createRawConversationRemoteStorage(store: Store): Promise<Convers
 
   if (provider === 'gitee') {
     const repo = await getDataSyncRepoName('gitee')
+    let indexCommit: { content: string; ref: string } | undefined
     return {
       read: async path => decodeRemoteContent(await giteeGetFiles({ path, repo }), path),
+      readAtIndexCommit: async (path, indexContent) => {
+        if (!indexCommit || indexCommit.content !== indexContent) {
+          const commits: unknown = await getGiteeFileCommits({ path: CONVERSATION_SYNC_INDEX_PATH, repo })
+          const ref = Array.isArray(commits) ? getRemoteSha(commits[0]) : undefined
+          if (!ref || !/^[a-f0-9]{40}$/i.test(ref)) return null
+          const index = await giteeGetFiles({ path: CONVERSATION_SYNC_INDEX_PATH, repo, ref })
+          if (decodeRemoteContent(index, CONVERSATION_SYNC_INDEX_PATH)?.replace(/^\uFEFF/, '') !== indexContent) return null
+          indexCommit = { content: indexContent, ref }
+        }
+        const file = await giteeGetFiles({ path, repo, ref: indexCommit.ref })
+        return decodeRemoteContent(file, path)?.replace(/^\uFEFF/, '') ?? null
+      },
       write: async (path, content, expectedContent) => {
         const existing = await giteeGetFiles({ path, repo })
         if (expectedContent !== undefined && decodeRemoteContent(existing, path) !== expectedContent) return false
@@ -1563,36 +1577,92 @@ function deduplicateLegacyItems(
   })
 }
 
+function matchesConversationIndex(item: ConversationSyncItem, entry: ConversationSyncIndexEntry) {
+  return item.syncId === entry.syncId && item.syncUpdatedAt === entry.syncUpdatedAt
+    && item.messages.length === entry.messageCount && item.archiveUpdatedAt === entry.archiveUpdatedAt
+    && item.archivedAt === entry.archivedAt
+}
+
+async function readCommittedConversation(
+  storage: ConversationRemoteStorage,
+  indexContent: string,
+  entry: ConversationSyncIndexEntry,
+) {
+  const content = await storage.readAtIndexCommit?.(entry.path, indexContent)
+  const item = parseConversationSyncItem(content ?? null)
+  if (!item || !matchesConversationIndex(item, entry)) {
+    throw new Error(`SYNC_CONVERSATION_BEHIND: ${entry.path}`)
+  }
+  return item
+}
+
 async function readRemoteConversationItems(
   storage: ConversationRemoteStorage,
   index: ConversationSyncIndex,
   localItems: ConversationSyncItem[],
   baselineVersions: Record<string, number>,
-  toLocal: (item: ConversationSyncItem) => ConversationSyncItem,
-  stableTagMapping: boolean,
-) {
+  tags: ConversationTagContext,
+  snapshot: { store: Store; indexContent: string; restarted?: boolean },
+): Promise<{ items: ConversationSyncItem[]; deleted: ConversationSyncTombstone[]; tags: ConversationTagContext }> {
   const items: ConversationSyncItem[] = []
   const localById = new Map(localItems.map(item => [item.syncId, item]))
+  let rechecked = false
   for (const entry of index.conversations) {
     const localItem = localById.get(entry.syncId)
-    if (stableTagMapping && localItem
-      && localItem.syncUpdatedAt === entry.syncUpdatedAt
-      && localItem.messages.length === entry.messageCount
-      && localItem.archiveUpdatedAt === entry.archiveUpdatedAt
-      && localItem.archivedAt === entry.archivedAt
+    if (tags.stableMapping && localItem && matchesConversationIndex(localItem, entry)
       && baselineVersions[entry.syncId] === entry.syncUpdatedAt) {
       items.push(localItem)
       continue
     }
-    const item = parseConversationSyncItem(await storage.read(entry.path))
-    if (!item
-      || item.syncId !== entry.syncId
-      || item.syncUpdatedAt !== entry.syncUpdatedAt) {
-      throw new Error(`Invalid remote conversation file: ${entry.path}`)
+    const content = await storage.read(entry.path)
+    let item = parseConversationSyncItem(content)
+    if (item && item.syncId !== entry.syncId) throw new Error(`SYNC_CONVERSATION_IDENTITY: ${entry.path}`)
+    if (!item || item.syncUpdatedAt !== entry.syncUpdatedAt) {
+      // Writers publish items before the index. Restart at most once if a
+      // concurrent writer committed a new index (including new tombstones).
+      if (!rechecked) {
+        rechecked = true
+        await new Promise<void>(resolve => setTimeout(resolve, 500))
+        const latestContent = await storage.read(CONVERSATION_SYNC_INDEX_PATH)
+        if (latestContent === null) throw new Error(`SYNC_CONVERSATION_MISSING: ${CONVERSATION_SYNC_INDEX_PATH}`)
+        if (latestContent !== snapshot.indexContent) {
+          if (snapshot.restarted) throw new Error(`SYNC_CONVERSATION_VERSION: ${entry.path}`)
+          const latest = parseConversationSyncIndex(latestContent)
+          if (!latest) throw syncDataError('INVALID_SCHEMA', CONVERSATION_SYNC_INDEX_PATH)
+          const refreshedTags = await prepareConversationTagContext(storage, snapshot.store, false)
+          return readRemoteConversationItems(storage, latest, localItems, baselineVersions, {
+            ...refreshedTags,
+            stableMapping: tags.stableMapping && refreshedTags.stableMapping,
+          }, { store: snapshot.store, indexContent: latestContent, restarted: true })
+        }
+      }
+      const confirmed = await storage.read(entry.path)
+      item = parseConversationSyncItem(confirmed)
+      if (!item) throw new Error(`SYNC_CONVERSATION_MISSING: ${entry.path}`)
+      if (item.syncId !== entry.syncId) throw new Error(`SYNC_CONVERSATION_IDENTITY: ${entry.path}`)
+      if (item.syncUpdatedAt !== entry.syncUpdatedAt) {
+        if (confirmed !== content || entry.path !== getConversationItemPath(entry.syncId)
+          || /[\\/]/.test(entry.syncId)
+          || !Number.isSafeInteger(item.syncUpdatedAt) || !Number.isSafeInteger(entry.syncUpdatedAt)
+          || item.syncUpdatedAt <= 0 || entry.syncUpdatedAt < 0) {
+          throw new Error(`SYNC_CONVERSATION_VERSION: ${entry.path}`)
+        }
+        // An interrupted upload can leave a valid newer item at its canonical
+        // path. Merge its real version, never substitute the index timestamp.
+        // A file behind the index cannot account for the committed messages.
+        if (item.syncUpdatedAt < entry.syncUpdatedAt) {
+          item = await readCommittedConversation(storage, snapshot.indexContent, entry)
+        } else if (item.messages.length + item.messageTombstones.length < entry.messageCount) {
+          throw new Error(`SYNC_CONVERSATION_VERSION: ${entry.path}`)
+        }
+      }
     }
-    items.push(toLocal(item))
+    items.push(tags.toLocal(item))
   }
-  return items
+  if (rechecked && await storage.read(CONVERSATION_SYNC_INDEX_PATH) !== snapshot.indexContent) {
+    throw new Error(`SYNC_CONVERSATION_VERSION: ${CONVERSATION_SYNC_INDEX_PATH}`)
+  }
+  return { items, deleted: index.deleted, tags }
 }
 
 interface ConversationTagContext {
@@ -1677,6 +1747,7 @@ export async function uploadConversations() {
   const deletedIds = new Set(conversationTombstones.map(tombstone => tombstone.syncId))
   const activeItems = items.filter(item => !deletedIds.has(item.syncId))
   const publishedItems: ConversationSyncItem[] = []
+  const indexOnlyUpdates = new Map<string, string>()
   let appliedRemoteDuringUpload = false
 
   for (const item of activeItems) {
@@ -1696,15 +1767,23 @@ export async function uploadConversations() {
       && (!parsedRemoteItem || parsedRemoteItem.syncId !== item.syncId)) return false
     const remoteMatchesLocal = parsedRemoteItem !== null
       && stableSerialize(parsedRemoteItem) === stableSerialize(item)
-    if (remoteEntry?.syncUpdatedAt === item.syncUpdatedAt
-      && versions[item.syncId] === item.syncUpdatedAt
-      && remoteMatchesLocal) {
+    // A download may already have recovered a newer item. Publish the missing
+    // index update during normal upload without rewriting the same file.
+    if (remoteEntry && remoteMatchesLocal && versions[item.syncId] === item.syncUpdatedAt
+      && remoteEntry.syncUpdatedAt <= item.syncUpdatedAt && remoteItemPath === getConversationItemPath(item.syncId)) {
+      if (remoteEntry.syncUpdatedAt < item.syncUpdatedAt && expectedRemoteItemContent !== null) {
+        indexOnlyUpdates.set(remoteItemPath, expectedRemoteItemContent)
+      }
       publishedItems.push(item)
       recordSyncTiming('conversationItemUpload', itemStartedAt, {
         messages: item.messages.length,
         mode: 'unchanged',
       })
       continue
+    }
+    if (remoteEntry && parsedRemoteItem && parsedRemoteItem.syncUpdatedAt < remoteEntry.syncUpdatedAt
+      && item.syncUpdatedAt < remoteEntry.syncUpdatedAt) {
+      throw new Error(`SYNC_CONVERSATION_BEHIND: ${remoteItemPath}`)
     }
     let itemToPublish = item
     if (parsedRemoteItem && (
@@ -1768,6 +1847,9 @@ export async function uploadConversations() {
   // The index is the commit point. Refuse to publish over an index that changed
   // since it was read, then remove tombstoned items only after readers can see
   // the tombstones and no longer depend on those files.
+  for (const [path, expected] of indexOnlyUpdates) {
+    if (await storage.read(path) !== expected) throw new Error(`SYNC_CONVERSATION_VERSION: ${path}`)
+  }
   const serializedIndex = JSON.stringify(index)
   if (!await storage.write(
     CONVERSATION_SYNC_INDEX_PATH,
@@ -1801,7 +1883,7 @@ export async function downloadConversations() {
   const storage = await createConversationRemoteStorage(store)
   if (!storage) return false
   try {
-    const tags = await prepareConversationTagContext(storage, store, false)
+    let tags = await prepareConversationTagContext(storage, store, false)
     const [localItems, localTombstones] = await Promise.all([
       getLocalConversationSyncItems(),
       import('@/db/conversation-sync-state').then(module => module.getConversationSyncTombstones()),
@@ -1812,9 +1894,11 @@ export async function downloadConversations() {
     let remoteItems: ConversationSyncItem[]
     let remoteTombstones: ConversationSyncTombstone[]
     let migratedLegacy = false
-    if (index) {
-      remoteItems = await readRemoteConversationItems(storage, index, localItems, versions, tags.toLocal, tags.stableMapping)
-      remoteTombstones = index.deleted
+    if (index && indexContent) {
+      const snapshot = await readRemoteConversationItems(storage, index, localItems, versions, tags, { store, indexContent })
+      tags = snapshot.tags
+      remoteItems = snapshot.items
+      remoteTombstones = snapshot.deleted
     } else {
       if (indexContent) throw new Error('Invalid remote conversation index')
       const legacyContent = await storage.read(LEGACY_CHATS_SYNC_PATH)

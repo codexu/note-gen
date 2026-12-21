@@ -231,6 +231,15 @@ const platformSwitchErrorKeys: Record<string, string> = {
 export function formatSyncDataError(message: string, translate: (key: string, values: { path: string }) => string): string {
   message = sanitizeSyncErrorMessage(message)
   if (message.includes('\n')) return message.split('\n').map(line => formatSyncDataError(line, translate)).join('\n')
+  const conversation = /(?:^|: )(SYNC_CONVERSATION_(?:MISSING|IDENTITY|VERSION|BEHIND)|Invalid remote conversation file): (.+)$/.exec(message)
+  if (conversation) {
+    const key = conversation[1] === 'SYNC_CONVERSATION_MISSING' ? 'conversationFileMissing'
+      : conversation[1] === 'SYNC_CONVERSATION_IDENTITY' ? 'conversationIdMismatch'
+      : conversation[1] === 'SYNC_CONVERSATION_BEHIND' ? 'conversationFileBehind'
+      : conversation[1] === 'SYNC_CONVERSATION_VERSION' ? 'conversationVersionMismatch'
+      : 'conversationFileMismatch'
+    return translate(key, { path: conversation[2] })
+  }
   const switchErrorKey = platformSwitchErrorKeys[message]
   if (switchErrorKey) return translate(switchErrorKey, { path: '' })
   const incompleteBootstrap = /^bootstrap_apply_incomplete:(\d+\/\d+)$/.exec(message)

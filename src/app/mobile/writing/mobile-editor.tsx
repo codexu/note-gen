@@ -271,7 +271,6 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
           },
         }}
         onChange={handleContentChange}
-        placeholder={tEditor('placeholder')}
         activeFilePath={activeFilePath}
         onEditorReady={onEditorReady}
         mobileMode

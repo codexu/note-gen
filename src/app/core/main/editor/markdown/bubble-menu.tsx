@@ -129,6 +129,7 @@ const KEYBOARD_SELECTION_KEYS = new Set([
 ])
 
 interface BubbleMenuProps {
+  showOnSelection: boolean
   pluginsEnabled?: boolean
   editor: Editor
   onAIPolish?: () => void
@@ -201,6 +202,7 @@ function isKeyboardSelectionIntent(event: KeyboardEvent): boolean {
 }
 
 export function BubbleMenu({
+  showOnSelection,
   pluginsEnabled = false,
   editor,
   onAIPolish,
@@ -422,7 +424,7 @@ export function BubbleMenu({
       }
 
       isPointerSelectingRef.current = false
-      hasUserSelectionIntentRef.current = true
+      hasUserSelectionIntentRef.current = showOnSelection
       schedulePositionUpdate()
     }
 
@@ -438,7 +440,7 @@ export function BubbleMenu({
         return
       }
 
-      hasUserSelectionIntentRef.current = true
+      hasUserSelectionIntentRef.current = showOnSelection
       schedulePositionUpdate()
     }
 
@@ -469,12 +471,12 @@ export function BubbleMenu({
       ownerDocument.removeEventListener('touchend', finishPointerSelection)
       ownerDocument.removeEventListener('touchcancel', finishPointerSelection)
     }
-  }, [editor, hideMenu, schedulePositionUpdate])
+  }, [editor, hideMenu, schedulePositionUpdate, showOnSelection])
 
   useEffect(() => {
     if (!openAiMenuSignal) return
     const frame = requestAnimationFrame(() => {
-
+      hasUserSelectionIntentRef.current = true
       if (!updatePosition()) {
         return
       }
@@ -489,7 +491,7 @@ export function BubbleMenu({
   useEffect(() => {
     if (!openTranslateMenuSignal) return
     const frame = requestAnimationFrame(() => {
-
+      hasUserSelectionIntentRef.current = true
       if (!updatePosition()) {
         return
       }

@@ -58,6 +58,7 @@ import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-vi
 import { FooterBar } from './footer-bar/index'
 import { MobileRecordEditorTools, RecordEditorHistory } from './footer-bar/record-editor-tools'
 import { Outline } from './outline'
+import { exitSuggestion, SuggestionPluginKey } from '@tiptap/suggestion'
 import { SlashCommand } from './slash-command'
 import { SlashCommandPortal } from './slash-command/slash-command-portal'
 import { useEditorAi } from './use-editor-ai'
@@ -484,7 +485,6 @@ export function TipTapEditor({
     ? getEditorViewState(activeFilePath)
     : null
 
-  const placeholderText = placeholder || t('placeholder')
   const isMobile = mobileMode ?? isMobileDevice()
   const hasMobileRecordFormat = isMobile && recordMobileFormatTarget !== undefined
   const [isRestoringMobileView, setIsRestoringMobileView] = useState(isMobile)
@@ -552,6 +552,11 @@ export function TipTapEditor({
     editorSourceWrap,
     showEditorUndoRedo,
     showMobileEditorToolbar,
+    showSelectionToolbar,
+    enableSlashCommand,
+    showBlockHandle,
+    showImageToolbar,
+    showTableToolbar,
     enableOutline,
     outlinePlacement,
     primaryBackupMethod,
@@ -757,8 +762,11 @@ export function TipTapEditor({
     }
   }, [activeFilePath, enableLargeDocumentMode, getEditorViewState, initialContent, isMobile])
 
+  const placeholderText = placeholder || t(enableSlashCommand ? 'placeholder' : 'writingPlaceholder')
+  const placeholderRef = useRef(placeholderText)
+  placeholderRef.current = placeholderText
   const writingExtensions = useMemo(() =>
-    editorExtensions(placeholderText, () => !isSourceViewRef.current), [placeholderText])
+    editorExtensions(() => placeholderRef.current, () => !isSourceViewRef.current), [])
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -1030,6 +1038,16 @@ export function TipTapEditor({
       }
     },
   })
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    if (!enableSlashCommand && SuggestionPluginKey.getState(editor.state)?.active) {
+      exitSuggestion(editor.view)
+    } else {
+      // Refresh placeholder decorations without editing the document or resetting history.
+      editor.view.updateState(editor.state)
+    }
+  }, [editor, enableSlashCommand, placeholderText])
 
   useWritingModes(editor, scrollContainerRef, isActive && editable && !isSourceView
     && scrollable && applyLayoutPreferences && !isInitializingVisualContent)
@@ -1915,7 +1933,7 @@ export function TipTapEditor({
   }, [editor, flushMarkdownChange, markdownParseError])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !isActive || isSourceView || isMobile || readOnly) return
+    if (!showBlockHandle || !editor || editor.isDestroyed || !isActive || isSourceView || isMobile || readOnly) return
     const handle = registerBlockHandle(editor, target => { editorDragHandleTargetRef.current = target })
     blockHandleRef.current = handle
     setEditorDragHandleElement(handle.element)
@@ -1926,7 +1944,7 @@ export function TipTapEditor({
       handle.destroy()
       setEditorDragHandleElement(null)
     }
-  }, [editor, isActive, isSourceView, isMobile, readOnly])
+  }, [editor, isActive, isSourceView, isMobile, readOnly, showBlockHandle])
 
   const persistEditorViewState = useCallback(() => {
     if (!editor || !activeFilePath || !scrollContainerRef.current) {
@@ -5279,13 +5297,19 @@ export function TipTapEditor({
   }
 
   const showMobileFormat = editable && isMobile && !isSourceView
+  const showMobileContext = mobileContext?.mode === 'image' ? showImageToolbar
+    : mobileContext?.mode === 'table' ? showTableToolbar
+    : mobileContext?.mode === 'text' ? showSelectionToolbar
+    : true
   const mobileContextActions = mobileContext?.actions
     ?? (hasMobileRecordFormat ? ['bold', 'italic', 'highlight'] : getMobileContextPrimaryActions('text'))
-  const mobileContextToolbar = showMobileFormat ? (
+  const mobileHistoryActions = showEditorUndoRedo && !hasMobileRecordFormat ? ['undo', 'redo'] : []
+  const mobileActions = showMobileContext ? [...mobileHistoryActions, ...mobileContextActions] : mobileHistoryActions
+  const mobileContextToolbar = showMobileFormat && mobileActions.length > 0 ? (
     <MobileEditorContextBar
       mode={mobileContext?.mode ?? 'text'}
       previewText={mobileContext?.mode === 'text' ? mobileContext.previewText : undefined}
-      activeActions={[...(showEditorUndoRedo && !hasMobileRecordFormat ? ['undo', 'redo'] : []), ...mobileContextActions]}
+      activeActions={mobileActions}
       onAction={runMobileEditorAction}
       recordHost={hasMobileRecordFormat}
     />
@@ -5357,7 +5381,7 @@ export function TipTapEditor({
         </div>
       ) : null}
       {hasMobileRecordFormat ? (
-        recordMobileFormatTarget && isActive && showMobileFormat ? createPortal(
+        recordMobileFormatTarget && isActive && (mobileContextToolbar || mobileWritingToolbar) ? createPortal(
           <div
             data-swipe-back-ignore
             className="flex min-w-0 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain border-t bg-background px-1 scrollbar-hide"
@@ -5369,7 +5393,7 @@ export function TipTapEditor({
         ) : null
       ) : mobileContextToolbar}
 
-      {!isMobile && isActive && editable && effectiveViewMode === 'visual' && (
+      {showTableToolbar && !isMobile && isActive && editable && effectiveViewMode === 'visual' && (
         <TableContextToolbar editor={editor} pluginsEnabled={exposeToPluginHost} />
       )}
 
@@ -5591,7 +5615,15 @@ export function TipTapEditor({
             )}>
               <SmartFileLink editor={editor} activeFilePath={activeFilePath} />
 
-              {editable && isActive && !isMobile && <ImageBubbleMenu key={`image-menu:${activeFilePath}`} editor={editor} onReplace={() => void insertImageAtSelection(true)} pluginsEnabled={exposeToPluginHost} />}
+              {editable && isActive && !isMobile && (
+                <ImageBubbleMenu
+                  key={`image-menu:${activeFilePath}:${showImageToolbar}`}
+                  showOnClick={showImageToolbar}
+                  editor={editor}
+                  onReplace={() => void insertImageAtSelection(true)}
+                  pluginsEnabled={exposeToPluginHost}
+                />
+              )}
 
               {editable && isActive && <AISuggestionFloating
                 key={`ai-suggestion:${activeFilePath}`}
@@ -5603,6 +5635,7 @@ export function TipTapEditor({
 
               {editable && !isMobile && (
                 <BubbleMenuComponent
+                  showOnSelection={showSelectionToolbar}
                   pluginsEnabled={exposeToPluginHost}
                   editor={editor}
                   onAIPolish={handleAIPolish}

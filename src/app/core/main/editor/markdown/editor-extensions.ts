@@ -34,7 +34,7 @@ const CjkMarks = Extension.create({
   },
 })
 
-export function editorExtensions(placeholderText: string, shouldHighlight: () => boolean) {
+export function editorExtensions(placeholderText: string | (() => string), shouldHighlight: () => boolean) {
   return [
     GitHubAlertBlockquoteEditor,
     StarterKit.configure({

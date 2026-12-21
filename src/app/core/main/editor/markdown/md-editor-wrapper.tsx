@@ -475,7 +475,6 @@ export function MdEditor({ tabContentsRef, filePath, isActive, disabled = false 
           },
         }}
         onChange={handleContentChange}
-        placeholder={tEditor('placeholder')}
         activeFilePath={filePath}
         onEditorReady={handleEditorReady}
         outlineOpen={outlineOpen}

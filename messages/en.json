@@ -1432,6 +1432,30 @@
           "source": "Markdown source"
         }
       },
+      "tools": {
+        "title": "Editing tools",
+        "desc": "Choose which tools appear in the visual editor."
+      },
+      "showSelectionToolbar": {
+        "title": "Text selection toolbar",
+        "desc": "Show formatting tools such as bold and highlight when you select text."
+      },
+      "enableSlashCommand": {
+        "title": "Slash commands",
+        "desc": "Open the command menu by typing / or using the slash command shortcut."
+      },
+      "showBlockHandle": {
+        "title": "Block controls",
+        "desc": "Show the insert button and drag handle to the left of a block on hover."
+      },
+      "showImageToolbar": {
+        "title": "Image toolbar",
+        "desc": "Show image editing tools when you select an image."
+      },
+      "showTableToolbar": {
+        "title": "Table toolbar",
+        "desc": "Show row, column, and alignment tools when editing a table."
+      },
       "typewriterMode": {
         "title": "Typewriter mode",
         "desc": "Keep the line you are typing near the middle of the visual editor."
@@ -7204,6 +7228,7 @@
       "standardDocument": "Standard document"
     },
     "placeholder": "Type / to open menu, or start writing...",
+    "writingPlaceholder": "Start writing...",
     "markdownParseFallback": {
       "title": "Visual parsing failed; switched to source mode",
       "description": "The original Markdown is preserved. Continue editing it or fix the syntax and retry visual mode.",

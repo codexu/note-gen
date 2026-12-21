@@ -138,7 +138,22 @@ async function withSettingsHydration(load: () => Promise<void>): Promise<void> {
   }
 }
 
-interface SettingState {
+export const defaultEditorTools = {
+  showSelectionToolbar: true,
+  enableSlashCommand: true,
+  showBlockHandle: true,
+  showImageToolbar: true,
+  showTableToolbar: true,
+}
+
+const defaultEditorToggles = {
+  ...defaultEditorTools,
+  typewriterMode: false,
+  writingFocusMode: false,
+}
+type EditorToggles = typeof defaultEditorToggles
+
+interface SettingState extends EditorToggles {
   initSettingData: (options?: { hydrateOnly?: boolean }) => Promise<void>
 
   version: string
@@ -400,9 +415,7 @@ interface SettingState {
   recordCompletionBehavior: RecordCompletionBehavior
   setRecordCompletionBehavior: (behavior: RecordCompletionBehavior) => Promise<void>
 
-  typewriterMode: boolean
-  writingFocusMode: boolean
-  setWritingMode: (key: 'typewriterMode' | 'writingFocusMode', enabled: boolean) => Promise<void>
+  setEditorToggle: (key: keyof EditorToggles, enabled: boolean) => Promise<void>
   // 统计插件已显示全文字数时，原生状态栏只显示选区字数。
   showEditorStats: boolean
   setShowEditorStats: (show: boolean) => Promise<void>
@@ -1981,9 +1994,8 @@ const useSettingStore = create<SettingState>((set, get) => ({
     await store.save()
   },
 
-  typewriterMode: false,
-  writingFocusMode: false,
-  setWritingMode: async (key, enabled) => {
+  ...defaultEditorToggles,
+  setEditorToggle: async (key, enabled) => {
     const store = await Store.load('store.json')
     await store.set(key, enabled)
     await store.save()

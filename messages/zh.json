@@ -1432,6 +1432,30 @@
           "source": "Markdown 源码"
         }
       },
+      "tools": {
+        "title": "编辑工具",
+        "desc": "选择在所见即所得模式下显示的工具。"
+      },
+      "showSelectionToolbar": {
+        "title": "选中文本工具栏",
+        "desc": "选中文字时，显示加粗、高亮等格式工具。"
+      },
+      "enableSlashCommand": {
+        "title": "斜杠命令",
+        "desc": "输入 / 或使用斜杠命令快捷键打开菜单。"
+      },
+      "showBlockHandle": {
+        "title": "块操作按钮",
+        "desc": "鼠标移到内容块上时，在左侧显示插入和拖动按钮。"
+      },
+      "showImageToolbar": {
+        "title": "图片工具栏",
+        "desc": "选中图片时，显示图片编辑工具。"
+      },
+      "showTableToolbar": {
+        "title": "表格工具栏",
+        "desc": "在表格内编辑时，显示行列操作和对齐工具。"
+      },
       "typewriterMode": {
         "title": "打字机模式",
         "desc": "在所见即所得模式下，让正在输入的行保持在视窗中部。"
@@ -7204,6 +7228,7 @@
       "standardDocument": "常规文档"
     },
     "placeholder": "输入 / 唤起菜单，或直接开始写作...",
+    "writingPlaceholder": "开始写作...",
     "markdownParseFallback": {
       "title": "可视化解析失败，已切换到源码模式",
       "description": "原文已完整保留，你可以继续编辑或修正语法后重试可视化模式。",

@@ -45,7 +45,7 @@ import { WindowTitleBar } from '@/components/window-title-bar'
 import { setRuntimeWorkspaceRoot } from '@/lib/workspace'
 import { PluginCommandPalette } from '@/components/plugins/plugin-command-palette'
 import { PluginHostBridge } from '@/components/plugins/plugin-host-bridge'
-import useSettingStore, { DEVELOPER_MODE_CHANGED_EVENT } from '@/stores/setting'
+import useSettingStore, { defaultEditorTools, DEVELOPER_MODE_CHANGED_EVENT } from '@/stores/setting'
 
 const Outline = dynamic(() => import('@/app/core/main/editor/markdown/outline'), { ssr: false })
 
@@ -132,6 +132,35 @@ export default function EditorWindowPage() {
     closingRef.current = true
     await removeEditorWindowSession(currentSession.id)
     await getCurrentWindow().destroy()
+  }, [])
+
+  // Detached windows do not mount the main layout that hydrates editor preferences.
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    void Store.load('store.json').then(async store => {
+      type Tool = keyof typeof defaultEditorTools
+      const pending = new Set(Object.keys(defaultEditorTools) as Tool[])
+      const stop = await store.onChange((key, value) => {
+        if (disposed || !Object.hasOwn(defaultEditorTools, key)) return
+        const name = key as Tool
+        pending.delete(name)
+        useSettingStore.setState({ [name]: typeof value === 'boolean' ? value : defaultEditorTools[name] })
+      })
+      if (disposed) return stop()
+      unlisten = stop
+      const values = await Promise.all(Array.from(pending, async key => [key, await store.get<boolean>(key)] as const))
+      if (disposed) return
+      const initial: Partial<typeof defaultEditorTools> = {}
+      for (const [key, value] of values) {
+        if (pending.has(key) && typeof value === 'boolean') initial[key] = value
+      }
+      useSettingStore.setState(initial)
+    }).catch(error => console.error('Failed to load editor preferences', error))
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -286,7 +315,6 @@ export default function EditorWindowPage() {
             },
           }}
           onChange={handleContentChange}
-          placeholder={tEditor('placeholder')}
           activeFilePath={session.absolutePath}
           onVisualEditorChange={setVisualEditor}
           outlineInLayout

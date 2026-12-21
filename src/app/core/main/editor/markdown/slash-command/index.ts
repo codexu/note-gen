@@ -1,5 +1,6 @@
 import { Extension, type Editor, type Range, type RawCommands } from '@tiptap/core'
 import { Suggestion, SuggestionPluginKey } from '@tiptap/suggestion'
+import useSettingStore from '@/stores/setting'
 import { suggestionOptions, findSlashMatch, type SlashCommandItem } from './suggestion'
 
 declare module '@tiptap/core' {
@@ -30,7 +31,7 @@ export const SlashCommand = Extension.create({
       Suggestion({
         editor: this.editor,
         char: '/',
-        findSuggestionMatch: findSlashMatch,
+        findSuggestionMatch: trigger => useSettingStore.getState().enableSlashCommand ? findSlashMatch(trigger) : null,
         ...suggestionOptions,
         pluginKey: SuggestionPluginKey,
       }),
@@ -42,6 +43,7 @@ export const SlashCommand = Extension.create({
       triggerSlashCommand:
         () =>
         ({ editor }) => {
+          if (!useSettingStore.getState().enableSlashCommand) return false
           const tr = editor.state.tr
           tr.insertText('/')
           editor.view.dispatch(tr)

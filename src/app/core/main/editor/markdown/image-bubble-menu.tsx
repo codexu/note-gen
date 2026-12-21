@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 
 interface ImageBubbleMenuProps {
+  showOnClick: boolean
   editor: Editor
   pluginsEnabled?: boolean
   onReplace: () => void
@@ -93,7 +94,7 @@ async function transferImage(src: string, copy: boolean) {
   }
 }
 
-export function ImageBubbleMenu({ editor, pluginsEnabled = false, onReplace }: ImageBubbleMenuProps) {
+export function ImageBubbleMenu({ editor, showOnClick, pluginsEnabled = false, onReplace }: ImageBubbleMenuProps) {
   const t = useTranslations('editor.image')
   const [panel, setPanel] = useState<'quick' | 'actions' | 'settings'>('quick')
   const [preview, setPreview] = useState('')
@@ -266,7 +267,7 @@ export function ImageBubbleMenu({ editor, pluginsEnabled = false, onReplace }: I
     }
 
     editorElement.addEventListener('mousedown', focusWithoutScrolling, true)
-    editorElement.addEventListener('click', handleImageClick)
+    if (showOnClick) editorElement.addEventListener('click', handleImageClick)
     editorElement.addEventListener('dblclick', handleImageClick)
     editorElement.addEventListener('contextmenu', handleImageClick)
     document.addEventListener('mousedown', handleClickOutside)
@@ -282,7 +283,7 @@ export function ImageBubbleMenu({ editor, pluginsEnabled = false, onReplace }: I
       scrollContainer?.removeEventListener('scroll', updateMenuPosition)
       window.removeEventListener('resize', updateMenuPosition)
     }
-  }, [closeMenu, editor, handleImageClick, updateMenuPosition])
+  }, [closeMenu, editor, handleImageClick, showOnClick, updateMenuPosition])
 
   const menuVisible = !!menuPosition
   useEffect(() => {

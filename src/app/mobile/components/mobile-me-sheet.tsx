@@ -10,7 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { MobileMePage } from "@/app/mobile/setting/components/mobile-me-page"
 import { UnifiedSyncStatus } from "@/app/core/main/unified-sync-status"
-import { useSelfHostedSyncStatus } from "@/hooks/use-self-hosted-sync-status"
+import { useSharedSelfHostedSyncStatus } from "@/contexts/self-hosted-sync-status"
 import { supportsMobileUpdatePrompt } from "@/app/mobile/components/mobile-update-prompt"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -40,16 +40,18 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
   const pathname = usePathname()
   const reduceMotion = useReducedMotion()
   const tNavigation = useTranslations("navigation")
-  const tSync = useTranslations("settings.sync.selfHosted")
   const [open, setOpen] = useState(false)
   const [instantRestore, setInstantRestore] = useState(false)
   const [autoDataSyncState, setAutoDataSyncState] = useState<AutoDataSyncState>(
     getAutoDataSyncState()
   )
   const transfers = useSyncActivity(state => state.files)
+  const libraryBusy = useSyncActivity(state => [...state.libraryTransfers.values()].some(item => !item.errors.length))
+  const libraryFailed = useSyncActivity(state => [...state.libraryTransfers.values()].some(item => item.errors.length > 0))
   const [showSyncIndicator, setShowSyncIndicator] = useState(false)
   const primaryBackupMethod = useSettingStore(state => state.primaryBackupMethod)
-  const selfHostedStatus = useSelfHostedSyncStatus()
+  const selfHostedStatus = useSharedSelfHostedSyncStatus()
+  const runtimeSyncing = useSyncStore(state => state.selfHostedSyncRunning)
   const autoRecordSyncEnabled = useSettingStore(state => state.autoRecordSyncEnabled)
   const autoConversationSyncEnabled = useSettingStore(state => state.autoConversationSyncEnabled)
   const mobileUpdate = useUpdateStore(state => state.mobileUpdate)
@@ -68,11 +70,12 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
   useEffect(() => subscribeAutoDataSyncState(setAutoDataSyncState), [])
 
   const syncing = useMemo(() => (
-    primaryBackupMethod === 'selfHosted' ? selfHostedStatus.progress !== null
-      : primaryBackupMethod !== 'local' && ([...transfers.values()].some(item => item.phase === 'syncing')
+    primaryBackupMethod === 'selfHosted' ? runtimeSyncing || selfHostedStatus.progress !== null
+      : primaryBackupMethod !== 'local' && (libraryBusy || [...transfers.values()].some(item => item.phase === 'syncing')
+      || autoDataSyncState.phase === 'checking_remote'
       || autoDataSyncState.phase === 'uploading'
       || autoDataSyncState.phase === 'downloading')
-  ), [autoDataSyncState.phase, primaryBackupMethod, selfHostedStatus.progress, transfers])
+  ), [autoDataSyncState.phase, libraryBusy, primaryBackupMethod, runtimeSyncing, selfHostedStatus.progress, transfers])
   const indicator = useMemo(() => {
     if (hasMobileUpdate || selfHostedStatus.pendingSetupProfileId) return true
     if (primaryBackupMethod === 'local') return false
@@ -88,7 +91,7 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
     const conversationProblem = autoConversationSyncEnabled
       && autoDataSyncState.affectedDomains.includes('conversations')
       && (autoDataSyncState.phase === 'failed' || autoDataSyncState.phase === 'conflict')
-    return recordProblem || conversationProblem || [...transfers.values()].some(item =>
+    return libraryFailed || recordProblem || conversationProblem || [...transfers.values()].some(item =>
       item.phase === 'failed' || item.phase === 'conflict')
   }, [
     transfers,
@@ -97,6 +100,7 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
     autoDataSyncState.phase,
     autoRecordSyncEnabled,
     hasMobileUpdate,
+    libraryFailed,
     primaryBackupMethod,
     selfHostedStatus,
   ])
@@ -293,13 +297,12 @@ export function MobileMeSheet({ active = true }: { active?: boolean }) {
             <SheetDescription className="sr-only">{tNavigation("me")}</SheetDescription>
 
             <div className="relative flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top)]">
-              {(primaryBackupMethod === 'selfHosted' || primaryBackupMethod === 'local' || selfHostedStatus.pendingSetupProfileId) && <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-4 pt-3">
-                <span className="text-sm text-muted-foreground">{tSync('title')}</span>
+              <div className="shrink-0 px-3 pt-3">
                 <UnifiedSyncStatus mobile onNavigate={closeSheetBeforeNavigation} onOpenSetup={() => {
                   setOpen(false)
                   surfaceX.set(0)
                 }} />
-              </div>}
+              </div>
               <div className="min-h-0 flex-1 overflow-hidden">
                 <MobileMePage
                   embedded

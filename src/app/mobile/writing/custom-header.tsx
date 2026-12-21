@@ -1,6 +1,6 @@
 'use client'
 
-import { useSyncActivity } from '@/stores/sync-activity'
+import { trackLibraryTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BaseDirectory, copyFile, exists, mkdir, readDir, rename as fsRename, stat, writeTextFile } from '@tauri-apps/plugin-fs'
 import { platform as getRuntimePlatform } from '@tauri-apps/plugin-os'
@@ -648,7 +648,8 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
 
     try {
       if (isFolder) {
-        const result = await uploadLocalLibraryFolder(entry.relativePath, progress => {
+        const upload = uploadLocalLibraryFolder.bind(null, entry.relativePath)
+        const result = await trackLibraryTransfer('upload-files', entry.relativePath, upload, progress => {
           if (progress.phase === 'uploaded' && progress.path && progress.sha) {
             markFileRemote(progress.path, progress.sha)
           }
@@ -670,7 +671,7 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
           duration: 5000,
         })
       } else {
-        const sha = await uploadLocalLibraryFile(entry.relativePath)
+        const sha = await trackLibraryTransfer('upload-files', entry.relativePath, () => uploadLocalLibraryFile(entry.relativePath))
         markFileRemote(entry.relativePath, sha)
         progressToast.update({
           title: tContext('uploadFileSuccess'),
@@ -702,7 +703,8 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
       duration: Infinity,
     })
     try {
-      const result = await pullRemoteLibraryFolder(entry.relativePath, progress => {
+      const pull = pullRemoteLibraryFolder.bind(null, entry.relativePath)
+      const result = await trackLibraryTransfer('pull-files', entry.relativePath, pull, progress => {
         if (!progress.path) return
         progressToast.update({
           title: tContext('syncFolderProgress'),

@@ -12,6 +12,7 @@ import { toast } from '@/hooks/use-toast'
 import useArticleStore from '@/stores/article'
 import type { SortDirection, SortType } from '@/stores/article'
 import useCloudLibraryStore from '@/stores/cloud-library'
+import { trackLibraryTransfer } from '@/stores/sync-activity'
 import useSettingStore from '@/stores/setting'
 import useVectorStore from '@/stores/vector'
 import { cn } from '@/lib/utils'
@@ -88,7 +89,8 @@ export function CloudLibraryMenu({
   async function handlePullAll() {
     if (!supportsManualTransfers || !await ensureSyncConfigured()) return
     try {
-      const result = await pullAllFiles(undefined, { includeStaticAssets: true })
+      const result = await trackLibraryTransfer('pull-files', '', report =>
+        pullAllFiles(report, { includeStaticAssets: true }))
       await loadFileTree()
       toast({
         title: t('pullComplete'),
@@ -117,11 +119,14 @@ export function CloudLibraryMenu({
     if (!accepted) return
 
     try {
-      const result = await uploadAllFiles(progress => {
-        if (progress.phase === 'uploaded' && progress.path && progress.sha) {
-          markFileRemote(progress.path, progress.sha)
+      const result = await trackLibraryTransfer('upload-files', '',
+        report => uploadAllFiles(report, { includeStaticAssets: syncStaticAssets }),
+        progress => {
+          if (progress.phase === 'uploaded' && progress.path && progress.sha) {
+            markFileRemote(progress.path, progress.sha)
+          }
         }
-      }, { includeStaticAssets: syncStaticAssets })
+      )
       await loadFileTree({ skipRemoteSync: true })
       await loadRemoteSyncFiles()
       toast({

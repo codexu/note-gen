@@ -2,6 +2,7 @@ import { Store } from '@tauri-apps/plugin-store'
 import { create } from 'zustand'
 import { redactSensitiveText } from '@/lib/diagnostics/runtime-log-buffer'
 import { shouldExclude } from '@/config/sync-exclusions'
+import type { PullAllProgress, PullAllResult, UploadAllResult } from '@/lib/sync/remote-library'
 
 export type LocalSave = 'saving' | 'saved' | 'failed' | 'idle'
 export type Transfer = 'check' | 'push' | 'pull' | 'asset' | 'delete'
@@ -12,8 +13,16 @@ export interface SyncItem {
   at: number
   error?: string
 }
+interface LibraryTransfer {
+  operation: 'pull-files' | 'upload-files'
+  current: number
+  total: number
+  path: string
+  errors: PullAllResult['failed']
+}
 interface Activity {
   scope: string | null
+  libraryTransfers: Map<string, LibraryTransfer>
   files: Map<string, SyncItem>
   saves: Map<string, LocalSave>
   history: SyncItem[]
@@ -24,6 +33,7 @@ interface Activity {
   requestedPull: string | null
 }
 export const useSyncActivity = create<Activity>(() => ({
+  libraryTransfers: new Map(),
   scope: null, files: new Map(), saves: new Map(), history: [], offline: false, managedFolder: false, storageError: false, requested: null, requestedPull: null,
 }))
 
@@ -70,7 +80,48 @@ function persist() {
 export function resetSyncActivity(keepSaves = false) {
   epoch++
   const saves = keepSaves ? useSyncActivity.getState().saves : new Map<string, LocalSave>()
-  useSyncActivity.setState({ scope: null, files: new Map(), saves, history: [], managedFolder: false, requested: null, requestedPull: null, storageError: false })
+  useSyncActivity.setState({ scope: null, libraryTransfers: new Map(), files: new Map(), saves, history: [], managedFolder: false, requested: null, requestedPull: null, storageError: false })
+}
+
+// Manual transfers can overwrite files. Keep their status out of the automatic retry queue.
+export async function trackLibraryTransfer<T extends PullAllResult | UploadAllResult | string>(
+  operation: LibraryTransfer['operation'],
+  root: string,
+  run: (report: (progress: PullAllProgress) => void) => Promise<T>,
+  onProgress?: (progress: PullAllProgress) => void,
+) {
+  const key = `${operation}:${root}`
+  let entry: LibraryTransfer = { operation, current: 0, total: 0, path: root, errors: [] }
+  const initial = new Map(useSyncActivity.getState().libraryTransfers)
+  useSyncActivity.setState({ libraryTransfers: initial.set(key, entry) })
+  function update(next: LibraryTransfer | null) {
+    const active = useSyncActivity.getState().libraryTransfers
+    if (active.get(key) !== entry) return
+    const libraryTransfers = new Map(active)
+    if (next) {
+      entry = next
+      libraryTransfers.set(key, next)
+    } else libraryTransfers.delete(key)
+    useSyncActivity.setState({ libraryTransfers })
+  }
+  try {
+    const result = await run(progress => {
+      update({ ...entry, current: progress.completed ?? progress.current, total: progress.total, path: progress.path || root })
+      onProgress?.(progress)
+    })
+    const errors = typeof result === 'string' ? [] : result.failed.map(({ path, message }) => ({ path, message: syncErrorText(message) }))
+    update(errors.length ? { ...entry, errors } : null)
+    return result
+  } catch (error) {
+    update({ ...entry, errors: [{ path: root, message: syncErrorText(error) }] })
+    throw error
+  }
+}
+
+export function dismissLibraryErrors() {
+  useSyncActivity.setState(state => ({
+    libraryTransfers: new Map([...state.libraryTransfers].filter(([, transfer]) => !transfer.errors.length)),
+  }))
 }
 
 export async function loadSyncActivity(scope: string) {

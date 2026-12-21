@@ -20,6 +20,7 @@ import useImageStore from "@/stores/imageHosting";
 import { AppFootbar } from "@/components/app-footbar"
 import { MobileStatusBar } from "@/components/mobile-statusbar"
 import { TextSizeProvider } from "@/contexts/text-size-context"
+import { SelfHostedSyncStatusProvider } from "@/contexts/self-hosted-sync-status"
 import { MobileViewport } from "@/components/mobile-viewport"
 import useArticleStore from "@/stores/article"
 import { MobileModeProvider } from "@/hooks/use-mobile"
@@ -271,33 +272,35 @@ export default function RootLayout({
         <AppStatus />
         <TooltipProvider>
           <div inert={showSetup} aria-hidden={showSetup} className="mobile-app-shell flex flex-col">
-            <main className="mobile-app-main flex flex-1 w-full overflow-clip">
-              {hasWritingCache ? (
-                <div
-                  className={isWritingRoute ? "h-full w-full min-w-0" : "hidden"}
-                  aria-hidden={!isWritingRoute}
-                >
-                  <WritingScreen isActive={isWritingRoute} />
-                </div>
-              ) : null}
-              {cachedMarkId !== null ? (
-                <div
-                  className={isRecordDetailRoute ? "h-full w-full min-w-0" : "hidden"}
-                  aria-hidden={!isRecordDetailRoute}
-                >
-                  <MobileRecordDetail markId={cachedMarkId} isActive={isRecordDetailRoute} />
-                </div>
-              ) : null}
-              {cachedCanvasId ? (
-                <div
-                  className={isCanvasEditorRoute ? "h-full w-full min-w-0" : "hidden"}
-                  aria-hidden={!isCanvasEditorRoute}
-                >
-                  <MobileCanvasEditorScreen canvasId={cachedCanvasId} />
-                </div>
-              ) : null}
-              {!usesCachedRoute ? children : null}
-            </main>
+            <SelfHostedSyncStatusProvider>
+              <main className="mobile-app-main flex flex-1 w-full overflow-clip">
+                {hasWritingCache ? (
+                  <div
+                    className={isWritingRoute ? "h-full w-full min-w-0" : "hidden"}
+                    aria-hidden={!isWritingRoute}
+                  >
+                    <WritingScreen isActive={isWritingRoute} />
+                  </div>
+                ) : null}
+                {cachedMarkId !== null ? (
+                  <div
+                    className={isRecordDetailRoute ? "h-full w-full min-w-0" : "hidden"}
+                    aria-hidden={!isRecordDetailRoute}
+                  >
+                    <MobileRecordDetail markId={cachedMarkId} isActive={isRecordDetailRoute} />
+                  </div>
+                ) : null}
+                {cachedCanvasId ? (
+                  <div
+                    className={isCanvasEditorRoute ? "h-full w-full min-w-0" : "hidden"}
+                    aria-hidden={!isCanvasEditorRoute}
+                  >
+                    <MobileCanvasEditorScreen canvasId={cachedCanvasId} />
+                  </div>
+                ) : null}
+                {!usesCachedRoute ? children : null}
+              </main>
+            </SelfHostedSyncStatusProvider>
             {!hideFootbar ? (
               <div className="mobile-footbar">
                 <AppFootbar />

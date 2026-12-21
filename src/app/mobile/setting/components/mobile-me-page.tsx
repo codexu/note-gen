@@ -11,6 +11,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { platform } from '@tauri-apps/plugin-os'
 
 import { ActivityHeatmap } from '@/components/activity/activity-heatmap'
+import { UnifiedSyncStatus } from '@/app/core/main/unified-sync-status'
 import { PendingSelfHostedSetup } from '@/app/core/setting/sync/components/pending-self-hosted-setup'
 import { Button } from '@/components/ui/button'
 import { usePendingSelfHostedSetup } from '@/hooks/use-pending-self-hosted-setup'
@@ -512,6 +513,7 @@ export function MobileMePage({
         initial={embedded && animateEntrance && !reduceMotion ? "hidden" : false}
         animate="visible"
       >
+        {!embedded && <UnifiedSyncStatus mobile />}
         {pendingSetupProfileId && <PendingSelfHostedSetup profileId={pendingSetupProfileId}
           onContinue={() => router.push('/mobile/setting/pages/sync')} />}
         <motion.div variants={embeddedItemVariants}>

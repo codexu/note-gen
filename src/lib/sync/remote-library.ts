@@ -120,6 +120,7 @@ export type LocalLibraryFile = {
 export type PullAllProgress = {
   phase: 'listing' | 'downloading' | 'uploading' | 'uploaded' | 'completed'
   current: number
+  completed?: number
   total: number
   path?: string
   sha?: string
@@ -397,7 +398,10 @@ async function pullRemoteLibraryFiles(
 
   await runWithConcurrency(guarded, concurrency, async ({ file, checkDeletion }) => {
     started += 1
-    onProgress?.({ phase: 'downloading', current: started, total: files.length, path: file.path })
+    onProgress?.({
+      phase: 'downloading', current: started, total: files.length, path: file.path,
+      completed: result.downloaded + result.skipped + result.failed.length,
+    })
 
     try {
       await withStaticAssetSyncLock(file.path, async () => {
@@ -584,7 +588,7 @@ async function uploadLocalLibraryFiles(
 
   await runWithConcurrency(files, concurrency, async file => {
     started += 1
-    onProgress?.({ phase: 'uploading', current: started, total: files.length, path: file.path })
+    onProgress?.({ phase: 'uploading', current: started, completed, total: files.length, path: file.path })
 
     let sha = ''
     try {

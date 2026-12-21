@@ -1,10 +1,10 @@
 'use client'
 
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
-import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
-import { ChevronUp, CircleAlert, CloudAlert, CloudCheck, HardDrive, LoaderCircle, RefreshCw, Settings2 } from 'lucide-react'
+import { ChevronRight, ChevronUp, CircleAlert, CloudAlert, CloudCheck, HardDrive, LoaderCircle, RefreshCw, Settings2 } from 'lucide-react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -15,11 +15,12 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { dismissTransfer, useSyncActivity, updateTransfer, syncErrorText, type SyncItem } from '@/stores/sync-activity'
+import { dismissLibraryErrors, dismissTransfer, useSyncActivity, updateTransfer, syncErrorText, type SyncItem } from '@/stores/sync-activity'
 import { enqueueStaticAssetSync, flushPendingStaticAssetSync } from '@/lib/sync/static-asset-sync-queue'
 import { getSyncManager } from '@/lib/sync/sync-manager'
 import { compareFileVersions } from '@/lib/sync/auto-sync'
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer'
+import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { toast } from '@/hooks/use-toast'
@@ -47,7 +48,7 @@ import { SYNC_PLATFORM_INFO } from '@/types/sync'
 import { DocumentSyncPanel } from './document-sync-panel'
 import { useSelfHostedFileTreeStatus } from '@/hooks/use-self-hosted-file-tree-status'
 import { useSelfHostedNoteConflicts } from '@/hooks/use-self-hosted-note-conflicts'
-import { useSelfHostedSyncStatus } from '@/hooks/use-self-hosted-sync-status'
+import { useSharedSelfHostedSyncStatus } from '@/contexts/self-hosted-sync-status'
 import { useSelfHostedConflictStore } from '@/stores/self-hosted-conflicts'
 import type { SelfHostedNoteConflictSummary } from '@/lib/self-hosted-sync/conflicts'
 import { getEditorPathMutationRevision, prepareActiveEditorDeactivationDurably, editorPathsReferToSameFile, workspaceRootsReferToSameLocation } from '@/lib/editor-deactivation'
@@ -64,13 +65,21 @@ interface LastSuccess {
 const STATUS_APPEARANCE = {
   success: { icon: CloudCheck, surface: 'bg-success/10 text-success-foreground', light: 'bg-success' },
   warning: { icon: CloudAlert, surface: 'bg-warning/10 text-warning-foreground', light: 'bg-warning' },
-  error: { icon: CloudAlert, surface: 'bg-destructive/10 text-destructive', light: 'bg-destructive' },
+  error: { icon: CloudAlert, surface: 'bg-destructive/10 text-destructive dark:text-red-300', light: 'bg-destructive' },
   busy: { icon: LoaderCircle, surface: 'bg-muted text-muted-foreground', light: 'bg-warning animate-pulse' },
   neutral: { icon: HardDrive, surface: 'bg-muted text-muted-foreground', light: 'bg-muted-foreground/50' },
 }
 
 function formatSyncTime(timestamp: number, locale: string) {
   return new Date(timestamp).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })
+}
+
+function splitEngineErrors(errors: string[]) {
+  const messages = errors.flatMap(error => error.split('\n').filter(Boolean))
+  return {
+    conflict: messages.includes(ENGINE_REVISION_CONFLICT),
+    failures: messages.filter(message => message !== ENGINE_REVISION_CONFLICT),
+  }
 }
 
 function SyncDetailsTooltip({ details, suppressed, children }: {
@@ -151,9 +160,12 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const tSync = useTranslations('settings.sync')
   const p = useTranslations('settings.sync.switchPlan')
   const tDataStatus = useTranslations('record.syncStatus')
+  const tLibrary = useTranslations('article.file.cloudLibrary')
+  const tCommon = useTranslations('common')
   const tConflict = useTranslations('syncOverview.selfHostedConflict')
   const switchPlatform = usePlatformSwitchStore(state => state.platform)
   const platformSwitchStep = usePlatformSwitchStore(state => state.step)
+  const switchProgress = usePlatformSwitchStore(state => mobile ? state.progress : null)
   const switchStep = switchPlatform ? platformSwitchStep : null
   const switchError = usePlatformSwitchStore(state => state.error)
   const switchSkipped = usePlatformSwitchStore(state => state.skipped)
@@ -184,7 +196,10 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const [open, setOpen] = useState(false)
   const popoverTitleId = useId()
   const [dataState, setDataState] = useState<AutoDataSyncState>(getAutoDataSyncState)
-  const { files, history, saves, offline, storageError, scope, managedFolder } = useSyncActivity()
+  const { files, history, saves, offline, storageError, scope, managedFolder, libraryTransfers } = useSyncActivity()
+  const batches = mobile ? [...libraryTransfers.values()] : []
+  const activeBatch = batches.find(item => !item.errors.length)
+  const batchErrors = batches.flatMap(item => item.errors)
   const assetsEnabled = useArticleStore(state => state.syncStaticAssets)
   const fileProvider = method !== 'local' && method !== 'selfHosted' && !managedFolder
   const items = fileProvider ? [...files.values()].filter(item => item.phase !== 'synced'
@@ -196,19 +211,32 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const lastFileSync = history.find(item => item.phase === 'synced' && item.action !== 'check')
   const [lastSuccess, setLastSuccess] = useState<LastSuccess | null>(null)
   const [directoryError, setDirectoryError] = useState('')
-  const [errorMessages, setErrorMessages] = useState<string[]>([])
-  const [engineFailed, setEngineFailed] = useState(false)
-  const [engineConflict, setEngineConflict] = useState(false)
-  const selfHostedStatus = useSelfHostedSyncStatus()
+  const [reportedErrors, setReportedErrors] = useState<string[]>([])
+  const [retryConflict, setRetryConflict] = useState(false)
+  const selfHostedStatus = useSharedSelfHostedSyncStatus()
+  const engineResult = useMemo(() => splitEngineErrors(selfHostedStatus.engineErrors), [selfHostedStatus.engineErrors])
+  const engineConflict = engineResult.conflict || retryConflict
+  const engineFailed = engineResult.failures.length > 0
+  const errorMessages = useMemo(() => {
+    const messages = new Set(reportedErrors)
+    for (const message of engineResult.failures) messages.add(formatSyncDataError(message, p))
+    if (mobile && switchStep === 'error') messages.add(formatSyncDataError(switchError || p('failed'), p))
+    if (mobile && method !== 'local' && method !== 'selfHosted' && dataState.phase === 'failed') {
+      for (const message of (dataState.lastError || t('failed')).split('\n').filter(Boolean)) {
+        messages.add(formatSyncDataError(message, p))
+      }
+    }
+    return [...messages]
+  }, [reportedErrors, engineResult, mobile, switchStep, switchError, method, dataState.phase, dataState.lastError, p, t])
   const selfHostedServiceIssue = useSyncStore(state => state.selfHostedServiceIssue)
   const realtimeFallback = useSyncStore(state => state.selfHostedRealtimeFallback)
   const engineProgress = selfHostedStatus.progress
   const runtimeSyncing = useSyncStore(state => state.selfHostedSyncRunning)
   const engineSyncing = method === 'selfHosted' && (runtimeSyncing || engineProgress !== null)
-  const fileSyncing = items.some(item => item.phase === 'syncing')
+  const activeTransfer = items.find(item => item.phase === 'syncing')
   const dataSyncActive = method !== 'selfHosted' && (dataState.phase === 'uploading'
     || dataState.phase === 'downloading' || dataState.phase === 'checking_remote')
-  const syncInProgress = engineSyncing || fileSyncing || dataSyncActive || currentDocument?.phase === 'syncing'
+  const syncInProgress = engineSyncing || Boolean(activeTransfer || activeBatch) || dataSyncActive || currentDocument?.phase === 'syncing'
   const [retrying, setRetrying] = useState(false)
   const [openingConflict, setOpeningConflict] = useState(false)
   const openingConflictRef = useRef(false)
@@ -229,14 +257,14 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
 
   const notifyFailure = useCallback((rawMessage: string) => {
     const lines = rawMessage.split('\n').filter(Boolean)
-    if (method === 'selfHosted' && lines.includes(ENGINE_REVISION_CONFLICT)) setEngineConflict(true)
+    if (method === 'selfHosted' && lines.includes(ENGINE_REVISION_CONFLICT)) setRetryConflict(true)
     const messages = lines.filter(line => method !== 'selfHosted' || line !== ENGINE_REVISION_CONFLICT)
       .map(item => formatSyncDataError(item, p))
     const fresh = messages.filter(message => !notifiedErrors.current.has(message))
     if (!fresh.length) return
     fresh.forEach(message => notifiedErrors.current.add(message))
     const errors = [...notifiedErrors.current]
-    setErrorMessages(errors)
+    setReportedErrors(errors)
     const options = {
       title: t('failedCount', { count: errors.length }),
       description: method === 'selfHosted' ? t('selfHostedStatus.failedHint') : (
@@ -259,10 +287,9 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   useEffect(() => subscribeAutoDataSyncState(setDataState), [])
   useEffect(() => { void restorePlatformSwitchRecovery() }, [])
   if (useInputsChanged([method, workspacePath, scope])) {
-    setErrorMessages([])
+    setReportedErrors([])
     setDirectoryError('')
-    setEngineFailed(false)
-    setEngineConflict(false)
+    setRetryConflict(false)
     setLastSuccess(null)
     setOpen(false)
   }
@@ -279,13 +306,13 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   }, [method, workspacePath, scope])
 
   useEffect(() => {
-    if (switchStep !== 'error') return
+    if (mobile || switchStep !== 'error') return
     let active = true
     queueMicrotask(() => {
       if (active) notifyFailure(switchError || p('failed'))
     })
     return () => { active = false }
-  }, [switchStep, switchError, method, workspacePath, notifyFailure, p])
+  }, [switchStep, switchError, method, workspacePath, notifyFailure, p, mobile])
 
   useEffect(() => {
     function completed({ success, superseded }: { path: string; success: boolean; superseded?: boolean }) {
@@ -317,10 +344,8 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     function engineCompleted({ provider, errors }: { provider: 'selfHosted'; errors: string[] }) {
       if (useSettingStore.getState().primaryBackupMethod !== provider) return
       if (!errors.length) setLastSuccess({ types: ['markdown'], at: Date.now() })
-      const messages = errors.flatMap(error => error.split('\n').filter(Boolean))
-      const failures = messages.filter(message => message !== ENGINE_REVISION_CONFLICT)
-      setEngineConflict(failures.length !== messages.length)
-      setEngineFailed(failures.length > 0)
+      setRetryConflict(false)
+      const { failures } = splitEngineErrors(errors)
       const signature = JSON.stringify([...failures].sort())
       if (lastEngineErrors.current === signature) return
       lastEngineErrors.current = signature
@@ -328,7 +353,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       // revision conflict that has just been resolved in the editor.
       for (const message of engineErrorMessages.current) notifiedErrors.current.delete(message)
       engineErrorMessages.current = new Set(failures.map(message => formatSyncDataError(message, p)))
-      setErrorMessages([...notifiedErrors.current])
+      setReportedErrors([...notifiedErrors.current])
       failureToast.current?.dismiss()
       failureToast.current = null
       for (const error of failures) notifyFailure(error)
@@ -346,13 +371,13 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   }, [notifyFailure, p, t])
 
   useEffect(() => {
-    if (method === 'selfHosted' || dataState.phase !== 'failed') return
+    if (mobile || method === 'selfHosted' || dataState.phase !== 'failed') return
     let active = true
     queueMicrotask(() => {
       if (active) notifyFailure(dataState.lastError || t('failed'))
     })
     return () => { active = false }
-  }, [method, dataState.phase, dataState.lastError, notifyFailure, t])
+  }, [method, dataState.phase, dataState.lastError, notifyFailure, t, mobile])
 
   const retrySync = useCallback(async () => {
     if (retryingRef.current || syncInProgress || (method === 'selfHosted' && useSyncStore.getState().selfHostedSyncRunning)) return
@@ -360,7 +385,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     setRetrying(true)
     lastEngineErrors.current = ''
     notifiedErrors.current.clear()
-    setErrorMessages([])
+    setReportedErrors([])
     failureToast.current?.dismiss()
     failureToast.current = null
     const isCurrent = () => {
@@ -481,7 +506,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const canContinuePendingSetup = settingsReady && Boolean(pendingSetupProfileId)
     && (switchPlatform === null || switchPlatform === 'selfHosted')
     && !switchBusy && !switchNeedsReview && !switchHasMutations && !recoveryNeedsReview && !switchSkipped
-  if (useInputsChanged([hasFailure, switchSkipped]) && (!hasFailure || switchSkipped)) setErrorMessages([])
+  if (useInputsChanged([hasFailure, switchSkipped]) && (!hasFailure || switchSkipped)) setReportedErrors([])
 
   useEffect(() => {
     if (hasFailure && !switchSkipped) return
@@ -490,7 +515,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     failureToast.current = null
   }, [hasFailure, switchSkipped])
 
-  function displayStatus(): [string, keyof typeof STATUS_APPEARANCE] {
+  function displayStatus(): [string, keyof typeof STATUS_APPEARANCE, AutoDataSyncDomain?] {
     if (availability.configurationFailed) return [t('configurationFailed'), 'error']
     if (!settingsReady) return [t('checking'), 'busy']
     if (switchSkipped) return [p('skipped'), 'warning']
@@ -507,17 +532,23 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     if (missingRepository) return [t('missingRepository'), 'warning']
     if (availability.status === 'not-configured') return [t('notConfigured'), 'warning']
     if (hasConflict) return [conflictCount ? a('conflicts', { count: conflictCount }) : t('document.conflict'), 'warning']
-    if (failedCount) return [t('failedCount', { count: failedCount }), 'error']
+    if (failedCount || batchErrors.length) return [t('failedCount', { count: failedCount + batchErrors.length }), 'error']
     if (storageError) return [a('storageError'), 'error']
+    if (mobile && fileProvider && dataFailed && dataState.affectedDomains.length === 1
+      && !directoryError && currentDocument?.phase !== 'error') {
+      const domain = dataState.affectedDomains[0]
+      return [`${t(domain)} · ${t('failed')}`, 'error', domain]
+    }
     if (showFailure) return [t('failed'), 'error']
     if (retrying) return [t('syncing'), 'busy']
-    if (managedFolder && saves.get(activeFilePath) === 'saved' && !dataSyncing) return [a('folderDone'), 'neutral']
+    if (managedFolder && saves.get(activeFilePath) === 'saved' && !dataSyncing && !activeBatch) return [a('folderDone'), 'neutral']
     if (selfHostedOffline || (fileProvider && offline)) return [a('offline'), 'warning']
     if (selfHostedUnavailable || availability.status === 'unavailable') return [t('unavailable'), 'error']
     if (method === 'selfHosted' && selfHostedStatus.error) return [t('selfHostedStatus.statusUnavailable'), 'error']
     if (selfHostedBlocked) return [t('selfHostedStatus.attentionRequired'), 'warning']
     if (currentDocument?.phase === 'update-available') return [t('document.update'), 'warning']
     if (syncInProgress) return [t('syncing'), 'busy']
+    if (mobile && method !== 'selfHosted' && dataState.phase === 'waiting_provider') return [tDataStatus('waiting_provider'), 'warning']
     if (saves.get(activeFilePath) === 'saving') return [a('saving'), 'neutral']
     if (waitingCount || dataQueued || selfHostedPending || hostedProblems.length) return [waitingCount
       ? a(autoSync === 'disabled' ? 'manualCount' : 'waitingCount', { count: waitingCount }) : a('queued'), 'neutral']
@@ -531,7 +562,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     return [method === 'cloudFolder' ? a('folderDone') : t('synced'), 'success']
   }
 
-  const [currentStatus, statusTone] = displayStatus()
+  const [currentStatus, statusTone, failedDomain] = displayStatus()
   const appearance = STATUS_APPEARANCE[statusTone]
   const StatusIcon = appearance.icon
   const providerLabel = method === 'local' || method === 'cloudFolder' || method === 'selfHosted'
@@ -565,13 +596,31 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const syncActionBusy = retrying || syncInProgress || statusTone === 'busy'
   const conflictingNotes = settingsReady && method === 'selfHosted'
     ? Array.from(new Map(noteConflicts.map(item => [item.relativePath, item])).values()) : []
+  const operation = mobile && switchBusy ? switchProgress : engineProgress
+  const progress = operation ?? activeBatch
+  const stage = operation?.startupTask ? p(`startupTasks.${operation.startupTask}`)
+    : operation ? p(`phases.${operation.phase}`)
+    : activeBatch ? tLibrary(`operations.${activeBatch.operation}`)
+    : mobile && switchBusy && switchStep ? tSync(`switchProgress.${switchStep}`) : ''
+  const counter = progress && progress.total > 0 ? p('counts', { current: progress.current, total: progress.total })
+    : progress && progress.current > 0 ? p(operation?.kind === 'directory' ? 'discoveredFiles' : 'processedItems', { count: progress.current }) : ''
+  const dataStage = dataSyncing && method !== 'local'
+    ? [tDataStatus(dataState.phase), dataState.currentDomain && t(dataState.currentDomain)].filter(Boolean).join(' · ') : ''
+  const transferStage = activeTransfer ? `${a(activeTransfer.action)} · ${activeTransfer.path.split('/').pop()}`
+    : currentDocument?.phase === 'syncing' ? currentDocument.path.split('/').pop() : ''
+  const pendingStage = selfHostedPending ? [
+    selfHostedStatus.pendingCount > 0 && t('selfHostedStatus.pendingCount', { count: selfHostedStatus.pendingCount }),
+    selfHostedStatus.incomingCount > 0 && t('selfHostedStatus.incomingCount', { count: selfHostedStatus.incomingCount }),
+  ].filter(Boolean).join(' · ') : ''
+  const mobileStage = stage || transferStage || dataStage || pendingStage
   const details: string[] = []
+  if (stage) details.push([stage, counter, progress?.path].filter(Boolean).join(' · '))
   if (waitingCount) details.push(a(autoSync === 'disabled' ? 'manualCount' : 'waitingCount', { count: waitingCount }))
   if (fileProvider && offline) details.push(a(autoSync === 'disabled' ? 'offlineManual' : 'offlineHint'))
   if (saveFailures.length) details.push(a('saveHint'))
   if (method === 'cloudFolder') details.push(a('folderHint'))
   if (storageError) details.push(a('storageHint'))
-  if (errorMessages.length) details.push(t('failedCount', { count: errorMessages.length }))
+  if (!mobile && errorMessages.length) details.push(t('failedCount', { count: errorMessages.length }))
   if (conflictingNotes.length) details.push(tConflict('pendingCount', { count: conflictingNotes.length }))
   else if (hasConflict) details.push(t('document.conflict'))
   if (dataConflict && dataState.lastError) details.push(formatSyncDataError(dataState.lastError, p))
@@ -579,11 +628,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   if (canContinuePendingSetup) details.push(t('selfHostedStatus.confirmationHint'))
   else if (settingsReady && method === 'local') details.push(t('localOnlyDescription'))
   else if (showSelfHostedDetails) {
-    if (engineProgress?.startupTask) {
-      const stage = p(`startupTasks.${engineProgress.startupTask}`)
-      const count = engineProgress.total ? `${engineProgress.current ?? 0} / ${engineProgress.total}` : ''
-      details.push([stage, count, engineProgress.path].filter(Boolean).join(' · '))
-    } else if (selfHostedPreparing) details.push(t('selfHostedStatus.preparing'))
+    if (!stage && selfHostedPreparing) details.push(t('selfHostedStatus.preparing'))
     if (realtimeFallback) details.push(t('selfHostedStatus.realtimeFallback'))
     details.push(selfHostedHint)
     if (selfHostedStatus.loaded && !selfHostedStatus.error) {
@@ -595,10 +640,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     details.push(selfHostedStatus.lastSuccessAt
       ? `${t('lastSuccess')} · ${formatSyncTime(selfHostedStatus.lastSuccessAt, locale)}` : t('noActivity'))
   } else if (settingsReady) {
-    if (dataSyncing) {
-      const stage = tDataStatus(dataState.phase)
-      details.push(dataState.currentDomain ? `${stage} · ${t(dataState.currentDomain)}` : stage)
-    }
+    if (dataStage) details.push(dataStage)
     details.push(lastFileSync && (!lastSuccess || lastFileSync.at > lastSuccess.at)
       ? a('lastTransfer', { time: formatSyncTime(lastFileSync.at, locale) }) : lastSuccess ? t('recentlySynced', {
       type: lastSuccess.types.map(type => t(type)).join(t('typeSeparator')),
@@ -726,8 +768,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     <Button
       type="button"
       variant="ghost"
-      size={mobile ? 'sm' : 'xs'}
-      className={cn(mobile && 'h-auto min-h-9 min-w-0 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]')}
+      size="xs"
       aria-label={`${t('title')}: ${currentStatus}`}
     >
       <span aria-hidden="true" className={cn('size-2 rounded-full', appearance.light)} />
@@ -736,7 +777,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     </Button>
   )
   const panel = open && (
-    <div className="flex flex-col gap-3 p-4 [overflow-wrap:anywhere]">
+    <div className={cn('flex flex-col gap-3 p-4 [overflow-wrap:anywhere]', mobile && 'pb-[max(1rem,env(safe-area-inset-bottom))]')}>
       <div className="flex shrink-0 items-start gap-3">
         <div aria-hidden="true" className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl', appearance.surface)}>
           <StatusIcon className={cn('size-5', statusTone === 'busy' && 'animate-spin')} />
@@ -761,12 +802,27 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
 
       <div className="space-y-1 text-xs text-muted-foreground">
         {Array.from(new Set(details)).map(line => <p key={line}>{line}</p>)}
-        {saveFailures.map(([path]) => <div key={path} className="flex items-center justify-between gap-2 text-destructive">
+        {saveFailures.map(([path]) => <div key={path} className="flex items-center justify-between gap-2 text-destructive dark:text-red-300">
           <span>{a('saveFailed')} · {path}</span>
           <Button size="sm" variant="outline" onClick={() => void useArticleStore.getState().flushPendingArticleSave(path)
             .catch(() => toast({ title: a('saveFailed'), variant: 'destructive' }))}>{a('retrySave')}</Button>
         </div>)}
       </div>
+      {batchErrors.length > 0 && <Alert variant="destructive" className="dark:text-red-300">
+        <CircleAlert aria-hidden="true" />
+        <AlertTitle className="flex items-center justify-between gap-2">
+          {t('failedCount', { count: batchErrors.length })}
+          <Button variant="ghost" size="sm" onClick={dismissLibraryErrors}>{tCommon('close')}</Button>
+        </AlertTitle>
+        <AlertDescription className="min-w-0">
+          <ul className="max-h-52 space-y-2 overflow-y-auto overscroll-contain text-sm text-foreground select-text">
+            {batchErrors.map(({ path, message }, index) => <li key={index}>
+              {path && <p className="font-medium">{path}</p>}
+              {message ? formatSyncDataError(message, p) : tLibrary('operationFailed')}
+            </li>)}
+          </ul>
+        </AlertDescription>
+      </Alert>}
       {settingsReady && currentDocument && <DocumentSyncPanel
         document={currentDocument} disabled={transferDisabled} onBeforeAction={() => setOpen(false)}
       />}
@@ -785,8 +841,8 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
                   {note ? <button className="text-left hover:underline" disabled={openingConflict}
                     onClick={() => void openFile(item)}>{item.path}</button> : item.path}
                   <p className="text-muted-foreground">{a(item.action)} · {formatSyncTime(item.at, locale)}</p>
-                  {phase === 'failed' && <p className="text-destructive">{a(auth ? 'auth' : network ? 'network' : 'other')}</p>}
-                  {item.error && <details>
+                  {phase === 'failed' && <p className="text-destructive dark:text-red-300">{a(auth ? 'auth' : network ? 'network' : 'other')}</p>}
+                  {item.error && <details open={mobile}>
                     <summary className="cursor-pointer text-muted-foreground">{t('selfHostedStatus.technicalDetails')}</summary>
                     <p className="select-text">{item.error}</p>
                   </details>}
@@ -803,7 +859,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           </ul>
         </section>
       })}
-      {fileProvider && (dataFailed || dataConflict || dataQueued || dataSyncActive) && dataState.affectedDomains.map(domain =>
+      {fileProvider && !(failedDomain && showSyncAction) && (dataFailed || dataConflict || dataQueued || dataSyncActive) && dataState.affectedDomains.map(domain =>
         <div key={domain} className="flex items-center justify-between gap-2 text-xs">
           <span>{t(domain)} · {tDataStatus(dataState.phase)}</span>
           {(dataFailed || dataConflict) && <Button size="sm" variant="outline" disabled={transferDisabled}
@@ -815,7 +871,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
             ? <button className="text-left hover:underline" disabled={openingConflict}
               onClick={() => void openFile({ path, phase: status === 'error' ? 'failed' : 'queued' })}>{path}</button>
             : <span>{path}</span>}
-          <span className={cn('shrink-0', status === 'error' && 'text-destructive')}>
+          <span className={cn('shrink-0', status === 'error' && 'text-destructive dark:text-red-300')}>
             {a(status === 'error' ? 'failed' : 'queued')}
           </span>
         </li>)}
@@ -826,11 +882,13 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           {t('selfHostedStatus.reviewIssues')}
         </Button>}
         {errorMessages.length > 0 && (
-          <Alert variant="destructive">
+          <Alert variant="destructive" className="dark:text-red-300">
             <CircleAlert aria-hidden="true" />
-            <AlertTitle>{t('failedCount', { count: errorMessages.length })}</AlertTitle>
+            <AlertTitle>{mobile ? t('failureReason') : t('failedCount', { count: errorMessages.length })}</AlertTitle>
             <AlertDescription className="min-w-0">
-              {method === 'selfHosted' ? <details>
+              {mobile ? <ul className="mt-1 max-h-56 space-y-3 overflow-y-auto overscroll-contain text-sm leading-relaxed text-foreground select-text">
+                {errorMessages.map(error => <li key={error} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</li>)}
+              </ul> : method === 'selfHosted' ? <details>
                 <summary className="cursor-pointer">{t('selfHostedStatus.technicalDetails')}</summary>
                 <ol tabIndex={0} aria-label={t('failed')} className="mt-2 flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {errorMessages.map(error => <li key={error}>{error}</li>)}
@@ -875,7 +933,29 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     </div>
   )
   return mobile ? <Drawer open={open} onOpenChange={changeOpen}>
-    <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+    <div className="relative min-w-0">
+      <DrawerTrigger asChild>
+        <Button type="button" variant="ghost" className="h-auto min-h-11 w-full flex-col gap-1 px-2 py-2 text-left">
+          <span className="flex w-full items-center gap-2">
+            <span role="status" className={cn('flex min-w-0 flex-1 items-center gap-2 whitespace-normal [overflow-wrap:anywhere]',
+              statusTone === 'error' && 'text-destructive dark:text-red-300', statusTone === 'warning' && 'text-warning-foreground')}>
+              <StatusIcon aria-hidden="true" className={cn('size-4', statusTone === 'busy' && 'motion-safe:animate-spin')} />
+              {currentStatus}
+            </span>
+            <span className="flex items-center gap-0.5 text-xs font-normal text-muted-foreground">
+              {t('details')}<ChevronRight aria-hidden="true" className="size-3.5" />
+            </span>
+          </span>
+          {mobileStage && <span className="flex w-full items-center gap-2 text-xs font-normal text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{mobileStage}</span>
+            {counter && <span className="tabular-nums">{counter}</span>}
+          </span>}
+        </Button>
+      </DrawerTrigger>
+      {progress && progress.total > 0 && <div className="pointer-events-none absolute inset-x-2 bottom-0">
+        <Progress value={Math.min(100, progress.current / progress.total * 100)} aria-label={stage} aria-valuetext={counter} />
+      </div>}
+    </div>
     <DrawerContent aria-describedby={undefined}>{panel}</DrawerContent>
   </Drawer> : <Popover open={open} onOpenChange={changeOpen}>
     <SyncDetailsTooltip details={details} suppressed={open}>

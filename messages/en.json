@@ -7794,6 +7794,7 @@
     "enableSync": "Set up sync",
     "title": "Sync status",
     "details": "Sync details",
+    "failureReason": "What went wrong",
     "target": "Sync destination",
     "lastSuccess": "Last successful sync",
     "openSettings": "Sync settings",

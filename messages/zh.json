@@ -7794,6 +7794,7 @@
     "enableSync": "设置同步",
     "title": "同步状态",
     "details": "同步详情",
+    "failureReason": "失败原因",
     "target": "同步目标",
     "lastSuccess": "最近同步成功",
     "openSettings": "同步设置",

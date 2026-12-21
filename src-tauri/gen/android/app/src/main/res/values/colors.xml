@@ -8,5 +8,5 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="notegen_system_bar_light">#FFFFFFFF</color>
-    <color name="notegen_system_bar_dark">#FF0A0A0A</color>
+    <color name="notegen_system_bar_dark">#FF181818</color>
 </resources>

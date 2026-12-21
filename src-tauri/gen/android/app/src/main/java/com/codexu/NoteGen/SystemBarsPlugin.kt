@@ -80,6 +80,12 @@ class SystemBarsPlugin(private val activity: Activity) : Plugin(activity) {
 
             activity.runOnUiThread {
                 try {
+                    // The content padding paints behind transparent edge-to-edge bars.
+                    // We choose the icon colors ourselves, so avoid a second system tint.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        activity.window.isStatusBarContrastEnforced = false
+                        activity.window.isNavigationBarContrastEnforced = false
+                    }
                     activity.findViewById<View>(android.R.id.content)
                         .setBackgroundColor(Color.parseColor(args.statusBarColor))
                     activity.window.statusBarColor = Color.parseColor(args.statusBarColor)

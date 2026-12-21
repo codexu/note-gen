@@ -69,6 +69,10 @@ input, textarea, select, [contenteditable] {
   height: calc(var(--spacing) * 4);
 }
 
+html.mobile-app-active {
+  background-color: hsl(var(--background));
+}
+
 html,
 body {
   width: 100%;

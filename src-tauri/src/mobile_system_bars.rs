@@ -63,7 +63,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-pub fn set_mobile_system_bars(
+pub async fn set_mobile_system_bars(
     app_handle: AppHandle,
     status_bar_color: String,
     navigation_bar_color: String,
@@ -76,7 +76,7 @@ pub fn set_mobile_system_bars(
 
     let _: serde_json::Value = plugin
         .0
-        .run_mobile_plugin(
+        .run_mobile_plugin_async(
             "setSystemBars",
             SystemBarsPayload {
                 status_bar_color,
@@ -85,18 +85,26 @@ pub fn set_mobile_system_bars(
                 light_navigation_bar,
             },
         )
+        .await
         .map_err(|e| format!("Failed to update Android system bars: {}", e))?;
 
     Ok(())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
 #[tauri::command]
 pub fn set_mobile_system_bars(
-    _status_bar_color: String,
-    _navigation_bar_color: String,
-    _light_status_bar: bool,
-    _light_navigation_bar: bool,
+    webview: tauri::Webview,
+    status_bar_color: tauri::webview::Color,
 ) -> Result<(), String> {
+    // Both safe areas share the backing view of the full-screen WKWebView.
+    webview
+        .set_background_color(Some(status_bar_color))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+pub fn set_mobile_system_bars() -> Result<(), String> {
     Ok(())
 }

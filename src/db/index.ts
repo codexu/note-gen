@@ -54,6 +54,9 @@ async function loadDatabase(): Promise<Database> {
       updatedAt integer not null default 0
     )
   `)
+  await nextDatabase.execute(
+    'create index if not exists idx_marks_mobile_order on marks(deleted, coalesce(createdAt, 0) desc, id desc)'
+  )
   const tagMetadataColumns = await nextDatabase.select<Array<{ name: string }>>('pragma table_info(record_tag_metadata)')
   if (!tagMetadataColumns.some(column => column.name === 'updatedAt')) {
     await nextDatabase.execute('alter table record_tag_metadata add column updatedAt integer not null default 0')

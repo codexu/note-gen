@@ -277,7 +277,7 @@ export const MarkWrapper = React.memo(({mark, variant = 'list', interactive = tr
   const handleRecordingAction = useCallback(async () => {
     if (!sttModel) {
       if (isMobile) {
-        router.push('/mobile/setting/pages/audio')
+        router.replace('/mobile/setting/pages/audio')
       } else {
         useSettingsDialogStore.getState().openSettings('audio')
       }

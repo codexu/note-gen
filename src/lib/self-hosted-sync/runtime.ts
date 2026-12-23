@@ -1705,10 +1705,11 @@ async function refreshBindingStores(binding: Binding) {
     const chatState = useChatStore.getState()
     const currentConversationId = chatState.currentConversationId
     await useTagStore.getState().fetchTags()
+    const mobile = (await import('@/lib/check')).isMobileDevice()
     await Promise.all([
-      markState.fetchAllMarks(),
+      mobile ? undefined : markState.fetchAllMarks(),
       markState.trashState ? markState.fetchAllTrashMarks()
-        : (await import('@/lib/check')).isMobileDevice() ? markState.fetchMarkPreviews(true) : markState.fetchMarks(),
+        : markState.fetchMarks(),
       useCanvasStore.getState().loadProjects(),
       chatState.initConversations(),
       useMemoriesStore.getState().loadMemories(),

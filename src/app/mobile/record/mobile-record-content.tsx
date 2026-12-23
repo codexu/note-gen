@@ -1,12 +1,10 @@
 'use client'
 
-import { useInputsChanged } from '@/hooks/use-inputs-changed'
-import { useState } from 'react'
+import { previewMedia } from '@/stores/mobile-preview'
 import { Link } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { getRecordImageSrc } from '@/app/core/main/mark/record-image-asset'
 import { LocalImage } from '@/components/local-image'
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Item, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item'
@@ -25,26 +23,12 @@ const inlineInputClass = 'h-11 border-0 bg-transparent! px-0 focus-visible:ring-
 
 function RecordImage({ src, alt, isActive }: { src: string; alt: string; isActive: boolean }) {
   const t = useTranslations('record.mark.detail')
-  const [open, setOpen] = useState(false)
-
-  if (useInputsChanged([isActive])) { if (!isActive) setOpen(false) }
-
   return (
-    <Dialog open={isActive && open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <button
-          type="button"
-          aria-label={t('previewImage')}
-          className="flex min-h-11 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl border bg-muted/20 focus-visible:outline-ring"
-        >
-          <LocalImage src={src} alt={alt} className="h-auto max-h-[55svh] w-full object-contain" />
-        </button>
-      </DialogTrigger>
-      <DialogContent className="p-2 sm:min-w-0 sm:max-w-2xl [&>[data-slot=dialog-close]]:size-11" aria-describedby={undefined}>
-        <DialogTitle className="sr-only">{t('previewImage')}</DialogTitle>
-        <LocalImage src={src} alt={alt} loading="eager" className="h-auto max-h-[84svh] w-full rounded-lg object-contain" />
-      </DialogContent>
-    </Dialog>
+    <button type="button" aria-label={t('previewImage')} disabled={!isActive}
+      onClick={() => previewMedia([{ src }])}
+      className="flex min-h-11 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-xl border bg-muted/20 focus-visible:outline-ring">
+      <LocalImage src={src} alt={alt} className="h-auto max-h-[55svh] w-full object-contain" />
+    </button>
   )
 }
 

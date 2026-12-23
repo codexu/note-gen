@@ -87,7 +87,7 @@ export function RecordImageWorkspace({ mark, isActive, caption, toolbarTarget, s
   return (
     <div className={cn(
       'record-image-workspace flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground',
-      !description && 'pb-[env(safe-area-inset-bottom)]',
+      !description && 'pb-[var(--mobile-safe-bottom,env(safe-area-inset-bottom))]',
     )}>
       <ImageEditor
         recordSource={recordSource}
@@ -101,8 +101,8 @@ export function RecordImageWorkspace({ mark, isActive, caption, toolbarTarget, s
               className={cn(
                 'pointer-events-auto flex min-w-0 items-start gap-2 px-[max(0.5rem,env(safe-area-inset-left),env(safe-area-inset-right))] text-foreground',
                 showDescription
-                  ? 'w-full border-t border-border/60 bg-background/80 pb-[env(safe-area-inset-bottom)] supports-backdrop-filter:backdrop-blur-sm'
-                  : 'ms-auto w-fit pb-[max(0.5rem,env(safe-area-inset-bottom))]',
+                  ? 'w-full border-t border-border/60 bg-background/80 pb-[var(--mobile-safe-bottom,env(safe-area-inset-bottom))] supports-backdrop-filter:backdrop-blur-sm'
+                  : 'ms-auto w-fit pb-[max(0.5rem,var(--mobile-safe-bottom,env(safe-area-inset-bottom)))]',
               )}
             >
               <p

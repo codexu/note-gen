@@ -196,13 +196,13 @@ export function useRecordDetailSave(mark: Mark, onCommitted?: (mark: Mark) => vo
     })
   }, [schedule])
 
-  const replaceBodyIfUnchanged = useCallback(async (before: string, after: string, isCurrent: () => boolean, expectedImageUrl?: string) => {
+  const replaceBodyIfUnchanged = useCallback(async (before: string, after: string, isCurrent: () => boolean, expectedSourceUrl?: string) => {
     if (!await retry() || !isCurrent()) return false
 
     return await enqueueRecordWrite(id, async () => {
       const latest = await getMarkById(id)
       if (!isCurrent() || !latest || latest.deleted || getRecordBodyMarkdown(latest) !== before) return false
-      if (expectedImageUrl !== undefined && latest.url !== expectedImageUrl) return false
+      if (expectedSourceUrl !== undefined && latest.url !== expectedSourceUrl) return false
       const next = replaceRecordBodyMarkdown(latest, after)
       if (!await useMarkStore.getState().updateMarkIfCurrent(next, latest)) return false
       if (mounted.current) onCommittedRef.current?.(next)

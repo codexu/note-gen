@@ -1,3 +1,4 @@
+import { isMobileDevice } from '@/lib/check'
 import type { RemoteWriteCondition } from '@/lib/sync/write-condition'
 import { Tag, delTag, getTags } from '@/db/tags'
 import { tagSnapshotStatements } from '@/db/record-snapshot'
@@ -73,7 +74,7 @@ const useTagStore = create<TagState>((set, get) => ({
   tags: [],
   fetchTags: async () => {
     const refresh = tagRefresh.catch(() => {}).then(async () => {
-      const tags = await getTags()
+      const tags = await getTags(!isMobileDevice())
       const { default: marks } = await import('./mark')
       await marks.getState().reconcileRecordTagFilters(tags)
       set({ tags })

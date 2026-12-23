@@ -40,7 +40,7 @@ export interface MarkUpdateOptions {
 const MARK_COLUMNS = 'id, tagId, type, content, url, desc, deleted, createdAt, sourceId'
 const UPDATE_MARK_SQL = 'update marks set tagId = $1, url = $2, desc = $3, content = $4, createdAt = $5 where id = $6'
 // Truncate display text inside todo JSON so completion and priority remain readable.
-const MARK_PREVIEW_CONTENT_SQL = `case when type = 'todo' and json_valid(content) then json_set(
+export const MARK_PREVIEW_CONTENT_SQL = `case when type = 'todo' and json_valid(content) then json_set(
   content,
   '$.title', case when json_type(content, '$.title') = 'text' then substr(json_extract(content, '$.title'), 1, 500) end,
   '$.description', case when json_type(content, '$.description') = 'text' then substr(json_extract(content, '$.description'), 1, 500) end

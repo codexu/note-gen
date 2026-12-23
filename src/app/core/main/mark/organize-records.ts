@@ -1,3 +1,4 @@
+import { recordQuery } from '@/db/mobile-records'
 import dayjs from 'dayjs'
 import { BaseDirectory, exists } from '@tauri-apps/plugin-fs'
 import { getActiveMarksByIds, getAllMarks, getMarkLocalAssetPath, type Mark } from '@/db/marks'
@@ -14,18 +15,28 @@ export function captureScope(global: boolean, mobile: boolean, practiceId?: numb
   const { visibleMarkIds, visibleFilters, selectedMarkIds, isMultiSelectMode, recordFilters, trashState, marks, allMarks } = useMarkStore.getState()
   const filters = { ...(visibleFilters ?? recordFilters), now: new Date() }
   const selecting = isMultiSelectMode || selectedMarkIds.size > 0
+  const paged = mobile && !global && practiceId === undefined && !trashState && !!visibleFilters
   const ids = practiceId !== undefined ? [practiceId] : global || trashState ? []
-    : visibleMarkIds.filter(id => !selecting || selectedMarkIds.has(id))
+    : paged && selecting ? [...selectedMarkIds] : visibleMarkIds.filter(id => !selecting || selectedMarkIds.has(id))
   const list = practiceId === undefined && !global
   const identities = new Map((mobile ? marks : allMarks).map(mark => [mark.id, mark.sourceId]))
   return {
-    ids, global, list, filters, identities, selecting, acrossTags: false,
+    paged, ids, global, list, filters, identities, selecting, acrossTags: false,
     sort: mobile ? 'newest' as const : useSettingStore.getState().recordSortMode,
     hidden: list && selecting ? Math.max(0, selectedMarkIds.size - ids.length) : 0,
   }
 }
 
 export type OrganizeScope = ReturnType<typeof captureScope>
+
+export async function loadPagedScope(scope: OrganizeScope) {
+  if (!scope.paged) return
+  const selected = new Set(scope.ids)
+  const rows = await recordQuery(scope.filters, false, scope.filters.now).identities(scope.selecting ? selected : undefined)
+  scope.ids = rows.map(row => row.id)
+  scope.identities = new Map(rows.map(row => [row.id, row.sourceId]))
+  scope.hidden = scope.selecting ? selected.size - rows.length : 0
+}
 
 // Only an explicit tag change may replace the list's tag boundary. Keep a new
 // ID/source snapshot so later batches cannot pick up newly added records.
@@ -59,7 +70,10 @@ export async function readScope(scope: OrganizeScope, ids?: number[], tagRules?:
   if (current.trashState) return []
   // The mobile list clears its UI state when navigation opens the new file.
   // Keep checking the original IDs, content, filters and tags on every request.
-  const visible = scope.acrossTags || detached ? allowed : new Set(current.visibleMarkIds)
+  const visible = scope.acrossTags || detached ? allowed
+    : scope.paged && current.visibleFilters
+      ? new Set(filterMarks(narrowed, current.visibleFilters, tags).map(record => record.id))
+      : new Set(current.visibleMarkIds)
   const selecting = scope.selecting || current.isMultiSelectMode || current.selectedMarkIds.size > 0
   return filterMarks(narrowed, scope.filters, tags).filter(record =>
     visible.has(record.id) && scope.identities.has(record.id) && scope.identities.get(record.id) === record.sourceId

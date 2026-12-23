@@ -47,7 +47,7 @@ export function OrganizeSourcesDialog({ href, mobile, close }: { href: string; m
     }
     close()
     if (mobile) {
-      router.push(`/mobile/record/detail?id=${mark.id}`)
+      router.replace(`/mobile/record/detail?id=${mark.id}`)
       return
     }
     const article = useArticleStore.getState()

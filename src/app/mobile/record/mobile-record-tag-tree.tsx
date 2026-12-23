@@ -7,9 +7,54 @@ import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { getMarkById, updateMarkTag, type Mark } from '@/db/marks'
 import { insertTag, type Tag } from '@/db/tags'
 import { buildRecordTagTree, type RecordTagNode } from '@/lib/record-tag-tree'
 import { toast } from '@/hooks/use-toast'
+import useMarkStore from '@/stores/mark'
+import useTagStore from '@/stores/tag'
+
+export async function resolveRecordTag(node: RecordTagNode) {
+  if (node.tag) return node.tag.id
+  const result = await insertTag({ name: node.path })
+  if (!result.lastInsertId) throw new Error('Missing tag ID')
+  await useTagStore.getState().fetchTags()
+  return Number(result.lastInsertId)
+}
+
+export function MobileRecordMoveSheet({ mark, tags, onClose, onSaved, onCloseAutoFocus }: {
+  mark: Mark | null
+  tags: Tag[]
+  onClose: () => void
+  onSaved?: (saved: Mark) => void
+  onCloseAutoFocus: (event: Event) => void
+}) {
+  const t = useTranslations()
+  async function move(node: RecordTagNode) {
+    if (!mark) return
+    try {
+      await updateMarkTag(mark.id, await resolveRecordTag(node))
+      if (onSaved) {
+        const saved = await getMarkById(mark.id)
+        if (saved) onSaved(saved)
+      }
+      onClose()
+      await useMarkStore.getState().fetchMarkPreviews(true)
+    } catch (error) {
+      console.error('Record move failed', error)
+      toast({ title: t('mobileFeedback.operation'), variant: 'destructive' })
+    }
+  }
+  return (
+    <Sheet open={!!mark} onOpenChange={open => { if (!open) onClose() }}>
+      <SheetContent side="bottom" className="max-h-[80vh] rounded-t-2xl" onCloseAutoFocus={onCloseAutoFocus}>
+        <SheetHeader><SheetTitle>{t('record.mark.toolbar.moveTag')}</SheetTitle></SheetHeader>
+        <MobileRecordTagTree tags={tags} disabledId={mark?.tagId} onSelect={move} />
+      </SheetContent>
+    </Sheet>
+  )
+}
 
 interface MobileRecordTagTreeProps {
   tags: Tag[]
@@ -45,7 +90,7 @@ export function MobileRecordTagTree({ tags, selectedId, onSelect, disabledId, on
             <Button variant="ghost" size="icon" className="shrink-0" aria-label={t(`record.tagging.${open ? 'collapseTag' : 'expandTag'}`, { name: node.label })}>
               {open ? <ChevronDown /> : <ChevronRight />}
             </Button>
-          </CollapsibleTrigger> : <span className="flex size-8 shrink-0 items-center justify-center text-muted-foreground" aria-hidden="true"><TagIcon className="size-4" /></span>}
+          </CollapsibleTrigger> : <span className="flex size-11 shrink-0 items-center justify-center text-muted-foreground" aria-hidden="true"><TagIcon className="size-4" /></span>}
           <Button variant="ghost" className="h-11 min-w-0 flex-1 justify-start px-2" disabled={busy || (disabledId !== undefined && node.tag?.id === disabledId)}
             aria-pressed={selected} title={node.path}
             onClick={async () => {

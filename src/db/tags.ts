@@ -114,9 +114,9 @@ const ACTIVE_TAG_MEMBERSHIP = `
   where marks.deleted = 0
 `
 
-export async function getTags() {
+export async function getTags(includeTotals = true) {
   const db = await getDb();
-  const tags = await db.select<Tag[]>(`
+  const tags = await db.select<Tag[]>(includeTotals ? `
     with membership as (${ACTIVE_TAG_MEMBERSHIP}), totals as (
       select parent.id, count(distinct membership.markId) as total from tags parent
       join tags child on child.id = parent.id or substr(child.name, 1, length(parent.name) + 1) = parent.name || '/'
@@ -125,7 +125,7 @@ export async function getTags() {
     )
     select tags.*, coalesce(totals.total, 0) as total from tags
     left join totals on totals.id = tags.id order by tags.sortOrder, tags.id
-  `)
+  ` : 'select * from tags order by sortOrder, id')
   return tags.map(tag => ({
     ...tag,
     isLocked: normalizeTagBoolean(tag.isLocked) ?? false,

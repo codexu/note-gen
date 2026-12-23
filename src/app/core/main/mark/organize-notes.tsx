@@ -41,7 +41,7 @@ import {
 import { getImageRecordStatus, isImageRecord } from './image-record-status'
 import { MARK_TYPE_OPTIONS } from './mark-type-meta'
 import { Choice, OrganizeTagPicker, OutputFields, RecordChoices } from './organize-fields'
-import { captureScope, expandTagScope, hasMaterial, inRange, readScope, resolveImage, sameRecord, type OrganizeScope } from './organize-records'
+import { captureScope, loadPagedScope, expandTagScope, hasMaterial, inRange, readScope, resolveImage, sameRecord, type OrganizeScope } from './organize-records'
 import { captureAnchor, captureAppend, confirmInsertion, openOrganizeFile, saveDraft, undoSave, type Change, type OrganizeFile, type Target, type Workspace } from './organize-save'
 
 const OrganizeDraftEditor = dynamic(
@@ -114,6 +114,7 @@ export const OrganizeNotes = forwardRef<OrganizeNotesHandle>(function OrganizeNo
       const folder = !practice && !isAbsoluteFsPath(path) && !path.includes('://') && path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
       setOpening({ practice })
       try {
+        await loadPagedScope(scope)
         const store = await Store.load('store.json')
         const [identity, records, tagPicker, last, templates] = await Promise.all([
           getDesktopOnboardingWorkspaceIdentity(), readScope(scope), getTagPickerData(),
@@ -447,7 +448,7 @@ function Organizer({ session, close }: { session: Session; close: () => void }) 
         if (useArticleStore.getState().activeFilePath === file.path) {
           if (mobile) {
             mobileListDetached.current = true
-            router.push('/mobile/writing')
+            router.replace('/mobile/writing')
           } else {
             emitter.emit('reveal-editor-panel', undefined)
             void useSidebarStore.getState().setLeftSidebarTab('files').catch(() => {})
@@ -579,7 +580,7 @@ function Organizer({ session, close }: { session: Session; close: () => void }) 
         return
       }
       saved(change)
-      if (target.mode === 'new' && mobile && useArticleStore.getState().activeFilePath === change.path) router.push('/mobile/writing')
+      if (target.mode === 'new' && mobile && useArticleStore.getState().activeFilePath === change.path) router.replace('/mobile/writing')
     } catch (error) {
       const code = error instanceof Error ? error.message : ''
       if (code === 'WORKSPACE_CHANGED') setInvalidated(true)
@@ -721,7 +722,7 @@ function Organizer({ session, close }: { session: Session; close: () => void }) 
                   <Label>{t('stepTemplate')}</Label>
                   {!practice && !draft && <Button size="xs" variant="ghost" onClick={() => {
                     close()
-                    if (mobile) router.push('/mobile/setting/pages/template')
+                    if (mobile) router.replace('/mobile/setting/pages/template')
                     else useSettingsDialogStore.getState().openSettings('template')
                   }}>{t('manageTemplate')}</Button>}
                 </div>

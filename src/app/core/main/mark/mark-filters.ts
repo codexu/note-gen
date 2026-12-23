@@ -1,7 +1,7 @@
 import type { Mark } from '@/db/marks'
 import type { RecordSortMode } from '@/lib/record-display-preferences'
 import type { Tag } from '@/db/tags'
-import { normalizeTagRules, matchesTagRules, recordMatchesTag, type TagRules } from '@/lib/record-tags'
+import { normalizeTagRules, matchesTagRules, recordTagIds, tagPathMatches, type TagRules } from '@/lib/record-tags'
 
 type RecordTimePreset = 'all' | 'today' | 'last7Days' | 'last30Days'
 
@@ -123,12 +123,26 @@ export function filterMarks(
   const tagId = normalizedFilters.tagId
   const now = filters?.now || new Date().toISOString()
 
+  // Resolve descendants once per filter, rather than scanning all tags per row.
+  const allowedTags = new Set<number>()
+  if (tagId !== 'all') {
+    allowedTags.add(tagId)
+    const parent = tags.find(tag => tag.id === tagId)
+    if (parent) {
+      for (const tag of tags) {
+        if (tagPathMatches(tag.name, parent.name)) allowedTags.add(tag.id)
+      }
+    }
+  }
+  const rules = normalizedFilters.tagRules
+  const hasRules = rules.include.length > 0 || rules.exclude.length > 0
+
   return marks.filter((mark) => {
     if (selectedTypes.size > 0 && !selectedTypes.has(mark.type)) {
       return false
     }
 
-    if (tagId !== 'all' && !recordMatchesTag(mark, tagId, tags)) {
+    if (tagId !== 'all' && !recordTagIds(mark).some(id => allowedTags.has(id))) {
       return false
     }
 
@@ -136,7 +150,7 @@ export function filterMarks(
       return false
     }
 
-    return matchesSearch(mark, search) && matchesTagRules(mark, normalizedFilters.tagRules, tags)
+    return matchesSearch(mark, search) && (!hasRules || matchesTagRules(mark, rules, tags))
   })
 }
 

@@ -1,7 +1,9 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
-import { useEffect } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { getTrashRecordFilters } from '@/app/core/main/mark/mark-filters'
+import { recordQuery } from '@/db/mobile-records'
 import { clearTrash, initMarksDb, restoreMarks } from '@/db/marks'
 import { Button } from '@/components/ui/button'
 import { FileText, Trash2, XCircle, RotateCcw } from 'lucide-react'
@@ -11,19 +13,19 @@ import { confirm } from '@tauri-apps/plugin-dialog'
 export function MobileMarkHeader() {
   const markT = useTranslations('record.mark')
   const recordT = useTranslations('record')
-  const { trashState, setTrashState, fetchAllTrashMarks, fetchAllMarks, marks, allMarks, setMarks } = useMarkStore()
+  const { trashState, setTrashState, fetchAllTrashMarks, marks } = useMarkStore()
+  const query = useMemo(() => recordQuery(getTrashRecordFilters(), trashState), [trashState])
+  const [total, setTotal] = useState(0)
+
+  useEffect(() => { void initMarksDb().catch(console.error) }, [])
 
   useEffect(() => {
-    initMarksDb()
-  }, [])
-
-  useEffect(() => {
-    if (trashState) {
-      fetchAllTrashMarks()
-    } else {
-      fetchAllMarks()
-    }
-  }, [trashState, fetchAllTrashMarks, fetchAllMarks])
+    let cancelled = false
+    void query.count().then(count => {
+      if (!cancelled) setTotal(count)
+    }).catch(console.error)
+    return () => { cancelled = true }
+  }, [query, marks])
 
   async function handleClearTrash() {
     const accepted = await confirm(`${recordT('trash.confirm')}\n${recordT('trash.syncWarning')}`, {
@@ -32,14 +34,14 @@ export function MobileMarkHeader() {
     })
     if (!accepted) return
     await clearTrash()
-    setMarks([])
+    setTotal(0)
     await fetchAllTrashMarks()
   }
 
   async function handleRestoreAll() {
-    if (marks.length === 0) return
-    await restoreMarks(marks.map((item) => item.id))
-    setMarks([])
+    if (!total) return
+    await restoreMarks((await query.identities()).map((item) => item.id))
+    setTotal(0)
     await fetchAllTrashMarks()
   }
 
@@ -49,7 +51,7 @@ export function MobileMarkHeader() {
       <div className="flex items-center gap-2">
         <FileText className="h-4 w-4" />
         <span className="font-medium text-sm">
-          {markT('list.title')} ({trashState ? marks.length : allMarks.length})
+          {markT('list.title')} ({total})
         </span>
       </div>
 
@@ -57,7 +59,7 @@ export function MobileMarkHeader() {
       <div className="flex items-center gap-1">
         {trashState ? (
           <>
-            {marks.length > 0 && (
+            {total > 0 && (
               <>
                 <Button variant="outline" size="sm" className="h-8 px-2" onClick={handleRestoreAll}>
                   <RotateCcw className="mr-1 size-3.5" />

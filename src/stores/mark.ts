@@ -73,6 +73,31 @@ async function persistRecordFilters(recordFilters: RecordFilters) {
 let recordFiltersInitialization: Promise<void> | undefined
 let recordListRequest = 0
 
+// Refresh the mounted mobile query only. A hidden tab reads its first
+// relevant page when it next becomes active.
+let mobileReader: (() => Promise<void>) | undefined
+export function registerMobileRecordReader(read: () => Promise<void>) {
+  mobileReader = read
+  return () => { if (mobileReader === read) mobileReader = undefined }
+}
+
+// A refresh returns fresh SQLite objects even when the preview is unchanged.
+// Keep row identity across refreshes, including insertions and deletions.
+export function mergeMarkPreviews(current: Mark[], previews: Mark[]) {
+  const previous = new Map(current.map(mark => [mark.id, mark]))
+  return previews.map(mark => {
+    const old = previous.get(mark.id)
+    const content = mark.content || ''
+    if (old && old.type === mark.type && old.content === content && old.desc === mark.desc
+      && old.url === mark.url && old.deleted === mark.deleted && old.createdAt === mark.createdAt
+      && old.sourceId === mark.sourceId && old.tagId === mark.tagId && old.tagUpdatedAt === mark.tagUpdatedAt
+      && old.tagIds?.length === mark.tagIds?.length && old.tagIds?.every((id, index) => id === mark.tagIds?.[index])) {
+      return old
+    }
+    return { ...mark, content }
+  })
+}
+
 async function fetchVisibleMarks(trashState: boolean) {
   if (trashState) {
     const res = await getAllMarks()
@@ -179,6 +204,7 @@ const useMarkStore = create<MarkState>((set, get) => ({
     if (options?.deferFetch) {
       return
     }
+    if (isMobileDevice()) return
     const marks = await fetchVisibleMarks(flag)
     set({ marks })
   },
@@ -188,10 +214,12 @@ const useMarkStore = create<MarkState>((set, get) => ({
     if (!optimistic) await updateMark(mark)
     publishMarkUpdate(set, mark)
     if (optimistic) await updateMark(mark)
+    void mobileReader?.().catch(error => console.error('Record preview refresh failed:', error))
   },
   updateMarkIfCurrent: async (mark, expected, options) => {
     if (!await writeMarkIfCurrent(mark, expected, options)) return false
     publishMarkUpdate(set, mark)
+    void mobileReader?.().catch(error => console.error('Record preview refresh failed:', error))
     return true
   },
   setMarks: (marks) => {
@@ -208,27 +236,32 @@ const useMarkStore = create<MarkState>((set, get) => ({
     if (request === recordListRequest) set({ marks: decodeRes })
   },
   fetchAllTrashMarks: async () => {
+    if (isMobileDevice()) return mobileReader?.()
     const request = ++recordListRequest
     const decodeRes = await fetchVisibleMarks(true)
     if (request === recordListRequest) set({ marks: decodeRes })
   },
   fetchMarkPreviews: async (allTags = false) => {
+    if (isMobileDevice()) return mobileReader?.()
     const request = ++recordListRequest
-    const store = await Store.load('store.json')
-    const currentTagId = await store.get<number>('currentTagId')
-    if (!currentTagId) {
-      if (request === recordListRequest) set({ marks: [] })
-      return
+    let tagId: number | undefined
+    const { tagRules, tagId: filter } = get().recordFilters
+    if (!allTags && !tagRules.include.length && !tagRules.exclude.length && filter === 'all') {
+      const store = await Store.load('store.json')
+      tagId = await store.get<number>('currentTagId')
+      if (!tagId) {
+        if (request === recordListRequest) set({ marks: [] })
+        return
+      }
     }
-
-    const rules = get().recordFilters.tagRules
-    const previews = await getMarkPreviews(allTags || rules.include.length || rules.exclude.length || get().recordFilters.tagId !== 'all' ? undefined : currentTagId)
-    if (request === recordListRequest) set({ marks: previews.map((item) => ({ ...item, content: item.content || '' })) })
+    const previews = await getMarkPreviews(tagId)
+    if (request === recordListRequest) set({ marks: mergeMarkPreviews(get().marks, previews) })
   },
   fetchTrashMarkPreviews: async () => {
+    if (isMobileDevice()) return mobileReader?.()
     const request = ++recordListRequest
     const previews = await getTrashMarkPreviews()
-    if (request === recordListRequest) set({ marks: previews.map((item) => ({ ...item, content: item.content || '' })) })
+    if (request === recordListRequest) set({ marks: mergeMarkPreviews(get().marks, previews) })
   },
 
   allMarks: [],

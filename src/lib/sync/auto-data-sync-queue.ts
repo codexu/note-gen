@@ -1,5 +1,6 @@
 'use client'
 
+import { isMobileDevice } from '@/lib/check'
 import type { RemoteWriteCondition } from './write-condition'
 import { normalizeMemorySyncRecord } from '@/lib/memory/sync-record'
 
@@ -932,7 +933,7 @@ export async function downloadAutoDataSyncNow(
       downloadStage = 'refresh-marks'
       await Promise.all([
         useMarkStore.getState().fetchMarks(),
-        useMarkStore.getState().fetchAllMarks(),
+        isMobileDevice() ? undefined : useMarkStore.getState().fetchAllMarks(),
       ])
       recordSyncTiming('domainDownload', domainStartedAt, {
         domain: 'records',
@@ -1192,7 +1193,7 @@ async function mergeAutoDataSyncDomains(targetDomains: AutoDataSyncDomain[]): Pr
       await useTagStore.getState().fetchTags()
       await Promise.all([
         useMarkStore.getState().fetchMarks(),
-        useMarkStore.getState().fetchAllMarks(),
+        isMobileDevice() ? undefined : useMarkStore.getState().fetchAllMarks(),
       ])
       useTagStore.getState().getCurrentTag()
     }
@@ -2368,7 +2369,7 @@ async function restoreAutoDataSyncLocalRecordSnapshot(
     restoreStage = 'refresh-local-stores'
     await Promise.all([
       useMarkStore.getState().fetchMarks(),
-      useMarkStore.getState().fetchAllMarks(),
+      isMobileDevice() ? undefined : useMarkStore.getState().fetchAllMarks(),
       useCanvasStore.getState().loadProjects(),
     ])
     useTagStore.getState().getCurrentTag()

@@ -1,10 +1,12 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useState, type RefObject } from 'react'
 import dayjs from 'dayjs'
-import { Copy, EllipsisVertical, ExternalLink, Pencil, RotateCcw, ScanText, Tags, Trash2, TriangleAlert } from 'lucide-react'
+import { shareDocument } from '@/stores/mobile-transfer'
+import { Share, Check, CheckSquare, FileText, Mic, Copy, EllipsisVertical, ExternalLink, MoveRight, Pencil, RotateCcw, ScanText, Tags, Trash2, TriangleAlert, X } from 'lucide-react'
+import { useMobileSplitView } from '@/hooks/use-mobile'
 import { useTranslations } from 'next-intl'
-import { canEditRecordDescription } from '@/app/core/main/mark/mark-list-item-content'
+import { canEditRecordDescription, getRecordBodyMarkdown } from '@/app/core/main/mark/mark-list-item-content'
 import { canOpenMarkSource } from '@/app/core/main/mark/mark-open-path'
 import { getMarkTypeListBadgeClasses } from '@/app/core/main/mark/mark-type-meta'
 import { RecordDescriptionDialog } from '@/app/core/main/mark/record-description-dialog'
@@ -12,6 +14,7 @@ import { RecordFileButton } from '@/app/core/main/mark/record-file-button'
 import { RecordImageViewSwitch, type RecordImageView } from '@/app/core/main/mark/record-image-view-switch'
 import { RecordTagEditor } from '@/app/core/main/mark/record-tag-editor'
 import { MobileActionDrawer, type MobileActionDrawerItem } from '@/app/mobile/components/mobile-action-drawer'
+import { resultIdentity, useMobileSearch } from '@/stores/mobile-search'
 import { MobileBackButton } from '@/components/mobile-back-button'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -20,6 +23,7 @@ import type { Tag } from '@/db/tags'
 import { recordTagIds } from '@/lib/record-tags'
 import { cn, isHttpUrl } from '@/lib/utils'
 import { getLinkDomain } from './mobile-record-content'
+import { MobileRecordMoveSheet } from './mobile-record-tag-tree'
 
 interface MobileRecordDetailHeaderProps {
   mark: Mark | null
@@ -27,9 +31,11 @@ interface MobileRecordDetailHeaderProps {
   saving: boolean
   saveFailed: boolean
   busy: boolean
-  recognizing: boolean
+  onFinishEditing?: () => void
   onBack: () => void
+  onSelect?: () => void
   onRetrySave: () => void
+  moreButtonRef: RefObject<HTMLButtonElement | null>
   onDelete: () => void
   onRestore: () => void
   onCopySource: () => void
@@ -42,12 +48,11 @@ interface MobileRecordDetailHeaderProps {
   onDescriptionSaved: (mark: Mark) => void
   onTagsSaved: (mark: Mark) => void
   toolsRef: (node: HTMLDivElement | null) => void
-  formatRef: (node: HTMLDivElement | null) => void
   imageToolsRef: (node: HTMLDivElement | null) => void
   imageSaveRef: (node: HTMLDivElement | null) => void
 }
 
-type DetailDialog = 'tags' | 'description'
+type DetailDialog = 'tags' | 'description' | 'move'
 
 export function MobileRecordDetailHeader({
   mark,
@@ -55,9 +60,11 @@ export function MobileRecordDetailHeader({
   saving,
   saveFailed,
   busy,
-  recognizing,
+  onFinishEditing,
   onBack,
+  onSelect,
   onRetrySave,
+  moreButtonRef,
   onDelete,
   onRestore,
   onCopySource,
@@ -70,13 +77,12 @@ export function MobileRecordDetailHeader({
   onDescriptionSaved,
   onTagsSaved,
   toolsRef,
-  formatRef,
   imageToolsRef,
   imageSaveRef,
 }: MobileRecordDetailHeaderProps) {
   const t = useTranslations()
-  const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const [dialogAfterDrawer, setDialogAfterDrawer] = useState<DetailDialog | null>(null)
+  const split = useMobileSplitView()
+  const fromSearch = useMobileSearch(state => state.destination?.identity === resultIdentity('record', mark?.id))
   const [activeDialog, setActiveDialog] = useState<DetailDialog | null>(null)
   const setTagsOpen = useCallback((open: boolean) => setActiveDialog(open ? 'tags' : null), [])
   const setDescriptionOpen = useCallback((open: boolean) => setActiveDialog(open ? 'description' : null), [])
@@ -94,26 +100,54 @@ export function MobileRecordDetailHeader({
   const isWebSource = Boolean(source && isHttpUrl(source))
   const sourceActionLabel = mark?.type === 'link' && source && getLinkDomain(source)
     ? t('record.mark.detail.openOriginalPage') : undefined
-  const editTags = () => { setDialogAfterDrawer('tags') }
-  const editDescription = () => { setDialogAfterDrawer('description') }
   const actions: MobileActionDrawerItem[] = []
 
+  const body = mark ? getRecordBodyMarkdown(mark) || (isWebSource ? source : '') : ''
   if (mark) {
+    if (body?.trim()) {
+      actions.push({
+        key: 'share',
+        label: t('mobileTransfer.shareTitle'),
+        icon: <Share />,
+        disabled: busy || saving,
+        afterClose: () => {
+          shareDocument({ kind: 'record', markdown: body, baseName: typeLabel + ' ' + (fullDate || mark.id) })
+        },
+      })
+    }
     if (onRecognize) {
       actions.push({
         key: 'recognize-text',
-        label: t(recognizeAgain ? 'record.capture.screenshotRecognizeAgain' : 'record.mark.detail.recognizeText'),
-        icon: <ScanText aria-hidden="true" />,
-        onSelect: onRecognize,
+        label: t(mark.type === 'recording' ? 'recording.retryTranscription'
+          : mark.type === 'file' ? 'record.capture.reparseFile'
+            : recognizeAgain ? 'record.capture.screenshotRecognizeAgain' : 'record.mark.detail.recognizeText'),
+        icon: mark.type === 'recording' ? <Mic /> : mark.type === 'file' ? <FileText /> : <ScanText />,
+        afterClose: onRecognize,
         disabled: actionsLocked,
       })
     }
     if (!readOnly) {
+      if (onSelect) {
+        actions.push({
+          key: 'select',
+          label: t('record.mark.toolbar.multiSelect'),
+          icon: <CheckSquare />,
+          afterClose: onSelect,
+          disabled: actionsLocked,
+        })
+      }
+      actions.push({
+        key: 'move-tag',
+        label: t('record.mark.toolbar.moveTag'),
+        icon: <MoveRight />,
+        afterClose: () => setActiveDialog('move'),
+        disabled: actionsLocked || tags.length < 2,
+      })
       actions.push({
         key: 'edit-tags',
         label: t('record.tagging.manage'),
         icon: <Tags aria-hidden="true" />,
-        onSelect: editTags,
+        afterClose: () => setActiveDialog('tags'),
         disabled: actionsLocked,
       })
     }
@@ -122,7 +156,7 @@ export function MobileRecordDetailHeader({
         key: 'edit-description',
         label: t('record.mark.detail.editDescription'),
         icon: <Pencil aria-hidden="true" />,
-        onSelect: editDescription,
+        afterClose: () => setActiveDialog('description'),
         disabled: actionsLocked,
       })
     }
@@ -155,7 +189,7 @@ export function MobileRecordDetailHeader({
       key: 'delete',
       label: t(readOnly ? 'record.mark.toolbar.deleteForever' : 'record.mark.toolbar.delete'),
       icon: <Trash2 />,
-      onSelect: onDelete,
+      afterClose: onDelete,
       disabled: actionsLocked,
       destructive: true,
       separatorBefore: actions.length > 0,
@@ -163,14 +197,12 @@ export function MobileRecordDetailHeader({
   }
 
   const statusLabel = saveFailed ? t('record.mark.detail.saveFailed')
-    : recognizing ? t('record.capture.screenshotRecognizing')
-      : saving ? t('common.saving') : t('record.capture.saved')
+    : saving ? t('common.saving') : t('record.capture.saved')
   const moreLabel = t('record.mark.detail.moreActions')
-  const showStatus = saving || recognizing
 
   function focusMoreButton(event: Event) {
     event.preventDefault()
-    moreButtonRef.current?.focus()
+    moreButtonRef.current?.focus({ preventScroll: true })
   }
 
   const moreActions = mark ? (
@@ -212,20 +244,17 @@ export function MobileRecordDetailHeader({
           ) : null}
         </div>
       )}
-      onCloseAutoFocus={(event) => {
-        const nextDialog = dialogAfterDrawer
-        if (!nextDialog) return
-        setDialogAfterDrawer(null)
-        event.preventDefault()
-        setActiveDialog(nextDialog)
-      }}
     />
   ) : null
 
   return (
-    <header className="@container/record-detail w-full shrink-0 border-b bg-background px-[max(env(safe-area-inset-left),env(safe-area-inset-right))]">
+    <header className="@container/record-detail w-full shrink-0 border-b bg-background">
       <div className="mobile-page-header flex min-w-0 items-center gap-1.5 px-2 text-sm">
-        <MobileBackButton label={t('common.back')} className="size-11" onClick={onBack} />
+        {fromSearch ? <MobileBackButton label={t('search.mobile.back')} onClick={onBack} /> : split ? (
+          <Button variant="ghost" size="icon" aria-label={t('common.close')} onClick={onBack}>
+            <X />
+          </Button>
+        ) : <MobileBackButton label={t('common.back')} className="size-11" onClick={onBack} />}
         {mark ? (
           <span className={cn(getMarkTypeListBadgeClasses(mark.type), 'min-w-0')} title={typeLabel}>
             <span className="truncate">{typeLabel}</span>
@@ -263,6 +292,16 @@ export function MobileRecordDetailHeader({
             ) : null}
           </div>
         ) : null}
+        {onFinishEditing && !readOnly && (
+          <Button
+            size="icon" variant="ghost" className="shrink-0" disabled={busy}
+            aria-label={t('record.mark.detail.finishEditing')}
+            onPointerDown={event => event.preventDefault()}
+            onClick={onFinishEditing}
+          >
+            <Check />
+          </Button>
+        )}
         {moreActions}
       </div>
       {mark ? (
@@ -301,10 +340,6 @@ export function MobileRecordDetailHeader({
                     />
                   ) : null}
                   <div ref={toolsRef} className="flex shrink-0 items-center empty:hidden [&>div]:min-h-11 [&_button]:min-h-11 [&_button]:min-w-11" />
-                  <div
-                    ref={formatRef}
-                    className="shrink-0 empty:hidden [&>div]:overflow-visible [&>div]:border-t-0 [&>div]:bg-transparent [&>div]:px-0"
-                  />
                 </>
               )}
             </div>
@@ -325,15 +360,21 @@ export function MobileRecordDetailHeader({
                 >
                   <TriangleAlert aria-hidden="true" />
                 </Button>
-              ) : showStatus ? (
-                <Spinner aria-hidden="true" className="size-4 shrink-0 text-muted-foreground motion-reduce:animate-none" />
-              ) : null}
+              ) : !showImageToolbar && (saving || !onFinishEditing) && (
+                <span className="grid size-11 shrink-0 place-items-center text-muted-foreground" title={statusLabel}>
+                  {saving ? <Spinner aria-hidden className="size-4 motion-reduce:animate-none" /> : <Check aria-hidden className="size-4" />}
+                </span>
+              )}
             </>
           ) : null}
           {showImageToolbar ? (
             <div ref={imageSaveRef} className="flex shrink-0 items-center empty:hidden [&>button]:h-11 [&>button]:min-w-11" />
           ) : null}
         </div>
+      ) : null}
+      {mark && !readOnly ? (
+        <MobileRecordMoveSheet mark={activeDialog === 'move' ? mark : null} tags={tags}
+          onClose={() => setActiveDialog(null)} onSaved={onTagsSaved} onCloseAutoFocus={focusMoreButton} />
       ) : null}
       {mark && !readOnly ? (
         <RecordTagEditor

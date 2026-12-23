@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { getMarkById, updateRecordTags, type Mark } from '@/db/marks'
 import { recordTagIds } from '@/lib/record-tags'
 import useTagStore from '@/stores/tag'
+import { isMobileDevice } from '@/lib/check'
 import useMarkStore from '@/stores/mark'
 import { toast } from '@/hooks/use-toast'
 
@@ -85,7 +86,7 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
           onSaved?.(saved)
         }
         await fetchTags()
-        await Promise.all([useMarkStore.getState().fetchMarks(), useMarkStore.getState().fetchAllMarks()])
+        await Promise.all([useMarkStore.getState().fetchMarks(), isMobileDevice() ? undefined : useMarkStore.getState().fetchAllMarks()])
       } catch (error) {
         toast({ title: common('error'), description: t('savedRefreshFailed'), variant: 'destructive' })
         console.error('Record tags saved but refresh failed:', error)

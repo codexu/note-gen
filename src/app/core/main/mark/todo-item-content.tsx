@@ -63,7 +63,7 @@ export function TodoItemContent({
   const completionLabel = t(completed ? 'todo.markUncompleted' : 'todo.markCompleted')
   const priority = priorityStyles[todo.priority]
   const priorityLabel = t(priority.label)
-  const badgeTextClassName = variant === 'mobile' ? 'text-[10px]' : 'text-xs'
+  const badgeTextClassName = variant === 'mobile' ? 'mobile-record-badge' : 'text-xs'
 
   async function changeCompletion(next: boolean) {
     if (!canToggle || saving) return

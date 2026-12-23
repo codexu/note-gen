@@ -1,16 +1,22 @@
 'use client'
 
+import { useTabReselect } from '../components/mobile-navigation'
+import { resultIdentity, restoreMobileSearch, useMobileSearch, useSearchBackPreview } from '@/stores/mobile-search'
+
+import { useMobileSplitView } from '@/hooks/use-mobile'
+import { MobileEmptyPane } from '../components/mobile-empty-pane'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { invoke } from '@tauri-apps/api/core'
+import { previewMedia } from '@/stores/mobile-preview'
 import { appDataDir } from '@tauri-apps/api/path'
 import { platform } from '@tauri-apps/plugin-os'
 import { openPath, openUrl } from '@tauri-apps/plugin-opener'
-import { BaseDirectory, readFile } from '@tauri-apps/plugin-fs'
-import { Store } from '@tauri-apps/plugin-store'
+import { useMobileEditorInput } from '@/components/mobile-viewport'
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useTrashRecords } from '@/app/core/main/mark/use-trash-records'
 import type { MarkdownChangeHandler, MarkdownFlushRef } from '@/app/core/main/editor/markdown/tiptap-editor'
 import { getRecordBodyMarkdown, replaceRecordBodyMarkdown } from '@/app/core/main/mark/mark-list-item-content'
 import { getMarkOpenAction } from '@/app/core/main/mark/mark-open-path'
@@ -32,13 +38,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
+import { MobileLoading, MobileState } from '../components/mobile-feedback'
 import { SwipeBack, type SwipeBackHandle } from '@/components/ui/swipe-back'
-import { delMark, delMarkForever, getMarkLocalAssetPath, restoreMark, type Mark } from '@/db/marks'
+import { delMarkForever, restoreMark, type Mark } from '@/db/marks'
 import { toast } from '@/hooks/use-toast'
 import emitter from '@/lib/emitter'
-import { recognizeImageWithFallback } from '@/lib/image-recognition'
+import { MobileRecordExtraction } from './mobile-record-extraction'
 import { cn, isHttpUrl } from '@/lib/utils'
 import useChatStore from '@/stores/chat'
 import useMarkStore from '@/stores/mark'
@@ -47,8 +52,8 @@ import { MobileRecordContent } from './mobile-record-content'
 import { MobileRecordDetailHeader } from './mobile-record-detail-header'
 import { MobileRecordStream } from './mobile-record-stream'
 
-interface MobileRecordDetailProps {
-  markId: number
+interface MobileRecordWorkspaceProps {
+  markId: number | null
   isActive: boolean
 }
 
@@ -57,42 +62,81 @@ type RecordAction = 'leaving' | 'recognition' | 'delete' | 'restore'
 
 const RecordMarkdownEditor = dynamic(
   () => import('@/app/core/main/editor/markdown/tiptap-editor').then(module => module.TipTapEditor),
-  { ssr: false, loading: () => <Skeleton className="mx-2 mt-4 h-24 motion-reduce:animate-none" /> },
+  { ssr: false, loading: () => <MobileLoading layout="document" /> },
 )
 
-async function getRecognitionImage(mark: Mark, imagePath: string | null) {
-  if (!imagePath) return isHttpUrl(mark.url) ? mark.url : null
+export function MobileRecordWorkspace({ markId, isActive }: MobileRecordWorkspaceProps) {
+  const split = useMobileSplitView()
+  const listRef = useRef<HTMLDivElement>(null)
+  const selectOnReturn = useRef<number | null>(null)
+  const preview = !split && markId !== null
+  const fromSearch = useMobileSearch(state => state.destination?.identity === resultIdentity('record', markId))
+  const router = useRouter()
+  const beforeBackRef = useRef<BackGuard | null>(null)
 
-  const bytes = await readFile(imagePath, { baseDir: BaseDirectory.AppData })
-  const extension = imagePath.split('.').pop()?.toLowerCase() || 'png'
-  const mime = extension === 'jpg' ? 'jpeg' : extension
-  const blob = new Blob([new Uint8Array(bytes)], { type: `image/${mime}` })
+  useEffect(() => {
+    if (!isActive || markId !== null) return
+    useMarkStore.getState().clearActiveMark()
+    useChatStore.getState().setMobileActiveContexts({ markId: null })
+  }, [isActive, markId])
 
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => typeof reader.result === 'string'
-      ? resolve(reader.result) : reject(new Error('Could not read the record image'))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
+  async function openRecord(id: number) {
+    if (!isActive || id === markId) return
+    const guard = beforeBackRef.current
+    if (guard && !await guard()) return
+    router.replace('/mobile/record/detail?id=' + id, { scroll: false })
+  }
+
+  return (
+    <div id="mobile-record" className={cn('h-full w-full overflow-hidden bg-background',
+      split ? 'mobile-split-view' : 'grid grid-cols-1 grid-rows-1')}>
+      {isActive && (!preview || !fromSearch) ? (
+        <div ref={listRef} className="isolate col-start-1 row-start-1 min-h-0 min-w-0"
+          inert={preview} aria-hidden={preview}>
+          <MobileRecordStream preview={preview} selectedId={split ? markId : null}
+            selectOnReturn={selectOnReturn} onOpenRecord={openRecord} />
+        </div>
+      ) : null}
+      {markId !== null ? (
+        <MobileRecordDetailScreen
+          key={markId}
+          markId={markId}
+          isActive={isActive}
+          split={split}
+          fromSearch={fromSearch}
+          listRef={listRef}
+          selectOnReturn={selectOnReturn}
+          beforeBackRef={beforeBackRef}
+        />
+      ) : split ? <MobileEmptyPane kind="record" /> : null}
+    </div>
+  )
 }
 
-export function MobileRecordDetail(props: MobileRecordDetailProps) {
-  return <MobileRecordDetailScreen key={props.markId} {...props} />
-}
-
-function MobileRecordDetailScreen({ markId, isActive }: MobileRecordDetailProps) {
+function MobileRecordDetailScreen({ markId, isActive, split, fromSearch, listRef, beforeBackRef, selectOnReturn }: {
+  markId: number
+  isActive: boolean
+  split: boolean
+  fromSearch: boolean
+  listRef: RefObject<HTMLDivElement | null>
+  selectOnReturn: RefObject<number | null>
+  beforeBackRef: RefObject<BackGuard | null>
+}) {
   const t = useTranslations()
   const router = useRouter()
   const fetchTags = useTagStore(state => state.fetchTags)
   const [mark, setMark] = useState<Mark | null | undefined>(undefined)
+  const [readFailed, setReadFailed] = useState(false)
   const activeRef = useRef(isActive)
   const swipeBackRef = useRef<SwipeBackHandle>(null)
-  const beforeBackRef = useRef<BackGuard | null>(null)
+  const selecting = useRef(false)
 
   useLayoutEffect(() => {
     activeRef.current = isActive
-    if (!isActive) swipeBackRef.current?.reset()
+    if (!isActive) {
+      selecting.current = false
+      swipeBackRef.current?.reset()
+    }
     return () => { activeRef.current = false }
   }, [isActive])
 
@@ -102,49 +146,68 @@ function MobileRecordDetailScreen({ markId, isActive }: MobileRecordDetailProps)
     useChatStore.getState().setMobileActiveContexts({ markId })
   }, [isActive, markId])
 
-  useEffect(() => {
-    if (!isActive || mark !== undefined) return
-    let cancelled = false
-    void fetchTags().catch(error => console.error('Failed to load record tags:', error))
-    void readRecordAfterPendingWrites(markId).then(saved => {
-      if (!cancelled) setMark(saved ?? null)
-    }).catch(error => {
-      if (cancelled) return
-      setMark(null)
-      toast({ title: t('common.error'), description: String(error), variant: 'destructive' })
-    })
-    return () => { cancelled = true }
-  }, [fetchTags, isActive, mark, markId, t])
-
+  const searchIdentity = resultIdentity('record', markId)
+  const searchPreview = useSearchBackPreview(searchIdentity)
   const navigateBack = useCallback(() => {
     if (!activeRef.current) return
     const records = useMarkStore.getState()
     if (records.activeMarkId === markId) records.clearActiveMark()
     const chat = useChatStore.getState()
     if (chat.mobileActiveContexts.markId === markId) chat.setMobileActiveContexts({ markId: null })
-    router.replace('/mobile/record')
-    void Store.load('store.json').then(store => store.set('currentPage', '/mobile/record')).catch(error => {
-      console.error('Failed to remember the record page:', error)
+    if (restoreMobileSearch(searchIdentity, router)) return
+    if (selecting.current) selectOnReturn.current = markId
+    router.replace('/mobile/record', { scroll: false })
+  }, [markId, router, searchIdentity, selectOnReturn])
+
+  useEffect(() => {
+    if (!isActive || mark !== undefined || readFailed) return
+    let cancelled = false
+    void fetchTags().catch(error => console.error('Failed to load record tags:', error))
+    void readRecordAfterPendingWrites(markId).then(saved => {
+      if (cancelled) return
+      setMark(saved ?? null)
+    }).catch(error => {
+      if (cancelled) return
+      console.error('Unable to load record', error)
+      setReadFailed(true)
     })
-  }, [markId, router])
+    return () => { cancelled = true }
+  }, [fetchTags, isActive, mark, markId, readFailed])
 
   const onBack = () => swipeBackRef.current?.back()
+  useTabReselect('record', isActive, onBack)
 
   return (
     <SwipeBack
       ref={swipeBackRef}
-      beforeBack={() => beforeBackRef.current?.() ?? true}
+      backIdentity={String(markId)}
+      beforeBack={async () => {
+        let allowed = false
+        try {
+          allowed = await (beforeBackRef.current?.() ?? true)
+          return allowed
+        } finally {
+          if (!allowed) selecting.current = false
+        }
+      }}
       onBack={navigateBack}
       enabled={isActive}
-      backdrop={<MobileRecordStream preview />}
+      inPlace={split || fromSearch}
+      className={split ? 'col-start-2' : 'col-start-1 row-start-1 z-10 bg-transparent'}
+      backdrop={split ? null : searchPreview}
+      backdropRef={listRef}
     >
-      <div id="mobile-record-detail" className="flex h-full min-h-0 w-full flex-col bg-background">
+      <div id="mobile-record-detail" className="mobile-detail-surface flex h-full min-h-0 w-full flex-col bg-background">
         {mark ? (
           <MobileRecordDetailEditor
             mark={mark}
             isActive={isActive}
             onMarkChange={setMark}
             onBack={onBack}
+            onSelect={fromSearch ? undefined : () => {
+              selecting.current = true
+              onBack()
+            }}
             navigateBack={navigateBack}
             beforeBackRef={beforeBackRef}
           />
@@ -154,10 +217,9 @@ function MobileRecordDetailScreen({ markId, isActive }: MobileRecordDetailProps)
               <MobileBackButton label={t('common.back')} className="size-11" onClick={onBack} />
               <span className="min-w-0 truncate font-medium">{t('record.mark.list.title')}</span>
             </header>
-            <div className="flex flex-1 items-center justify-center gap-2 px-6 text-sm text-muted-foreground" role="status">
-              {mark === undefined ? <Spinner aria-hidden="true" className="motion-reduce:animate-none" /> : null}
-              {t(mark === undefined ? 'record.mark.loading' : 'record.mark.detail.notFound')}
-            </div>
+            {readFailed ? <MobileState kind="error" title={t('mobileFeedback.record')} onAction={() => setReadFailed(false)} />
+              : mark === undefined ? <MobileLoading layout="document" />
+              : <MobileState kind="records" title={t('record.mark.detail.notFound')} action={t('common.back')} onAction={onBack} />}
           </>
         )}
       </div>
@@ -170,6 +232,7 @@ function MobileRecordDetailEditor({
   isActive,
   onMarkChange,
   onBack,
+  onSelect,
   navigateBack,
   beforeBackRef,
 }: {
@@ -177,6 +240,7 @@ function MobileRecordDetailEditor({
   isActive: boolean
   onMarkChange: (mark: Mark | null) => void
   onBack: () => void
+  onSelect?: () => void
   navigateBack: () => void
   beforeBackRef: RefObject<BackGuard | null>
 }) {
@@ -184,12 +248,16 @@ function MobileRecordDetailEditor({
   const tags = useTagStore(state => state.tags)
   const { draft, save, status, retry, getStatus, replaceBodyIfUnchanged } = useRecordDetailSave(mark, onMarkChange)
   const [toolsTarget, setToolsTarget] = useState<HTMLDivElement | null>(null)
-  const [formatTarget, setFormatTarget] = useState<HTMLDivElement | null>(null)
   const [imageToolbarTarget, setImageToolbarTarget] = useState<HTMLDivElement | null>(null)
   const [imageSaveTarget, setImageSaveTarget] = useState<HTMLDivElement | null>(null)
   const [pendingAction, setPendingAction] = useState<RecordAction | null>(null)
   const pendingActionRef = useRef<RecordAction | null>(null)
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
   const [confirmation, setConfirmation] = useState<'delete' | 'discard' | null>(null)
+  const trashRecords = useTrashRecords()
+  const [extraction, setExtraction] = useState<Mark | null>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const editingBody = useMobileEditorInput(mainRef, isActive)
   const [markdownDirty, setMarkdownDirty] = useState(false)
   const [imageView, setImageView] = useState<RecordImageView | null>(null)
   const markdownDirtyRef = useRef(false)
@@ -208,7 +276,9 @@ function MobileRecordDetailEditor({
   const imageRecord = isImageRecord(draft)
   const editableImage = canEditRecordImage(draft)
   const showImageWorkspace = editableImage && imageView !== 'body'
-  const canRecognize = !isReadOnly && imageRecord && Boolean(draft.url)
+  const canRecognize = !isReadOnly && !!draft.url && (imageRecord
+    || (draft.type === 'file' && !isHttpUrl(draft.url))
+    || (draft.type === 'recording' && /^recordings\/[^/\\]+$/.test(draft.url)))
 
   const beginAction = useCallback((action: RecordAction) => {
     if (pendingActionRef.current || !activeRef.current) return false
@@ -259,6 +329,7 @@ function MobileRecordDetailEditor({
 
   if (useInputsChanged([isActive]) && !isActive) {
     setConfirmation(null)
+    setExtraction(null)
     if (pendingAction === 'leaving') setPendingAction(null)
   }
 
@@ -299,10 +370,15 @@ function MobileRecordDetailEditor({
       else void refreshRecord()
     }
     const onRecordsChanged = () => { void refreshRecord() }
+    const onTranscript = (id: number) => {
+      if (id === committedMark.current.id) void refreshRecord()
+    }
+    emitter.on('record-transcribed', onTranscript)
     document.addEventListener('visibilitychange', onVisibilityChange)
     emitter.on('plugin-records-changed', onRecordsChanged)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      emitter.off('record-transcribed', onTranscript)
       emitter.off('plugin-records-changed', onRecordsChanged)
     }
   }, [flushPending, isActive, refreshRecord])
@@ -336,13 +412,12 @@ function MobileRecordDetailEditor({
       if (!await flushPending()) return
       if (action === 'restore') await restoreMark(mark.id)
       else if (isReadOnly) await delMarkForever(mark.id)
-      else await delMark(mark.id)
+      else if (!await trashRecords([mark.id])) return
 
       const records = useMarkStore.getState()
       const tagStore = useTagStore.getState()
       void Promise.all([
-        records.trashState ? records.fetchTrashMarkPreviews() : records.fetchMarkPreviews(),
-        records.fetchAllMarks(),
+        records.trashState ? records.fetchTrashMarkPreviews() : records.fetchMarkPreviews(true),
         tagStore.fetchTags(),
       ]).then(tagStore.getCurrentTag).catch(showError)
       navigateBack()
@@ -357,7 +432,7 @@ function MobileRecordDetailEditor({
     if (!draft.url) return
     try {
       await navigator.clipboard.writeText(draft.url)
-      toast({ title: t('record.mark.toolbar.copied') })
+      toast({ title: t('record.mark.toolbar.copied'), mobile: true })
     } catch (error) {
       showError(error)
     }
@@ -373,7 +448,7 @@ function MobileRecordDetailEditor({
       }
       const filePlatform = draft.type === 'file' ? platform() : undefined
       if (filePlatform === 'android' || filePlatform === 'ios') {
-        await invoke('open_record_file', { path: url })
+        previewMedia([{ path: url, name: url.startsWith('content://') ? draft.desc || undefined : undefined }])
       } else {
         const action = getMarkOpenAction(draft, await appDataDir(), 'file')
         if (action?.path) await openPath(action.path)
@@ -383,28 +458,24 @@ function MobileRecordDetailEditor({
     }
   }
 
-  async function recognizeText() {
-    if (!canRecognize || !beginAction('recognition')) return
+  async function finishEditing() {
+    const field = document.activeElement
+    if (field instanceof HTMLElement && mainRef.current?.contains(field)) field.blur()
+    if (await flushPending()) mobileHaptic('selection')
+  }
+
+  async function applyExtraction(text: string) {
+    if (!extraction || !beginAction('recognition')) return
     try {
       if (!await flushPending()) return
-      const imagePath = getMarkLocalAssetPath(draft)
-      const result = await recognizeImageWithFallback({
-        imagePath,
-        base64: await getRecognitionImage(draft, imagePath),
-      })
-      if (!activeRef.current) return
-      if (result.method === 'none') {
-        toast({ title: t('record.capture.screenshotRecognitionFailed'), variant: 'destructive' })
-        return
-      }
-      if (!result.content.trim()) {
-        toast({ title: t('record.capture.screenshotNoText') })
-        return
-      }
-      if (await replaceBodyIfUnchanged(body, result.content, () => activeRef.current, draft.url)) {
+      const original = getRecordBodyMarkdown(extraction)
+      if (await replaceBodyIfUnchanged(original, text, () => activeRef.current, extraction.url)) {
         setEditorRevision(revision => revision + 1)
-      } else if (getStatus() !== 'failed') {
-        toast({ title: t('record.mark.detail.recognitionChanged') })
+        if (editableImage) setImageView('body')
+        setExtraction(null)
+        mobileHaptic('success')
+      } else {
+        toast({ title: t('record.mark.detail.recognitionChanged'), variant: 'destructive' })
       }
     } catch (error) {
       showError(error)
@@ -414,7 +485,6 @@ function MobileRecordDetailEditor({
   }
 
   const busy = pendingAction !== null
-  const recognitionRunning = pendingAction === 'recognition'
   const audioPath = draft.type === 'recording' ? (draft.url?.trim() ?? '') : ''
   const bodyPlaceholder = isReadOnly ? t('record.mark.detail.emptyContent')
     : draft.type === 'todo' ? t('record.mark.detail.todoNotesPlaceholder')
@@ -445,19 +515,21 @@ function MobileRecordDetailEditor({
     <>
       {isActive ? (
         <MobileRecordDetailHeader
+          moreButtonRef={moreButtonRef}
           mark={draft}
           tags={tags}
           saving={markdownDirty || status === 'pending' || status === 'saving' || pendingAction === 'leaving'}
           saveFailed={status === 'failed'}
           busy={busy}
-          recognizing={recognitionRunning}
+          onFinishEditing={editingBody ? () => void finishEditing() : undefined}
           onBack={onBack}
+          onSelect={onSelect}
           onRetrySave={() => void flushPending()}
           onDelete={() => setConfirmation('delete')}
           onRestore={() => void changeTrash('restore')}
           onCopySource={() => void copySource()}
           onOpenSource={() => void openSource()}
-          onRecognize={canRecognize ? () => void recognizeText() : undefined}
+          onRecognize={canRecognize ? () => setExtraction(draft) : undefined}
           recognizeAgain={hasBody}
           showImageToolbar={showImageWorkspace}
           imageView={imageView ?? 'image'}
@@ -465,12 +537,11 @@ function MobileRecordDetailEditor({
           onDescriptionSaved={updateDescription}
           onTagsSaved={updateTags}
           toolsRef={setToolsTarget}
-          formatRef={setFormatTarget}
           imageToolsRef={setImageToolbarTarget}
           imageSaveRef={setImageSaveTarget}
         />
       ) : null}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col" data-record-audio-player={audioPath ? '' : undefined}>
+      <main ref={mainRef} className="flex min-h-0 min-w-0 flex-1 flex-col" data-record-audio-player={audioPath ? '' : undefined}>
         {editableImage ? (
           <div className={cn('min-h-0 min-w-0 flex-1', !showImageWorkspace && 'hidden')}>
             <RecordImageWorkspace
@@ -510,7 +581,6 @@ function MobileRecordDetailEditor({
               exposeToPluginHost={false}
               recordExportName={getRecordTabName(draft, t(`record.mark.type.${draft.type}`))}
               recordToolsTarget={showImageWorkspace ? null : toolsTarget}
-              recordMobileFormatTarget={showImageWorkspace ? null : formatTarget}
             />
           </div>
         ) : null}
@@ -518,17 +588,29 @@ function MobileRecordDetailEditor({
       {audioPath ? (
         <footer
           data-swipe-back-ignore
-          className="shrink-0 border-t bg-background px-[max(0.75rem,env(safe-area-inset-left),env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] [.mobile-keyboard-open_&]:pb-0"
+          className="shrink-0 border-t bg-background px-3 pb-[var(--mobile-safe-bottom)]"
         >
           <AudioPlayer
             audioPath={audioPath}
             variant="detail"
-            className="[.mobile-keyboard-open_&]:min-h-11 [.mobile-keyboard-open_&]:py-0"
+            className="min-h-11 [.mobile-keyboard-compact_&]:py-0"
           />
         </footer>
       ) : null}
+      {isActive && extraction && (
+        <MobileRecordExtraction
+          mark={extraction}
+          saving={pendingAction === 'recognition'}
+          onApply={applyExtraction}
+          onClose={() => setExtraction(null)}
+        />
+      )}
       <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null) }}>
-        <AlertDialogContent className="w-[calc(100%-2rem)] rounded-lg">
+        <AlertDialogContent onCloseAutoFocus={event => {
+          if (!activeRef.current || !moreButtonRef.current || discarding.current) return
+          event.preventDefault()
+          moreButtonRef.current.focus({ preventScroll: true })
+        }}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t(confirmation === 'discard' ? 'record.mark.detail.discardTitle'
@@ -542,7 +624,7 @@ function MobileRecordDetailEditor({
           <AlertDialogFooter>
             <AlertDialogCancel className="min-h-11">{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              className="min-h-11 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              variant="destructive" className="min-h-11"
               onClick={() => {
                 if (confirmation === 'discard') {
                   discarding.current = true
@@ -550,7 +632,8 @@ function MobileRecordDetailEditor({
                 } else void changeTrash('delete')
               }}
             >
-              {t(confirmation === 'discard' ? 'record.mark.detail.discard' : 'common.confirm')}
+              {t(confirmation === 'discard' ? 'record.mark.detail.discard'
+                : isReadOnly ? 'record.mark.toolbar.deleteForever' : 'record.mark.toolbar.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

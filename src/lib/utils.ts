@@ -10,6 +10,20 @@ let appDataDirPromise: Promise<string> | null = null
 const convertedImageSrcCache = new Map<string, string>()
 const convertedWorkspaceImageSrcCache = new Map<string, string>()
 
+function cacheImageUrl(cache: Map<string, string>, path: string, src: string) {
+  if (path.length > 4096) return
+  cache.set(path, src)
+  if (cache.size > 512) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+}
+
+export function clearImageUrlCaches() {
+  convertedImageSrcCache.clear()
+  convertedWorkspaceImageSrcCache.clear()
+}
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
@@ -41,7 +55,7 @@ export async function convertImage(path: string) {
   const appDataDirPath = await getCachedAppDataDir()
   const imagePath = appDataDirPath + normalizedPath
   const src = convertFileSrc(imagePath)
-  convertedImageSrcCache.set(normalizedPath, src)
+  cacheImageUrl(convertedImageSrcCache, normalizedPath, src)
   return src
 }
 
@@ -60,7 +74,7 @@ export async function convertImageByWorkspace(path: string) {
     fullPath = `${await getCachedAppDataDir()}/article/${path}`
   }
   const src = convertFileSrc(fullPath)
-  convertedWorkspaceImageSrcCache.set(cacheKey, src)
+  cacheImageUrl(convertedWorkspaceImageSrcCache, cacheKey, src)
   return src
 }
 

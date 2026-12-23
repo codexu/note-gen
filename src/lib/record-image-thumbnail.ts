@@ -7,6 +7,12 @@ const RESOLVED_IMAGE_SRC_RE = /^(?:https?:|data:|blob:|asset:|tauri:|file:)/i
 const RECORD_IMAGE_PATH_RE = /^(?:image|screenshot)\//
 
 const thumbnailPromises = new Map<string, Promise<string | null>>()
+const thumbnailPaths = new Map<string, string>()
+
+export function clearThumbnailPaths() {
+  thumbnailPaths.clear()
+}
+
 let thumbnailGenerationTail = Promise.resolve()
 
 function scheduleThumbnailGeneration(task: () => Promise<string | null>) {
@@ -207,6 +213,8 @@ export async function getRecordImageThumbnailPath(src: string, maxSize = DEFAULT
   }
 
   const cacheKey = `${imagePath}:${maxSize}`
+  const cachedPath = thumbnailPaths.get(cacheKey)
+  if (cachedPath) return cachedPath
   const cachedPromise = thumbnailPromises.get(cacheKey)
   if (cachedPromise) {
     return cachedPromise
@@ -218,8 +226,13 @@ export async function getRecordImageThumbnailPath(src: string, maxSize = DEFAULT
   thumbnailPromises.set(cacheKey, thumbnailPromise)
 
   const thumbnailPath = await thumbnailPromise
-  if (!thumbnailPath) {
-    thumbnailPromises.delete(cacheKey)
+  thumbnailPromises.delete(cacheKey)
+  if (thumbnailPath) {
+    thumbnailPaths.set(cacheKey, thumbnailPath)
+    if (thumbnailPaths.size > 256) {
+      const oldest = thumbnailPaths.keys().next().value
+      if (oldest !== undefined) thumbnailPaths.delete(oldest)
+    }
   }
 
   return thumbnailPath

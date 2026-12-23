@@ -10,6 +10,7 @@ const BLANK_IMAGE_SRC = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAA
 type LocalImageProps = React.ComponentProps<typeof Image> & {
   onResolvedSrc?: (src: string) => void
   useThumbnail?: boolean
+  recycleOffscreen?: boolean
   thumbnailMaxSize?: number
   generateThumbnail?: boolean
 }
@@ -22,11 +23,34 @@ function getImageSrcString(src: LocalImageProps['src']) {
   return 'src' in src ? src.src : src.default.src
 }
 
+// Share one observer per scrolling list. A viewport observer cannot overscan
+// through a clipping scroll container in WKWebView.
+const listObservers = new WeakMap<Element, IntersectionObserver>()
+const subscriptions = new WeakMap<Element, (visible: boolean) => void>()
+
+function observeListImage(image: HTMLImageElement, notify: (visible: boolean) => void) {
+  const root = image.closest('[data-mobile-scroll-root]') ?? document.documentElement
+  let observer = listObservers.get(root)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) subscriptions.get(entry.target)?.(entry.isIntersecting)
+    }, { root, rootMargin: '480px 0px' })
+    listObservers.set(root, observer)
+  }
+  subscriptions.set(image, notify)
+  observer.observe(image)
+  return () => {
+    subscriptions.delete(image)
+    observer.unobserve(image)
+  }
+}
+
 export function LocalImage({
   onError,
   onLoad,
   onResolvedSrc,
   useThumbnail = false,
+  recycleOffscreen = false,
   thumbnailMaxSize,
   generateThumbnail = true,
   src,
@@ -37,7 +61,7 @@ export function LocalImage({
   decoding,
   ...props
 }: LocalImageProps) {
-  const [resolvedImage, setResolvedImage] = useState<{ src: string; originalSrc: string } | null>(null)
+  const [resolvedImage, setResolvedImage] = useState<{ src: string; originalSrc: string; path: string } | null>(null)
   const [inView, setInView] = useState(false)
   const shouldResolve = loading === 'eager' || inView
   const [resolveVersion, setResolveVersion] = useState(0)
@@ -83,8 +107,9 @@ export function LocalImage({
     }
   }, [onResolvedSrc, src])
 
+  const seen = !recycleOffscreen && inView
   useEffect(() => {
-    if (shouldResolve) {
+    if (loading === 'eager' || seen) {
       return
     }
 
@@ -93,6 +118,8 @@ export function LocalImage({
       setInView(true)
       return
     }
+
+    if (recycleOffscreen) return observeListImage(imageElement, setInView)
 
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
@@ -108,10 +135,11 @@ export function LocalImage({
     return () => {
       observer.disconnect()
     }
-  }, [shouldResolve, useThumbnail])
+  }, [seen, loading, recycleOffscreen, useThumbnail])
 
+  const recycled = recycleOffscreen && resolvedImage?.path === getImageSrcString(src)
   useEffect(() => {
-    if (!shouldResolve) {
+    if (!shouldResolve || recycled) {
       return
     }
 
@@ -120,6 +148,7 @@ export function LocalImage({
     async function resolveSrc() {
       const sourcePath = getImageSrcString(src)
       const originalSrc = await convertImage(sourcePath)
+      if (cancelled) return
       let nextSrc = originalSrc
       if (useThumbnail) {
         const resolveThumbnail = generateThumbnail ? getRecordImageThumbnailPath : getCachedRecordImageThumbnailPath
@@ -133,7 +162,7 @@ export function LocalImage({
         return
       }
 
-      setResolvedImage({ src: nextSrc, originalSrc })
+      setResolvedImage({ src: nextSrc, originalSrc, path: sourcePath })
     }
 
     void resolveSrc()
@@ -141,11 +170,12 @@ export function LocalImage({
     return () => {
       cancelled = true
     }
-  }, [generateThumbnail, onResolvedSrc, resolveVersion, shouldResolve, src, thumbnailMaxSize, useThumbnail])
+  }, [generateThumbnail, recycled, resolveVersion, shouldResolve, src, thumbnailMaxSize, useThumbnail])
 
-  const handleThumbnailError = resolvedImage && resolvedImage.src !== resolvedImage.originalSrc ? () => {
+  const visible = (!recycleOffscreen || shouldResolve) && resolvedImage?.path === getImageSrcString(src)
+  const handleThumbnailError = visible && resolvedImage && resolvedImage.src !== resolvedImage.originalSrc ? () => {
     const originalSrc = resolvedImage.originalSrc
-    setResolvedImage(current => current === resolvedImage ? { src: originalSrc, originalSrc } : current)
+    setResolvedImage(current => current === resolvedImage ? { ...current, src: originalSrc } : current)
   } : undefined
 
   return (
@@ -153,8 +183,8 @@ export function LocalImage({
       ref={imageRef}
       {...props}
       onError={handleThumbnailError ?? onError}
-      onLoad={resolvedImage?.src ? onLoad : undefined}
-      src={resolvedImage?.src || BLANK_IMAGE_SRC}
+      onLoad={visible ? onLoad : undefined}
+      src={visible && resolvedImage ? resolvedImage.src : BLANK_IMAGE_SRC}
       alt={alt}
       {...(!props.fill ? { width, height } : {})}
       loading={loading ?? 'lazy'}

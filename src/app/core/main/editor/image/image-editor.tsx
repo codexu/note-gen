@@ -1,5 +1,7 @@
 'use client'
 
+import { useIsMobileApp } from '@/hooks/use-mobile'
+import { previewMedia } from '@/stores/mobile-preview'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -121,6 +123,7 @@ async function renderAnnotatedImage(src: string, annotations: readonly Annotatio
 
 export function ImageEditor(props: ImageEditorProps) {
   const { filePath = '', recordSource, isActive = true, toolbarTarget, saveTarget } = props
+  const mobile = useIsMobileApp()
   const t = useTranslations('editorImage')
   const common = useTranslations('common')
   const zoom = useTranslations('screenshotPin')
@@ -848,6 +851,17 @@ export function ImageEditor(props: ImageEditorProps) {
           />
         ) : (
           <NextImage
+            {...(mobile && isActive && !busy ? {
+              role: 'button',
+              tabIndex: 0,
+              onClick: () => previewMedia([{ src: imageSrc }]),
+              onKeyDown: (event: React.KeyboardEvent) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  previewMedia([{ src: imageSrc }])
+                }
+              },
+            } : {})}
             src={imageSrc}
             alt={t('preview')}
             width={imageWidth}

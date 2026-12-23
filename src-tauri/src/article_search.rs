@@ -97,18 +97,15 @@ fn excerpt(text: &str, first: Option<usize>) -> Excerpt {
     }
 }
 
-#[command]
-pub async fn search_article_fuzzy(
-    webview: Webview,
+pub(crate) fn workspace_read_scope(
+    webview: &Webview,
     root: Option<PathBuf>,
-    paths: Vec<PathBuf>,
-    queries: Vec<String>,
-    threshold: f64,
-) -> Result<Vec<Vec<ArticleHit>>, String> {
-    // Reuse the calling webview's read_text_file command/global ACL and dynamic FS grants.
+    action: &str,
+) -> Result<(tauri::fs::Scope, tauri::fs::Scope, PathBuf), String> {
+    // Reuse the calling webview's command/global ACL and dynamic FS grants.
     // This command also runs from standalone windows with different capabilities.
     let permission = webview
-        .resolve_command_scope::<FsPermission>("fs", "read_text_file")
+        .resolve_command_scope::<FsPermission>("fs", action)
         .map_err(|e| e.to_string())?
         .ok_or("Filesystem read access is required")?;
     let global = permission.global_scope();
@@ -121,7 +118,7 @@ pub async fn search_article_fuzzy(
         .and_then(|v| v.get("requireLiteralLeadingDot"))
         .and_then(|v| v.as_bool());
     let scope = tauri::fs::Scope::new(
-        &webview,
+        webview,
         &tauri::utils::config::FsScope::Scope {
             allow: global
                 .allows()
@@ -149,6 +146,18 @@ pub async fn search_article_fuzzy(
             .map_err(|e| e.to_string())?
             .join("article"),
     };
+    Ok((scope, dynamic, root))
+}
+
+#[command]
+pub async fn search_article_fuzzy(
+    webview: Webview,
+    root: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+    queries: Vec<String>,
+    threshold: f64,
+) -> Result<Vec<Vec<ArticleHit>>, String> {
+    let (scope, dynamic, root) = workspace_read_scope(&webview, root, "read_text_file")?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut groups: Vec<Vec<ArticleHit>> = (0..queries.len()).map(|_| Vec::new()).collect();
         let minimums: Vec<_> = queries

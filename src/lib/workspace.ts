@@ -61,15 +61,19 @@ export async function getWorkspacePath(): Promise<{ path: string, isCustom: bool
 /**
  * 获取文件的完整路径选项
  * @param relativePath 相对于工作区的路径
+ * @param root 同一批文件可复用已解析的工作区
  * @returns 包含文件路径和baseDir的选项
  */
-export async function getFilePathOptions(relativePath: string): Promise<{ path: string, baseDir?: BaseDirectory }> {
+export async function getFilePathOptions(
+  relativePath: string,
+  root?: Awaited<ReturnType<typeof getWorkspacePath>>,
+): Promise<{ path: string, baseDir?: BaseDirectory }> {
   if (isAbsoluteFsPath(relativePath)) {
     return { path: relativePath }
   }
 
   const normalizedRelativePath = normalizeRelativePath(relativePath)
-  const workspace = await getWorkspacePath()
+  const workspace = root ?? await getWorkspacePath()
 
   if (workspace.isCustom) {
     // 对于自定义工作区，返回绝对路径，不设置baseDir

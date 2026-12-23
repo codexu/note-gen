@@ -1,3 +1,5 @@
+import { directoryPages, MOBILE_DIRECTORY_BATCH, readMobileMetadata } from '@/lib/mobile-directory'
+import { isMobileDevice } from '@/lib/check'
 import type { RemoteDirectoryEntry } from '@/lib/sync/directory-listing'
 import { getDirectoryFiles as getGithubFiles } from '@/lib/sync/github'
 import { getDirectoryFiles as getGiteeFiles } from '@/lib/sync/gitee'
@@ -709,6 +711,103 @@ function mergeRefreshedLocalEntries(
   return [...mergedLocalEntries, ...remoteOnlyEntries]
 }
 
+type MobileListing = {
+  directory: string
+  context: FileTreeRequestContext
+  reader: ReturnType<typeof directoryPages>
+  seen: Set<string>
+  index?: { tree: DirTree[]; byName: Map<string, number> }
+  pending?: Promise<void>
+}
+
+let mobileListing: MobileListing | undefined
+
+function closeListing() {
+  const previous = mobileListing
+  mobileListing = undefined
+  if (previous) void previous.reader.return(undefined).catch(console.error)
+}
+
+async function loadMobileSortTimes(directory: string, entries: DirTree[], context: FileTreeRequestContext) {
+  const workspace = await getWorkspacePath()
+  if (getFileTreeWorkspaceKey(workspace) !== context.workspaceKey) return
+  const created = useArticleStore.getState().sortType === 'created'
+  const local = entries.filter(entry => entry.isLocale && !entry.isSymlink
+    && !(created ? entry.createdAt : entry.modifiedAt))
+  for (let start = 0; start < local.length; start += MOBILE_DIRECTORY_BATCH) {
+    if (!isFileTreeRequestCurrent(context)) return
+    const batch = local.slice(start, start + MOBILE_DIRECTORY_BATCH)
+    const paths = batch.map(entry => directory ? directory + '/' + entry.name : entry.name)
+    const metadata = await readMobileMetadata(workspace, paths).catch(() => undefined)
+    if (!metadata || !isFileTreeRequestCurrent(context)) return
+    metadata.forEach((info, index) => {
+      if (info) Object.assign(batch[index], info)
+    })
+  }
+}
+
+async function appendDirectoryPage(listing: MobileListing, beforePublish?: () => void) {
+  const { context, directory, reader, seen } = listing
+  const page = await reader.next()
+  if (page.done || listing !== mobileListing) return
+  const { more } = page.value
+  const entries = page.value.entries.map(entry => ({ ...entry, isLocale: true }))
+  const { sortType } = useArticleStore.getState()
+  if (sortType === 'modified' || sortType === 'created') await loadMobileSortTimes(directory, entries, context)
+  if (!await canApplyFileTreeRequest(context) || listing !== mobileListing) return
+  const source = useArticleStore.getState().fileTree
+  const tree = [...source]
+  // Deep links can start below the root. Materialize only the validated
+  // ancestor chain, leaving siblings and their expansion state untouched.
+  let parent: DirTree | undefined
+  let children = tree
+  for (const name of directory.split('/').filter(Boolean)) {
+    let child: DirTree | undefined = children.find(item => item.name === name && item.isDirectory)
+    if (!child) {
+      child = { name, isDirectory: true, isSymlink: false, isFile: false, isLocale: true, parent }
+      children.push(child)
+    }
+    child.isLocale = true
+    parent = child
+    child.children ??= []
+    children = child.children
+  }
+  // Sync, rename and delete publish a different root array. Only reuse
+  // offsets if the last published tree is still the one we are extending.
+  const byName = listing.index?.tree === source
+    ? listing.index.byName
+    : new Map(children.map((node, index) => [node.name, index]))
+  let next = parent ? [...children] : tree
+  for (const entry of entries) {
+    seen.add(entry.name)
+    const index = byName.get(entry.name) ?? next.length
+    const cached = next[index]
+    if (cached && cached.isDirectory === entry.isDirectory) {
+      Object.assign(cached, entry)
+    } else {
+      byName.set(entry.name, index)
+      next[index] = { ...entry, parent,
+        children: entry.isDirectory ? [] : undefined, childrenLoaded: entry.isDirectory ? false : undefined }
+    }
+  }
+  // A partial enumeration says nothing about deletions. Reconcile only at EOF.
+  if (!more) next = next.filter(node => !node.isLocale || seen.has(node.name))
+  if (parent) {
+    parent.children = next
+    parent.childrenLoaded = !more
+  }
+  const updated = parent ? tree : next
+  const fileTree = preservePendingFileTreeRenameRows(updated)
+  listing.index = more && fileTree === updated ? { tree: fileTree, byName } : undefined
+  beforePublish?.()
+  useArticleStore.setState({
+    fileTree,
+    mobilePage: { directory, generation: context.generation, more },
+    fileTreeInitialized: directory ? useArticleStore.getState().fileTreeInitialized : !more,
+  })
+  if (!more && listing === mobileListing) closeListing()
+}
+
 export interface Article {
   article: string
   path: string
@@ -1195,9 +1294,12 @@ interface NoteState {
   removeLocalEntry: (relativePath: string) => boolean
   moveLocalEntry: (oldPath: string, newPath: string) => boolean
   syncOpenTabsForPathChange: (oldPath: string, newPath: string, autoSync?: boolean) => Promise<void>
-  loadFileTree: (options?: { skipRemoteSync?: boolean }) => Promise<void>
-  loadRemoteSyncFiles: (context?: FileTreeRequestContext) => Promise<void>
-  loadCollapsibleFiles: (folderName: string, options?: { force?: boolean; skipRemoteSync?: boolean }) => Promise<void>
+  mobilePage?: { directory: string; generation: number; more: boolean }
+  loadNextMobilePage: (directory: string, beforePublish?: () => void) => Promise<void>
+  closeMobileDirectory: () => void
+  loadFileTree: (options?: { skipRemoteSync?: boolean; reportReadErrorFor?: string; mobileDirectory?: string; completeRoot?: boolean }) => Promise<void>
+  loadRemoteSyncFiles: (context?: FileTreeRequestContext, directory?: string) => Promise<void>
+  loadCollapsibleFiles: (folderName: string, options?: { force?: boolean; skipRemoteSync?: boolean; reportReadError?: boolean }) => Promise<void>
   loadFolderRemoteFiles: (folderName: string) => Promise<void>
   newFolder: () => void
   newFile: () => void
@@ -1316,6 +1418,21 @@ function reconcileSyncedFile(path: string, expectedVersion?: string) {
   })
 }
 
+// A failed workspace lookup or a superseded read can exit before publishing
+// a tree. Only the latest refresh may stop the loading indicator.
+function trackTreeLoad(load: NoteState['loadFileTree']): NoteState['loadFileTree'] {
+  let latest = 0
+  return async options => {
+    const request = ++latest
+    useArticleStore.setState({ fileTreeLoading: true })
+    try {
+      await load(options)
+    } finally {
+      if (request === latest) useArticleStore.setState({ fileTreeLoading: false })
+    }
+  }
+}
+
 const useArticleStore = create<NoteState>((set, get) => ({
   loading: false,
 
@@ -1382,9 +1499,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       await get().loadFileStatsIfNeeded()
     }
     
-    const currentTree = get().fileTree
-    const sortedTree = get().sortFileTree(currentTree)
-    set({ fileTree: sortedTree })
+    if (!isMobileDevice()) set({ fileTree: get().sortFileTree(get().fileTree) })
   },
   setSortDirection: async (direction: SortDirection) => {
     set({ sortDirection: direction })
@@ -1397,9 +1512,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       await get().loadFileStatsIfNeeded()
     }
     
-    const currentTree = get().fileTree
-    const sortedTree = get().sortFileTree(currentTree)
-    set({ fileTree: sortedTree })
+    if (!isMobileDevice()) set({ fileTree: get().sortFileTree(get().fileTree) })
   },
   
   sortFileTree: (tree: DirTree[]) => {
@@ -2243,7 +2356,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   },
   setFileTree: (tree: DirTree[]) => {
     const sortedTree = get().sortFileTree(preservePendingFileTreeRenameRows(tree))
-    set({ fileTree: sortedTree, fileTreeInitialized: true })
+    set({ fileTree: sortedTree, fileTreeInitialized: get().mobilePage ? get().fileTreeInitialized : true })
   },
   setEntryLoading: (relativePath: string, loading: boolean) => {
     const nextTree = updateTreeEntryByPath(get().fileTree, relativePath, entry => ({
@@ -2564,6 +2677,16 @@ const useArticleStore = create<NoteState>((set, get) => ({
   // 按需加载文件统计信息（仅在需要排序时）
   loadFileStatsIfNeeded: async () => {
     const fileTree = get().fileTree
+    if (isMobileDevice()) {
+      const { mobilePage, fileTreeWorkspaceKey: workspaceKey } = get()
+      if (!mobilePage || !workspaceKey) return
+      const { directory } = mobilePage
+      const context = { workspaceKey, generation: fileTreeLoadGeneration }
+      const entries = directory ? getCurrentFolder(directory, fileTree)?.children ?? [] : fileTree
+      await loadMobileSortTimes(directory, entries, context)
+      if (isFileTreeRequestCurrent(context)) set({ fileTree: [...get().fileTree] })
+      return
+    }
     
     // 检查是否已加载过统计信息（检查第一个文件）
     const hasStats = fileTree.some(entry => 
@@ -2583,13 +2706,36 @@ const useArticleStore = create<NoteState>((set, get) => ({
     set({ fileTree: preservePendingFileTreeRenameRows(fileTree) }) // 触发重新渲染
   },
   
-  loadFileTree: async (options) => {
-    set({ fileTreeLoading: true })
-    // 知识库状态不应阻塞文件树展示；初始化函数会合并并发请求。
-    void get().initVectorIndexedFiles()
+  closeMobileDirectory: () => {
+    if (isMobileDevice()) fileTreeLoadGeneration++
+    closeListing()
+    set({ mobilePage: undefined })
+  },
+  loadNextMobilePage: async (directory, beforePublish) => {
+    const listing = mobileListing
+    if (!listing || listing.directory !== directory || !isFileTreeRequestCurrent(listing.context)) {
+      const { mobilePage, fileTreeLoading } = get()
+      if (fileTreeLoading || !mobilePage?.more || mobilePage.directory !== directory) return
+      await get().loadFileTree({ mobileDirectory: directory, skipRemoteSync: true })
+      return
+    }
+    if (!listing.pending) {
+      listing.pending = appendDirectoryPage(listing, beforePublish).catch(error => {
+        if (listing === mobileListing) closeListing()
+        throw error
+      }).finally(() => { listing.pending = undefined })
+    }
+    await listing.pending
+  },
+  loadFileTree: trackTreeLoad(async (options) => {
+    const mobile = isMobileDevice()
+    const generation = ++fileTreeLoadGeneration
+    if (mobile) closeListing()
+    else void get().initVectorIndexedFiles()
 
     // 必须先解析目标工作区，再决定是否复用现有文件树。
     const workspace = await getWorkspacePath()
+    if (generation !== fileTreeLoadGeneration) return
     const workspaceKey = getFileTreeWorkspaceKey(workspace)
     const workspaceChanged = fileTreeWorkspaceKey !== workspaceKey
     if (fileTreeWorkspaceKey !== null && workspaceChanged) {
@@ -2598,7 +2744,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
     const requestContext: FileTreeRequestContext = {
       workspaceKey,
-      generation: ++fileTreeLoadGeneration,
+      generation,
     }
     fileTreeWorkspaceKey = workspaceKey
 
@@ -2608,6 +2754,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       // 切换工作区时立即移除旧的本地树和仅远端节点。
       set({
         fileTree: [],
+        mobilePage: undefined,
         pendingSearchKeyword: '',
         pendingSearchPath: '',
         fileTreeInitialized: false,
@@ -2619,7 +2766,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
 
     // 确保 collapsibleList 已初始化
-    if (!get().collapsibleListInitialized) {
+    if (!mobile && !get().collapsibleListInitialized) {
       await get().initCollapsibleList()
     }
     
@@ -2636,6 +2783,28 @@ const useArticleStore = create<NoteState>((set, get) => ({
       if (!isArticleDir) {
         await mkdir('article', { baseDir: BaseDirectory.AppData })
       }
+    }
+
+    if (mobile && !options?.completeRoot) {
+      const directory = options?.mobileDirectory ?? get().mobilePage?.directory ?? ''
+      const folder = getCurrentFolder(directory, get().fileTree)
+      // A remote listing can arrive before the local iterator reaches this folder.
+      let remoteOnly = false
+      if (folder && !folder.isLocale) {
+        const path = await getFilePathOptions(directory, workspace)
+        remoteOnly = !await exists(path.path, { baseDir: path.baseDir })
+      }
+      if (!await canApplyFileTreeRequest(requestContext)) return
+      if (remoteOnly) {
+        set({ mobilePage: { directory, generation, more: false } })
+      } else {
+        mobileListing = { directory, context: requestContext, reader: directoryPages(workspace, directory), seen: new Set() }
+        await get().loadNextMobilePage(directory)
+      }
+      if (!options?.skipRemoteSync && isFileTreeRequestCurrent(requestContext)) {
+        void get().loadRemoteSyncFiles(requestContext).catch(() => undefined)
+      }
+      return
     }
 
     // 读取工作区文件（仅根目录）
@@ -2671,7 +2840,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
     }
     
     // 为已展开的文件夹加载子内容
-    const collapsibleList = get().collapsibleList
+    const collapsibleList = mobile ? [] : get().collapsibleList
     if (collapsibleList.length > 0) {
       // 只加载根级别已展开的文件夹
       const rootExpandedFolders = dirs.filter(dir => dir.isDirectory && collapsibleList.includes(dir.name))
@@ -2684,6 +2853,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
     async function loadFolderChildren(workspace: any, folder: DirTree, parentPath: string = '') {
       const folderPath = parentPath ? `${parentPath}/${folder.name}` : folder.name
       const fullPath = await join(workspace.path, folderPath)
+      const target = options?.reportReadErrorFor
+      const required = target === folderPath || target?.startsWith(folderPath + '/')
       
       let children: DirTree[] = []
       
@@ -2697,8 +2868,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
           const pathOptions = await getFilePathOptions(dirRelative)
           dirExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
         }
-      } catch {
-        dirExists = false
+      } catch (error) {
+        if (required) throw error
+        return
       }
       
       // 如果目录存在，加载本地文件
@@ -2733,8 +2905,10 @@ const useArticleStore = create<NoteState>((set, get) => ({
                 childrenLoaded: file.isDirectory ? false : undefined
               })) as DirTree[]
           }
-        } catch {
-          // 读取失败，使用空数组
+        } catch (error) {
+          if (required) throw error
+          // Preserve cached children and allow a future read when the folder opens.
+          return
         }
       }
       
@@ -2779,17 +2953,16 @@ const useArticleStore = create<NoteState>((set, get) => ({
     set({
       fileTree: get().sortFileTree(preservePendingFileTreeRenameRows(sortedDirs)),
       fileTreeInitialized: true,
-      fileTreeLoading: false,
     })
 
     // 异步加载远程同步文件（不阻塞界面）
     if (!options?.skipRemoteSync) {
       void get().loadRemoteSyncFiles(requestContext).catch(() => undefined)
     }
-  },
-  
+  }),
+
   // 加载远程同步文件（后台任务）
-  loadRemoteSyncFiles: async (context) => {
+  loadRemoteSyncFiles: async (context, directory) => {
     try {
       const syncContext = await getCurrentSyncContext()
       if (fileTreeWorkspaceKey === null) {
@@ -2847,7 +3020,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
     // 为根目录和已展开的目录加载远程文件。
     // 这样即使目录只存在于云端，只要用户已展开过，也能继续加载其远程内容。
     const collapsibleList = get().collapsibleList
-    const pathsToLoad = buildRemotePathsToLoad(collapsibleList)
+    const pathsToLoad = isMobileDevice()
+      ? [directory ?? get().mobilePage?.directory ?? '']
+      : buildRemotePathsToLoad(collapsibleList)
     let firstRemoteLoadError: unknown
     let cloudFolderSnapshot: CloudFolderObject[] | undefined
     
@@ -2891,11 +3066,16 @@ const useArticleStore = create<NoteState>((set, get) => ({
           case 'cloudFolder': {
             const cloudFolderConfig = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
             if (cloudFolderConfig) {
-              cloudFolderSnapshot ??= await loadCloudFolderRemoteSnapshot(
-                getCloudFolderTreeCacheTargetKey(requestContext.syncTargetKey, cloudFolderConfig),
-                cloudFolderConfig,
-                true,
-              )
+              const cacheKey = getCloudFolderTreeCacheTargetKey(requestContext.syncTargetKey, cloudFolderConfig)
+              if (isMobileDevice() && cloudFolderConfig.provider === 'oneDrive') {
+                const cached = await readCloudFolderTreeCache(cacheKey)
+                if (cached && await canApplyRemoteFileTreeRequest(requestContext)) {
+                  const tree = [...get().fileTree]
+                  mergeCloudFolderSnapshotIntoTree(cached, [path], tree)
+                  set({ fileTree: preservePendingFileTreeRenameRows(tree) })
+                }
+              }
+              cloudFolderSnapshot ??= await loadCloudFolderRemoteSnapshot(cacheKey, cloudFolderConfig, true)
               files = cloudFolderSnapshot
             }
             break
@@ -2956,7 +3136,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   }
   },
   // 加载文件夹内部的本地和远程文件（按需加载）
-  loadCollapsibleFiles: async (rawFullpath: string, options?: { force?: boolean; skipRemoteSync?: boolean }) => {
+  loadCollapsibleFiles: async (rawFullpath: string, options?: { force?: boolean; skipRemoteSync?: boolean; reportReadError?: boolean }) => {
     const fullpath = normalizeRelativePath(rawFullpath)
     const workspace = await getWorkspacePath()
     const requestContext: FileTreeRequestContext = {
@@ -3001,7 +3181,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
         const pathOptions = await getFilePathOptions(dirRelative)
         dirExists = await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
       }
-    } catch {
+    } catch (error) {
+      if (options?.reportReadError) throw error
       dirExists = false
     }
     
@@ -3039,7 +3220,8 @@ const useArticleStore = create<NoteState>((set, get) => ({
               childrenLoaded: file.isDirectory ? false : undefined
             })) as DirTree[]
         }
-      } catch {
+      } catch (error) {
+        if (options?.reportReadError) throw error
         // 读取失败，使用空数组
       }
     }
@@ -3741,7 +3923,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
       // 检查是否是远程文件且本地内容为空
       const fileTree = get().fileTree
-      const fileInfo = findFileInTree(fileTree, actualPath)
+      const fileInfo = localContent === '' ? findFileInTree(fileTree, actualPath) : undefined
       const isRemoteFile = fileInfo && !fileInfo.isLocale
 
       // 如果是远程文件且本地内容为空，先显示编辑器（禁用），再异步拉取

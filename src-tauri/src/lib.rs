@@ -1,6 +1,8 @@
 mod ai;
 mod analytics;
 mod article_search;
+// Activity history uses the same scoped, paginated workspace reads on desktop.
+mod mobile_directory;
 #[cfg(target_os = "android")]
 mod android_cloud_folder;
 #[cfg(target_os = "android")]
@@ -156,6 +158,8 @@ pub fn run() {
             record_transaction::execute_record_transaction,
             bm25_index::replace_bm25_source,
             article_search::search_article_fuzzy,
+            mobile_directory::read_mobile_directory,
+            mobile_directory::read_mobile_metadata,
             vector_search::read_vector_documents,
             vector_search::write_vector_documents,
             vector_search::search_vector_documents,

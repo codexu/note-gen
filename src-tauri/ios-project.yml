@@ -69,11 +69,13 @@ targets:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerName: NoteGen
             NSUbiquitousContainerSupportedFolderLevels: Any
-        CFBundleShortVersionString: 0.33.0
-        CFBundleVersion: 0.33.0
+        CFBundleShortVersionString: 0.41.0
+        CFBundleVersion: 0.41.0
     entitlements:
       path: note-gen_iOS/note-gen_iOS.entitlements
       properties:
+        com.apple.security.application-groups:
+          - group.com.codexu.NoteGen.share
         com.apple.developer.icloud-container-identifiers:
           - iCloud.com.codexu.NoteGen
         com.apple.developer.icloud-services:
@@ -95,6 +97,8 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
+      - target: NoteGenShare
+        embed: true
       - framework: libapp.a
         embed: false
       - sdk: CoreGraphics.framework
@@ -111,3 +115,35 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  NoteGenShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../../native-ios-share
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.codexu.NoteGen.Share
+        DEVELOPMENT_TEAM: RGZC4ZTJMU
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
+    info:
+      path: NoteGenShare/Info.plist
+      properties:
+        CFBundleDisplayName: NoteGen
+        CFBundleShortVersionString: 0.41.0
+        CFBundleVersion: 0.41.0
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 16
+              NSExtensionActivationSupportsImageWithMaxCount: 16
+    entitlements:
+      path: NoteGenShare/NoteGenShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.codexu.NoteGen.share

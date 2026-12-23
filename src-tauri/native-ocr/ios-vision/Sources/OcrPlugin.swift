@@ -1,5 +1,6 @@
 import Foundation
 import QuickLook
+import Photos
 import UniformTypeIdentifiers
 import UIKit
 import Vision
@@ -22,6 +23,14 @@ struct RecognizeResponse: Encodable {
 
 struct FolderBookmarkArgs: Decodable {
     let bookmarkBase64: String
+}
+
+private struct ExportDocumentArgs: Decodable {
+    let name: String
+    let text: String
+    let action: String
+    let source: String?
+    let page: Int?
 }
 
 private struct OpenRecordFileArgs: Decodable {
@@ -174,6 +183,9 @@ func recognizeText(imagePath: String, languages: [String]) throws -> String {
 
 class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
     private var pendingFolderInvoke: Invoke?
+    private var exportInvoke: Invoke?
+    private var exportFolder: URL?
+    private weak var exportPicker: UIDocumentPickerViewController?
     private var activeFolders: [String: ActiveFolderAccess] = [:]
     private weak var recordFileController: UIViewController?
     private var recordFilePreviewSource: RecordFilePreviewSource?
@@ -259,7 +271,7 @@ class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
 
     @objc public func pickFolder(_ invoke: Invoke) {
         DispatchQueue.main.async {
-            guard self.pendingFolderInvoke == nil else {
+            guard self.pendingFolderInvoke == nil, self.exportInvoke == nil else {
                 invoke.reject("Another folder picker is already open.")
                 return
             }
@@ -290,6 +302,143 @@ class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
                 presenter = presented
             }
             presenter.present(picker, animated: true)
+        }
+    }
+
+    private func finishExport(_ status: String, _ error: Error? = nil) {
+        if let folder = exportFolder { try? FileManager.default.removeItem(at: folder) }
+        exportFolder = nil
+        exportPicker = nil
+        let invoke = exportInvoke
+        exportInvoke = nil
+        if let error = error { invoke?.reject(error.localizedDescription) }
+        else { invoke?.resolve(["status": status]) }
+    }
+
+    private func saveToPhotos(_ url: URL) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { self.finishExport("denied") }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .photo, fileURL: url, options: nil)
+            }, completionHandler: { saved, error in
+                DispatchQueue.main.async {
+                    if saved { self.finishExport("photos") }
+                    else { self.finishExport("", error ?? CocoaError(.fileWriteUnknown)) }
+                }
+            })
+        }
+    }
+
+    // Keep page rendering independent of the active share or save sheet.
+    private let pageQueue = DispatchQueue(label: "com.codexu.NoteGen.pdf", qos: .userInitiated)
+
+    @objc public func previewPdfPage(_ invoke: Invoke) {
+        pageQueue.async {
+            do {
+                let args = try invoke.parseArgs(ExportDocumentArgs.self)
+                guard let source = args.source else { throw CocoaError(.fileReadNoSuchFile) }
+                invoke.resolve(try self.renderPage(URL(fileURLWithPath: source), index: args.page ?? 0))
+            } catch { invoke.reject(error.localizedDescription) }
+        }
+    }
+
+    private func renderPage(_ url: URL, index: Int) throws -> JsonObject {
+        guard let pdf = CGPDFDocument(url as CFURL), !pdf.isEncrypted || pdf.isUnlocked,
+              let page = pdf.page(at: index + 1) else { throw CocoaError(.fileReadCorruptFile) }
+        let box = page.getBoxRect(.cropBox)
+        guard box.width > 0, box.height > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        let scale = 2048 / max(box.width, box.height)
+        let rotated = page.rotationAngle % 180 != 0
+        let size = CGSize(width: (rotated ? box.height : box.width) * scale,
+                          height: (rotated ? box.width : box.height) * scale)
+        let bounds = CGRect(origin: .zero, size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { renderer in
+            let context = renderer.cgContext
+            context.setFillColor(UIColor.white.cgColor)
+            context.fill(bounds)
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.concatenate(page.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+            context.drawPDFPage(page)
+        }
+        let output = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".png")
+        try data.write(to: output, options: .atomic)
+        return ["path": output.path, "count": pdf.numberOfPages]
+    }
+
+    // Tauri dispatches these selectors by name. Keep the entry points on
+    // the plugin class so the static linker pulls in the inbox implementation.
+    @objc public func mobileInbox(_ invoke: Invoke) {
+        MobileInbox.read(invoke)
+    }
+
+    @objc public func prepareShare(_ invoke: Invoke) {
+        MobileInbox.process(invoke, prepare: true)
+    }
+
+    @objc public func finishShare(_ invoke: Invoke) {
+        MobileInbox.process(invoke, prepare: false)
+    }
+
+    @objc public func exportDocument(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            guard self.exportInvoke == nil, self.pendingFolderInvoke == nil else {
+                invoke.reject("A document picker is already open.")
+                return
+            }
+            self.exportInvoke = invoke
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            self.exportFolder = folder
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let args = try invoke.parseArgs(ExportDocumentArgs.self)
+                    let url = args.source.map { URL(fileURLWithPath: $0) } ?? folder.appendingPathComponent(args.name)
+                    if args.action == "photos" {
+                        self.saveToPhotos(url)
+                        return
+                    }
+                    if args.source == nil && args.action != "text" {
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        try args.text.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                    DispatchQueue.main.async {
+                        guard var presenter = self.manager.viewController else {
+                            self.finishExport("", CocoaError(.featureUnsupported))
+                            return
+                        }
+                        while let presented = presenter.presentedViewController { presenter = presented }
+                        guard presenter.viewIfLoaded?.window != nil,
+                              !presenter.isBeingPresented, !presenter.isBeingDismissed else {
+                            self.finishExport("", CocoaError(.featureUnsupported))
+                            return
+                        }
+                        if args.action == "save" {
+                            let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+                            picker.delegate = self
+                            self.exportPicker = picker
+                            UIUtils.centerPopover(rootViewController: presenter, popoverController: picker)
+                            presenter.present(picker, animated: true)
+                        } else {
+                            let items: [Any] = args.action == "text" ? [args.text] : [url]
+                            let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                            UIUtils.centerPopover(rootViewController: presenter, popoverController: sheet)
+                            sheet.completionWithItemsHandler = { [weak self] _, done, _, error in
+                                self?.finishExport(done ? "shared" : "cancelled", error)
+                            }
+                            presenter.present(sheet, animated: true)
+                        }
+                    }
+                } catch {
+                    DispatchQueue.main.async { self.finishExport("", error) }
+                }
+            }
         }
     }
 
@@ -383,6 +532,10 @@ class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
         _ controller: UIDocumentPickerViewController,
         didPickDocumentsAt urls: [URL]
     ) {
+        if controller === exportPicker {
+            finishExport(urls.isEmpty ? "cancelled" : "saved")
+            return
+        }
         guard let invoke = pendingFolderInvoke else {
             return
         }
@@ -408,6 +561,10 @@ class OcrPlugin: Plugin, UIDocumentPickerDelegate, QLPreviewControllerDelegate {
     }
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === exportPicker {
+            finishExport("cancelled")
+            return
+        }
         guard let invoke = pendingFolderInvoke else {
             return
         }

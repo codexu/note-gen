@@ -362,7 +362,11 @@ export async function insertExternalMark(mark: Partial<Mark> & { sourceId: strin
   }
 }
 
-export async function insertAndroidMarkdownMark(mark: Partial<Mark> & { sourceId: string }) {
+export async function insertAndroidMarkdownMark(
+  mark: Partial<Mark> & { sourceId: string },
+  retain?: () => Promise<string>,
+) {
+  let url = mark.url
   const db = await getDb()
   const prefix = `${mark.sourceId}:reimport:`
   while (true) {
@@ -379,7 +383,9 @@ export async function insertAndroidMarkdownMark(mark: Partial<Mark> & { sourceId
     const generation = previous?.sourceId?.startsWith(prefix)
       ? Number(previous.sourceId.slice(prefix.length)) : 0
     const sourceId = previous ? `${prefix}${generation + 1}` : mark.sourceId
-    const saved = await insertExternalMark({ ...mark, sourceId })
+    // Repeated SEND intents should not create another private file copy.
+    if (!url && retain) url = await retain()
+    const saved = await insertExternalMark({ ...mark, url, sourceId })
     if (!saved.mark.deleted) return saved
   }
 }

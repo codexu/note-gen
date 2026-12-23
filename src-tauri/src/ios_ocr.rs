@@ -70,6 +70,18 @@ pub fn is_available(app_handle: &AppHandle) -> bool {
     app_handle.try_state::<IosOcrPlugin<Wry>>().is_some()
 }
 
+pub(crate) fn transfer(
+    app: &AppHandle,
+    method: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    app.try_state::<IosOcrPlugin<Wry>>()
+        .ok_or_else(|| "The iOS share service is unavailable.".to_owned())?
+        .0
+        .run_mobile_plugin(method, args)
+        .map_err(|error| error.to_string())
+}
+
 pub fn open_file(app: AppHandle, path: String) -> Result<(), String> {
     let plugin = app
         .try_state::<IosOcrPlugin<Wry>>()

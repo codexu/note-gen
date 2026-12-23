@@ -24,6 +24,8 @@ src-tauri/gen/android/**
 !src-tauri/gen/android/app/src/main/java/com/codexu/NoteGen/OcrPlugin.kt
 !src-tauri/gen/android/app/src/main/java/com/codexu/NoteGen/SystemBarsPlugin.kt
 !src-tauri/gen/android/app/src/main/res/
+!src-tauri/gen/android/app/src/main/res/xml/
+!src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 !src-tauri/gen/android/app/src/main/res/values/
 !src-tauri/gen/android/app/src/main/res/values/colors.xml
 !src-tauri/gen/android/app/src/main/res/values/themes.xml

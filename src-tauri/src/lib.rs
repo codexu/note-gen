@@ -168,7 +168,15 @@ pub fn run() {
             #[cfg(target_os = "android")]
             record_file::pick_android_record_file,
             #[cfg(target_os = "android")]
-            record_file::take_android_markdown_files,
+            record_file::retain_android_file,
+            #[cfg(target_os = "ios")]
+            record_file::process_ios_share,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            record_file::mobile_inbox,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            record_file::export_mobile_document,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            record_file::mobile_attachment,
             mcp_http::mcp_http,
             mcp_http::cancel_mcp_http,
             mcp::cancel_mcp_message,
@@ -391,6 +399,8 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event { mcp::shutdown(app_handle); }
             if let tauri::RunEvent::Resumed = event {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let _ = tauri::Emitter::emit(app_handle, "mobile-inbox-ready", "resume");
                 let _ = tauri::Emitter::emit(app_handle, "self-hosted-app-resumed", ());
             }
         });

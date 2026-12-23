@@ -103,7 +103,8 @@ export function useSearchSources(enabled: boolean, revision: number, offline: bo
       setWorkspace(key)
       const article = useArticleStore.getState()
       if (!article.fileTreeInitialized || article.fileTreeWorkspaceKey !== key) {
-        await article.loadFileTree({ skipRemoteSync: true })
+        // Full-text search explicitly scans every folder and needs a complete root.
+        await article.loadFileTree({ skipRemoteSync: true, completeRoot: true })
       }
       const current = () => !cancelled && useArticleStore.getState().fileTreeWorkspaceKey === key
       await scanFolders(false, current)
@@ -111,7 +112,7 @@ export function useSearchSources(enabled: boolean, revision: number, offline: bo
         try {
           const config = await getSyncConfiguration()
           if (config.configured && current()) {
-            await article.loadRemoteSyncFiles()
+            await article.loadRemoteSyncFiles(undefined, '')
             await scanFolders(true, current)
           }
         } catch {

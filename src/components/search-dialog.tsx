@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import { Drawer, DrawerContent, DrawerTitle } from './ui/drawer'
+import { useMobileSearch } from '@/stores/mobile-search'
 import { WorkspaceSearch } from './workspace-search'
 
 interface SearchDialogProps {
@@ -19,7 +20,7 @@ export function SearchDialog({ open, onOpenChange, mobile = false }: SearchDialo
   const container = useRef<HTMLDivElement>(null)
   const isMobile = mobile || pathname.startsWith('/mobile')
   function focusInput() {
-    container.current?.querySelector('input')?.focus()
+    container.current?.querySelector('input')?.focus({ preventScroll: true })
   }
 
   // Radix handles Escape in the capture phase. Leave it to the input while
@@ -31,10 +32,18 @@ export function SearchDialog({ open, onOpenChange, mobile = false }: SearchDialo
   const content = open && <WorkspaceSearch mobile={isMobile} onClose={() => onOpenChange(false)} />
   if (isMobile) {
     return (
-      <Drawer open={open} onOpenChange={onOpenChange} onAnimationEnd={visible => { if (visible) focusInput() }}>
-        <DrawerContent ref={container} onEscapeKeyDown={handleEscape} className="h-[88vh]">
-          <DrawerTitle className="sr-only">{t('search.placeholder')}</DrawerTitle>
-          <div className="flex min-h-0 flex-1 flex-col px-2 pb-3">{content}</div>
+      <Drawer open={open} onOpenChange={onOpenChange}>
+        <DrawerContent ref={container} onEscapeKeyDown={handleEscape} className="mobile-global-search"
+          aria-describedby={undefined}
+          onOpenAutoFocus={event => {
+            event.preventDefault()
+            if (useMobileSearch.getState().session?.position?.key) {
+              container.current?.querySelector<HTMLElement>('[data-search-cancel]')?.focus({ preventScroll: true })
+            } else focusInput()
+          }}
+          onCloseAutoFocus={event => event.preventDefault()}>
+          <DrawerTitle className="sr-only">{t('search.mobile.title')}</DrawerTitle>
+          <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-2">{content}</div>
         </DrawerContent>
       </Drawer>
     )

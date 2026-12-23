@@ -161,7 +161,7 @@ export default function WikiRelatedFiles({ request, dismiss }: { request: WikiRe
 
   function openSettings() {
     dismiss()
-    if (pathname.startsWith('/mobile')) router.push('/mobile/setting/pages/rag')
+    if (pathname.startsWith('/mobile')) router.replace('/mobile/setting/pages/rag')
     else useSettingsDialogStore.getState().openSettings('rag')
   }
 

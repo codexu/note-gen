@@ -99,7 +99,7 @@ export function WikiMenuItems({ kind, id, label, sourceKey, variant = 'context',
   }, [id, kind, label, getActionGuard])
 
   function openSettings() {
-    if (window.location.pathname.startsWith('/mobile')) router.push('/mobile/setting/pages/rag')
+    if (window.location.pathname.startsWith('/mobile')) router.replace('/mobile/setting/pages/rag')
     else useSettingsDialogStore.getState().openSettings('rag')
   }
 

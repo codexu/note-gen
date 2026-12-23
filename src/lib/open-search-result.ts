@@ -5,6 +5,7 @@ import useArticleStore, { beginDeferredFileActivation, isDeferredFileActivationC
 import useMarkStore from '@/stores/mark'
 import useCanvasStore from '@/stores/canvas'
 import { useSidebarStore } from '@/stores/sidebar'
+import { prepareActiveEditorDeactivationDurably } from './editor-deactivation'
 import { captureWikiWorkspaceGuard } from './wiki/context'
 import useChatStore from '@/stores/chat'
 import emitter from './emitter'
@@ -117,10 +118,15 @@ export async function openSearchResult(
   }
   await article.ensurePathExpanded(path)
   if (!current()) return
+  if (mobile && live.activeFilePath) {
+    if (!await prepareActiveEditorDeactivationDurably(live.activeFilePath)) return 'blocked'
+    if (!current() || useArticleStore.getState().activeFilePath !== live.activeFilePath) return
+  }
   // Activation itself advances the store's intent counter. Publish the keyword
   // only after the target path has been accepted, before waiting for persistence.
   const activation = article.setActiveFilePath(path, autoSync, {
     createIfMissing: false, tabOpenMode: mobile ? undefined : mode,
+    deactivationAlreadyPrepared: mobile && Boolean(live.activeFilePath),
   })
   if (useArticleStore.getState().activeFilePath === path && item.locate) {
     article.setPendingSearchKeyword(item.locate, path)

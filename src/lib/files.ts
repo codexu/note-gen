@@ -82,7 +82,11 @@ export async function collectMarkdownFiles(folderPath: string): Promise<Array<{p
  * 获取工作区中所有Markdown文件（平铺所有文件夹）
  * @param includeMetadata 是否包含文件元数据（如修改时间），默认 false
  */
-export async function getAllMarkdownFiles(includeMetadata: boolean = false, skipSymlinks = false): Promise<MarkdownFile[]> {
+export async function getAllMarkdownFiles(
+  includeMetadata: boolean = false,
+  skipSymlinks = false,
+  options?: { signal: AbortSignal; hiddenFolder?: string; onReadError: () => void },
+): Promise<MarkdownFile[]> {
   const workspace = await getWorkspacePath();
 
 
@@ -90,6 +94,7 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false, skip
 
   // 递归处理目录的辅助函数
   async function processDirectory(dirPath: string, useCustomPath: boolean, relativePath: string = "", depth: number = 0): Promise<void> {
+    if (options?.signal.aborted) return
     let entries: DirEntry[];
 
     try {
@@ -100,8 +105,10 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false, skip
       }
 
       for (const entry of entries) {
+        if (options?.signal.aborted) return
         // 跳过隐藏文件和文件夹
-        if (entry.name.startsWith('.') || (skipSymlinks && entry.isSymlink)) {
+        if (entry.name.startsWith('.') || (skipSymlinks && entry.isSymlink)
+          || (entry.isDirectory && entry.name === options?.hiddenFolder)) {
           continue;
         }
 
@@ -111,7 +118,7 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false, skip
           // 递归处理子目录
           const childPath = await join(dirPath, entry.name);
           await processDirectory(childPath, useCustomPath, currentRelativePath, depth + 1);
-        } else if (entry.name.endsWith('.md')) {
+        } else if (entry.name.endsWith('.md') || (options && entry.name.toLowerCase().endsWith('.md'))) {
           // 添加Markdown文件
           const fullPath = useCustomPath
             ? await join(dirPath, entry.name)
@@ -150,6 +157,8 @@ export async function getAllMarkdownFiles(includeMetadata: boolean = false, skip
         }
       }
     } catch (error) {
+      if (options?.signal.aborted) return
+      options?.onReadError()
       console.error(`目录处理失败`, {
         dirPath,
         error: String(error),

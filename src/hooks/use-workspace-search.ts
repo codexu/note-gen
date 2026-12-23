@@ -25,7 +25,26 @@ export function useWorkspaceSearch(request: SearchRequest, options: {
   const related = useRelatedSearch(request, revision)
   const sources = useSearchSources(keepSources && request.filter !== 'conversation', revision, related.offline)
   const history = useChatStore(state => state.conversations)
-  const withChats = Boolean(request.query) && (request.filter === 'all' || request.filter === 'conversation')
+  const searchChats = request.filter === 'all' || request.filter === 'conversation'
+  const withChats = Boolean(request.query) && searchChats
+  const loadChatList = mobile && keepSources && searchChats
+  // Search may be the first place a mobile user visits after launch.
+  // Read the list without activating a conversation or touching its draft.
+  const [chatStatus, setChatStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  if (useInputsChanged([loadChatList, revision])) setChatStatus('loading')
+  useEffect(() => {
+    if (!loadChatList) return
+    let cancelled = false
+    async function load() {
+      const { initChatDatabases } = await import('@/db')
+      await initChatDatabases()
+      if (!cancelled) await useChatStore.getState().initConversations()
+      if (!cancelled) setChatStatus('ready')
+    }
+    void load().catch(() => { if (!cancelled) setChatStatus('failed') })
+    return () => { cancelled = true }
+  }, [loadChatList, revision])
+
   const conversations = useMemo(() => withChats
     ? history.filter(item => item.archivedAt == null && item.messageCount > 0) : [], [withChats, history])
   const ids = useMemo(() => conversations.map(item => item.id), [conversations])
@@ -98,27 +117,48 @@ export function useWorkspaceSearch(request: SearchRequest, options: {
   }, [request, recent, showRecent, exact, related.active, sources.data.records])
 
   const ordered = useSearchOrder(results, request.query ? order : 'relevance')
+  // Keep semantic matches and initials separate. In All, give each exact
+  // source a section, ordered by its best hit. Preserve order inside each group.
+  const grouped = useMemo(() => {
+    if (!mobile || !request.query || request.filter !== 'all') return ordered.results
+    const groups = new Map<SearchResult['type'], SearchResult[]>()
+    const initials: SearchResult[] = []
+    const related: SearchResult[] = []
+    for (const item of ordered.results) {
+      if (item.related) related.push(item)
+      else if (item.initials) initials.push(item)
+      else {
+        const group = groups.get(item.type)
+        if (group) group.push(item)
+        else groups.set(item.type, [item])
+      }
+    }
+    return [...groups.values(), initials, related].flat()
+  }, [ordered.results, request, mobile])
+
   // Parse the latest Markdown preview only for title-only matches on the displayed page.
-  const end = Math.max(limit, ordered.results.findIndex(item => item.key === selected) + 1)
+  const end = Math.max(limit, grouped.findIndex(item => item.key === selected) + 1)
   const latestIds = useMemo(() => {
     if (!previews || previews.failed) return []
-    return ordered.results.slice(0, end).flatMap(item =>
+    return grouped.slice(0, end).flatMap(item =>
       item.conversationId && !item.chatId ? [item.conversationId] : []
     )
-  }, [ordered.results, previews, end])
+  }, [grouped, previews, end])
   const latest = useConversationPreviews({ ids: latestIds, request: chatRequest })
-  const displayed = useMemo(() => latest ? ordered.results.map(item => {
+  const displayed = useMemo(() => latest ? grouped.map(item => {
     const row = item.conversationId && !item.chatId && latest.previews.get(item.conversationId)
     return row && row.preview
       ? { ...item, snippet: snippet(row.preview), chatId: row.chatId, latestMessage: true }
       : item
-  }) : ordered.results, [ordered.results, latest])
+  }) : grouped, [grouped, latest])
   return {
     results: displayed, tags: sources.tags,
+    matchedInitials: mobile ? dictionary?.matchedInitials : undefined,
     loading: Boolean(request.query) && (sources.loading || !ready || ordered.loading
+      || (mobile && withChats && chatStatus === 'loading')
       || (ids.length > 0 && !previews) || (latestIds.length > 0 && !latest)
       || (useInitials && !dictionary && !dictionaryFailed)),
-    failed: sources.failed || previews?.failed || latest?.failed || (useInitials && dictionaryFailed),
+    failed: sources.failed || (mobile && withChats && chatStatus === 'failed') || previews?.failed || latest?.failed || (useInitials && dictionaryFailed),
     cloudFailed: sources.cloudFailed && request.filter !== 'conversation', related,
   }
 }

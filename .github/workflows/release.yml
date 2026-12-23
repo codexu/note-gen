@@ -464,16 +464,19 @@ jobs:
       - uses: actions/checkout@v7
 
       # Run after every desktop job has finished writing latest.json.
-      - name: Add installer-specific Windows update targets
+      - name: Finalize signed update targets and GitHub download URLs
         run: |
           set -euo pipefail
           test -n "$VERSION"
           gh release download "note-gen-v${VERSION}" --dir dist-updater --clobber \
-            --pattern latest.json --pattern '*.exe*' --pattern '*.msi*'
+            --pattern latest.json --pattern '*.exe' --pattern '*.msi' --pattern '*.sig'
           python3 scripts/generate-windows-updater.py \
             --directory dist-updater \
             --version "$VERSION" \
             --repository "$GITHUB_REPOSITORY"
+          gh release view "note-gen-v${VERSION}" --json tagName,assets | \
+            python3 scripts/normalize-updater-urls.py \
+              --directory dist-updater --version "$VERSION" --output dist-updater/latest.json
           gh release upload "note-gen-v${VERSION}" dist-updater/latest.json --clobber
 
   mirror-release-to-aliyun:
@@ -481,10 +484,11 @@ jobs:
       - build-android
       - publish-tauri
       - finalize-windows-updater
-    if: ${{ always() && needs.build-android.result == 'success' && ((needs.publish-tauri.result == 'success' && needs.finalize-windows-updater.result == 'success') || github.repository == 'codexu/note-gen-deploy-test') }}
+    if: ${{ !cancelled() && needs.build-android.result == 'success' && ((needs.publish-tauri.result == 'success' && needs.finalize-windows-updater.result == 'success') || github.repository == 'codexu/note-gen-deploy-test') }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       VERSION: ${{ needs.build-android.outputs.appVersion }}
       OSSUTIL_VERSION: 2.3.0
@@ -524,14 +528,17 @@ jobs:
             fi
           done
 
-      - name: Download GitHub release assets
+      - name: Download release assets and prepare the CDN updater manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           test -n "$VERSION"
           gh release download "note-gen-v${VERSION}" --dir dist-release --clobber
-          test -f dist-release/latest.json
+          gh release view "note-gen-v${VERSION}" --json tagName,assets | \
+            python3 scripts/normalize-updater-urls.py \
+              --directory dist-release --version "$VERSION" \
+              --cdn-domain "$ALIYUN_CDN_DOMAIN" --output latest.aliyun.json
           mkdir -p dist-oss
           find dist-release -maxdepth 1 -type f ! -name 'latest.json' -exec cp {} dist-oss/ \;
           test "$(find dist-oss -maxdepth 1 -type f | wc -l)" -gt 0
@@ -565,123 +572,26 @@ jobs:
       - name: Install Alibaba Cloud CLI
         uses: aliyun/setup-aliyun-cli-action@v1
 
+      # Keep the existing manifest live until every installer has been mirrored.
       - name: Mirror installers to OSS
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           RELEASE_PREFIX="oss://${ALIYUN_OSS_BUCKET}/releases/note-gen-v${VERSION}/"
-          if ! ossutil cp -r dist-oss/ "$RELEASE_PREFIX" \
-              -c "$OSSUTIL_CONFIG" \
-              --update \
-              --force \
-              --no-progress \
-              --cache-control "public, max-age=31536000, immutable"; then
-            echo "::group::ossutil error report"
-            find ossutil_output -maxdepth 2 -type f -name '*.report' -print -exec sed -E 's/(AccessKeyId=)[^&[:space:]]+/\1***/g' {} \; || true
-            echo "::endgroup::"
-            exit 1
-          fi
-
-      - name: Rewrite latest.json for CDN
-        run: |
-          set -euo pipefail
-          CDN_DOMAIN="${ALIYUN_CDN_DOMAIN#https://}"
-          CDN_DOMAIN="${CDN_DOMAIN#http://}"
-          CDN_DOMAIN="${CDN_DOMAIN%/}"
-          CDN_BASE_URL="https://${CDN_DOMAIN}"
-          RELEASE_BASE_URL="${CDN_BASE_URL}/releases/note-gen-v${VERSION}"
-          export RELEASE_BASE_URL
-          node <<'NODE'
-          const fs = require('node:fs')
-
-          const latestJsonPath = 'dist-release/latest.json'
-          const outputPath = 'latest.aliyun.json'
-          const version = process.env.VERSION
-          const releaseBaseUrl = process.env.RELEASE_BASE_URL
-          const tag = `note-gen-v${version}`
-          const marker = `/releases/download/${tag}/`
-          const original = JSON.parse(fs.readFileSync(latestJsonPath, 'utf8'))
-          let replacements = 0
-
-          function rewrite(value) {
-            if (typeof value === 'string') {
-              try {
-                const url = new URL(value)
-                const markerIndex = url.pathname.indexOf(marker)
-                if (url.hostname === 'github.com' && markerIndex !== -1) {
-                  const assetName = url.pathname.slice(markerIndex + marker.length)
-                  replacements += 1
-                  return `${releaseBaseUrl}/${assetName}`
-                }
-              } catch {
-                return value
-              }
-
-              return value
-            }
-
-            if (Array.isArray(value)) {
-              return value.map(rewrite)
-            }
-
-            if (value && typeof value === 'object') {
-              return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rewrite(entry)]))
-            }
-
-            return value
-          }
-
-          const rewritten = rewrite(original)
-          const downloadUrls = []
-
-          function collectUrls(value) {
-            if (typeof value === 'string') {
-              if (/^https?:\/\//.test(value)) {
-                downloadUrls.push(value)
-              }
-              return
-            }
-
-            if (Array.isArray(value)) {
-              value.forEach(collectUrls)
-              return
-            }
-
-            if (value && typeof value === 'object') {
-              Object.values(value).forEach(collectUrls)
-            }
-          }
-
-          collectUrls(rewritten)
-
-          if (replacements === 0) {
-            throw new Error('No GitHub release asset URLs were rewritten in latest.json')
-          }
-
-          const githubReleaseUrls = downloadUrls.filter((url) => url.includes(`github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${tag}/`))
-          if (githubReleaseUrls.length > 0) {
-            throw new Error(`Found ${githubReleaseUrls.length} unreplaced GitHub release asset URL(s)`)
-          }
-
-          const invalidCdnUrls = downloadUrls.filter((url) => url.includes('/releases/') && !url.startsWith(`${releaseBaseUrl}/`))
-          if (invalidCdnUrls.length > 0) {
-            throw new Error(`Found ${invalidCdnUrls.length} release URL(s) outside the CDN release prefix`)
-          }
-
-          fs.writeFileSync(outputPath, `${JSON.stringify(rewritten, null, 2)}\n`)
-          console.log(`Rewrote ${replacements} release asset URL(s) to ${releaseBaseUrl}`)
-          NODE
+          bash scripts/upload-oss.sh 3m -r dist-oss/ "$RELEASE_PREFIX" \
+            --update \
+            --cache-control "public, max-age=31536000, immutable"
 
       - name: Upload CDN updater manifest
+        timeout-minutes: 4
         run: |
           set -euo pipefail
-          ossutil cp latest.aliyun.json "oss://${ALIYUN_OSS_BUCKET}/updates/latest.json" \
-            -c "$OSSUTIL_CONFIG" \
-            --force \
-            --no-progress \
+          bash scripts/upload-oss.sh 45s latest.aliyun.json "oss://${ALIYUN_OSS_BUCKET}/updates/latest.json" \
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=60"
 
       - name: Refresh CDN updater manifest
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           CDN_DOMAIN="${ALIYUN_CDN_DOMAIN#https://}"

@@ -6,6 +6,7 @@ import { useTranslations } from 'next-intl'
 import { ActivityDayDetail } from '@/components/activity/activity-day-detail'
 import { ActivityHeatmap } from '@/components/activity/activity-heatmap'
 import { ActivityLegend } from '@/components/activity/activity-legend'
+import { buildActivityHeatmap } from '@/lib/activity/aggregate'
 import type { ActivityCalendarData, ActivityDaySummary } from '@/lib/activity/types'
 
 const HEATMAP_DAY_SIZE = 16
@@ -56,7 +57,7 @@ export function ActivityPanel({
       const nextCount = Math.max(1, Math.floor(
         (availableWidth + HEATMAP_WEEK_GAP) / (HEATMAP_DAY_SIZE + HEATMAP_WEEK_GAP),
       ))
-      setVisibleWeekCount(Math.min(data.weeks.length, nextCount))
+      setVisibleWeekCount(nextCount)
     }
 
     updateVisibleWeekCount(container.clientWidth)
@@ -67,6 +68,11 @@ export function ActivityPanel({
     resizeObserver.observe(container)
     return () => resizeObserver.disconnect()
   }, [data, showHeatmap])
+
+  const visibleWeeks = useMemo(
+    () => data && showHeatmap ? buildActivityHeatmap(data, visibleWeekCount) : [],
+    [data, showHeatmap, visibleWeekCount],
+  )
 
   if (loading && !data) {
     return (
@@ -90,13 +96,8 @@ export function ActivityPanel({
     { label: summaryLabels.chats, value: data.totals.chatCount },
     { label: summaryLabels.canvas, value: data.totals.canvasCount },
   ]
-  const visibleWeeks = showHeatmap && visibleWeekCount > 0
-    ? data.weeks.slice(-visibleWeekCount)
-    : []
-  const latestWeek = data.weeks[data.weeks.length - 1]
-  const visibleStartDate = visibleWeeks[0]?.days[0]?.day || latestWeek?.days[0]?.day || data.startDate
-  const lastVisibleWeek = visibleWeeks[visibleWeeks.length - 1] || latestWeek
-  const visibleEndDate = lastVisibleWeek?.days[lastVisibleWeek.days.length - 1]?.day || data.endDate
+  const visibleStartDate = visibleWeeks[0]?.days[0]?.day
+  const visibleEndDate = visibleWeeks[visibleWeeks.length - 1]?.days[6]?.day
 
   return (
     <section className="@container/activity flex w-full min-w-0 flex-col gap-6">
@@ -115,7 +116,7 @@ export function ActivityPanel({
         <div className="flex flex-col gap-3">
           <div className="flex flex-col items-start gap-3 @md/activity:flex-row @md/activity:items-center @md/activity:justify-between">
             <p className="text-sm font-medium">
-              {t('heatmap.range', { startDate: visibleStartDate, endDate: visibleEndDate })}
+              {visibleStartDate && visibleEndDate && t('heatmap.range', { startDate: visibleStartDate, endDate: visibleEndDate })}
             </p>
             <ActivityLegend
               lowLabel={t('heatmap.less')}

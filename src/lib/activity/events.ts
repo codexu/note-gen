@@ -1,4 +1,4 @@
-const DEFAULT_WRITING_SESSION_WINDOW_MS = 30 * 60 * 1000
+export const DEFAULT_WRITING_SESSION_WINDOW_MS = 30 * 60 * 1000
 
 export function shouldCreateWritingSession(
   previousTimestamp: number | undefined,

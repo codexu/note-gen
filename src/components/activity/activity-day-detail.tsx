@@ -1,6 +1,9 @@
 'use client'
 
+import { useEffect, useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { Badge } from '@/components/ui/badge'
+import { loadActivityDayEntries } from '@/lib/activity'
 import { cn } from '@/lib/utils'
 import type { ActivityDaySummary, ActivityEntry } from '@/lib/activity/types'
 
@@ -115,7 +118,31 @@ function groupEntriesByBucket(entries: ActivityEntry[]) {
 }
 
 export function ActivityDayDetail({ day, compact = false, flat = false, labels }: ActivityDayDetailProps) {
-  const hourGroups = day ? groupEntriesByBucket(day.entries) : []
+  const common = useTranslations('common')
+  const date = day?.day
+  const count = day?.totalCount ?? 0
+  const [detail, setDetail] = useState<{
+    date: string
+    count: number
+    groups: ReturnType<typeof groupEntriesByBucket> | null
+  }>()
+
+  useEffect(() => {
+    if (!date || !count) return
+    let cancelled = false
+    void loadActivityDayEntries(date).then(entries => {
+      if (!cancelled) setDetail({ date, count, groups: groupEntriesByBucket(entries) })
+    }).catch(error => {
+      console.error('Failed to load activity details:', error)
+      if (!cancelled) setDetail({ date, count, groups: null })
+    })
+    return () => { cancelled = true }
+  }, [date, count])
+
+  const hourGroups = detail && detail.date === date && detail.count === count ? detail.groups : undefined
+  let status = labels.empty
+  if (count && hourGroups === undefined) status = common('loading')
+  if (count && hourGroups === null) status = common('error')
 
   return (
     <section className="@container/activity-detail flex flex-col gap-4">
@@ -138,12 +165,9 @@ export function ActivityDayDetail({ day, compact = false, flat = false, labels }
           </div>
         ) : null}
       </div>
-      <div className="space-y-1">
-        {!day ? (
-          <p className="text-sm text-muted-foreground">{labels.empty}</p>
-        ) : null}
-      </div>
-      {day ? (
+      {!count || !hourGroups?.length ? (
+        <p className="text-sm text-muted-foreground">{status}</p>
+      ) : (
         <div className="space-y-3">
           <div className="space-y-3">
             {hourGroups.map((group) => (
@@ -183,7 +207,7 @@ export function ActivityDayDetail({ day, compact = false, flat = false, labels }
             ))}
           </div>
         </div>
-      ) : null}
+      )}
     </section>
   )
 }

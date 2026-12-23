@@ -15,7 +15,6 @@ export interface ActivityDaySummary {
   day: string
   totalCount: number
   counts: Record<ActivitySource, number>
-  entries: ActivityEntry[]
 }
 
 export interface ActivityHeatmapWeek {
@@ -23,9 +22,6 @@ export interface ActivityHeatmapWeek {
 }
 
 export interface ActivityCalendarData {
-  timeZone: string
-  startDate: string
-  endDate: string
   generatedAt: number
   totals: {
     totalCount: number
@@ -35,6 +31,6 @@ export interface ActivityCalendarData {
     writingCount: number
     canvasCount: number
   }
-  days: ActivityDaySummary[]
-  weeks: ActivityHeatmapWeek[]
+  days: ReadonlyMap<string, ActivityDaySummary>
+  latestDay?: ActivityDaySummary
 }

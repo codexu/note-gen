@@ -30,6 +30,7 @@ import { MobileStatusBar } from "@/components/mobile-statusbar"
 import { listTextSizes, TextSizeProvider, useTextSize } from "@/contexts/text-size-context"
 import { SelfHostedSyncStatusProvider } from "@/contexts/self-hosted-sync-status"
 import { MobileViewport } from "@/components/mobile-viewport"
+import { useAppLaunchReady } from "@/components/app-launch"
 import { MobileModeProvider } from "@/hooks/use-mobile"
 import { MobileLoading, MobileNotice } from "./components/mobile-feedback"
 import { useTranslations } from "next-intl"
@@ -163,6 +164,7 @@ export default function RootLayout({
   const setupHydrated = useInitialSetupStore(state => state.hydrated)
   const setupVisible = useInitialSetupStore(state => state.visible)
   const showSetup = pluginsReady && setupVisible
+  useAppLaunchReady(startupFailed || (setupHydrated && (!setupVisible || pluginsReady)))
   if (isWritingRoute && !hasWritingCache) setHasWritingCache(true)
 
   useEffect(() => {
@@ -215,6 +217,8 @@ export default function RootLayout({
     let cancelMaintenance: (() => void) | undefined
     let stopWiki: (() => void) | undefined
 
+    // The local welcome flag is independent of workspace access and indexing.
+    void useInitialSetupStore.getState().hydrate()
     if (startupAttempt === 0) void import('@/lib/event-report').then(({ reportAppStart }) => reportAppStart())
 
     const initializeApp = async () => {

@@ -13,10 +13,12 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CloseBehaviorGuard } from '@/components/close-behavior-guard'
+import { useAppLaunchPrompt } from '@/components/app-launch'
 
 export function AppLockGate({ children }: { children: ReactNode }) {
   const t = useTranslations('appLock')
   const [state, setState] = useState<'loading' | 'locked' | 'open' | 'error'>('loading')
+  useAppLaunchPrompt(state === 'locked' || state === 'error')
   const [password, setPassword] = useState('')
   const [rememberForDay, setRememberForDay] = useState(false)
   const [error, setError] = useState('')
@@ -73,10 +75,12 @@ export function AppLockGate({ children }: { children: ReactNode }) {
   }
 
   if (state === 'open') return children
+  const guardClose = isTauri() && getCurrentWindow().label === 'main'
+  if (state === 'loading') return guardClose ? <CloseBehaviorGuard /> : null
 
   return (
-    <main className="flex h-dvh items-center justify-center overflow-y-auto bg-background p-6 text-foreground">
-      {isTauri() && getCurrentWindow().label === 'main' && <CloseBehaviorGuard />}
+    <main className="flex h-dvh items-center justify-center overflow-y-auto bg-background px-[max(1.5rem,env(safe-area-inset-left),env(safe-area-inset-right))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-foreground">
+      {guardClose && <CloseBehaviorGuard />}
       <Card className="my-auto w-full max-w-md overflow-hidden border-foreground/10 shadow-xl shadow-foreground/5">
         <CardHeader className="items-center gap-4 px-8 pt-10 text-center sm:px-10 sm:pt-12">
           <Image src="/app-icon.png" alt="NoteGen" width={64} height={64}
@@ -84,7 +88,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
           <div className="flex flex-col items-center gap-2">
             <CardTitle className="text-2xl tracking-tight">{t('title')}</CardTitle>
             <CardDescription className="max-w-xs leading-relaxed">
-              {state === 'loading' ? t('loading') : t('unlockDescription')}
+              {t('unlockDescription')}
             </CardDescription>
           </div>
         </CardHeader>
@@ -94,7 +98,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
               <FieldError>{t('error')}</FieldError>
               <Button onClick={() => void initialize()}>{t('retry')}</Button>
             </FieldGroup>
-          ) : state === 'locked' ? (
+          ) : (
             <form onSubmit={unlock}>
               <FieldGroup className="gap-5">
                 <Field data-invalid={!!error}>
@@ -118,7 +122,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
                 </Button>
               </FieldGroup>
             </form>
-          ) : null}
+          )}
         </CardContent>
       </Card>
     </main>

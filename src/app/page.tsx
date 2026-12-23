@@ -1,4 +1,5 @@
 'use client'
+import { mobileLaunchRoute } from '@/lib/mobile-routes'
 import { Store } from '@tauri-apps/plugin-store'
 import { useRouter  } from 'next/navigation'
 import { useEffect } from 'react'
@@ -16,12 +17,7 @@ export default function Home() {
     }
     
     if (isMobileDevice()) {
-      // 移动端逻辑
-      if (currentPage?.includes('/mobile')) {
-        router.push(currentPage || '/mobile/chat')
-      } else {
-        router.push('/mobile/chat')
-      }
+      router.replace(mobileLaunchRoute(currentPage))
     } else {
       // PC 端逻辑：将旧路径重定向到新的 /core/main
       if (
@@ -42,6 +38,9 @@ export default function Home() {
     }
   }
   useEffect(() => {
-    init()
-  }, [])
+    void init().catch(error => {
+      console.error('Failed to restore launch page:', error)
+      router.replace(isMobileDevice() ? '/mobile/chat' : '/core/main')
+    })
+  }, [router])
 }

@@ -341,6 +341,51 @@ html, body {
   overflow: hidden;
 }
 
+.app-launch {
+  display: grid;
+  transition: opacity 160ms ease-out;
+}
+
+.app-launch[data-ready] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-launch-brand {
+    animation: app-launch-in 220ms cubic-bezier(.2, .8, .2, 1) 160ms backwards;
+  }
+
+  .app-launch-track::after {
+    content: '';
+    display: block;
+    width: 45%;
+    height: 100%;
+    border-radius: inherit;
+    background: hsl(var(--foreground) / 0.55);
+    animation: app-launch-progress 950ms ease-in-out infinite;
+  }
+
+  .app-launch[data-ready] .app-launch-brand {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes app-launch-in {
+  from { opacity: 0; transform: scale(.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes app-launch-progress {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(225%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-launch { transition: none; }
+  .app-launch-track { display: none; }
+}
+
 @media (max-width: 639px) {
   .mobile-setting-screen [data-slot="item"] {
     min-width: 0;
@@ -849,7 +894,7 @@ ol {
 
 /* 错误提示出现时加宽桌面端消息栈，保持卡片对齐并留出窗口边距。 */
 @media (min-width: 640px) {
-  [data-sonner-toaster].toaster:has([data-sonner-toast][data-type="error"]) {
+  html:not(.mobile-app-active) [data-sonner-toaster].toaster:has([data-sonner-toast][data-type="error"]) {
     --width: min(560px, calc(100vw - 48px)) !important;
   }
 }

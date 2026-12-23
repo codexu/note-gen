@@ -3,7 +3,8 @@
 import { composingKey, desktopShortcutBlocked } from '@/lib/desktop-keyboard'
 import { FileOperationDialogs } from './main/file/file-operation-dialogs'
 import { CloseBehaviorGuard } from "@/components/close-behavior-guard"
-import useSettingStore from "@/stores/setting"
+import useSettingStore, { useSettingsHydrationStore } from "@/stores/setting"
+import { useAppLaunchReady } from '@/components/app-launch'
 import { useEffect, useRef, useState } from "react";
 import { initAllDatabases } from "@/db"
 import dayjs from "dayjs"
@@ -77,8 +78,35 @@ export default function RootLayout({
   const t = useTranslations()
   const { toast } = useToast()
   const [pluginsReady, setPluginsReady] = useState(false)
+  const [startupFailed, setStartupFailed] = useState(false)
+  const [appearanceReady, setAppearanceReady] = useState(false)
+  const setupHydrated = useInitialSetupStore(state => state.hydrated)
   const setupVisible = useInitialSetupStore(state => state.visible)
   const showSetup = pluginsReady && setupVisible
+  useAppLaunchReady(startupFailed || (setupHydrated && (setupVisible ? pluginsReady : appearanceReady)))
+
+  useEffect(() => {
+    let cancelled = false
+    // Full settings hydration can wait for remote model configuration. Restore
+    // just the local appearance before revealing an existing user's workspace.
+    async function restoreAppearance() {
+      const store = await Store.load('store.json')
+      const [scale, font, colors] = await Promise.all([
+        store.get<number>('uiScale'),
+        store.get<string>('appFontFamily'),
+        store.get<typeof customThemeColors>('customThemeColors'),
+      ])
+      if (cancelled || useSettingsHydrationStore.getState().status !== 'loading') return
+      useSettingStore.setState(state => ({
+        uiScale: scale ?? state.uiScale,
+        appFontFamily: font ?? state.appFontFamily,
+        customThemeColors: colors ?? state.customThemeColors,
+      }))
+    }
+    void restoreAppearance().catch(error => console.error('Failed to restore appearance:', error))
+      .finally(() => { if (!cancelled) setAppearanceReady(true) })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -355,6 +383,7 @@ export default function RootLayout({
     let stopShowWindow: (() => void) | undefined
     let stopWiki: (() => void) | undefined
 
+    void useInitialSetupStore.getState().hydrate()
     void reportAppStart()
 
     const initializeApp = async () => {
@@ -411,6 +440,7 @@ export default function RootLayout({
         if (cancelled) return
         checkForUpdates()
       } catch (error) {
+        if (!cancelled) setStartupFailed(true)
         console.error('Failed to initialize app core:', error)
       }
     }

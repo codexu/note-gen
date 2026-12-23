@@ -10,6 +10,27 @@ import {
 
 export const PROVIDER_TEMPLATE_CACHE_KEY = 'providerTemplatesCache'
 
+// Keep the template key stable so older clients also match the renamed provider.
+export function migrateWnapiProvider(config: AiConfig): AiConfig {
+  if (config.templateSource === 'custom' || (config.templateKey || config.key) !== 'nftai') {
+    return config
+  }
+
+  const oldEndpoint = config.baseURL === 'https://api.nftai.fun/v1' || config.baseURL === 'https://api.nftai.fun/v1/'
+  const title = config.title.replace(/^NFTAI(?=( \(Copy\))*$)/, '涡牛API')
+  if (!oldEndpoint && title === config.title && config.apiKeyUrl !== 'https://api.nftai.fun/register?aff=NOTE-GEN') {
+    return config
+  }
+
+  return {
+    ...config,
+    title,
+    baseURL: oldEndpoint ? 'https://api.wnapi.com/v1' : config.baseURL,
+    apiKeyUrl: 'https://api.wnapi.com/register?aff=NOTE-GEN',
+    icon: 'https://files.seeusercontent.com/2026/12/23/tOs6/pasted-image-1798023769189.webp',
+  }
+}
+
 export interface ProviderTemplateCache {
   configKey?: ConfigCenterConfigKey
   versionCode?: number
@@ -119,7 +140,7 @@ function matchProviderTemplate({
 }
 
 function mapRemoteTemplates(content: ProviderTemplateCache['content'] | undefined): AiConfig[] {
-  const templates = normalizeProviderTemplatesPayload(content)
+  const templates = normalizeProviderTemplatesPayload(content).map(migrateWnapiProvider)
 
   return templates.map((template: AiConfig) => ({
     ...template,

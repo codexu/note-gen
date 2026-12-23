@@ -16,6 +16,7 @@ import { getNormalizedImageHosting } from '@/lib/image-hosting-config'
 import { normalizeDictationMode, normalizeSpeechMode } from '@/lib/speech/preferences'
 import type { DictationMode, SpeechMode } from '@/lib/speech/types'
 import { applyNoteGenDefaultConfig, loadNoteGenDefaultConfig } from '@/lib/ai/notegen-default-models-runtime'
+import { migrateWnapiProvider } from '@/lib/ai/provider-templates-runtime'
 import { excludeBuiltInOpenAIProviders, isMainlandChinaAppStore } from '@/lib/ai/storefront-policy'
 import { enqueueAutoDataSync, isAutoDataSyncApplyingRemote } from '@/lib/sync/auto-data-sync-queue'
 import type { InitialDataSyncStrategy } from '@/lib/sync/auto-data-sync-queue'
@@ -872,7 +873,11 @@ const useSettingStore = create<SettingState>((set, get) => ({
 
     // 初始化默认的NoteGen模型配置
     if (!supportsNoteGenModels()) await flushIosModelEdits()
-    const storedAiModelList = (await store.get('aiModelList') as AiConfig[]) || []
+    const savedProviders = await store.get<AiConfig[]>('aiModelList') ?? []
+    const storedAiModelList = savedProviders.map(migrateWnapiProvider)
+    if (storedAiModelList.some((config, index) => config !== savedProviders[index])) {
+      await store.set('aiModelList', storedAiModelList)
+    }
     const existingAiModelList = await isMainlandChinaAppStore()
       ? excludeBuiltInOpenAIProviders(storedAiModelList)
       : storedAiModelList

@@ -29,10 +29,10 @@
     },
     {
       "key": "nftai",
-      "title": "NFTAI",
-      "baseURL": "https://api.nftai.fun/v1",
-      "apiKeyUrl": "https://api.nftai.fun/register?aff=NOTE-GEN",
-      "icon": "https://files.seeusercontent.com/2026/12/11/5rnU/pasted-image-1796975470577.webp",
+      "title": "涡牛API",
+      "baseURL": "https://api.wnapi.com/v1",
+      "apiKeyUrl": "https://api.wnapi.com/register?aff=NOTE-GEN",
+      "icon": "https://files.seeusercontent.com/2026/12/23/tOs6/pasted-image-1798023769189.webp",
       "promotion": "注册赠¥2.88",
       "enabled": true
     },

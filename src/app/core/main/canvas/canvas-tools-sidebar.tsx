@@ -181,7 +181,7 @@ export function CanvasToolsSidebar({
         className={cn(
           'flex shrink-0 items-center bg-background',
           mobile
-            ? 'h-14 w-full flex-row border-b px-1'
+            ? 'h-14 w-full flex-row overflow-x-auto overscroll-x-contain border-b px-1 scrollbar-hide'
             : 'w-12 flex-col gap-1 rounded-xl border p-1 shadow-sm'
         )}
       >
@@ -277,6 +277,7 @@ export function CanvasToolsSidebar({
               type="button"
               variant="ghost"
               size="icon-sm"
+              data-mobile-dismiss={mobile ? '' : undefined}
               aria-label={t('toolbox.close')}
               onClick={() => {
                 setPanel(null)
@@ -299,7 +300,7 @@ export function CanvasToolsSidebar({
                           key={`${group.id}-${item.type}`}
                           type="button"
                           variant="outline"
-                          draggable
+                          draggable={!mobile}
                           className="h-10 min-w-0 justify-start gap-2 px-3 font-normal"
                           onClick={() => insertNode(item.type)}
                           onDragStart={(event) => {
@@ -327,7 +328,7 @@ export function CanvasToolsSidebar({
                       type="button"
                       variant="outline"
                       className="min-w-0 flex-1 justify-start"
-                      draggable
+                      draggable={!mobile}
                       onClick={() => {
                         onInsertCustomComponent(component)
                         setPanel(null)

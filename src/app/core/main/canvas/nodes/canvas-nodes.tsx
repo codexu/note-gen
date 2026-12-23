@@ -102,6 +102,7 @@ const EditableLabel = memo(function EditableLabel({ id, value, className }: { id
           event.stopPropagation()
           setEditing(true)
         }}
+        data-canvas-label
         aria-label="Node label"
       >
         {value}
@@ -518,7 +519,7 @@ export const GroupCanvasNode = memo(function GroupCanvasNode({ id, data, selecte
   return (
     <div style={nodeStyle(data)} className={cn('relative size-full rounded-2xl border border-dashed bg-muted/30', previewClassName(data.previewState))}>
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !data.locked}
         minWidth={240}
         minHeight={160}
         onResizeStart={() => emitter.emit('canvas-history-checkpoint')}
@@ -539,7 +540,7 @@ export const ChartCanvasNode = memo(function ChartCanvasNode({ data, selected }:
     <div className="relative size-full min-h-64 min-w-80">
       <ConnectionHandles />
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !data.locked}
         minWidth={360}
         minHeight={260}
         onResizeStart={() => emitter.emit('canvas-history-checkpoint')}
@@ -605,7 +606,7 @@ export const FreehandNode = memo(function FreehandNode({ id, data, selected }: N
   return (
     <div className="relative size-full">
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !data.locked}
         minWidth={4}
         minHeight={4}
         onResizeStart={() => emitter.emit('canvas-history-checkpoint')}

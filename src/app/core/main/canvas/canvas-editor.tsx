@@ -1,5 +1,8 @@
 'use client'
 
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useMobileCanvasGestures } from './use-mobile-canvas-gestures'
+import { MobileCanvasBar, MobileInsertDrawer, MobileLabelDrawer, type LabelDraft, type InsertionPoint } from './mobile-canvas-controls'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -260,16 +263,34 @@ function cloneSnapshot(nodes: FlowCanvasNode[], edges: Edge[]): CanvasSnapshot {
   return structuredClone({ nodes, edges })
 }
 
+function serializeEdge(edge: Edge) {
+  return {
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+    ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
+    label: typeof edge.label === 'string' ? edge.label : undefined,
+    type: edge.type,
+  }
+}
+
+function canWire(node: FlowCanvasNode) {
+  return !node.data.locked && node.connectable !== false && !['freehand', 'group', 'text'].includes(node.type)
+}
+
+function hasLinkedContent(node: FlowCanvasNode) {
+  return node.type === 'link' || (node.type === 'record' && node.data.recordType === 'link')
+}
+
+function canEditLabel(node: FlowCanvasNode) {
+  return !node.data.locked && !['freehand', 'image', 'note', 'chart'].includes(node.type)
+}
+
 function serializeHistorySnapshot(snapshot: CanvasSnapshot): CanvasHistorySnapshot {
   return {
     nodes: serializeNodes(snapshot.nodes),
-    edges: snapshot.edges.map(edge => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      label: typeof edge.label === 'string' ? edge.label : undefined,
-      type: edge.type,
-    })),
+    edges: snapshot.edges.map(serializeEdge),
   }
 }
 
@@ -319,6 +340,8 @@ function havePersistentEdgesChanged(previous: Edge[], current: Edge[]) {
       || prior.id !== edge.id
       || prior.source !== edge.source
       || prior.target !== edge.target
+      || prior.sourceHandle !== edge.sourceHandle
+      || prior.targetHandle !== edge.targetHandle
       || prior.label !== edge.label
       || prior.type !== edge.type
   })
@@ -370,7 +393,15 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const [canRedo, setCanRedo] = useState(Boolean(initialHistory?.redo.length))
   const [hasClipboard, setHasClipboard] = useState(false)
   const [hasStyleClipboard, setHasStyleClipboard] = useState(false)
-  const [mobileSelectionCommitted, setMobileSelectionCommitted] = useState(false)
+  const [multi, setMulti] = useState(false)
+  const [wireSource, setWireSource] = useState<string | null>(null)
+  const [labelDraft, setLabelDraft] = useState<LabelDraft | null>(null)
+  const [insertPoint, setInsertPoint] = useState<InsertionPoint | null>(null)
+  const [brushOpen, setBrushOpen] = useState(false)
+  const lastTap = useRef({ id: '', time: 0 })
+  const [erasures, setErasures] = useState<Set<string> | null>(null)
+  const inkPointer = useRef<number | null>(null)
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false)
   const [chartEditorOpen, setChartEditorOpen] = useState(false)
   const [toolPanelOpen, setToolPanelOpen] = useState(false)
   const [editingChartNodeId, setEditingChartNodeId] = useState<string | null>(null)
@@ -409,12 +440,6 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const pasteOffsetRef = useRef(0)
   const resizingRef = useRef(false)
   const freehandWidthHistoryRef = useRef(false)
-  const mobileNodePinchRef = useRef<{
-    initialDistance: number
-    initialZoom: number
-    anchor: Pick<CanvasPoint, 'x' | 'y'>
-    bounds: DOMRect
-  } | null>(null)
   const groupDragRef = useRef<{
     groupId: string
     start: { x: number; y: number }
@@ -444,7 +469,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const selectedNodeCount = nodes.filter(node => node.selected).length
   const selectedEdgeCount = edges.filter(edge => edge.selected).length
   const selectedCount = selectedNodeCount + selectedEdgeCount
-  const selectionToolsVisible = selectedCount > 0 && (!mobile || mobileSelectionCommitted)
+  const selectionToolsVisible = selectedCount > 0 && (!mobile || mobileInspectorOpen)
   const selectedNodesAreLocked = selectedNodeCount > 0
     && nodes.filter(node => node.selected).every(node => node.data.locked)
   const selectedFreehandNodes = nodes.filter(node => node.selected && node.type === 'freehand')
@@ -522,7 +547,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     })
   }, [activeCanvasId, canvasId, edges, nodes, projects, setCanvasSelectionContext, t])
 
-  if (mobile && mobileSelectionCommitted && (selectedCount === 0 || tool !== 'select')) setMobileSelectionCommitted(false)
+  if (mobile && mobileInspectorOpen && (selectedCount === 0 || tool !== 'select')) setMobileInspectorOpen(false)
 
   useEffect(() => {
     if (mobile) return
@@ -572,13 +597,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const currentDocument: CanvasDocument = {
       ...document,
       nodes: serializeNodes(nodes),
-      edges: edges.map(edge => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        label: typeof edge.label === 'string' ? edge.label : undefined,
-        type: edge.type,
-      })),
+      edges: edges.map(serializeEdge),
     }
     const result = applyCanvasOperations(currentDocument, agentPreviewOperations).document
     const currentNodeMap = new Map(currentDocument.nodes.map(node => [node.id, node]))
@@ -639,18 +658,27 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     }
     return { nodes: previewNodes, edges: previewEdges }
   }, [agentPreviewOperations, document, edges, nodes])
-  const displayNodes = previewSnapshot?.nodes || nodes
-  const displayEdges = previewSnapshot?.edges || edges
+  const displayEdges = useMemo(() => {
+    const entries = previewSnapshot?.edges ?? edges
+    return mobile ? entries.map(edge => ({ ...edge, interactionWidth: Math.min(64, 30 / safeViewportZoom) })) : entries
+  }, [edges, mobile, previewSnapshot, safeViewportZoom])
 
   useEffect(() => {
     if (!document || !isActive) return
+    if (mobile) {
+      suppressViewportPersistRef.current = false
+      return
+    }
     const preferenceKey = `${canvasId}:${canvasDefaultZoom}`
     if (appliedDefaultZoomRef.current === preferenceKey) return
     appliedDefaultZoomRef.current = preferenceKey
     const currentViewport = getViewport()
     // The initial viewport already uses this zoom. Animating a no-op while
     // a tab has no layout can produce invalid intermediate transforms.
-    if (isFiniteCanvasViewport(currentViewport) && currentViewport.zoom === canvasDefaultZoom) return
+    if (isFiniteCanvasViewport(currentViewport) && currentViewport.zoom === canvasDefaultZoom) {
+      suppressViewportPersistRef.current = false
+      return
+    }
     suppressViewportPersistRef.current = true
     const safeViewport = isFiniteCanvasViewport(currentViewport)
       ? currentViewport
@@ -663,7 +691,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         suppressViewportPersistRef.current = false
       })
     })
-  }, [canvasDefaultZoom, canvasId, document, getViewport, isActive, setViewport])
+  }, [canvasDefaultZoom, canvasId, document, getViewport, isActive, mobile, setViewport])
 
   useEffect(() => {
     if (!document || !isActive || viewportIsFinite) return
@@ -785,13 +813,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const nextDocument: CanvasDocument = {
       ...document,
       nodes: serializeNodes(nodes),
-      edges: edges.map(edge => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        label: typeof edge.label === 'string' ? edge.label : undefined,
-        type: edge.type,
-      })),
+      edges: edges.map(serializeEdge),
       viewport: getViewport(),
     }
     pendingDocumentRef.current = nextDocument
@@ -921,9 +943,20 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }, [onEdgesChange, pushHistory])
 
   const onConnect = useCallback((connection: Connection) => {
+    if (mobile && (connection.source === connection.target
+      || ![connection.source, connection.target].every(id => nodes.some(node => node.id === id && canWire(node))))) return
+    const next = addEdge({ ...connection, type: 'smoothstep' }, edges)
+    if (next.length === edges.length) {
+      if (mobile) toast(t('mobile.duplicateWire'))
+      return
+    }
     pushHistory()
-    setEdges(current => addEdge({ ...connection, type: 'smoothstep' }, current))
-  }, [pushHistory, setEdges])
+    setEdges(next)
+    if (mobile) {
+      setWireSource(null)
+      mobileHaptic('success')
+    }
+  }, [edges, mobile, nodes, pushHistory, setEdges, t])
 
   const getSelectedSnapshot = useCallback((): CanvasSnapshot | null => {
     const selectedNodes = nodes.filter(node => node.selected)
@@ -951,6 +984,9 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const pastedNodes = snapshot.nodes.map(node => ({
       ...structuredClone(node),
       id: idMap.get(node.id) || crypto.randomUUID(),
+      ...(node.data.childIds && {
+        data: { ...structuredClone(node.data), childIds: node.data.childIds.flatMap(child => idMap.get(child) ?? []) },
+      }),
       position: { x: node.position.x + offset, y: node.position.y + offset },
       selected: true,
     }))
@@ -1072,8 +1108,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }, [canvasId, copySelection, deleteSelection, duplicateSelection, fitView, mobile, pasteSelection, redo, selectAll, undo])
 
   const completeNodeInsertion = useCallback(() => {
-    if (canvasInsertBehavior === 'select') setTool('select')
-  }, [canvasInsertBehavior, setTool])
+    if (mobile) {
+      setMobileInspectorOpen(false)
+      setWireSource(null)
+      setMulti(false)
+      mobileHaptic('success')
+    }
+    if (mobile || canvasInsertBehavior === 'select') setTool('select')
+  }, [canvasInsertBehavior, mobile, setTool])
 
   const getNodeLabel = useCallback((nodeType: InsertableCanvasNodeType) => {
     const definition = CANVAS_SHAPE_DEFINITIONS.find(item => item.type === nodeType)
@@ -1084,11 +1126,22 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     nodeType: InsertableCanvasNodeType,
     clientX: number,
     clientY: number,
-    options: { select?: boolean; sourceId?: string } = {}
+    options: Omit<InsertionPoint, 'x' | 'y'> & { select?: boolean; stagger?: boolean } = {}
   ) => {
     pushHistory()
     const position = screenToFlowPosition({ x: clientX, y: clientY })
     const size = getCanvasNodeDefaultSize(nodeType)
+    if (mobile) {
+      position.x -= size.width / 2
+      position.y -= size.height / 2
+      if (options.stagger) {
+        for (let i = 0; i < 5 && nodes.some(node => Math.hypot(node.position.x - position.x, node.position.y - position.y) < 12); i++) {
+          position.x += 24
+          position.y += 24
+        }
+      }
+      if (options.select) setEdges(current => current.map(edge => ({ ...edge, selected: false })))
+    }
     const id = crypto.randomUUID()
     setNodes(current => [...current.map(node => options.select ? { ...node, selected: false } : node), {
       id,
@@ -1098,25 +1151,29 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       selected: options.select,
       data: { label: getNodeLabel(nodeType) },
     }])
-    if (options.sourceId) {
+    const from = options.sourceId
+    if (from) {
       setEdges(current => addEdge({
         id: crypto.randomUUID(),
-        source: options.sourceId!,
-        target: id,
+        source: options.reverse ? id : from,
+        target: options.reverse ? from : id,
+        sourceHandle: options.reverse ? null : options.handleId ?? null,
+        targetHandle: options.reverse ? options.handleId ?? null : null,
         type: 'smoothstep',
       }, current))
     }
     completeNodeInsertion()
-  }, [completeNodeInsertion, getNodeLabel, pushHistory, screenToFlowPosition, setEdges, setNodes])
+  }, [completeNodeInsertion, getNodeLabel, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes])
 
   const addNode = useCallback((nodeType: InsertableCanvasNodeType) => {
-    const bounds = containerRef.current?.getBoundingClientRect()
+    const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
     insertNodeAtScreenPosition(
       nodeType,
       bounds ? bounds.left + bounds.width / 2 : window.innerWidth / 2,
-      bounds ? bounds.top + bounds.height / 2 : window.innerHeight / 2
+      bounds ? bounds.top + bounds.height / 2 : window.innerHeight / 2,
+      { select: mobile, stagger: mobile }
     )
-  }, [insertNodeAtScreenPosition])
+  }, [insertNodeAtScreenPosition, mobile])
 
   const insertCustomComponentAtScreenPosition = useCallback((
     component: CanvasCustomComponent,
@@ -1129,9 +1186,18 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const minX = Math.min(...component.nodes.map(node => node.position.x))
     const minY = Math.min(...component.nodes.map(node => node.position.y))
     const idMap = new Map(component.nodes.map(node => [node.id, crypto.randomUUID()]))
+    if (mobile) {
+      const maxX = Math.max(...component.nodes.map(node => node.position.x + (node.width ?? getCanvasNodeDefaultSize(node.type).width)))
+      const maxY = Math.max(...component.nodes.map(node => node.position.y + (node.height ?? getCanvasNodeDefaultSize(node.type).height)))
+      origin.x -= (maxX - minX) / 2
+      origin.y -= (maxY - minY) / 2
+    }
     const nextNodes = component.nodes.map(node => ({
       ...structuredClone(node),
       id: idMap.get(node.id) || crypto.randomUUID(),
+      ...(node.data.childIds && {
+        data: { ...structuredClone(node.data), childIds: node.data.childIds.flatMap(child => idMap.get(child) ?? []) },
+      }),
       position: {
         x: origin.x + node.position.x - minX,
         y: origin.y + node.position.y - minY,
@@ -1149,10 +1215,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setNodes(current => [...current.map(node => ({ ...node, selected: false })), ...nextNodes])
     setEdges(current => [...current.map(edge => ({ ...edge, selected: false })), ...nextEdges])
     completeNodeInsertion()
-  }, [completeNodeInsertion, pushHistory, screenToFlowPosition, setEdges, setNodes])
+  }, [completeNodeInsertion, mobile, pushHistory, screenToFlowPosition, setEdges, setNodes])
 
   const insertCustomComponent = useCallback((component: CanvasCustomComponent) => {
-    const bounds = containerRef.current?.getBoundingClientRect()
+    const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
     insertCustomComponentAtScreenPosition(
       component,
       bounds ? bounds.left + bounds.width / 2 : window.innerWidth / 2,
@@ -1240,10 +1306,19 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       )
       await loadFileTree({ skipRemoteSync: true })
       pushHistory()
-      const position = screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-      setNodes(current => [...current, {
+      const bounds = mobile && containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
+      const position = screenToFlowPosition(bounds
+        ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
+        : { x: window.innerWidth / 2, y: window.innerHeight / 2 })
+      if (mobile) {
+        position.x -= 128
+        position.y -= 80
+        setEdges(current => current.map(edge => ({ ...edge, selected: false })))
+      }
+      setNodes(current => [...current.map(node => mobile ? { ...node, selected: false } : node), {
         id: crypto.randomUUID(),
         type: 'image',
+        selected: mobile,
         position,
         data: { label: imageName, imagePath: relativePath },
       }])
@@ -1252,7 +1327,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       console.error('Failed to insert image into canvas:', error)
       toast.error(t('selection.imagePasteError'))
     }
-  }, [completeNodeInsertion, loadFileTree, mobile, pushHistory, screenToFlowPosition, setNodes, t])
+  }, [completeNodeInsertion, loadFileTree, mobile, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
 
   const openChartCreator = useCallback(() => {
     setEditingChartNodeId(null)
@@ -1287,10 +1362,15 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           : node
       )))
     } else {
-      const position = screenToFlowPosition({
-        x: window.innerWidth / 2,
-        y: window.innerHeight / 2,
-      })
+      const bounds = mobile && containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
+      const position = screenToFlowPosition(bounds
+        ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
+        : { x: window.innerWidth / 2, y: window.innerHeight / 2 })
+      if (mobile) {
+        position.x -= 260
+        position.y -= 170
+        setEdges(current => current.map(edge => ({ ...edge, selected: false })))
+      }
       setNodes(current => [
         ...current.map(node => ({ ...node, selected: false })),
         {
@@ -1410,7 +1490,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         chartGenerationRef.current.delete(nodeId)
       }
     })
-  }, [completeNodeInsertion, editingChartNodeId, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
+  }, [completeNodeInsertion, editingChartNodeId, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
 
   useEffect(() => () => {
     chartGenerationRef.current.forEach(controller => controller.abort())
@@ -1461,18 +1541,18 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }, [canvasId, completeNodeInsertion, loadFileTree, pushHistory, screenToFlowPosition, setNodes, t])
 
   const alignSelection = useCallback((axis: 'horizontal' | 'vertical') => {
-    const selected = nodes.filter(node => node.selected)
+    const selected = nodes.filter(node => node.selected && !node.data.locked)
     if (selected.length < 2) return
     pushHistory()
     if (axis === 'horizontal') {
       const centerY = selected.reduce((sum, node) => sum + node.position.y + (node.measured?.height || node.height || 56) / 2, 0) / selected.length
-      setNodes(current => current.map(node => node.selected ? {
+      setNodes(current => current.map(node => node.selected && !node.data.locked ? {
         ...node,
         position: { ...node.position, y: centerY - (node.measured?.height || node.height || 56) / 2 },
       } : node))
     } else {
       const centerX = selected.reduce((sum, node) => sum + node.position.x + (node.measured?.width || node.width || 180) / 2, 0) / selected.length
-      setNodes(current => current.map(node => node.selected ? {
+      setNodes(current => current.map(node => node.selected && !node.data.locked ? {
         ...node,
         position: { ...node.position, x: centerX - (node.measured?.width || node.width || 180) / 2 },
       } : node))
@@ -1480,7 +1560,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }, [nodes, pushHistory, setNodes])
 
   const distributeSelection = useCallback((axis: 'horizontal' | 'vertical') => {
-    const selected = nodes.filter(node => node.selected)
+    const selected = nodes.filter(node => node.selected && !node.data.locked)
     if (selected.length < 3) return
     pushHistory()
     const sorted = [...selected].sort((left, right) => axis === 'horizontal'
@@ -1522,10 +1602,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const editSelectedEdgeLabel = useCallback(() => {
     const selected = edges.find(edge => edge.selected)
     if (!selected) return
+    if (mobile) {
+      setLabelDraft({ kind: 'edge', id: selected.id, original: typeof selected.label === 'string' ? selected.label : '' })
+      return
+    }
     setEditingEdgeId(selected.id)
     setEdgeLabelDraft(typeof selected.label === 'string' ? selected.label : '')
     setEdgeEditorOpen(true)
-  }, [edges, setEditingEdgeId, setEdgeLabelDraft, setEdgeEditorOpen])
+  }, [edges, mobile, setEditingEdgeId, setEdgeLabelDraft, setEdgeEditorOpen])
 
   const saveEdgeLabel = useCallback(() => {
     if (!editingEdgeId) return
@@ -1595,13 +1679,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       })),
       edges: edges
         .filter(edge => selectedIds.has(edge.source) && selectedIds.has(edge.target))
-        .map(edge => ({
-          id: edge.id,
-          source: edge.source,
-          target: edge.target,
-          label: typeof edge.label === 'string' ? edge.label : undefined,
-          type: edge.type,
-        })),
+        .map(serializeEdge),
       createdAt: Date.now(),
     }
     const next = [component, ...customComponents]
@@ -1986,13 +2064,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const getCurrentDocument = useCallback((): CanvasDocument => ({
     ...document,
     nodes: serializeNodes(nodes),
-    edges: edges.map(edge => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      label: typeof edge.label === 'string' ? edge.label : undefined,
-      type: edge.type,
-    })),
+    edges: edges.map(serializeEdge),
     viewport: getViewport(),
   }), [document, edges, getViewport, nodes])
 
@@ -2066,25 +2138,24 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const drawOverlayEnabled = tool === 'pen' || tool === 'highlighter' || tool === 'eraser'
 
   const eraseAtPoint = useCallback((point: { x: number; y: number }) => {
-    setNodes(current => current.filter(node => {
-      if (node.type !== 'freehand' || erasingIdsRef.current.has(node.id)) return true
+    const ids = erasingIdsRef.current
+    const previous = ids.size
+    for (const node of nodes) {
+      if (node.data.locked || node.type !== 'freehand' || ids.has(node.id)) continue
       const width = node.measured?.width || node.width || node.data.width || 0
       const height = node.measured?.height || node.height || node.data.height || 0
-      const hit = point.x >= node.position.x - 8 && point.x <= node.position.x + width + 8
-        && point.y >= node.position.y - 8 && point.y <= node.position.y + height + 8
-      if (hit) erasingIdsRef.current.add(node.id)
-      return !hit
-    }))
-  }, [setNodes])
+      if (point.x >= node.position.x - 8 && point.x <= node.position.x + width + 8
+        && point.y >= node.position.y - 8 && point.y <= node.position.y + height + 8) ids.add(node.id)
+    }
+    if (previous !== ids.size) setErasures(new Set(ids))
+  }, [nodes])
 
   const handleDrawingPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!drawOverlayEnabled) return
+    if (!drawOverlayEnabled || !event.isPrimary) return
+    inkPointer.current = event.pointerId
     beginCanvasLocalInteraction(canvasId, 'drawing')
     event.currentTarget.setPointerCapture(event.pointerId)
-    if (tool === 'eraser') {
-      pushHistory()
-      erasingIdsRef.current.clear()
-    }
+    erasingIdsRef.current.clear()
     const bounds = event.currentTarget.getBoundingClientRect()
     const localPoint = { x: event.clientX - bounds.left, y: event.clientY - bounds.top, pressure: event.pressure || 0.5 }
     const flowPoint = screenToFlowPosition({ x: event.clientX, y: event.clientY })
@@ -2092,10 +2163,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     if (tool === 'eraser') eraseAtPoint(flowPoint)
     setDrawingPoints([localPoint])
     drawingFlowPointsRef.current = [point]
-  }, [canvasId, drawOverlayEnabled, eraseAtPoint, pushHistory, screenToFlowPosition, tool, setDrawingPoints])
+  }, [canvasId, drawOverlayEnabled, eraseAtPoint, screenToFlowPosition, tool, setDrawingPoints])
 
   const handleDrawingPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+    if (inkPointer.current !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return
     const bounds = event.currentTarget.getBoundingClientRect()
     const pressure = event.pressure || 0.5
     const localPoint = { x: event.clientX - bounds.left, y: event.clientY - bounds.top, pressure }
@@ -2115,9 +2186,18 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }, [activeBrushStyle, drawingPoints, eraseAtPoint, screenToFlowPosition, tool, setDrawingPoints, setPreviewPath])
 
   const handleDrawingPointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+    if (inkPointer.current !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+    inkPointer.current = null
     event.currentTarget.releasePointerCapture(event.pointerId)
-    if (tool !== 'eraser' && drawingFlowPointsRef.current.length > 0) {
+    if (tool === 'eraser') {
+      const removed = new Set(erasingIdsRef.current)
+      if (removed.size) {
+        pushHistory()
+        setNodes(current => current.filter(node => node.data.locked || !removed.has(node.id)))
+        setEdges(current => current.filter(edge => !removed.has(edge.source) && !removed.has(edge.target)))
+      }
+      setErasures(null)
+    } else if (drawingFlowPointsRef.current.length > 0) {
       const completedPoints = drawingFlowPointsRef.current.map(point => ({ ...point }))
       const geometry = createFreehandGeometry(completedPoints, activeBrushStyle)
       if (geometry) {
@@ -2147,11 +2227,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     drawingFlowPointsRef.current = []
     setPreviewPath('')
     endCanvasLocalInteraction(canvasId, 'drawing')
-  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setNodes, tool, setDrawingPoints, setPreviewPath])
+  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setEdges, setNodes, tool, setDrawingPoints, setPreviewPath])
 
   const persistViewport = useCallback((viewport: CanvasDocument['viewport']) => {
     if (!document || suppressViewportPersistRef.current || !isFiniteCanvasViewport(viewport)) return
-    const currentViewport = pendingDocumentRef.current?.viewport || document.viewport
+    const currentViewport = pendingDocumentRef.current?.viewport ?? lastStoreDocumentRef.current?.viewport ?? document.viewport
     if (
       currentViewport.x === viewport.x
       && currentViewport.y === viewport.y
@@ -2162,13 +2242,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const nextDocument: CanvasDocument = {
       ...(pendingDocumentRef.current || document),
       nodes: serializeNodes(nodes),
-      edges: edges.map(edge => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        label: typeof edge.label === 'string' ? edge.label : undefined,
-        type: edge.type,
-      })),
+      edges: edges.map(serializeEdge),
       viewport,
     }
     pendingDocumentRef.current = null
@@ -2176,97 +2250,154 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     updateDocument(canvasId, nextDocument)
   }, [canvasId, document, edges, nodes, updateDocument])
 
-  const persistGestureViewportRef = useRef(persistViewport)
+  function cancelInk() {
+    if (inkPointer.current === null) return
+    inkPointer.current = null
+    setErasures(null)
+    drawingFlowPointsRef.current = []
+    setDrawingPoints([])
+    setPreviewPath('')
+    endCanvasLocalInteraction(canvasId, 'drawing')
+  }
 
-  useEffect(() => {
-    persistGestureViewportRef.current = persistViewport
-  }, [persistViewport])
+  function clearMobileSelection() {
+    lastTap.current = { id: '', time: 0 }
+    setMulti(false)
+    setMobileInspectorOpen(false)
+    setWireSource(null)
+    setNodes(current => current.map(node => node.selected ? { ...node, selected: false } : node))
+    setEdges(current => current.map(edge => edge.selected ? { ...edge, selected: false } : edge))
+  }
 
-  useEffect(() => {
-    const container = containerRef.current
-    if (!mobile || !container) return
+  function dismissMobileAction() {
+    if (wireSource) setWireSource(null)
+    else if (mobileInspectorOpen) setMobileInspectorOpen(false)
+    else if (tool !== 'select') setTool('select')
+    else clearMobileSelection()
+  }
 
-    const getTouchMetrics = (touches: TouchList) => {
-      const first = touches[0]
-      const second = touches[1]
-      if (!first || !second) return null
-      return {
-        distance: Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY),
-        midpoint: {
-          x: (first.clientX + second.clientX) / 2,
-          y: (first.clientY + second.clientY) / 2,
-        },
+  function selectMobileTool(next: CanvasTool) {
+    if (mobile) {
+      cancelInk()
+      clearMobileSelection()
+      setBrushOpen(next === tool ? !brushOpen : false)
+    }
+    setTool(next)
+  }
+
+  const singleNode = selectedCount === 1 ? nodes.find(node => node.selected) : undefined
+  const singleEdge = selectedCount === 1 ? edges.find(edge => edge.selected) : undefined
+  const wireNode = wireSource ? nodes.find(node => node.id === wireSource && canWire(node)) : undefined
+  if (wireSource && !wireNode) setWireSource(null)
+
+  function editNode(node: FlowCanvasNode) {
+    if (node.data.locked) return
+    if (node.type === 'chart' && node.data.chartStatus !== 'loading') {
+      setEditingChartNodeId(node.id)
+      setChartEditorOpen(true)
+    } else if (canEditLabel(node)) {
+      setLabelDraft({ kind: 'node', id: node.id, original: node.data.label ?? '' })
+    }
+  }
+
+  function saveMobileLabel(value: string) {
+    if (!labelDraft || previewSnapshot) return false
+    const { id, kind, original } = labelDraft
+    if (value !== original) {
+      if (kind === 'node') {
+        const node = nodes.find(item => item.id === id)
+        if (!node || !canEditLabel(node) || (node.data.label ?? '') !== original) return false
+        pushHistory()
+        setNodes(current => current.map(item => item.id === id
+          ? { ...item, data: { ...item.data, label: value } } : item))
+      } else {
+        const edge = edges.find(item => item.id === id)
+        if (!edge || (edge.label ?? '') !== original) return false
+        pushHistory()
+        setEdges(current => current.map(item => item.id === id ? { ...item, label: value } : item))
       }
+      mobileHaptic('success')
     }
+    setLabelDraft(null)
+    return true
+  }
 
-    const handleTouchStart = (event: TouchEvent) => {
-      if (event.touches.length !== 2) return
-      const touchesNode = Array.from(event.touches).some(touch => (
-        touch.target instanceof Element && Boolean(touch.target.closest('.react-flow__node'))
-      ))
-      if (!touchesNode) return
-
-      const metrics = getTouchMetrics(event.touches)
-      const flowElement = container.querySelector<HTMLElement>('.react-flow')
-      if (!metrics || !flowElement || metrics.distance === 0) return
-
-      const bounds = flowElement.getBoundingClientRect()
-      const currentViewport = getViewport()
-      mobileNodePinchRef.current = {
-        initialDistance: metrics.distance,
-        initialZoom: currentViewport.zoom,
-        anchor: {
-          x: (metrics.midpoint.x - bounds.left - currentViewport.x) / currentViewport.zoom,
-          y: (metrics.midpoint.y - bounds.top - currentViewport.y) / currentViewport.zoom,
-        },
-        bounds,
-      }
-
-      event.preventDefault()
-      event.stopPropagation()
+  function tapNode(node: FlowCanvasNode, labelHit: boolean) {
+    if (!mobile || previewSnapshot || tool !== 'select') return
+    if (wireNode) {
+      if (node.id === wireNode.id) { setWireSource(null); return }
+      if (!canWire(node)) { toast(t('mobile.invalidTarget')); return }
+      const right = node.position.x >= wireNode.position.x + (wireNode.measured?.width ?? wireNode.width ?? 0)
+      onConnect({ source: wireNode.id, target: node.id, sourceHandle: right ? 'right' : null, targetHandle: right ? 'left' : null })
+      return
     }
-
-    const handleTouchMove = (event: TouchEvent) => {
-      const gesture = mobileNodePinchRef.current
-      if (!gesture || event.touches.length < 2) return
-      const metrics = getTouchMetrics(event.touches)
-      if (!metrics || metrics.distance === 0) return
-
-      const zoom = Math.min(2, Math.max(0.5, (
-        gesture.initialZoom * metrics.distance / gesture.initialDistance
-      )))
-      const midpoint = {
-        x: metrics.midpoint.x - gesture.bounds.left,
-        y: metrics.midpoint.y - gesture.bounds.top,
-      }
-
-      event.preventDefault()
-      void setViewport({
-        x: midpoint.x - gesture.anchor.x * zoom,
-        y: midpoint.y - gesture.anchor.y * zoom,
-        zoom,
-      })
+    setMobileInspectorOpen(false)
+    const now = performance.now()
+    if (!multi && lastTap.current.id === node.id && now - lastTap.current.time < 330) {
+      lastTap.current = { id: '', time: 0 }
+      if (labelHit || !hasLinkedContent(node)) editNode(node)
+      return
     }
+    lastTap.current = { id: node.id, time: now }
+    setNodes(current => current.map(item => {
+      if (item.id === node.id) return { ...item, selected: !multi || !item.selected }
+      return !multi && item.selected ? { ...item, selected: false } : item
+    }))
+    if (multi) mobileHaptic('selection')
+    else setEdges(current => current.map(edge => edge.selected ? { ...edge, selected: false } : edge))
+  }
 
-    const handleTouchEnd = (event: TouchEvent) => {
-      if (!mobileNodePinchRef.current || event.touches.length >= 2) return
-      mobileNodePinchRef.current = null
-      window.requestAnimationFrame(() => persistGestureViewportRef.current(getViewport()))
+  function tapPane(event: React.MouseEvent) {
+    if (!mobile || previewSnapshot || tool !== 'select') return
+    if (wireNode) {
+      setInsertPoint({ x: event.clientX, y: event.clientY, sourceId: wireNode.id })
+      return
     }
+    if (multi) return
+    clearMobileSelection()
+  }
 
-    container.addEventListener('touchstart', handleTouchStart, { capture: true, passive: false })
-    container.addEventListener('touchmove', handleTouchMove, { capture: true, passive: false })
-    container.addEventListener('touchend', handleTouchEnd, { capture: true })
-    container.addEventListener('touchcancel', handleTouchEnd, { capture: true })
+  const { offsets, box, changingView } = useMobileCanvasGestures({
+    root: containerRef, canvasId, active: mobile && isActive && hasCanvasDocument && !previewSnapshot,
+    tool, multi, connecting: !!wireNode, grid: canvasSnapToGrid ? canvasGridGap : 0, nodes,
+    onViewport: persistViewport, cancelInk,
+    onMove(positions, anchorId) {
+      if (!nodes.some(node => node.id === anchorId && !node.data.locked)) return
+      pushHistory()
+      setNodes(current => current.map(node => {
+        const position = positions.get(node.id)
+        return position && !node.data.locked ? { ...node, position } : node
+      }))
+      setMobileInspectorOpen(false)
+      mobileHaptic('success')
+    },
+    onBox(ids) {
+      const hits = new Set(ids)
+      if (!hits.size) return
+      setNodes(current => current.map(node => hits.has(node.id) ? { ...node, selected: true } : node))
+      mobileHaptic('selection')
+    },
+    onHold(id, point) {
+      if (id) {
+        setMobileInspectorOpen(false)
+        setMulti(true)
+        setNodes(current => current.map(node => node.id === id ? { ...node, selected: true } : node))
+      } else if (!multi) setInsertPoint(point)
+    },
+  })
+  const displayNodes = useMemo(() => {
+    if (previewSnapshot) return previewSnapshot.nodes
+    const visible = erasures ? nodes.filter(node => !erasures.has(node.id)) : nodes
+    if (!offsets) return visible
+    return visible.map(node => {
+      const position = offsets.get(node.id)
+      return position ? { ...node, position } : node
+    })
+  }, [erasures, nodes, offsets, previewSnapshot])
 
-    return () => {
-      container.removeEventListener('touchstart', handleTouchStart, { capture: true })
-      container.removeEventListener('touchmove', handleTouchMove, { capture: true })
-      container.removeEventListener('touchend', handleTouchEnd, { capture: true })
-      container.removeEventListener('touchcancel', handleTouchEnd, { capture: true })
-      mobileNodePinchRef.current = null
-    }
-  }, [getViewport, mobile, setViewport])
+  const showMobileBar = mobile && !previewSnapshot && !chartEditorOpen && !toolPanelOpen && !drawOverlayEnabled
+  const canEditNode = singleNode && (canEditLabel(singleNode)
+    || (singleNode.type === 'chart' && !singleNode.data.locked && singleNode.data.chartStatus !== 'loading'))
 
   if (!document) {
     return <div className="flex size-full items-center justify-center text-sm text-muted-foreground">{t('loading')}</div>
@@ -2283,15 +2414,43 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         }}
       >
         <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <div className="size-full min-h-px min-w-px">
+          <ContextMenuTrigger asChild disabled={mobile}>
+            <div className={cn('size-full min-h-px min-w-px', mobile && 'pt-14')}
+              onContextMenuCapture={event => {
+                if (!mobile) return
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onClickCapture={event => {
+                // React Flow resets selection after pane clicks, including taps during wiring.
+                if (!mobile || (!multi && !wireNode) || !(event.target instanceof Element)) return
+                if (!event.target.matches('.react-flow__pane')) return
+                event.stopPropagation()
+                tapPane(event)
+              }}
+              onDoubleClickCapture={event => {
+                if (!mobile || !(event.target instanceof Element)) return
+                const id = event.target.closest<HTMLElement>('.react-flow__node')?.dataset.id
+                const node = nodes.find(item => item.id === id)
+                if (!node) return
+                if (multi || wireNode || tool !== 'select' || previewSnapshot
+                  || (canEditLabel(node) && !hasLinkedContent(node))
+                  || event.target.closest('[data-canvas-label]')) event.stopPropagation()
+              }}>
               <ReactFlow
         className={cn(
           'notegen-canvas',
+          mobile && 'touch-none select-none',
+          mobile && (multi || wireNode || tool === 'hand') && 'canvas-simple-touch',
           tool === 'select' && '[&_.react-flow__pane]:!cursor-default',
           tool === 'hand' && '[&_.react-flow__node]:!cursor-grab [&_.react-flow__node:active]:!cursor-grabbing [&_.react-flow__pane]:!cursor-grab [&_.react-flow__pane.dragging]:!cursor-grabbing'
         )}
-        connectionRadius={mobile ? 36 : 28}
+        connectionRadius={mobile ? 42 : 28}
+        connectOnClick={!mobile}
+        minZoom={mobile ? 0.25 : 0.5}
+        zoomOnDoubleClick={!mobile}
+        isValidConnection={mobile ? connection => connection.source !== connection.target
+          && [connection.source, connection.target].every(id => nodes.some(node => node.id === id && canWire(node))) : undefined}
         nodes={displayNodes}
         edges={displayEdges}
         nodeTypes={nodeTypes}
@@ -2340,6 +2499,16 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           const clientX = 'clientX' in event ? event.clientX : event.changedTouches[0]?.clientX
           const clientY = 'clientY' in event ? event.clientY : event.changedTouches[0]?.clientY
           if (clientX === undefined || clientY === undefined) return
+          if (mobile) {
+            const hit = globalThis.document.elementFromPoint(clientX, clientY)
+            if (event.type === 'touchcancel' || !hit?.closest('.react-flow__pane')
+              || hit.closest('.react-flow__node, .react-flow__edge') || !nodes.some(node => node.id === connectionState.fromNode?.id && canWire(node))) return
+            setInsertPoint({
+              sourceId: connectionState.fromNode.id, x: clientX, y: clientY,
+              reverse: connectionState.fromHandle?.type === 'target', handleId: connectionState.fromHandle?.id,
+            })
+            return
+          }
           const bounds = containerRef.current?.getBoundingClientRect()
           setPendingConnection({
             left: clientX - (bounds?.left ?? 0),
@@ -2354,54 +2523,61 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
             setNodes(current => current.map(node => ({ ...node, selected: node.id === targetNode.id })))
             setEdges(current => current.map(edge => ({ ...edge, selected: false })))
           }
-          if (mobile) setMobileSelectionCommitted(true)
+          if (mobile) setMobileInspectorOpen(true)
         }}
         onEdgeContextMenu={(_event, targetEdge) => {
           if (!targetEdge.selected) {
             setNodes(current => current.map(node => ({ ...node, selected: false })))
             setEdges(current => current.map(edge => ({ ...edge, selected: edge.id === targetEdge.id })))
           }
-          if (mobile) setMobileSelectionCommitted(true)
+          if (mobile) setMobileInspectorOpen(true)
         }}
-        onNodeClick={(_event, targetNode) => {
+        onNodeClick={(event, targetNode) => {
           if (!mobile) return
-          setNodes(current => current.map(node => ({ ...node, selected: node.id === targetNode.id })))
-          setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-          setMobileSelectionCommitted(true)
+          if (event.target instanceof Element && event.target.closest('button, a, .react-flow__handle, .react-flow__resize-control')) return
+          tapNode(targetNode, event.target instanceof Element && !!event.target.closest('[data-canvas-label]'))
         }}
         onEdgeClick={(_event, targetEdge) => {
-          if (!mobile) return
-          setNodes(current => current.map(node => ({ ...node, selected: false })))
-          setEdges(current => current.map(edge => ({ ...edge, selected: edge.id === targetEdge.id })))
-          setMobileSelectionCommitted(true)
+          if (!mobile || previewSnapshot || tool !== 'select' || wireNode) return
+          if (!multi) setNodes(current => current.map(node => node.selected ? { ...node, selected: false } : node))
+          setEdges(current => current.map(edge => edge.id === targetEdge.id
+            ? { ...edge, selected: !multi || !edge.selected }
+            : !multi && edge.selected ? { ...edge, selected: false } : edge))
+          setMobileInspectorOpen(false)
+          if (multi) mobileHaptic('selection')
         }}
-        onPaneClick={() => {
-          if (!mobile) return
-          setNodes(current => current.map(node => ({ ...node, selected: false })))
-          setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-          setMobileSelectionCommitted(false)
-        }}
+        onPaneClick={tapPane}
         onEdgeDoubleClick={(_event, targetEdge) => {
+          if (mobile) {
+            if (!multi && !wireNode && !previewSnapshot) setLabelDraft({
+              kind: 'edge', id: targetEdge.id, original: typeof targetEdge.label === 'string' ? targetEdge.label : '',
+            })
+            return
+          }
           setEditingEdgeId(targetEdge.id)
           setEdgeLabelDraft(typeof targetEdge.label === 'string' ? targetEdge.label : '')
           setEdgeEditorOpen(true)
         }}
         onNodeDoubleClick={(_event, targetNode) => {
+          if (mobile && (multi || wireNode || targetNode.data.locked || previewSnapshot)) return
           if (targetNode.type !== 'chart' || targetNode.data.chartStatus === 'loading') return
           setEditingChartNodeId(targetNode.id)
           setChartEditorOpen(true)
         }}
-        onMoveEnd={(_event, viewport) => persistViewport(viewport)}
+        onMoveEnd={(_event, viewport) => {
+          if (changingView.current) return
+          persistViewport(mobile ? getViewport() : viewport)
+        }}
         onNodeDragStart={(_event, node) => {
           beginCanvasLocalInteraction(canvasId, 'drag')
-          if (mobile) setMobileSelectionCommitted(false)
+          if (mobile) setMobileInspectorOpen(false)
           pushHistory()
           if (node.type !== 'group' || !Array.isArray(node.data.childIds)) return
           const childIds = new Set(node.data.childIds.filter((id): id is string => typeof id === 'string'))
           groupDragRef.current = {
             groupId: node.id,
             start: { ...node.position },
-            children: new Map(nodes.filter(item => childIds.has(item.id)).map(item => [item.id, { ...item.position }])),
+            children: new Map(nodes.filter(item => childIds.has(item.id) && !item.data.locked).map(item => [item.id, { ...item.position }])),
           }
         }}
         onNodeDrag={(_event, node) => {
@@ -2424,17 +2600,18 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         }}
         deleteKeyCode={null}
         nodesDraggable={!previewSnapshot && tool === 'select'}
-        nodesConnectable={!previewSnapshot && tool === 'select'}
+        nodesConnectable={!previewSnapshot && tool === 'select' && !multi && !wireNode}
         elementsSelectable={!previewSnapshot && tool === 'select' && !mobile}
         nodeDragThreshold={mobile ? 6 : 1}
-        panOnDrag={mobile ? tool === 'select' : tool === 'hand'}
+        panOnDrag={mobile ? tool === 'select' || tool === 'hand' : tool === 'hand'}
         selectionOnDrag={!mobile && tool === 'select'}
         selectionMode={SelectionMode.Partial}
         snapToGrid={canvasSnapToGrid}
         snapGrid={[canvasGridGap, canvasGridGap]}
         defaultViewport={{
           ...getSafeCanvasViewport(document.viewport, canvasDefaultZoom),
-          zoom: canvasDefaultZoom,
+          zoom: mobile && (document.nodes.length || document.viewport.x || document.viewport.y || document.viewport.zoom !== 1)
+            ? getSafeCanvasViewport(document.viewport, canvasDefaultZoom).zoom : canvasDefaultZoom,
         }}
         zoomOnScroll={canvasWheelBehavior === 'zoom'}
         zoomOnPinch
@@ -2449,7 +2626,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
               size={1}
             />
           )}
-          {isActive && viewportIsFinite && canvasMinimapVisible && <MiniMap pannable zoomable />}
+          {isActive && viewportIsFinite && canvasMinimapVisible && <MiniMap pannable zoomable className={mobile ? 'hidden md:block' : undefined} />}
               </ReactFlow>
             </div>
           </ContextMenuTrigger>
@@ -2501,6 +2678,12 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </ContextMenuContent>
         </ContextMenu>
 
+        {box && (
+          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-14 bottom-0">
+            <div className="absolute rounded border border-primary bg-primary/10" style={box} />
+          </div>
+        )}
+
         {previewSnapshot && (
           <Badge variant="secondary" className="absolute left-1/2 top-16 -translate-x-1/2 shadow-sm">
             {t('aiPreview')}
@@ -2511,7 +2694,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           tool={tool}
           customComponents={customComponents}
           chartOpen={chartEditorOpen}
-          onToolChange={setTool}
+          onToolChange={selectMobileTool}
           onAddNode={addNode}
           onAddImage={() => void addImageNode()}
           onOpenChart={openChartCreator}
@@ -2588,7 +2771,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           <div className={cn(
             'absolute z-10 flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
             mobile
-              ? 'inset-x-3 top-[4.25rem] max-h-[min(60vh,32rem)]'
+              ? 'inset-x-3 bottom-2 mx-auto max-h-[min(55%,28rem)] max-w-md'
               : 'left-[4.25rem] top-3 max-h-[calc(100%-1.5rem)] w-[min(18rem,calc(100%-5.5rem))]'
           )}>
             <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
@@ -2601,6 +2784,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
                 size="icon-sm"
                 aria-label={t('toolbox.close')}
                 onClick={() => {
+                  if (mobile) { setMobileInspectorOpen(false); return }
                   setNodes(current => current.map(node => ({ ...node, selected: false })))
                   setEdges(current => current.map(edge => ({ ...edge, selected: false })))
                 }}
@@ -2931,11 +3115,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </div>
         )}
 
-        {isDrawingTool && !toolPanelOpen && !chartEditorOpen && (
+        {isDrawingTool && (!mobile || brushOpen) && !toolPanelOpen && !chartEditorOpen && (
           <div className={cn(
             'absolute z-10 flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
             mobile
-              ? 'inset-x-3 top-[4.25rem] max-h-[min(60vh,32rem)]'
+              ? 'inset-x-3 bottom-2 mx-auto max-h-[min(55%,28rem)] max-w-md'
               : 'left-[4.25rem] top-3 max-h-[calc(100%-1.5rem)] w-[min(18rem,calc(100%-5.5rem))]'
           )}>
             <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
@@ -2947,7 +3131,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t('toolbox.close')}
-                onClick={() => setTool('select')}
+                data-mobile-dismiss={mobile ? '' : undefined}
+                onClick={() => mobile ? setBrushOpen(false) : setTool('select')}
               >
                 <X data-icon="inline-start" />
               </Button>
@@ -3002,12 +3187,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
 
         {drawOverlayEnabled && (
           <div
-            className="absolute inset-0 touch-none"
+            data-canvas-ink
+            data-swipe-back-ignore
+            className={cn('absolute inset-0 touch-none', mobile && 'top-14')}
             style={{ cursor: DRAWING_CURSORS[tool as keyof typeof DRAWING_CURSORS] }}
             onPointerDown={handleDrawingPointerDown}
             onPointerMove={handleDrawingPointerMove}
             onPointerUp={handleDrawingPointerUp}
-            onPointerCancel={handleDrawingPointerUp}
+            onPointerCancel={event => { if (event.pointerId === inkPointer.current) cancelInk() }}
           >
             {previewPath && (
               <svg className="pointer-events-none size-full overflow-visible">
@@ -3017,6 +3204,78 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </div>
         )}
       </div>
+
+      {mobile && drawOverlayEnabled && !toolPanelOpen && !chartEditorOpen && (
+        <div role="toolbar" data-swipe-back-ignore className="flex shrink-0 items-center justify-between border-t bg-background px-3 py-1">
+          {isDrawingTool && (
+            <Button variant="ghost" aria-pressed={brushOpen} onClick={() => setBrushOpen(!brushOpen)}>
+              {t(brushPanelIsHighlighter ? 'brush.highlighterTitle' : 'brush.penTitle')}
+            </Button>
+          )}
+          <Button variant="secondary" className="ml-auto" data-mobile-dismiss={brushOpen && isDrawingTool ? undefined : ''}
+            onClick={() => selectMobileTool('select')}>{t('mobile.finishDrawing')}</Button>
+        </div>
+      )}
+
+      {showMobileBar && (
+        <MobileCanvasBar
+          count={selectedCount}
+          zoom={safeViewportZoom}
+          multi={multi}
+          connecting={!!wireNode}
+          inspector={mobileInspectorOpen}
+          hand={tool === 'hand'}
+          onHand={() => selectMobileTool(tool === 'hand' ? 'select' : 'hand')}
+          onMulti={() => {
+            lastTap.current = { id: '', time: 0 }
+            if (tool !== 'select') setTool('select')
+            setMobileInspectorOpen(false)
+            setMulti(!multi)
+            mobileHaptic('selection')
+          }}
+          onSelectAll={selectAll}
+          onClose={dismissMobileAction}
+          onStyle={() => setMobileInspectorOpen(!mobileInspectorOpen)}
+          onZoom={zoom => {
+            const el = containerRef.current?.querySelector('.react-flow')
+            if (!el) return
+            const { width, height } = el.getBoundingClientRect()
+            const view = getViewport()
+            const clamped = Math.max(0.25, Math.min(2, zoom))
+            const ratio = clamped / view.zoom
+            void setViewport({
+              x: width / 2 - (width / 2 - view.x) * ratio,
+              y: height / 2 - (height / 2 - view.y) * ratio,
+              zoom: clamped,
+            })
+          }}
+          onFit={() => void fitView({ padding: 0.18, minZoom: 0.25, maxZoom: 1.5,
+            duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200 })}
+          onEdit={singleNode && canEditNode ? () => editNode(singleNode) : singleEdge ? editSelectedEdgeLabel : undefined}
+          onConnect={singleNode && canWire(singleNode) ? () => {
+            setMulti(false)
+            setMobileInspectorOpen(false)
+            setWireSource(singleNode.id)
+            mobileHaptic('pickup')
+          } : undefined}
+          onDelete={selectedEdgeCount || (selectedNodeCount && !selectedNodesAreLocked) ? deleteSelection : undefined}
+          onDuplicate={selectedNodeCount ? duplicateSelection : undefined}
+          onCopy={selectedNodeCount ? () => { copySelection(); mobileHaptic('selection') } : undefined}
+          onPaste={hasClipboard ? pasteSelection : undefined}
+        />
+      )}
+      {mobile && isActive && labelDraft && (
+        <MobileLabelDrawer draft={labelDraft} onClose={() => setLabelDraft(null)} onSave={saveMobileLabel} />
+      )}
+      {mobile && isActive && insertPoint && (
+        <MobileInsertDrawer point={insertPoint} onClose={() => setInsertPoint(null)} onInsert={type => {
+          setInsertPoint(null)
+          const { sourceId, x, y } = insertPoint
+          if (previewSnapshot || (sourceId && !nodes.some(node => node.id === sourceId && canWire(node)))) return
+          insertNodeAtScreenPosition(type, x, y, { ...insertPoint, select: true })
+          setPreferredNodeType(type)
+        }} />
+      )}
 
       {!mobile && (
         <MainStatusBarPortal active={isActive}>

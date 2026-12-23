@@ -230,6 +230,7 @@ export function ChartEditorPanel({
           type="button"
           variant="ghost"
           size="icon-sm"
+          data-mobile-dismiss={mobile ? '' : undefined}
           aria-label={t('toolbox.close')}
           onClick={() => onOpenChange(false)}
         >

@@ -172,6 +172,8 @@ export interface CanvasNode {
 
 export interface CanvasEdge {
   id: string
+  sourceHandle?: string | null
+  targetHandle?: string | null
   source: string
   target: string
   label?: string

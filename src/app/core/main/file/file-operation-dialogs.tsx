@@ -5,7 +5,12 @@ import { Check, Folder, FolderPlus } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  ResponsiveDialog as Dialog, ResponsiveDialogContent as DialogContent,
+  ResponsiveDialogDescription as DialogDescription, ResponsiveDialogFooter as DialogFooter,
+  ResponsiveDialogHeader as DialogHeader, ResponsiveDialogTitle as DialogTitle,
+} from '@/components/responsive-dialog'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { Input } from '@/components/ui/input'
 import { getFilePathOptions } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
@@ -18,13 +23,16 @@ import { validateFileTreeName } from './file-tree-action-policy'
 
 function PathList({ paths }: { paths: string[] }) {
   return (
-    <ul className="max-h-64 space-y-1 overflow-auto rounded-md border bg-muted/30 p-3 text-sm">
+    <ul data-vaul-no-drag className="max-h-64 space-y-1 overflow-auto rounded-md border bg-muted/30 p-3 text-sm">
       {paths.map((path, index) => <li key={index} className="break-all">{path}</li>)}
     </ul>
   )
 }
 
-function MoveDialog({ paths }: { paths: string[] }) {
+type MoveProps = { onMoved?: (paths: string[]) => void }
+
+function MoveDialog({ paths, onMoved }: { paths: string[] } & MoveProps) {
+  const mobile = useIsMobileApp()
   const t = useTranslations('article.file.operations')
   const [directories, setDirectories] = useState<string[]>([''])
   const [selected, setSelected] = useState('')
@@ -95,18 +103,24 @@ function MoveDialog({ paths }: { paths: string[] }) {
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !saving) close() }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className={mobile ? 'px-4 pb-[env(safe-area-inset-bottom)]' : 'sm:max-w-md'}
+        onOpenAutoFocus={event => { if (mobile) event.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>{t('moveTo')}</DialogTitle>
           <DialogDescription className="break-all">{t('destination', { count: paths.length, path: selected || t('rootName') })}</DialogDescription>
         </DialogHeader>
-        <Input aria-label={t('findFolder')} placeholder={t('findFolder')} value={query}
+        <Input autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="search"
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.blur()
+          }}
+          aria-label={t('findFolder')} placeholder={t('findFolder')} value={query}
           onChange={event => { setQuery(event.target.value); setLimit(100) }} />
-        <div className="h-56 overflow-y-auto rounded-md border p-1">
+        <div data-vaul-no-drag className="my-2 h-56 min-h-24 overflow-y-auto overscroll-contain rounded-md border p-1">
+          {!visible.length && <p role="status" className="p-3 text-sm text-muted-foreground">{t('noFolders')}</p>}
           {visible.slice(0, limit).map(path => (
             <button key={path} type="button" title={path || t('rootName')} disabled={saving}
               aria-pressed={path === selected} onClick={() => setSelected(path)}
-              className={cn('flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent', path === selected && 'bg-accent')}>
+              className={cn('flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent', mobile && 'min-h-12', path === selected && 'bg-accent')}>
               <Folder className="size-4 shrink-0" /><span className="flex-1 truncate">{path || t('rootName')}</span>
               {selected === path && <Check className="size-4 shrink-0" />}
             </button>
@@ -115,24 +129,34 @@ function MoveDialog({ paths }: { paths: string[] }) {
         </div>
         {creating && (
           <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void createFolder() }}>
-            <Input autoFocus aria-label={t('folderName')} placeholder={t('folderName')} value={name} onChange={event => setName(event.target.value)} />
+            <Input autoFocus autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault()
+              }} aria-label={t('folderName')} placeholder={t('folderName')} value={name} onChange={event => setName(event.target.value)} />
             <Button variant="secondary" disabled={saving || !selectedVisible || !!validateFileTreeName(name) || name.trim().startsWith('.')}>{t('create')}</Button>
           </form>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <DialogFooter>
+        <DialogFooter className={mobile ? 'flex-row flex-wrap items-center px-0' : undefined}>
           <Button variant="ghost" className="mr-auto" disabled={saving || (!creating && !selectedVisible)} onClick={() => setCreating(!creating)}><FolderPlus />{t('newFolder')}</Button>
           <Button variant="outline" disabled={saving} onClick={close}>{t('cancel')}</Button>
           <Button disabled={saving || !selectedVisible || creating || paths.every(path => path.split('/').slice(0, -1).join('/') === selected)}
-            onClick={() => { close(); void moveEntries(paths, selected) }}>{t('move')}</Button>
+            onClick={() => {
+              close()
+              void moveEntries(paths, selected).then(moved => {
+                if (moved) onMoved?.(paths)
+              })
+            }}>{t('move')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
 }
 
-export function FileOperationDialogs() {
+export function FileOperationDialogs({ onMoved }: MoveProps = {}) {
   const { move, conflicts, updated } = useFileDialogs()
+  const common = useTranslations('common')
+  const mobile = useIsMobileApp()
   const t = useTranslations('article.file.operations')
   useEffect(() => {
     function clearDialogs() {
@@ -149,10 +173,10 @@ export function FileOperationDialogs() {
   }, [])
   return (
     <>
-      {move && <MoveDialog paths={move} />}
+      {move && <MoveDialog paths={move} onMoved={onMoved} />}
       {conflicts && (
         <Dialog open onOpenChange={open => { if (!open) closeConflicts('cancel') }}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className={mobile ? 'px-4 pb-[env(safe-area-inset-bottom)]' : 'sm:max-w-md'}>
             <DialogHeader>
               <DialogTitle>{t('conflicts', { count: conflicts.paths.length })}</DialogTitle>
               <DialogDescription>{t('conflictHint')}</DialogDescription>
@@ -174,6 +198,9 @@ export function FileOperationDialogs() {
               <DialogDescription>{t('localOnly')}</DialogDescription>
             </DialogHeader>
             <PathList paths={updated} />
+            {mobile && <DialogFooter>
+              <Button variant="outline" onClick={() => useFileDialogs.setState({ updated: undefined })}>{common('close')}</Button>
+            </DialogFooter>}
           </DialogContent>
         </Dialog>
       )}

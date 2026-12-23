@@ -156,7 +156,7 @@ export async function pasteIntoFolder({
 
     assertCurrent()
     await loadFileTree()
-    toast({ title: pastedToastTitle })
+    toast({ title: pastedToastTitle, mobile: true })
     return true
   } catch (error) {
     console.error('Paste operation failed:', error)

@@ -1,7 +1,5 @@
-'use client'
-
-import { WritingScreen } from './writing-screen'
-
+// The persistent mobile layout owns this screen, including direct navigation.
+// Keep the route entry free of a second eager import of the workspace.
 export default function Writing() {
-  return <WritingScreen isActive />
+  return null
 }

@@ -50,7 +50,7 @@ let deletionRequested = false
 export function useFileDeletion() {
   const t = useTranslations('article.file.context')
 
-  return useCallback(async (selection: FileSelectionEntry[]): Promise<void> => {
+  return useCallback(async (selection: FileSelectionEntry[], onSettled?: (failed: string[]) => void): Promise<void> => {
     const entries = getDeletionEntries(selection)
     if (entries.length === 0 || deletionRequested || useFileDeletionStore.getState().progress) return
     deletionRequested = true
@@ -278,7 +278,9 @@ export function useFileDeletion() {
       }
       const failedPaths = failedEntries.map(entry => entry.path)
       useArticleStore.getState().setSelectedFilePaths(failedPaths)
+      onSettled?.(failedPaths)
       toast({
+        mobile: true,
         title: failedEntries.length > 0
           ? completed > 0 ? t('deleteEntriesResult', { deleted: completed, failed: failedEntries.length })
             : t('deleteEntriesFailed')

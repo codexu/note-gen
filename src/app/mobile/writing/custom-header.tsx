@@ -1,52 +1,67 @@
 'use client'
 
+import { captureBackPreview } from '../components/back-preview'
+import { onForegroundIdle } from '../foreground'
+import { scrollListToTop, useMobileNavigation, useTabReselect } from '../components/mobile-navigation'
+import { getCurrentFolder } from '@/lib/path'
+import { useEventCallback } from 'usehooks-ts'
+import type { MobileActionDrawerItem } from '../components/mobile-action-drawer'
+import { useShallow } from 'zustand/react/shallow'
+
+import { createPortal } from 'react-dom'
+import { MobileVirtualList, type ListPosition, type MobileListHandle } from '../components/mobile-virtual-list'
+import { MobileListGestures } from '../components/mobile-list-gestures'
+import { useFileDrag } from './use-file-drag'
+import { createFileMatcher, WorkspaceResults } from './workspace-results'
+import { useMobileBack } from '@/hooks/use-mobile-back'
+import { mobileHaptic } from '@/lib/mobile-haptics'
 import { trackLibraryTransfer, useSyncActivity } from '@/stores/sync-activity'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BaseDirectory, copyFile, exists, mkdir, readDir, rename as fsRename, stat, writeTextFile } from '@tauri-apps/plugin-fs'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { exists, mkdir, writeTextFile } from '@tauri-apps/plugin-fs'
 import { platform as getRuntimePlatform } from '@tauri-apps/plugin-os'
 import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
-import { ChevronLeft, ClipboardPaste, Copy, FilePlus, FileUp, FolderDown, FolderInput, FolderPlus, FolderUp, Pencil, Scissors, Search, Trash2 } from 'lucide-react'
+import { Check, CheckSquare, ChevronRight, ListChecks, X, ClipboardPaste, Copy, FileInput, FilePlus, FileUp, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderUp, Pencil, Scissors, Trash2 } from 'lucide-react'
 import { MobileMeSheet } from '@/app/mobile/components/mobile-me-sheet'
+import { MobileBackButton } from '@/components/mobile-back-button'
+import { SwipeBack, type SwipeBackHandle } from '@/components/ui/swipe-back'
 import { WorkspaceSwitcher } from '@/app/core/setting/file/setting-workspace'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { MobileLoading, MobileNotice, MobileState } from '../components/mobile-feedback'
+import { MobileSearchField } from '@/app/mobile/components/mobile-search-field'
 import emitter from '@/lib/emitter'
 import { toast } from '@/hooks/use-toast'
 import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
-import { getFilePathOptions } from '@/lib/workspace'
+import { appDataDir, join } from '@tauri-apps/api/path'
+import { MOBILE_DIRECTORY_BATCH, readMobileMetadata } from '@/lib/mobile-directory'
+import { getFilePathOptions, getWorkspacePath } from '@/lib/workspace'
+import { imageFile, previewMedia } from '@/stores/mobile-preview'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
-import { isWikiRootFolder } from '@/lib/wiki/path'
-import { filterFileTreeByVisibility } from '@/app/core/main/file/file-tree-model'
+import { createDirectorySelector } from './directory-entries'
+import type { FileTreeVisibilityOptions } from '@/app/core/main/file/file-tree-model'
 import { EntryListItem } from './entry-list-item'
 import { NameInputDialog } from './name-input-dialog'
 import { BrowserEntry } from './types'
-import { getChildrenByPath, getNodeByPath, isMarkdownFile, normalizePath, parentPath } from './browser-utils'
+import { getChildrenByPath, getNodeByPath, normalizePath, parentPath } from './browser-utils'
 import { Store } from '@tauri-apps/plugin-store'
 import { CloudFolderConfig } from '@/types/sync'
-import { buildMoveTargetPath, isInvalidFolderMoveTarget, moveFileManagerEntry, moveFileManagerPaths } from '@/app/core/main/file/file-dnd'
-import { getFileSelectionEntries } from '@/app/core/main/file/file-selection'
+import { isInvalidFolderMoveTarget } from '@/app/core/main/file/file-dnd'
+import { renameEntry } from '@/app/core/main/file/file-moves'
+import { checkDirectory, pathExists, useFileDialogs, workspaceGuard } from '@/app/core/main/file/file-targets'
+import { FileOperationDialogs } from '@/app/core/main/file/file-operation-dialogs'
+import { pasteIntoFolder } from '@/app/core/main/file/folder-item/paste-into-folder'
+import { getFileSelectionEntries, toClipboardItems } from '@/app/core/main/file/file-selection'
 import { useFileDeletion } from '@/app/core/main/file/use-file-deletion'
 import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-deletion'
-import { withWorkspacePathMove } from '@/lib/sync/workspace-path-moves'
-import { moveSelfHostedWorkspacePath } from '@/lib/self-hosted-sync/files'
 import { cn } from '@/lib/utils'
 import { CloudLibraryMenu } from '@/app/core/main/file/cloud-library-menu'
 import { isBM25CacheFile } from '@/config/sync-exclusions'
 import { pullRemoteLibraryFolder, uploadLocalLibraryFile, uploadLocalLibraryFolder } from '@/lib/sync/remote-library'
 import useClipboardStore from '@/stores/clipboard'
-import { generateCopyFilename, generateCopyFoldername } from '@/lib/default-filename'
-import { buildFileTreeSyncStatusMap, getSyncConfiguration } from '@/app/core/main/file/file-tree-action-policy'
+import { type FileTreeSyncStatus, resolveBranchSyncStatus, getSyncConfiguration } from '@/app/core/main/file/file-tree-action-policy'
 import { useSelfHostedFileTreeStatus } from '@/hooks/use-self-hosted-file-tree-status'
-import {
-  prepareActiveEditorDeactivationDurably,
-  prepareActiveEditorPathMutationDurably,
-} from '@/lib/editor-deactivation'
-
-function shouldLoadRemoteOnTreeRefresh(options?: { isCreateFlow?: boolean }) {
-  return options?.isCreateFlow !== true
-}
+import { prepareActiveEditorDeactivationDurably, prepareActiveEditorPathMutationDurably } from '@/lib/editor-deactivation'
 
 function getVisibleDirectoryPath(path: string, assetsFolderName: string) {
   const normalizedPath = normalizePath(path)
@@ -66,47 +81,70 @@ async function isMobileOneDriveSyncEnabled() {
   return config?.provider === 'oneDrive' && Boolean(config.path)
 }
 
-type DragPoint = {
-  x: number
-  y: number
+function fileKey(entry: BrowserEntry) { return entry.relativePath }
+function estimateFile() { return 60 }
+type EntryMeta = { modifiedAt?: string; size?: number }
+type FolderPreview = {
+  folder: ReturnType<typeof captureBackPreview>
+  beforeSearch: ReturnType<typeof captureBackPreview>
 }
+type FolderPosition = { position: ListPosition; query: string; beforeSearch: ListPosition }
 
 interface MobileFileBrowserProps {
   active: boolean
-  onOpenFile: () => void
+  detailVisible: boolean
+  preview: boolean
+  onSelectFile: (path: string) => Promise<void>
 }
 
-export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps) {
+export function MobileFileBrowser({ active, detailVisible, preview: previewFiles, onSelectFile }: MobileFileBrowserProps) {
   const router = useRouter()
+  const { setSettingsPreview } = useMobileNavigation()
+  const browserRef = useRef<HTMLDivElement>(null)
+  const rememberBrowser = useCallback(() => {
+    setSettingsPreview(captureBackPreview(browserRef.current))
+  }, [setSettingsPreview])
   const t = useTranslations('record.chat.input.fileLink')
+  const tCommon = useTranslations('common')
   const tFile = useTranslations('article.file')
   const tContext = useTranslations('article.file.context')
   const tMobile = useTranslations('article.file.mobile')
   const tSyncStatus = useTranslations('article.file.syncStatus')
+  const tTransfer = useTranslations('mobileTransfer')
   const tToolbar = useTranslations('article.file.toolbar')
   const tSync = useTranslations('settings.sync')
   const {
-    activeFilePath,
-    setActiveFilePath,
-    fileTree,
-    fileTreeLoading,
     loadFileTree,
     loadRemoteSyncFiles,
-    loadCollapsibleFiles,
+    loadNextMobilePage,
+    closeMobileDirectory,
     loadFolderRemoteFiles,
-    setCollapsibleList,
-    moveLocalEntry,
-    syncOpenTabsForPathChange,
-    syncStaticAssets,
     markFileRemote,
     setEntryLoading,
+    setSortDirection,
+    setSortType,
+  } = useArticleStore.getState()
+  const {
+    activeFilePath,
+    fileTree,
+    fileTreeLoading,
+    mobilePage,
+    syncStaticAssets,
     showCloudFiles,
     showAssetsFolders,
     sortDirection,
     sortType,
-    setSortDirection,
-    setSortType,
-  } = useArticleStore()
+  } = useArticleStore(useShallow(state => ({
+    activeFilePath: state.activeFilePath,
+    fileTree: state.fileTree,
+    fileTreeLoading: state.fileTreeLoading,
+    mobilePage: state.mobilePage,
+    syncStaticAssets: state.syncStaticAssets,
+    showCloudFiles: state.showCloudFiles,
+    showAssetsFolders: state.showAssetsFolders,
+    sortDirection: state.sortDirection,
+    sortType: state.sortType,
+  })))
   const assetsPath = useSettingStore(state => state.assetsPath)
   const workspacePath = useSettingStore(state => state.workspacePath)
   const officialFileStatus = useSelfHostedFileTreeStatus()
@@ -124,18 +162,61 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
         : tSync('status.unconfigured'),
       variant: 'destructive',
     })
-    router.push('/mobile/setting/pages/sync')
+    rememberBrowser()
+    router.replace('/mobile/setting/pages/sync')
     return false
-  }, [router, tSync])
-  const { clipboardItem, clipboardItems, clipboardOperation, setClipboardItem } = useClipboardStore()
+  }, [rememberBrowser, router, tSync])
+  const { clipboardItems, clipboardOperation, setClipboardItem, setClipboardItems } = useClipboardStore()
+  const [pasting, setPasting] = useState(false)
+  const moving = useFileDialogs(state => state.busy)
+  const [selection, setSelection] = useState<Set<string> | null>(null)
+  const [selectingAll, setSelectingAll] = useState(false)
+  const [workspaceSearch, setWorkspaceSearch] = useState(false)
+  const [searchRevision, setSearchRevision] = useState(0)
+  const [nameError, setNameError] = useState<'' | 'exists' | 'failed'>('')
+  const [revealPath, setRevealPath] = useState('')
+  const navigating = useRef(0)
+  const feedback = useTranslations('mobileFeedback')
+  const tSearch = useTranslations('search')
+  const tSelection = useTranslations('record.mark.toolbar')
+  const breadcrumb = useRef<HTMLDivElement>(null)
+  const searchStart = useRef<ListPosition>({ top: 0 })
+  const mutating = useRef(false)
 
   const [searchQuery, setSearchQuery] = useState('')
   const [currentDir, setCurrentDir] = useState('')
+  const offline = useSyncActivity(state => state.offline)
   const [folderLoading, setFolderLoading] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
-  const [entryMetaMap, setEntryMetaMap] = useState<Record<string, { modifiedAt?: string; size?: number }>>({})
-  const hasInitializedBrowserRef = useRef(false)
+  const [initialRead, setInitialRead] = useState(true)
+  const [readFailure, setReadFailure] = useState<{ dir: string; folder?: string; remote?: boolean }>()
+  const refreshId = useRef(0)
+  const [entryMetaMap, setEntryMetaMap] = useState(() => new Map<BrowserEntry, EntryMeta>())
+  const metaCache = useRef(new Map<BrowserEntry, EntryMeta>())
+  const wasActiveRef = useRef(false)
+  const initializedRef = useRef(false)
+  const swipe = useRef<SwipeBackHandle>(null)
+  const [parents, setParents] = useState(() => new Map<string, FolderPreview>())
+  const [beforeSelection, setBeforeSelection] = useState<ReturnType<typeof captureBackPreview>>(null)
+  const [beforeSearch, setBeforeSearch] = useState<ReturnType<typeof captureBackPreview>>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const folderPositions = useRef(new Map<string, FolderPosition>())
+  const listApi = useRef<MobileListHandle>(null)
   const remoteRefreshInFlightRef = useRef(false)
+
+  useEffect(() => useSettingStore.subscribe((next, prev) => {
+    if (next.workspacePath !== prev.workspacePath) {
+      navigating.current++
+      folderPositions.current.clear()
+      setParents(new Map())
+      setBeforeSearch(null)
+      setClipboardItem(null, 'none')
+      setCurrentDir('')
+      setSelection(null)
+      setSearchQuery('')
+      setWorkspaceSearch(false)
+    }
+  }), [setClipboardItem])
 
   const [createType, setCreateType] = useState<'file' | 'folder' | null>(null)
   const [createName, setCreateName] = useState('')
@@ -145,12 +226,10 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
   const [renameTarget, setRenameTarget] = useState<BrowserEntry | null>(null)
   const [renameName, setRenameName] = useState('')
   const [renaming, setRenaming] = useState(false)
-  const [dragEntry, setDragEntry] = useState<BrowserEntry | null>(null)
-  const [dragStartPoint, setDragStartPoint] = useState<DragPoint | null>(null)
-  const [dragPoint, setDragPoint] = useState<DragPoint | null>(null)
-  const [dragTargetPath, setDragTargetPath] = useState<string | null>(null)
-  const folderDropTargetRefs = useRef<Map<string, HTMLDivElement>>(new Map())
-  const parentDropTargetRef = useRef<HTMLElement | null>(null)
+  const globalResults = workspaceSearch && !!searchQuery.trim()
+  const { source: dragEntry, target: dragTargetPath, preview } = useFileDrag(
+    listRef, active && !selection && !globalResults && !pasting && !moving && !folderLoading, currentDir,
+  )
 
   const normalizedActivePath = normalizePath(activeFilePath)
 
@@ -159,136 +238,109 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     return currentDir.split('/').pop() || currentDir
   }, [currentDir, tMobile])
 
-  const displayTree = useMemo(() => filterFileTreeByVisibility(fileTree, {
-    showCloudFiles,
-    showAssetsFolders,
-    assetsFolderName,
-    isPathHidden: pendingDeletionPaths.length > 0
-      ? path => isFileDeletionPending(path, workspacePath) : undefined,
-  }), [fileTree, showCloudFiles, showAssetsFolders, assetsFolderName, pendingDeletionPaths, workspacePath])
-  const currentFolderNode = useMemo(() => getNodeByPath(displayTree, currentDir), [displayTree, currentDir])
+  const visibility = useMemo<FileTreeVisibilityOptions>(() => ({
+    showCloudFiles, showAssetsFolders, assetsFolderName,
+    isPathHidden: pendingDeletionPaths.length ? path => isFileDeletionPending(path, workspacePath) : undefined,
+  }), [showCloudFiles, showAssetsFolders, assetsFolderName, pendingDeletionPaths, workspacePath])
+  const currentFolderNode = useMemo(() => getNodeByPath(fileTree, currentDir, visibility),
+    [fileTree, currentDir, visibility])
 
   useEffect(() => {
-    if (!currentDir || !isFileDeletionPending(currentDir, workspacePath)) return
+    if (!currentDir || !visibility.isPathHidden?.(currentDir)) return
     let nextDir = parentPath(currentDir)
-    while (nextDir && !getNodeByPath(displayTree, nextDir)) nextDir = parentPath(nextDir)
+    while (nextDir && !getNodeByPath(fileTree, nextDir, visibility)) nextDir = parentPath(nextDir)
     setCurrentDir(nextDir)
-  }, [currentDir, displayTree, pendingDeletionPaths, workspacePath])
+    setSelection(null)
+    setSearchQuery('')
+    setWorkspaceSearch(false)
+  }, [currentDir, fileTree, visibility])
 
-  const rawEntries = useMemo(() => {
-    const children = getChildrenByPath(displayTree, currentDir)
-    return children
-      .filter((node) => node.isDirectory || syncStaticAssets || isMarkdownFile(node))
-      .sort((a, b) => {
-        const aIsWiki = !currentDir && a.isDirectory && isWikiRootFolder(a.name)
-        const bIsWiki = !currentDir && b.isDirectory && isWikiRootFolder(b.name)
-        if (aIsWiki && !bIsWiki) return -1
-        if (!aIsWiki && bIsWiki) return 1
-        if (a.isDirectory && !b.isDirectory) return -1
-        if (!a.isDirectory && b.isDirectory) return 1
-
-        if (sortType === 'none' || sortType === 'name') {
-          const result = a.name.localeCompare(b.name, undefined, { numeric: true })
-          return sortType === 'name' && sortDirection === 'desc' ? -result : result
-        }
-
-        const aTimestamp = Date.parse(sortType === 'created' ? a.createdAt || '' : a.modifiedAt || '')
-        const bTimestamp = Date.parse(sortType === 'created' ? b.createdAt || '' : b.modifiedAt || '')
-        const result = Number.isNaN(aTimestamp) || Number.isNaN(bTimestamp)
-          ? a.name.localeCompare(b.name, undefined, { numeric: true })
-          : aTimestamp - bTimestamp
-        return sortDirection === 'asc' ? result : -result
-      })
-  }, [displayTree, currentDir, sortDirection, sortType, syncStaticAssets])
+  // A refresh starts a new metadata lifetime. Appending a page reuses it.
+  const selectDirectory = useMemo(() => createDirectorySelector(
+    currentDir, sortType, sortDirection, syncStaticAssets, visibility,
+  ), [currentDir, sortType, sortDirection, syncStaticAssets, visibility, mobilePage?.generation])
+  const { entries, nodes, displayEntry } = useMemo(() => {
+    return selectDirectory(currentDir ? currentFolderNode?.children ?? [] : fileTree)
+  }, [selectDirectory, currentDir, currentFolderNode, fileTree])
 
   const transfers = useSyncActivity(state => state.files)
-  const syncStatusByPath = useMemo(
-    () => buildFileTreeSyncStatusMap(fileTree, officialFileStatus, transfers),
-    [fileTree, officialFileStatus, transfers],
-  )
+  const syncStatus = useMemo(() => {
+    const cache = new Map<string, FileTreeSyncStatus>()
+    return (entry: BrowserEntry) => {
+      const cached = cache.get(entry.name)
+      if (cached) return cached
+      const node = nodes.get(entry.name)
+      if (!node) return 'local-only'
+      const status = resolveBranchSyncStatus(node, entry.relativePath, officialFileStatus, transfers)
+      cache.set(entry.name, status)
+      return status
+    }
+  }, [nodes, officialFileStatus, transfers])
 
-  const visibleEntries = useMemo(() => {
-    const mapped: BrowserEntry[] = rawEntries.map((node) => {
-      const relativePath = currentDir ? `${currentDir}/${node.name}` : node.name
-      const children = node.children ?? []
-      const fileCount = children.length > 0 ? children.filter((item) => item.isFile).length : undefined
-      const folderCount = children.length > 0 ? children.filter((item) => item.isDirectory).length : undefined
+  const matchesEntry = useMemo(() => {
+    if (!searchQuery.trim() || globalResults) return
+    const matches = createFileMatcher(searchQuery)
+    const known = new WeakMap<BrowserEntry, boolean>()
+    return (entry: BrowserEntry) => {
+      const cached = known.get(entry)
+      if (cached !== undefined) return cached
+      const matched = matches(entry.name)
+      known.set(entry, matched)
+      return matched
+    }
+  }, [globalResults, searchQuery])
+  const visibleEntries = useMemo(() => matchesEntry ? entries.filter(matchesEntry) : entries, [entries, matchesEntry])
 
-      return {
-        name: node.name,
-        type: node.isDirectory ? 'folder' : 'file',
-        relativePath: normalizePath(relativePath),
-        isLocale: node.isLocale,
-        sha: node.sha,
-        isLoading: node.loading,
-        modifiedAt: node.modifiedAt,
-        size: (node as any).size,
-        fileCount,
-        folderCount,
-        syncStatus: syncStatusByPath.get(relativePath) ?? 'local-only',
-      }
-    })
-
-    if (!searchQuery.trim()) return mapped
-    const query = searchQuery.toLowerCase()
-    return mapped.filter((entry) => {
-      return (
-        entry.name.toLowerCase().includes(query) ||
-        entry.relativePath.toLowerCase().includes(query)
-      )
-    })
-  }, [rawEntries, currentDir, searchQuery, syncStatusByPath])
-
-  useEffect(() => {
-    if (!active) return
-
-    const localEntries = rawEntries.filter((node) => node.isLocale)
-    if (localEntries.length === 0) return
-
-    const loadEntryMeta = async () => {
-      const updates: Record<string, { modifiedAt?: string; size?: number }> = {}
-
-      for (const node of localEntries) {
-        const relativePath = normalizePath(currentDir ? `${currentDir}/${node.name}` : node.name)
-        const hasModifiedAt = !!node.modifiedAt
-        const hasSize = node.isFile && typeof (node as any).size === 'number'
-
-        if (hasModifiedAt && hasSize) continue
-
-        try {
-          const pathOptions = await getFilePathOptions(relativePath)
-          const fileStat = pathOptions.baseDir
-            ? await stat(pathOptions.path, { baseDir: pathOptions.baseDir })
-            : await stat(pathOptions.path)
-
-          updates[relativePath] = {
-            modifiedAt: fileStat.mtime?.toISOString(),
-            size: fileStat.size,
+  // Read optional metadata only after the window settles. Entry objects
+  // belong to a single directory snapshot, so a refresh invalidates old stats.
+  const loadWindowMeta = useCallback((start: number, end: number) => {
+    const windowEntries = visibleEntries.slice(start, end)
+    const cache = metaCache.current
+    let cancelled = false
+    const load = async () => {
+      const missing = windowEntries.filter(entry =>
+        entry.isLocale && !cache.has(entry)
+        && (!entry.modifiedAt || (entry.type === 'file' && typeof entry.size !== 'number')))
+      if (missing.length) {
+        const root = await getWorkspacePath()
+        for (let offset = 0; offset < missing.length; offset += MOBILE_DIRECTORY_BATCH) {
+          if (cancelled) return
+          const batch = missing.slice(offset, offset + MOBILE_DIRECTORY_BATCH)
+          const metadata = await readMobileMetadata(root, batch.map(entry => entry.relativePath))
+          if (cancelled) return
+          metadata.forEach((info, index) => {
+            if (info) cache.set(batch[index], info)
+          })
+          while (cache.size > 256) {
+            const oldest = cache.keys().next().value
+            if (!oldest) break
+            cache.delete(oldest)
           }
-        } catch {
         }
       }
-
-      if (Object.keys(updates).length > 0) {
-        setEntryMetaMap((prev) => ({ ...prev, ...updates }))
-      }
+      if (cancelled || !cache.size) return
+      const snapshot = new Map(cache)
+      startTransition(() => setEntryMetaMap(previous =>
+        windowEntries.some(entry => previous.get(entry) !== snapshot.get(entry)) ? snapshot : previous))
     }
+    const timer = window.setTimeout(() => {
+      void load().catch(error => console.warn('Unable to resolve file metadata:', error))
+    }, 0)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [visibleEntries])
 
-    loadEntryMeta()
-  }, [active, rawEntries, currentDir])
-
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }), [])
   const formatDateTime = useCallback((value?: string) => {
     if (!value) return ''
     const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return ''
-    return new Intl.DateTimeFormat(undefined, {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(date)
-  }, [])
+    return Number.isNaN(date.getTime()) ? '' : dateFormat.format(date)
+  }, [dateFormat])
 
   const formatSize = useCallback((bytes?: number) => {
     if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return ''
@@ -303,8 +355,10 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[index]}`
   }, [])
 
-  const getEntrySubtitle = useCallback((entry: BrowserEntry) => {
-    const meta = entryMetaMap[entry.relativePath]
+  const selfHosted = !!officialFileStatus
+  const getEntrySubtitle = useCallback((
+    entry: BrowserEntry, syncStatus: FileTreeSyncStatus, meta?: EntryMeta,
+  ) => {
     const modifiedAt = entry.modifiedAt || meta?.modifiedAt
     const size = typeof entry.size === 'number' ? entry.size : meta?.size
 
@@ -328,8 +382,8 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
 
     if (entry.type === 'file') {
       const parts = [formatDateTime(modifiedAt), formatSize(size)].filter(Boolean)
-      if (officialFileStatus || entry.syncStatus === 'local-only') {
-        return [tSyncStatus(entry.syncStatus), ...parts].join(' · ')
+      if (selfHosted || syncStatus === 'local-only') {
+        return [tSyncStatus(syncStatus), ...parts].join(' · ')
       }
       return parts.length > 0 ? parts.join(' · ') : tMobile('file')
     }
@@ -342,97 +396,34 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
       : tMobile('folder')
 
     const parts = [folderSummary, formatDateTime(modifiedAt)].filter(Boolean)
-    if (officialFileStatus || entry.syncStatus === 'local-only') {
-      parts.unshift(tSyncStatus(entry.syncStatus))
+    if (selfHosted || syncStatus === 'local-only') {
+      parts.unshift(tSyncStatus(syncStatus))
     }
     return parts.join(' · ')
-  }, [entryMetaMap, formatDateTime, formatSize, officialFileStatus, tMobile, tSyncStatus])
+  }, [formatDateTime, formatSize, selfHosted, tMobile, tSyncStatus])
 
   const isBrowserRefreshing = fileTreeLoading || folderLoading || isRefreshing || !!currentFolderNode?.loading
-  const showBrowserLoading = isBrowserRefreshing && visibleEntries.length === 0
-
-  const getValidDropTargetPath = useCallback((entry: BrowserEntry, point: DragPoint) => {
-    if (!entry.isLocale) return null
-
-    if (currentDir && parentDropTargetRef.current) {
-      const rect = parentDropTargetRef.current.getBoundingClientRect()
-      if (
-        point.x >= rect.left &&
-        point.x <= rect.right &&
-        point.y >= rect.top &&
-        point.y <= rect.bottom
-      ) {
-        const targetPath = parentPath(currentDir)
-        return isInvalidFolderMoveTarget(entry.relativePath, targetPath) ? null : targetPath
-      }
-    }
-
-    for (const [targetPath, node] of folderDropTargetRefs.current.entries()) {
-      if (targetPath === entry.relativePath) continue
-      if (isInvalidFolderMoveTarget(entry.relativePath, targetPath)) continue
-
-      const rect = node.getBoundingClientRect()
-      if (
-        point.x >= rect.left &&
-        point.x <= rect.right &&
-        point.y >= rect.top &&
-        point.y <= rect.bottom
-      ) {
-        return targetPath
-      }
-    }
-
-    return null
-  }, [currentDir])
-
-  const updateDragTarget = useCallback((entry: BrowserEntry, point: DragPoint) => {
-    setDragTargetPath(getValidDropTargetPath(entry, point))
-  }, [getValidDropTargetPath])
-
-  const registerFolderDropTarget = useCallback((entry: BrowserEntry, node: HTMLDivElement | null) => {
-    if (entry.type !== 'folder' || !entry.isLocale) return
-
-    if (node) {
-      folderDropTargetRefs.current.set(entry.relativePath, node)
-      return
-    }
-
-    folderDropTargetRefs.current.delete(entry.relativePath)
-  }, [])
+  const failure = readFailure?.dir === currentDir ? readFailure : undefined
+  const failureTitle = failure?.remote
+    ? offline ? feedback('offline') : tMobile('refreshFailed')
+    : feedback(failure?.folder ? 'folder' : 'files')
+  const hasMore = mobilePage?.directory === currentDir && mobilePage.more
+  const showBrowserLoading = (initialRead || isBrowserRefreshing || hasMore) && visibleEntries.length === 0
 
   const refreshTree = useCallback(async (
     dir: string,
     options: { includeRemote?: boolean } = {}
   ) => {
     const { includeRemote = true } = options
+    const request = ++refreshId.current
     setIsRefreshing(true)
     try {
-      const parts = dir.split('/').filter(Boolean)
-      const pathsToExpand = parts.map((_, index) => parts.slice(0, index + 1).join('/'))
-
-      for (const path of pathsToExpand) {
-        await setCollapsibleList(path, true)
-      }
-
-      await loadFileTree({ skipRemoteSync: true })
-      if (includeRemote) {
-        await loadRemoteSyncFiles()
-      }
-
-      if (!dir) {
-        return
-      }
-
-      for (const path of pathsToExpand) {
-        await loadCollapsibleFiles(path, { skipRemoteSync: !includeRemote })
-        if (includeRemote) {
-          await loadFolderRemoteFiles(path)
-        }
-      }
+      await loadFileTree({ skipRemoteSync: true, mobileDirectory: dir })
+      if (includeRemote && request === refreshId.current) await loadRemoteSyncFiles()
     } finally {
-      setIsRefreshing(false)
+      if (request === refreshId.current) setIsRefreshing(false)
     }
-  }, [loadFileTree, loadRemoteSyncFiles, loadCollapsibleFiles, loadFolderRemoteFiles, setCollapsibleList])
+  }, [loadFileTree, loadRemoteSyncFiles])
 
   const refreshRemoteInBackground = useCallback(async () => {
     if (document.visibilityState !== 'visible' || remoteRefreshInFlightRef.current) return
@@ -446,113 +437,144 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     }
   }, [loadRemoteSyncFiles])
 
-  const handleDragStart = useCallback((entry: BrowserEntry, point: DragPoint) => {
-    if (entry.isLoading || isFileDeletionPending(entry.relativePath)) return
-    if (!entry.isLocale) {
-      toast({ title: tFile('clipboard.notSupported') })
-      return
-    }
-
-    setDragEntry(entry)
-    setDragStartPoint(point)
-    setDragPoint(point)
-    updateDragTarget(entry, point)
-  }, [tFile, updateDragTarget])
-
-  const handleDragMove = useCallback((point: DragPoint) => {
-    setDragPoint(point)
-    setDragEntry((entry) => {
-      if (entry) {
-        updateDragTarget(entry, point)
-      }
-      return entry
-    })
-  }, [updateDragTarget])
-
-  const resetDragState = useCallback(() => {
-    setDragEntry(null)
-    setDragStartPoint(null)
-    setDragPoint(null)
-    setDragTargetPath(null)
-  }, [])
-
-  const handleDragEnd = useCallback(async (point: DragPoint) => {
-    const entry = dragEntry
-    const targetDirectoryPath = entry ? getValidDropTargetPath(entry, point) : null
-
-    resetDragState()
-
-    if (!entry || targetDirectoryPath === null || isFileDeletionPending(entry.relativePath)
-      || isFileDeletionPending(targetDirectoryPath)) return
-
-    const { targetPath } = buildMoveTargetPath(entry.relativePath, targetDirectoryPath)
-    const targetPathOptions = await getFilePathOptions(targetPath)
-    const targetExists = targetPathOptions.baseDir
-      ? await exists(targetPathOptions.path, { baseDir: targetPathOptions.baseDir })
-      : await exists(targetPathOptions.path)
-
-    if (targetExists) {
-      toast({ title: tFile('error.fileExists') })
-      return
-    }
-
-    if (!await prepareActiveEditorPathMutationDurably(normalizedActivePath, [entry.relativePath])) return
-
+  const readDirectory = useCallback(async (dir: string) => {
+    const request = navigating.current
+    setReadFailure(undefined)
     try {
-      const result = await moveFileManagerEntry(entry.relativePath, targetDirectoryPath)
-      if (!result.moved) {
-        if (result.reason === 'invalid-target') {
-          toast({ title: tMobile('moveInvalidTarget') })
-        }
-        return
-      }
-
-      moveLocalEntry(result.sourcePath, result.targetPath)
-      await refreshTree(currentDir, { includeRemote: false })
+      await refreshTree(dir, { includeRemote: false })
+      if (request === navigating.current) void refreshRemoteInBackground()
     } catch (error) {
-      console.error('Mobile file move failed:', error)
-      toast({
-        title: tMobile('moveFailed'),
-        variant: 'destructive',
-      })
+      if (request !== navigating.current) return
+      console.error('File browser refresh failed:', error)
+      setReadFailure({ dir })
+    } finally {
+      setInitialRead(false)
     }
-  }, [
-    currentDir,
-    dragEntry,
-    getValidDropTargetPath,
-    moveLocalEntry,
-    normalizedActivePath,
-    refreshTree,
-    resetDragState,
-    setActiveFilePath,
-    tFile,
-    tMobile,
-  ])
+  }, [refreshRemoteInBackground, refreshTree])
 
+  useEffect(() => () => {
+    wasActiveRef.current = false
+    navigating.current++
+    closeMobileDirectory()
+  }, [closeMobileDirectory])
+
+  // A restored document can open before the browser has ever been visible.
+  // Prepare one local page after first paint; remote sync waits for activation.
+  useEffect(() => {
+    if (!previewFiles || initializedRef.current) return
+    return onForegroundIdle(() => {
+      if (initializedRef.current) return
+      initializedRef.current = true
+      const parent = parentPath(normalizedActivePath)
+      const dir = showAssetsFolders ? parent : getVisibleDirectoryPath(parent, assetsFolderName)
+      setCurrentDir(dir)
+      void refreshTree(dir, { includeRemote: false })
+        .catch(() => setReadFailure({ dir }))
+        .finally(() => setInitialRead(false))
+    })
+  }, [previewFiles, normalizedActivePath, showAssetsFolders, assetsFolderName, refreshTree])
+
+  // The browser stays mounted behind the editor. Reuse the list when
+  // coming back, even after the article store has cleared activeFilePath.
   useEffect(() => {
     if (!active) {
-      hasInitializedBrowserRef.current = false
-      resetDragState()
+      wasActiveRef.current = false
+      navigating.current++
+      setFolderLoading(false)
       return
     }
-
-    if (hasInitializedBrowserRef.current) return
-    hasInitializedBrowserRef.current = true
-
-    const activeParentDir = parentPath(normalizedActivePath)
-    const initialDir = showAssetsFolders
-      ? activeParentDir
-      : getVisibleDirectoryPath(activeParentDir, assetsFolderName)
-    setCurrentDir(initialDir)
-    setSearchQuery('')
-
-    const init = async () => {
-      await refreshTree(initialDir, { includeRemote: false })
-      void refreshRemoteInBackground()
+    if (globalResults) return
+    if (wasActiveRef.current) {
+      if (mobilePage && mobilePage.directory !== currentDir && !initialRead
+        && !fileTreeLoading && !folderLoading && !isRefreshing && !failure) {
+        void readDirectory(currentDir)
+      }
+      return
     }
+    wasActiveRef.current = true
+    const dir = initializedRef.current ? currentDir : parentPath(normalizedActivePath)
+    initializedRef.current = true
+    const initialDir = showAssetsFolders ? dir : getVisibleDirectoryPath(dir, assetsFolderName)
+    setCurrentDir(initialDir)
+    void readDirectory(initialDir)
+  }, [active, assetsFolderName, currentDir, normalizedActivePath, readDirectory, showAssetsFolders,
+    mobilePage, globalResults, initialRead, fileTreeLoading, folderLoading, isRefreshing, failure])
 
-    init()
-  }, [active, assetsFolderName, normalizedActivePath, refreshRemoteInBackground, refreshTree, resetDragState, showAssetsFolders])
+  useLayoutEffect(() => {
+    if (breadcrumb.current) breadcrumb.current.scrollLeft = breadcrumb.current.scrollWidth
+  }, [currentDir, globalResults, selection === null])
+
+  function capturePosition(): ListPosition {
+    return listApi.current?.capture() ?? { top: listRef.current?.scrollTop ?? 0 }
+  }
+
+  function updateQuery(value: string) {
+    navigating.current++
+    setFolderLoading(false)
+    if (!searchQuery && value) {
+      searchStart.current = capturePosition()
+      setBeforeSearch(captureBackPreview(browserRef.current, true))
+    }
+    if (!value) setBeforeSearch(null)
+    if (!value.trim()) setWorkspaceSearch(false)
+    if (!value && searchQuery) {
+      folderPositions.current.set(currentDir, {
+        position: searchStart.current, query: '', beforeSearch: { top: 0 },
+      })
+    }
+    setSearchQuery(value)
+  }
+
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [currentDir, searchQuery])
+
+  useLayoutEffect(() => {
+    const saved = folderPositions.current.get(currentDir)
+    if (!saved || saved.query !== searchQuery || !listApi.current || globalResults) return
+    listApi.current.restore(saved.position)
+    folderPositions.current.delete(currentDir)
+  }, [currentDir, searchQuery, globalResults, visibleEntries.length])
+
+  function goToAncestor(path: string) {
+    if (dragEntry) return
+    navigating.current++
+    setFolderLoading(false)
+    setWorkspaceSearch(false)
+    setBeforeSearch(parents.get(path)?.beforeSearch ?? null)
+    setParents(previous => {
+      const next = new Map(previous)
+      for (const key of next.keys()) {
+        if (!path || (key && !path.startsWith(key + '/'))) next.delete(key)
+      }
+      return next
+    })
+    const position = folderPositions.current.get(path)
+    searchStart.current = position?.beforeSearch ?? { top: 0 }
+    setSearchQuery(position?.query ?? '')
+    setCurrentDir(path)
+  }
+
+  const startSelection = useCallback((path?: string) => {
+    setBeforeSelection(captureBackPreview(browserRef.current))
+    setSelection(new Set(path ? [path] : []))
+  }, [])
+
+  useEffect(() => {
+    if (!selection) setBeforeSelection(null)
+  }, [selection])
+
+  function handleBrowserBack() {
+    if (selection) setSelection(null)
+    else if (searchQuery) updateQuery('')
+    else if (currentDir) goToAncestor(parentPath(currentDir))
+  }
+  useTabReselect('writing', active && !dragEntry, () => {
+    if (selection || searchQuery) handleBrowserBack()
+    else if (currentDir && !detailVisible) goToAncestor('')
+    else scrollListToTop(listRef.current)
+  })
+  useMobileBack(active && detailVisible && (!!selection || !!searchQuery) && !dragEntry, handleBrowserBack)
 
   useEffect(() => {
     if (!active || showAssetsFolders) return
@@ -562,8 +584,9 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
 
     setCurrentDir(nextDir)
     setSearchQuery('')
-    resetDragState()
-  }, [active, assetsFolderName, currentDir, resetDragState, showAssetsFolders])
+    setSelection(null)
+    setWorkspaceSearch(false)
+  }, [active, assetsFolderName, currentDir, showAssetsFolders])
 
   useEffect(() => {
     if (!active) return
@@ -571,17 +594,22 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     let subscribed = true
     let timer: number | undefined
 
+    const scheduleRefresh = () => {
+      window.clearInterval(timer)
+      if (!document.hidden) timer = window.setInterval(refreshRemoteInBackground, 15_000)
+    }
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') void refreshRemoteInBackground()
+      scheduleRefresh()
+      if (!document.hidden) void refreshRemoteInBackground()
     }
 
     const startOneDriveRefresh = async () => {
       if (!await isMobileOneDriveSyncEnabled() || !subscribed) return
-      timer = window.setInterval(() => void refreshRemoteInBackground(), 15_000)
+      scheduleRefresh()
       document.addEventListener('visibilitychange', handleVisibilityChange)
     }
 
-    void startOneDriveRefresh()
+    void startOneDriveRefresh().catch(error => console.debug('Background refresh unavailable', error))
     return () => {
       subscribed = false
       if (timer !== undefined) window.clearInterval(timer)
@@ -605,33 +633,151 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     }
   }, [])
 
+  function retryRead() {
+    if (failure?.remote) void refreshFromMenu()
+    else if (failure?.folder) void enterFolder(failure.folder)
+    else void readDirectory(currentDir)
+  }
+
   const enterFolder = async (path: string) => {
+    const remoteOnly = getNodeByPath(fileTree, path, visibility)?.isLocale === false
+    const parent = captureBackPreview(browserRef.current)
+    const request = ++navigating.current
+    setReadFailure(undefined)
     setFolderLoading(true)
     try {
-      await setCollapsibleList(path, true)
-      await loadCollapsibleFiles(path)
-      await loadFolderRemoteFiles(path)
+      await refreshTree(path, { includeRemote: false })
+      if (request !== navigating.current) return
+      setSelection(null)
+      setParents(previous => {
+        // Keep only the nearest ancestors. Never retain sibling folders.
+        const next = new Map(previous)
+        for (const key of next.keys()) {
+          if (key && !currentDir.startsWith(key + '/')) next.delete(key)
+        }
+        next.set(currentDir, { folder: parent, beforeSearch: searchQuery ? beforeSearch : null })
+        if (next.size > 4) next.delete(next.keys().next().value ?? '')
+        return next
+      })
+      folderPositions.current.set(currentDir, {
+        position: capturePosition(), query: searchQuery, beforeSearch: searchStart.current,
+      })
       setCurrentDir(path)
+      setBeforeSearch(null)
       setSearchQuery('')
+      const remote = loadFolderRemoteFiles(path).catch(error => {
+        if (remoteOnly && request === navigating.current) setReadFailure({ dir: path, remote: true })
+        console.debug('Remote folder refresh unavailable', error)
+      })
+      // Local content stays usable while cloud metadata catches up.
+      if (remoteOnly) await remote
+    } catch (error) {
+      if (request !== navigating.current) return
+      console.error('Could not open folder', error)
+      setReadFailure({ dir: currentDir, folder: path })
     } finally {
-      setFolderLoading(false)
+      if (request === navigating.current) setFolderLoading(false)
     }
   }
 
+  async function revealFile(path: string) {
+    const request = ++navigating.current
+    try {
+      const directory = parentPath(path)
+      await refreshTree(directory, { includeRemote: false })
+      while (request === navigating.current) {
+        const { fileTree, mobilePage, fileTreeLoading } = useArticleStore.getState()
+        if (fileTreeLoading || getCurrentFolder(path, fileTree)?.isLocale || mobilePage?.directory !== directory || !mobilePage.more) break
+        await loadNextMobilePage(directory)
+      }
+      if (request !== navigating.current) return
+      if (!getCurrentFolder(path, useArticleStore.getState().fileTree)?.isLocale) {
+        setSearchRevision(value => value + 1)
+        toast({ title: tMobile('refreshFailed'), variant: 'destructive' })
+        return
+      }
+      setCurrentDir(parentPath(path))
+      setWorkspaceSearch(false)
+      setSearchQuery('')
+      setRevealPath(path)
+    } catch {
+      toast({ title: tMobile('refreshFailed'), variant: 'destructive' })
+    }
+  }
+
+  useEffect(() => {
+    if (!revealPath || globalResults) return
+    const index = visibleEntries.findIndex(item => item.relativePath === revealPath)
+    if (index >= 0) listApi.current?.reveal(index)
+    const timer = window.setTimeout(() => setRevealPath(''), 1800)
+    return () => window.clearTimeout(timer)
+  }, [revealPath, globalResults, visibleEntries])
+
   const openEntry = async (entry: BrowserEntry) => {
     if (entry.isLoading || isFileDeletionPending(entry.relativePath, workspacePath)) return
+    if (selection) {
+      if (moving || pasting) return
+      const next = new Set(selection)
+      if (next.has(entry.relativePath)) next.delete(entry.relativePath)
+      else next.add(entry.relativePath)
+      setSelection(next)
+      mobileHaptic('selection')
+      return
+    }
+    navigating.current++
+    setFolderLoading(false)
     if (entry.type === 'folder') {
       await enterFolder(entry.relativePath)
       return
     }
 
     if (!entry.name.toLowerCase().endsWith('.md')) {
-      toast({ title: tFile('clipboard.notSupported') })
+      if (!entry.isLocale || entry.isSymlink) {
+        toast({ title: tTransfer('localOnly'), mobile: true })
+        return
+      }
+      const request = navigating.current
+      try {
+        const options = await getFilePathOptions(entry.relativePath)
+        const path = options.baseDir === undefined ? options.path : await join(await appDataDir(), options.path)
+        if (request !== navigating.current || useSettingStore.getState().workspacePath !== workspacePath) return
+        if (!imageFile.test(entry.name)) {
+          previewMedia([{ path, name: entry.name }])
+          return
+        }
+        const folder = path.slice(0, path.lastIndexOf('/') + 1)
+        const images = visibleEntries.filter(file => file.type === 'file' && file.isLocale && !file.isLoading
+          && !file.isSymlink && imageFile.test(file.name) && !isFileDeletionPending(file.relativePath, workspacePath))
+        previewMedia(images.map(file => ({ name: file.name, path: folder + file.name })),
+          images.findIndex(file => file.relativePath === entry.relativePath))
+      } catch {
+        toast({ title: tTransfer('pickError'), variant: 'destructive' })
+      }
       return
     }
 
-    await setActiveFilePath(entry.relativePath)
-    onOpenFile()
+    await onSelectFile(entry.relativePath)
+  }
+
+  async function importFiles() {
+    try {
+      const { pickMobileFiles } = await import('@/app/mobile/transfer/import-items')
+      await pickMobileFiles(currentDir)
+    } catch {
+      toast({ title: tTransfer('pickError'), variant: 'destructive' })
+    }
+  }
+
+  // Keep refresh errors separate from completed uploads and downloads.
+  async function refreshFromMenu() {
+    const request = navigating.current
+    setReadFailure(undefined)
+    try {
+      await refreshTree(currentDir)
+    } catch (error) {
+      console.error('Unable to refresh file list', error)
+      if (request === navigating.current) setReadFailure({ dir: currentDir, remote: true })
+    }
   }
 
   const handleUploadEntry = async (entry: BrowserEntry) => {
@@ -641,6 +787,7 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     setEntryLoading(entry.relativePath, true)
     const isFolder = entry.type === 'folder'
     const progressToast = toast({
+      mobile: true,
       title: tContext(isFolder ? 'uploadFolderProgress' : 'uploadFileProgress'),
       description: entry.name,
       duration: Infinity,
@@ -679,11 +826,12 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
           duration: 3000,
         })
       }
-      await refreshTree(currentDir)
+      await refreshFromMenu()
     } catch (error) {
+      console.error('File transfer failed', error)
       progressToast.update({
         title: tContext(isFolder ? 'uploadFolderError' : 'uploadFileError'),
-        description: error instanceof Error ? error.message : String(error),
+        description: navigator.onLine === false ? feedback('offlineTransfer') : feedback('transferHint'),
         variant: 'destructive',
         duration: 5000,
       })
@@ -698,6 +846,7 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
 
     setEntryLoading(entry.relativePath, true)
     const progressToast = toast({
+      mobile: true,
       title: tContext('syncFolderProgress'),
       description: entry.name,
       duration: Infinity,
@@ -722,11 +871,12 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
         variant: result.failed.length > 0 ? 'destructive' : 'default',
         duration: 5000,
       })
-      await refreshTree(currentDir)
+      await refreshFromMenu()
     } catch (error) {
+      console.error('File transfer failed', error)
       progressToast.update({
         title: tContext('syncFolderError'),
-        description: error instanceof Error ? error.message : String(error),
+        description: navigator.onLine === false ? feedback('offlineTransfer') : feedback('transferHint'),
         variant: 'destructive',
         duration: 5000,
       })
@@ -735,559 +885,675 @@ export function MobileFileBrowser({ active, onOpenFile }: MobileFileBrowserProps
     }
   }
 
-  const copyLocalEntry = useCallback(async function copyLocalEntry(
-    sourceRelativePath: string,
-    targetRelativePath: string,
-    isDirectory: boolean
-  ): Promise<void> {
-    const source = await getFilePathOptions(sourceRelativePath)
-    const target = await getFilePathOptions(targetRelativePath)
+  const selectable = useMemo(() => visibleEntries.filter(item => !item.isLoading && !!item.name), [visibleEntries])
+  const selected = selection ? selectable.filter(item => selection.has(item.relativePath)) : []
+  const anchor = useRef<{ dir: string; query: string; position: ListPosition } | null>(null)
+  const loadMore = useEventCallback(async () => {
+    if (!active || globalResults || !hasMore || fileTreeLoading || folderLoading || isRefreshing || failure || dragEntry) return
+    const request = navigating.current
+    try {
+      await loadNextMobilePage(currentDir, () => {
+        if (request === navigating.current && listApi.current) {
+          anchor.current = { dir: currentDir, query: searchQuery, position: listApi.current.capture() }
+        }
+      })
+    } catch {
+      if (request === navigating.current) setReadFailure({ dir: currentDir })
+    }
+  })
 
-    if (!isDirectory) {
-      if (source.baseDir || target.baseDir) {
-        await copyFile(source.path, target.path, {
-          fromPathBaseDir: source.baseDir || BaseDirectory.AppData,
-          toPathBaseDir: target.baseDir || BaseDirectory.AppData,
-        })
-      } else {
-        await copyFile(source.path, target.path)
-      }
+  // A new batch can sort above the viewport. Keep the same row under the finger.
+  useLayoutEffect(() => {
+    const saved = anchor.current
+    anchor.current = null
+    if (saved?.dir === currentDir && saved.query === searchQuery && saved.position.top > 0) {
+      listApi.current?.restore(saved.position)
+    }
+  }, [currentDir, searchQuery, visibleEntries, mobilePage])
+
+  // Debounce typing once, not once per directory page with no matches.
+  const [settledQuery, setSettledQuery] = useState('')
+  useEffect(() => {
+    if (!matchesEntry) return
+    const timer = window.setTimeout(() => setSettledQuery(searchQuery), 140)
+    return () => window.clearTimeout(timer)
+  }, [matchesEntry, searchQuery])
+  const waitingForInput = !!matchesEntry && searchQuery !== settledQuery && !selectingAll
+  const preloadFiles = useCallback(() => {
+    if (mobilePage?.more && !fileTreeLoading && !folderLoading && !isRefreshing && !dragEntry && !failure) {
+      void loadMore()
+    }
+  }, [mobilePage, fileTreeLoading, folderLoading, isRefreshing, dragEntry, failure, loadMore])
+
+  // Continue across batches containing only hidden or non-matching files.
+  useEffect(() => {
+    if (!selection || failure) setSelectingAll(false)
+    else if (selectingAll && !hasMore && !isBrowserRefreshing) {
+      setSelection(new Set(selectable.map(entry => entry.relativePath)))
+      setSelectingAll(false)
+    }
+    if (!active || globalResults || !hasMore || fileTreeLoading || folderLoading || isRefreshing || failure || dragEntry) return
+    if (waitingForInput || (visibleEntries.length && !selectingAll)) return
+    const timer = window.setTimeout(() => void loadMore(), 0)
+    return () => window.clearTimeout(timer)
+  }, [active, globalResults, hasMore, mobilePage, failure, dragEntry, fileTreeLoading, folderLoading, isRefreshing, isBrowserRefreshing, loadMore,
+    waitingForInput, selectable, selectingAll, selection, visibleEntries.length])
+
+  const allSelected = !hasMore && selected.length > 0 && selected.length === selectable.length
+  const canTransfer = selected.length > 0 && selected.every(item => item.isLocale && !item.isSymlink)
+  const busy = moving || pasting || selectingAll
+  const canPaste = clipboardItems.length > 0 && !busy && (!currentDir || !!currentFolderNode?.isLocale)
+    && clipboardItems.every(item => !isInvalidFolderMoveTarget(item.path, currentDir))
+    && (clipboardOperation !== 'cut' || clipboardItems.some(item => parentPath(item.path) !== currentDir))
+
+  function selectEntries(entries: BrowserEntry[]) {
+    const items = getFileSelectionEntries(useArticleStore.getState().fileTree, entries.map(entry => entry.relativePath))
+    if (!items.length || items.length !== entries.length || items.some(item => item.item.loading || item.item.isEditing
+      || isFileDeletionPending(item.path, workspacePath))) {
+      toast({ title: tFile('operations.busy'), variant: 'destructive' })
+      return []
+    }
+    return items
+  }
+
+  function putOnClipboard(entries: BrowserEntry[], operation: 'copy' | 'cut') {
+    const items = selectEntries(entries)
+    if (!items.length || items.some(item => !item.isLocale || item.item.isSymlink)) return
+    setClipboardItems(toClipboardItems(items), operation)
+    setSelection(null)
+    mobileHaptic('selection')
+  }
+
+  const handlePaste = async (folderPath: string, duplicate?: BrowserEntry) => {
+    if (busy || mutating.current) return
+    const items = duplicate ? toClipboardItems(selectEntries([duplicate])) : clipboardItems
+    if (!items.length || items.some(item => isInvalidFolderMoveTarget(item.path, folderPath))) {
+      toast({ title: tMobile('moveInvalidTarget'), variant: 'destructive' })
       return
     }
-
-    if (target.baseDir) {
-      await mkdir(target.path, { baseDir: target.baseDir, recursive: true })
-    } else {
-      await mkdir(target.path, { recursive: true })
-    }
-
-    const entries = source.baseDir
-      ? await readDir(source.path, { baseDir: source.baseDir })
-      : await readDir(source.path)
-    for (const child of entries) {
-      if (child.isSymlink) continue
-      const sourceChild = `${sourceRelativePath}/${child.name}`
-      const targetChild = `${targetRelativePath}/${child.name}`
-      if (child.isDirectory) {
-        await copyLocalEntry(sourceChild, targetChild, true)
-      } else if (child.isFile && !child.isSymlink) {
-        await copyLocalEntry(sourceChild, targetChild, false)
-      }
-    }
-  }, [])
-
-  const handleClipboardEntry = (entry: BrowserEntry, operation: 'copy' | 'cut') => {
-    if (!entry.isLocale) return
-    setClipboardItem({
-      path: entry.relativePath,
-      name: entry.name,
-      isDirectory: entry.type === 'folder',
-      sha: entry.sha,
-      isLocale: entry.isLocale,
-    }, operation)
-    toast({ title: tFile(`clipboard.${operation === 'copy' ? 'copied' : 'cut'}`) })
-  }
-
-  const handlePasteEntry = async (entry: BrowserEntry) => {
-    const sourceItems = clipboardItems.length > 0
-      ? clipboardItems
-      : clipboardItem ? [clipboardItem] : []
-    if (sourceItems.length === 0) {
-      toast({ title: tFile('clipboard.empty'), variant: 'destructive' })
-      return
-    }
-
-    if (
-      clipboardOperation === 'cut'
-      && !await prepareActiveEditorPathMutationDurably(
-        normalizedActivePath,
-        sourceItems.map(sourceItem => sourceItem.path),
-      )
-    ) return
-
-    const targetDir = entry.type === 'folder' ? entry.relativePath : parentPath(entry.relativePath)
-    const pathMoves: Array<{ sourcePath: string; targetPath: string }> = []
+    const assertCurrent = workspaceGuard()
+    mutating.current = true
+    setPasting(true)
     try {
-      if (clipboardOperation === 'cut') {
-        for (const sourceItem of sourceItems) {
-          if (sourceItem.isDirectory && (targetDir === sourceItem.path || targetDir.startsWith(`${sourceItem.path}/`))) {
-            throw new Error(tFile('clipboard.notSupported'))
-          }
-          const name = sourceItem.isDirectory ? await generateCopyFoldername(targetDir, sourceItem.name)
-            : await generateCopyFilename(targetDir, sourceItem.name)
-          pathMoves.push({ sourcePath: sourceItem.path, targetPath: targetDir ? `${targetDir}/${name}` : name })
-        }
-        await moveFileManagerPaths(pathMoves)
-        setClipboardItem(null, 'none')
-        await refreshTree(currentDir, { includeRemote: false })
-        toast({ title: tFile('clipboard.pasted') })
-        return
-      }
-
-      for (const sourceItem of sourceItems) {
-        if (
-          sourceItem.isDirectory &&
-          (targetDir === sourceItem.path || targetDir.startsWith(`${sourceItem.path}/`))
-        ) {
-          throw new Error(tFile('clipboard.notSupported'))
-        }
-        const targetName = sourceItem.isDirectory
-          ? await generateCopyFoldername(targetDir, sourceItem.name)
-          : await generateCopyFilename(targetDir, sourceItem.name)
-        const targetPath = targetDir ? `${targetDir}/${targetName}` : targetName
-        pathMoves.push({ sourcePath: sourceItem.path, targetPath })
-        await copyLocalEntry(sourceItem.path, targetPath, sourceItem.isDirectory)
-      }
-
-      await refreshTree(currentDir, { includeRemote: false })
-      toast({ title: tFile('clipboard.pasted') })
-    } catch (error) {
-      toast({
-        title: tFile('clipboard.pasteFailed'),
-        description: error instanceof Error ? error.message : String(error),
-        variant: 'destructive',
+      if ((duplicate || clipboardOperation === 'copy') && !await prepareActiveEditorPathMutationDurably(
+        useArticleStore.getState().activeFilePath, items.map(item => item.path),
+      )) return
+      assertCurrent()
+      const ok = await pasteIntoFolder({
+        clipboardItem: items[0],
+        clipboardItems: items,
+        clipboardOperation: duplicate ? 'copy' : clipboardOperation,
+        folderPath,
+        emptyToastTitle: tFile('clipboard.empty'),
+        pastedToastTitle: tFile('clipboard.pasted'),
+        pasteFailedToastTitle: tFile('clipboard.pasteFailed'),
+        loadFileTree: () => refreshTree(folderPath, { includeRemote: false }).catch(() => {
+          toast({ title: tMobile('refreshFailed'), variant: 'destructive' })
+        }),
+        setClipboardItem: () => {
+          // A conflict choice can leave some cut items at their source.
+          if (useClipboardStore.getState().clipboardItems !== items) return
+          const remaining = getFileSelectionEntries(useArticleStore.getState().fileTree, items.map(item => item.path))
+          setClipboardItems(toClipboardItems(remaining), 'cut')
+        },
       })
+      if (ok) mobileHaptic('success')
+    } catch (error) {
+      toast({ title: tFile('clipboard.pasteFailed'), variant: 'destructive', description: String(error) })
+    } finally {
+      mutating.current = false
+      setPasting(false)
     }
   }
 
-  const handleDuplicateFolder = async (entry: BrowserEntry) => {
-    if (entry.type !== 'folder' || !entry.isLocale) return
-    const targetDir = parentPath(entry.relativePath)
-    const targetName = await generateCopyFoldername(targetDir, entry.name)
-    const targetPath = targetDir ? `${targetDir}/${targetName}` : targetName
-    try {
-      await copyLocalEntry(entry.relativePath, targetPath, true)
-      await refreshTree(currentDir, { includeRemote: false })
-      toast({ title: tFile('clipboard.copied') })
-    } catch (error) {
-      toast({
-        title: tFile('clipboard.pasteFailed'),
-        description: error instanceof Error ? error.message : String(error),
-        variant: 'destructive',
-      })
-    }
+  function startMove(entries: BrowserEntry[]) {
+    const items = selectEntries(entries)
+    if (items.length) useFileDialogs.setState({ move: items.map(item => item.path) })
   }
 
-  const handleCreateConfirm = async () => {
-    if (!createType || creating) return
+  async function handleDelete(entries: BrowserEntry[]) {
+    const items = selectEntries(entries)
+    if (!items.length) return
+    await deleteEntries(items, failed => {
+      if (selection) setSelection(failed.length ? new Set(failed) : null)
+      if (!failed.length) mobileHaptic('success')
+    })
+  }
 
-    const rawName = createName.trim()
-    if (!rawName) return
+  function startCreate(kind: 'file' | 'folder', target: string) {
+    setNameError('')
+    setCreateType(kind)
+    setCreateName('')
+    setCreateTargetDir(target)
+  }
 
+  const targetDir = createTargetDir ?? currentDir
+  const newName = createName.trim()
+  const createFilename = createType === 'file' && !/\.md$/i.test(newName) ? newName + '.md' : newName
+  const renameExtension = renameTarget?.type === 'file' && /\.md$/i.test(renameTarget.name)
+    ? renameTarget.name.slice(-3) : ''
+  const renameFilename = renameExtension && !/\.md$/i.test(renameName.trim())
+    ? renameName.trim() + renameExtension : renameName.trim()
+
+  function nameTaken(dir: string, name: string, except?: string) {
+    const key = name.normalize('NFC').toLowerCase()
+    return getChildrenByPath(fileTree, dir).some(node => node.name !== except && node.name.normalize('NFC').toLowerCase() === key)
+  }
+
+  async function handleCreateConfirm() {
+    if (!createType || !newName || mutating.current) return
+    const assertCurrent = workspaceGuard()
+    const isFile = createType === 'file'
+    const path = targetDir ? targetDir + '/' + createFilename : createFilename
+    mutating.current = true
+    setNameError('')
     setCreating(true)
     try {
-      const targetDir = createTargetDir ?? currentDir
+      assertCurrent()
       await ensureLocalFolder(targetDir)
-
-      if (createType === 'file') {
-        let fileNameToCreate = rawName
-        if (!fileNameToCreate.endsWith('.md')) {
-          fileNameToCreate = `${fileNameToCreate}.md`
-        }
-
-        const relativePath = targetDir ? `${targetDir}/${fileNameToCreate}` : fileNameToCreate
-        const pathOptions = await getFilePathOptions(relativePath)
-        const fileExists = pathOptions.baseDir
-          ? await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
-          : await exists(pathOptions.path)
-
-        if (!fileExists) {
-          if (!await prepareActiveEditorDeactivationDurably(normalizedActivePath)) return
-          if (pathOptions.baseDir) {
-            await writeTextFile(pathOptions.path, '', { baseDir: pathOptions.baseDir })
-          } else {
-            await writeTextFile(pathOptions.path, '')
-          }
-          emitter.emit('article-saved', { path: relativePath, content: '' })
-          await refreshTree(targetDir, {
-            includeRemote: shouldLoadRemoteOnTreeRefresh({ isCreateFlow: true })
-          })
-          await setActiveFilePath(
-            relativePath,
-            true,
-            { deactivationAlreadyPrepared: true },
-          )
-          onOpenFile()
-        }
-      } else {
-        const relativePath = targetDir ? `${targetDir}/${rawName}` : rawName
-        const pathOptions = await getFilePathOptions(relativePath)
-        const folderExists = pathOptions.baseDir
-          ? await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
-          : await exists(pathOptions.path)
-
-        if (!folderExists) {
-          if (pathOptions.baseDir) {
-            await mkdir(pathOptions.path, { baseDir: pathOptions.baseDir, recursive: true })
-          } else {
-            await mkdir(pathOptions.path, { recursive: true })
-          }
-          await refreshTree(targetDir, {
-            includeRemote: shouldLoadRemoteOnTreeRefresh({ isCreateFlow: true })
-          })
-        }
+      assertCurrent()
+      await checkDirectory(targetDir)
+      if (await pathExists(path) || nameTaken(targetDir, createFilename)) {
+        setNameError('exists')
+        return
       }
-
+      if (isFile && !await prepareActiveEditorDeactivationDurably(normalizedActivePath)) return
+      const options = await getFilePathOptions(path)
+      assertCurrent()
+      if (isFile) await writeTextFile(options.path, '', { baseDir: options.baseDir, createNew: true })
+      else await mkdir(options.path, { baseDir: options.baseDir })
+      assertCurrent()
       setCreateType(null)
       setCreateName('')
       setCreateTargetDir(null)
+      useArticleStore.getState().insertLocalEntry(path, !isFile)
+      mobileHaptic('success')
+      if (isFile) emitter.emit('article-saved', { path, content: '' })
+      else if (targetDir === currentDir) {
+        updateQuery('')
+        setRevealPath(path)
+      }
+      await refreshTree(targetDir, { includeRemote: false }).catch(() => {
+        toast({ title: tMobile('refreshFailed'), variant: 'destructive' })
+      })
+      if (isFile && useSettingStore.getState().workspacePath === workspacePath
+        && useArticleStore.getState().activeFilePath === activeFilePath) await onSelectFile(path)
+    } catch (error) {
+      console.error('File operation failed', error)
+      setNameError('failed')
     } finally {
+      mutating.current = false
       setCreating(false)
     }
   }
 
-  const startRename = (entry: BrowserEntry) => {
-    if (entry.isLoading || isFileDeletionPending(entry.relativePath, workspacePath)) return
-    if (!entry.isLocale) {
-      toast({ title: tFile('clipboard.notSupported') })
-      return
-    }
-    const initialName = entry.type === 'file' && entry.name.endsWith('.md')
-      ? entry.name.slice(0, -3)
-      : entry.name
+  function startRename(entry: BrowserEntry) {
+    if (!entry.isLocale || entry.isLoading || entry.isSymlink || isFileDeletionPending(entry.relativePath, workspacePath)) return
+    setNameError('')
     setRenameTarget(entry)
-    setRenameName(initialName)
+    setRenameName(entry.type === 'file' ? entry.name.replace(/\.md$/i, '') : entry.name)
   }
 
-  const handleRenameConfirm = async () => {
-    if (!renameTarget || renaming) return
-    const rawName = renameName.trim()
-    if (!rawName) return
-
+  async function handleRenameConfirm() {
+    if (!renameTarget || !renameName.trim() || mutating.current) return
+    const assertCurrent = workspaceGuard()
+    const dir = parentPath(renameTarget.relativePath)
+    const path = dir ? dir + '/' + renameFilename : renameFilename
+    if (path === renameTarget.relativePath) return
+    mutating.current = true
+    setNameError('')
     setRenaming(true)
     try {
-      const parent = parentPath(renameTarget.relativePath)
-      const nextName = renameTarget.type === 'file' && !rawName.endsWith('.md')
-        ? `${rawName}.md`
-        : rawName
-      const newRelativePath = parent ? `${parent}/${nextName}` : nextName
-      if (newRelativePath === renameTarget.relativePath) {
-        setRenameTarget(null)
-        setRenameName('')
+      if (await pathExists(path) || nameTaken(dir, renameFilename, renameTarget.name)) {
+        setNameError('exists')
         return
       }
-
-      const oldPathOptions = await getFilePathOptions(renameTarget.relativePath)
-      const newPathOptions = await getFilePathOptions(newRelativePath)
-      const newExists = newPathOptions.baseDir
-        ? await exists(newPathOptions.path, { baseDir: newPathOptions.baseDir })
-        : await exists(newPathOptions.path)
-      if (newExists) {
-        toast({ title: tFile('error.fileExists') })
-        return
-      }
-
-      if (!await prepareActiveEditorPathMutationDurably(
-        normalizedActivePath,
-        [renameTarget.relativePath],
-      )) return
-
-      await withWorkspacePathMove(renameTarget.relativePath, newRelativePath, async () => {
-        if (await moveSelfHostedWorkspacePath(renameTarget.relativePath, newRelativePath)) {
-          // The native journal completed the local move.
-        } else if (oldPathOptions.baseDir || newPathOptions.baseDir) {
-          await fsRename(oldPathOptions.path, newPathOptions.path, {
-            oldPathBaseDir: oldPathOptions.baseDir || BaseDirectory.AppData,
-            newPathBaseDir: newPathOptions.baseDir || BaseDirectory.AppData,
-          })
-        } else {
-          await fsRename(oldPathOptions.path, newPathOptions.path)
-        }
-        await syncOpenTabsForPathChange(renameTarget.relativePath, newRelativePath, false)
-        const { renameVectorDocumentsByPrefix } = await import('@/db/vector')
-        await renameVectorDocumentsByPrefix(renameTarget.relativePath, newRelativePath)
-      })
-
-      await refreshTree(currentDir)
+      assertCurrent()
+      await renameEntry(renameTarget.relativePath, path)
       setRenameTarget(null)
       setRenameName('')
+      if (!createFileMatcher(searchQuery)(renameFilename)) updateQuery('')
+      setRevealPath(path)
+      mobileHaptic('success')
+    } catch (error) {
+      console.error('File operation failed', error)
+      setNameError('failed')
     } finally {
+      mutating.current = false
       setRenaming(false)
     }
   }
 
-  const handleDelete = async (entry: BrowserEntry) => {
-    if (!entry.name || entry.isLoading || renaming || isFileDeletionPending(entry.relativePath, workspacePath)) return
-    const [selection] = getFileSelectionEntries(useArticleStore.getState().fileTree, [entry.relativePath])
-    if (!selection || selection.item.isEditing) return
-    await deleteEntries([selection])
-  }
+  // Keep row props stable while handlers see the latest selection and workspace.
+  const onOpenEntry = useEventCallback(openEntry)
+  const onMove = useEventCallback(startMove)
+  const onRename = useEventCallback(startRename)
+  const onCreate = useEventCallback(startCreate)
+  const onUpload = useEventCallback(handleUploadEntry)
+  const onSyncFolder = useEventCallback(handleSyncFolder)
+  const onClipboard = useEventCallback(putOnClipboard)
+  const onPaste = useEventCallback(handlePaste)
+  const onDelete = useEventCallback(handleDelete)
+  const hasClipboard = clipboardItems.length > 0
+  const getEntryActions = useCallback((entry: BrowserEntry): MobileActionDrawerItem[] => [
+    {
+      key: 'select',
+      disabled: false,
+      label: tSelection('multiSelect'),
+      icon: <CheckSquare />,
+      afterClose: () => startSelection(entry.relativePath),
+    },
+    {
+      key: 'move',
+      label: tFile('operations.moveTo'),
+      icon: <FolderInput />,
+      afterClose: () => onMove([entry]),
+      disabled: !entry.isLocale || entry.isSymlink,
+    },
+    {
+      key: 'rename',
+      label: tContext('rename'),
+      icon: <Pencil />,
+      afterClose: () => onRename(entry),
+      disabled: !entry.isLocale || entry.isSymlink,
+    },
+    ...(entry.type === 'folder' ? [{
+      key: 'new-file',
+      label: tContext('newFile'),
+      icon: <FilePlus className="size-4" />,
+      afterClose: () => onCreate('file', entry.relativePath),
+      disabled: !entry.isLocale || entry.isSymlink,
+    }, {
+      key: 'new-folder',
+      label: tContext('newFolder'),
+      icon: <FolderPlus className="size-4" />,
+      afterClose: () => onCreate('folder', entry.relativePath),
+      disabled: !entry.isLocale || entry.isSymlink,
+    }] : []),
+    ...(selfHosted || (entry.type === 'file' && isBM25CacheFile(entry.name)) ? [] : entry.type === 'file' ? [{
+      key: 'upload',
+      label: tContext('uploadFile'),
+      icon: <FileUp className="size-4" />,
+      afterClose: () => onUpload(entry),
+      disabled: !entry.isLocale || entry.isLoading,
+    }] : [{
+      key: 'upload-folder',
+      label: tContext('uploadFolder'),
+      icon: <FolderUp className="size-4" />,
+      afterClose: () => onUpload(entry),
+      disabled: !entry.isLocale || entry.isLoading,
+      separatorBefore: true,
+    }, {
+      key: 'sync-folder',
+      label: tContext('syncFolder'),
+      icon: <FolderDown className="size-4" />,
+      afterClose: () => onSyncFolder(entry),
+      disabled: entry.isLoading,
+    }]),
+    {
+      key: 'cut',
+      label: tContext('cut'),
+      icon: <Scissors className="size-4" />,
+      afterClose: () => onClipboard([entry], 'cut'),
+      disabled: !entry.isLocale || entry.isSymlink,
+      separatorBefore: true,
+    },
+    {
+      key: 'copy',
+      label: tContext('copy'),
+      icon: <Copy className="size-4" />,
+      afterClose: () => onClipboard([entry], 'copy'),
+      disabled: !entry.isLocale || entry.isSymlink,
+    },
+    ...(entry.type === 'folder' ? [{
+      key: 'duplicate',
+      label: tContext('duplicate'),
+      icon: <Copy className="size-4" />,
+      afterClose: () => onPaste(parentPath(entry.relativePath), entry),
+      disabled: !entry.isLocale || entry.isSymlink,
+    }] : []),
+    {
+      key: 'paste',
+      label: tContext('paste'),
+      icon: <ClipboardPaste className="size-4" />,
+      afterClose: () => onPaste(entry.type === 'folder' ? entry.relativePath : currentDir),
+      disabled: !hasClipboard || !entry.isLocale || entry.isSymlink,
+    },
+    {
+      key: 'delete',
+      label: tContext('delete'),
+      icon: <Trash2 className="size-4" />,
+      afterClose: () => onDelete([entry]),
+      disabled: !entry.name || entry.isLoading || renaming,
+      destructive: true,
+      separatorBefore: true,
+    },
+  ].map(action => ({
+    ...action,
+    disabled: busy || action.disabled || entry.isLoading || isFileDeletionPending(entry.relativePath, workspacePath),
+  })), [
+    busy, currentDir, hasClipboard, renaming, selfHosted, workspacePath, tSelection, tFile, tContext,
+    startSelection, onMove, onRename, onCreate, onUpload, onSyncFolder, onClipboard, onPaste, onDelete,
+  ])
 
-  return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-background">
-      <header className="mobile-page-header flex w-full items-center gap-2 border-b bg-background px-2 text-sm">
-        <div className="flex shrink-0 items-center">
-          <MobileMeSheet active={active} />
-        </div>
-        <div className="min-w-0 flex-1 truncate text-left font-medium" title={currentDirLabel}>
-          {currentDirLabel}
-        </div>
-        <div className="flex shrink-0 items-center">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-9 shrink-0"
-            onClick={() => {
-              setCreateType('file')
-              setCreateName('')
-              setCreateTargetDir(currentDir)
-            }}
-            title={tToolbar('newArticle')}
-            aria-label={tToolbar('newArticle')}
-          >
-            <FilePlus className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-9 shrink-0"
-            onClick={() => {
-              setCreateType('folder')
-              setCreateName('')
-              setCreateTargetDir(currentDir)
-            }}
-            title={tToolbar('newFolder')}
-            aria-label={tToolbar('newFolder')}
-          >
-            <FolderPlus className="size-4" />
-          </Button>
-          <WorkspaceSwitcher compact />
-          <CloudLibraryMenu
-            className="size-9 shrink-0"
-            onRefresh={() => void refreshTree(currentDir).catch(error => {
-              console.error('Remote file tree refresh failed:', error)
-              toast({ description: tMobile('refreshFailed'), variant: 'destructive' })
-            })}
-            refreshing={isBrowserRefreshing}
-            sortOptions={{
-              type: sortType,
-              direction: sortDirection,
-              setType: setSortType,
-              setDirection: setSortDirection,
-            }}
-          />
-        </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pb-4 pt-3">
-        <div className="relative mb-3">
-          <Search className="absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder={t('searchPlaceholder')}
-            className="h-9 pl-8"
-          />
-        </div>
-        {currentDir !== '' && (
-                <button
-                  ref={(node) => {
-                    parentDropTargetRef.current = node
-                  }}
-                  type="button"
-                  data-vaul-no-drag
-                  onClick={() => {
-                    if (dragEntry) return
-                    setCurrentDir(parentPath(currentDir))
-                  }}
-                  className={cn(
-                    "mb-3 flex min-h-12 w-full items-center gap-2 rounded-md border border-dashed bg-background px-3 py-3 text-left text-sm shadow-sm",
-                    dragTargetPath === parentPath(currentDir) && "border-primary bg-primary/5 text-primary"
-                  )}
-                >
-                  {dragEntry ? (
-                    <FolderInput className="size-4 shrink-0" />
-                  ) : (
-                    <ChevronLeft className="size-4 shrink-0" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">
-                    {dragEntry ? tMobile('dragToParent') : currentDirLabel}
-                  </span>
-                </button>
-        )}
-
-        <div
-                className={cn(
-                  "mobile-under-dock-scroll relative flex-1",
-                  dragEntry ? "overflow-visible" : "overflow-y-auto overflow-x-hidden"
-                )}
-                data-vaul-no-drag
-              >
-                {showBrowserLoading ? (
-                  <div className="text-sm text-muted-foreground py-8 text-center">{t('loading')}</div>
-                ) : visibleEntries.length === 0 ? (
-                  <div className="text-sm text-muted-foreground py-8 text-center">
-                    {searchQuery.trim() ? t('noFiles') : tFile('mobile.emptyDir')}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-0.5">
-                    {visibleEntries.map((entry) => (
-                      <EntryListItem
-                        key={entry.relativePath}
-                        entry={entry}
-                        isActive={entry.type === 'file' && normalizedActivePath === entry.relativePath}
-                        onOpen={openEntry}
-                        subtitle={getEntrySubtitle(entry)}
-                        dragDisabled={!entry.isLocale || entry.isLoading}
-                        isDragging={dragEntry?.relativePath === entry.relativePath}
-                        dragOffset={
-                          dragEntry?.relativePath === entry.relativePath && dragStartPoint && dragPoint
-                            ? {
-                                x: dragPoint.x - dragStartPoint.x,
-                                y: dragPoint.y - dragStartPoint.y,
-                              }
-                            : undefined
-                        }
-                        isDropTarget={dragTargetPath === entry.relativePath}
-                        dropTargetRef={(node) => registerFolderDropTarget(entry, node)}
-                        onDragStart={handleDragStart}
-                        onDragMove={handleDragMove}
-                        onDragEnd={handleDragEnd}
-                        onDragCancel={resetDragState}
-                        actions={[
-                          ...(entry.type === 'folder' ? [{
-                            key: 'new-file',
-                            label: tContext('newFile'),
-                            icon: <FilePlus className="size-4" />,
-                            onClick: () => {
-                              setCreateType('file')
-                              setCreateName('')
-                              setCreateTargetDir(entry.relativePath)
-                            },
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                          }, {
-                            key: 'new-folder',
-                            label: tContext('newFolder'),
-                            icon: <FolderPlus className="size-4" />,
-                            onClick: () => {
-                              setCreateType('folder')
-                              setCreateName('')
-                              setCreateTargetDir(entry.relativePath)
-                            },
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                          }] : []),
-                          ...(officialFileStatus || (entry.type === 'file' && isBM25CacheFile(entry.name)) ? [] : entry.type === 'file' ? [{
-                            key: 'upload',
-                            label: tContext('uploadFile'),
-                            icon: <FileUp className="size-4" />,
-                            onClick: () => handleUploadEntry(entry),
-                            disabled: !entry.isLocale || entry.isLoading,
-                            variant: 'outline' as const,
-                          }] : [{
-                            key: 'upload-folder',
-                            label: tContext('uploadFolder'),
-                            icon: <FolderUp className="size-4" />,
-                            onClick: () => handleUploadEntry(entry),
-                            disabled: !entry.isLocale || entry.isLoading,
-                            variant: 'outline' as const,
-                            separatorBefore: true,
-                          }, {
-                            key: 'sync-folder',
-                            label: tContext('syncFolder'),
-                            icon: <FolderDown className="size-4" />,
-                            onClick: () => handleSyncFolder(entry),
-                            disabled: entry.isLoading,
-                            variant: 'outline' as const,
-                          }]),
-                          {
-                            key: 'cut',
-                            label: tContext('cut'),
-                            icon: <Scissors className="size-4" />,
-                            onClick: () => handleClipboardEntry(entry, 'cut'),
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                            separatorBefore: true,
-                          },
-                          {
-                            key: 'copy',
-                            label: tContext('copy'),
-                            icon: <Copy className="size-4" />,
-                            onClick: () => handleClipboardEntry(entry, 'copy'),
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                          },
-                          ...(entry.type === 'folder' ? [{
-                            key: 'duplicate',
-                            label: tContext('duplicate'),
-                            icon: <Copy className="size-4" />,
-                            onClick: () => handleDuplicateFolder(entry),
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                          }] : []),
-                          {
-                            key: 'paste',
-                            label: tContext('paste'),
-                            icon: <ClipboardPaste className="size-4" />,
-                            onClick: () => handlePasteEntry(entry),
-                            disabled: !clipboardItem && clipboardItems.length === 0,
-                            variant: 'outline' as const,
-                          },
-                          {
-                            key: 'rename',
-                            label: tContext('rename'),
-                            icon: <Pencil className="size-4" />,
-                            onClick: () => startRename(entry),
-                            disabled: !entry.isLocale,
-                            variant: 'outline' as const,
-                            separatorBefore: true,
-                          },
-                          {
-                            key: 'delete',
-                            label: tContext('delete'),
-                            icon: <Trash2 className="size-4" />,
-                            onClick: () => handleDelete(entry),
-                            disabled: !entry.name || entry.isLoading || renaming,
-                            variant: 'destructive' as const,
-                            separatorBefore: true,
-                          },
-                        ].map(action => ({
-                          ...action,
-                          disabled: action.disabled || entry.isLoading || isFileDeletionPending(entry.relativePath, workspacePath),
-                        }))}
-                      />
-                    ))}
-                  </div>
-                )}
+  // A restored file or a deep ancestor can lack a captured viewport. Reuse
+  // only the cached parent entries around this folder, without another reader.
+  const parentPreview = useMemo(() => {
+    if (!active || detailVisible || selection || searchQuery || !currentDir) return null
+    const parent = parentPath(currentDir)
+    const captured = parents.get(parent)?.folder
+    if (captured) return captured
+    const siblings = parent ? getNodeByPath(fileTree, parent, visibility)?.children : fileTree
+    if (!siblings?.length) return null
+    const index = siblings.findIndex(node => node.name === currentDirLabel)
+    const start = Math.max(0, index - MOBILE_DIRECTORY_BATCH / 2)
+    const select = createDirectorySelector(parent, sortType, sortDirection, syncStaticAssets, visibility)
+    const { entries, nodes } = select(siblings.slice(start, start + MOBILE_DIRECTORY_BATCH))
+    const selected = entries.findIndex(entry => entry.relativePath === currentDir)
+    const first = Math.max(0, selected - 5)
+    return (
+      <div className="flex h-full flex-col overflow-hidden bg-background">
+        <header className="mobile-page-header flex shrink-0 items-center gap-2 border-b px-2">
+          <ChevronRight className="mx-3 size-5 rotate-180" />
+          <span className="mobile-page-title truncate">{parent.split('/').pop() || tMobile('root')}</span>
+        </header>
+        <div className="mx-auto w-full max-w-3xl px-3 pt-2">
+          <div className="mb-2 flex items-center gap-1">
+            <MobileSearchField value="" onChange={() => {}} placeholder={tMobile('searchFiles')} />
+            <FilePlus className="mx-3 size-5 shrink-0" /><FolderPlus className="mx-3 size-5 shrink-0" />
+          </div>
+          {entries.slice(first, first + 24).map(entry => {
+            const node = nodes.get(entry.name)
+            return <EntryListItem key={entry.relativePath} entry={entry} isActive={false}
+              getSubtitle={getEntrySubtitle} isDragging={false} isDropTarget={false}
+              syncStatus={node ? resolveBranchSyncStatus(node, entry.relativePath, officialFileStatus, transfers) : 'local-only'}
+              onOpen={onOpenEntry} getActions={getEntryActions} />
+          })}
         </div>
       </div>
+    )
+  }, [active, detailVisible, selection, searchQuery, currentDir, currentDirLabel, parents, fileTree,
+    visibility, sortType, sortDirection, syncStaticAssets, tMobile, getEntrySubtitle, officialFileStatus,
+    transfers, onOpenEntry, getEntryActions])
 
-      <NameInputDialog
-        open={createType !== null}
-        title={createType === 'file' ? tToolbar('newArticle') : tToolbar('newFolder')}
-        placeholder={createType === 'file' ? tMobile('filePlaceholder') : tMobile('folderPlaceholder')}
-        confirmText={tFile('mobile.create')}
-        cancelText={tFile('mobile.cancel')}
-        value={createName}
-        loading={creating}
-        onChange={setCreateName}
-        onConfirm={handleCreateConfirm}
-        onOpenChange={(open) => {
-          if (!open) {
-            setCreateType(null)
-            setCreateName('')
-            setCreateTargetDir(null)
-          }
-        }}
-      />
+  return (
+    <SwipeBack
+      ref={swipe}
+      enabled={active && !dragEntry && !detailVisible && Boolean(selection || searchQuery || currentDir)}
+      backIdentity={JSON.stringify([currentDir, !!selection, !!searchQuery])}
+      inPlace
+      backdrop={selection ? beforeSelection : searchQuery ? beforeSearch : parentPreview}
+      onBack={handleBrowserBack}
+    >
+      <div ref={browserRef} data-file-browser className="flex h-full min-h-0 w-full flex-col bg-background">
+        {selection ? (
+          <header className="mobile-page-header flex shrink-0 items-center gap-1 border-b px-2">
+            <Button size="icon" variant="ghost" aria-label={tCommon('cancel')} onClick={() => setSelection(null)}><X /></Button>
+            <span role="status" className="min-w-0 flex-1 truncate text-center font-medium tabular-nums">
+              {tSelection('selectedCount', { count: selected.length })}
+            </span>
+            <Button size="icon" variant="ghost" aria-label={tSelection(allSelected ? 'deselectAll' : 'selectAll')} aria-pressed={allSelected}
+              disabled={selectingAll || isBrowserRefreshing || !!failure}
+              onClick={() => {
+                if (hasMore) setSelectingAll(true)
+                else setSelection(new Set(allSelected ? [] : selectable.map(item => item.relativePath)))
+              }}>
+              <ListChecks />
+            </Button>
+          </header>
+        ) : (
+          <header className="mobile-page-header flex w-full [.mobile-keyboard-compact_&]:hidden items-center gap-2 border-b bg-background px-2 text-sm">
+            <div className="flex shrink-0 items-center">
+              {currentDir || searchQuery ? (
+                <MobileBackButton label={tCommon('back')} onClick={() => swipe.current?.back()} />
+              ) : (
+                <MobileMeSheet active={active} edgeEnabled={!searchQuery} />
+              )}
+            </div>
+            <div className="mobile-page-title min-w-0 flex-1 truncate text-left" title={currentDirLabel}>
+              {currentDirLabel}
+            </div>
+            <div className="flex shrink-0 items-center">
+              {!globalResults && <Button variant="ghost" size="icon" aria-label={tSelection('multiSelect')}
+                disabled={!selectable.length || busy} onClick={() => { mobileHaptic('selection'); startSelection() }}><CheckSquare /></Button>}
+              <WorkspaceSwitcher renderTrigger={workspace => (
+                <CloudLibraryMenu
+                  onOpenSyncSettings={rememberBrowser}
+                  className="size-9 shrink-0"
+                  actions={[
+                    {
+                      key: 'import-files',
+                      label: tTransfer('importFile'),
+                      icon: <FileInput />,
+                      disabled: busy || !!searchQuery || (!!currentDir && !currentFolderNode?.isLocale),
+                      deferUntilClose: true,
+                      onSelect: importFiles,
+                    },
+                    {
+                      key: 'select-workspace',
+                      icon: <FolderOpen />,
+                      deferUntilClose: true,
+                      ...workspace,
+                    },
+                  ]}
+                  onRefresh={() => {
+                    if (globalResults) setSearchRevision(value => value + 1)
+                    else void refreshFromMenu()
+                  }}
+                  refreshing={isBrowserRefreshing}
+                  sortOptions={{
+                    type: sortType,
+                    direction: sortDirection,
+                    setType: setSortType,
+                    setDirection: setSortDirection,
+                  }}
+                />
+              )} />
+            </div>
+          </header>
+        )}
 
-      <NameInputDialog
-        open={renameTarget !== null}
-        title={tContext('rename')}
-        confirmText={tFile('mobile.save')}
-        cancelText={tFile('mobile.cancel')}
-        value={renameName}
-        loading={renaming}
-        onChange={setRenameName}
-        onConfirm={handleRenameConfirm}
-        onOpenChange={(open) => {
-          if (!open) {
-            setRenameTarget(null)
-            setRenameName('')
-          }
-        }}
-      />
-    </div>
+        <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden px-3 pt-2">
+          {currentDir && !selection && !globalResults && (
+            <nav ref={breadcrumb} aria-label={tMobile('location')} data-swipe-back-ignore
+              className="scrollbar-hide mb-1 flex [.mobile-keyboard-open_&]:hidden shrink-0 items-center overflow-x-auto overscroll-x-contain text-sm text-muted-foreground">
+              {['', ...currentDir.split('/')].map((part, index, parts) => {
+                const path = parts.slice(1, index + 1).join('/')
+                const current = path === currentDir
+                return (
+                  <div key={path} className="flex shrink-0 items-center">
+                    {!!index && <ChevronRight aria-hidden className="size-3.5" />}
+                    <button className="max-w-44 truncate rounded-lg px-2 active:bg-muted aria-[current]:text-foreground"
+                      disabled={current || !!dragEntry} aria-current={current ? 'location' : undefined}
+                      onClick={() => goToAncestor(path)}>{part || tMobile('root')}</button>
+                  </div>
+                )
+              })}
+            </nav>
+          )}
+          {selection ? (
+            <div role="toolbar" aria-label={tSelection('multiSelect')} className="mb-2 flex shrink-0 justify-around rounded-xl bg-muted/60">
+              <Button variant="ghost" size="icon" aria-label={tContext('copy')} disabled={!canTransfer || busy}
+                onClick={() => putOnClipboard(selected, 'copy')}><Copy /></Button>
+              <Button variant="ghost" size="icon" aria-label={tContext('cut')} disabled={!canTransfer || busy}
+                onClick={() => putOnClipboard(selected, 'cut')}><Scissors /></Button>
+              <Button variant="ghost" size="icon" aria-label={tFile('operations.moveTo')} disabled={!canTransfer || busy}
+                onClick={() => startMove(selected)}><FolderInput /></Button>
+              <Button variant="ghost" size="icon" className="text-destructive" aria-label={tContext('delete')}
+                disabled={!selected.length || busy} onClick={() => void handleDelete(selected)}><Trash2 /></Button>
+            </div>
+          ) : (
+            <div className={cn('mb-2 shrink-0 items-center gap-1', currentDir && dragEntry ? 'hidden' : 'flex')}>
+              <MobileSearchField value={searchQuery} onChange={updateQuery} placeholder={tMobile('searchFiles')} />
+              {!searchQuery && <>
+                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('file', currentDir)}
+                  aria-label={tToolbar('newArticle')}><FilePlus /></Button>
+                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('folder', currentDir)}
+                  aria-label={tToolbar('newFolder')}><FolderPlus /></Button>
+              </>}
+            </div>
+          )}
+          {searchQuery.trim() && !selection && (
+            <div role="group" aria-label={tMobile('scope')} className="mb-2 flex shrink-0 gap-1 rounded-xl bg-muted p-1">
+              {[false, true].map(all => (
+                <button key={String(all)} type="button" aria-pressed={all === globalResults}
+                  className="min-w-0 flex-1 truncate rounded-lg px-2 text-sm aria-pressed:bg-background aria-pressed:font-medium aria-pressed:shadow-sm"
+                  onClick={() => {
+                    if (listRef.current) listRef.current.scrollTop = 0
+                    navigating.current++
+                    setFolderLoading(false)
+                    setWorkspaceSearch(all)
+                  }}>{all ? tMobile('allNotes') : tMobile('thisFolder')}</button>
+              ))}
+            </div>
+          )}
+          {!selection && !globalResults && clipboardItems.length > 0 && (
+            <div className="mb-2 flex shrink-0 items-center gap-1 rounded-xl bg-muted/60 pl-1 [.mobile-keyboard-open_&]:hidden">
+              <Button className="min-w-0 flex-1 justify-start" variant="ghost" disabled={!canPaste} onClick={() => void handlePaste(currentDir)}>
+                <ClipboardPaste />
+                <span className="truncate">{pasting ? tCommon('loading') : tMobile(clipboardOperation === 'cut' ? 'moveHere' : 'pasteHere', { count: clipboardItems.length })}</span>
+              </Button>
+              <Button variant="ghost" size="icon" aria-label={tCommon('cancel')} disabled={pasting}
+                onClick={() => setClipboardItem(null, 'none')}><X /></Button>
+            </div>
+          )}
+          {currentDir && dragEntry ? (
+            <div
+              data-file-drop={parentPath(currentDir)}
+              className={cn(
+                'mb-2 flex h-11 shrink-0 items-center gap-2 rounded-xl border border-dashed px-3 text-sm',
+                dragTargetPath === parentPath(currentDir) && 'border-primary bg-primary/5 text-primary',
+              )}
+            >
+              <FolderInput className="size-4 shrink-0" />
+              {tMobile(dragTargetPath === parentPath(currentDir) ? 'dragReleaseToMove' : 'dragToParent')}
+            </div>
+          ) : null}
+
+          <div
+            ref={listRef}
+            data-mobile-scroll-root={active ? '' : undefined}
+            className="mobile-under-dock-scroll relative min-h-0 flex-1 overscroll-y-contain overflow-y-auto overflow-x-hidden"
+            data-vaul-no-drag
+          >
+            <div className="flow-root">
+              <MobileListGestures kind="files" list={listRef} identity={JSON.stringify([currentDir, searchQuery])}
+                enabled={active && !selection && !globalResults && !busy && !dragEntry && !folderLoading && !failure}
+                busy={isBrowserRefreshing || initialRead} refresh={() => refreshTree(currentDir)}
+                select={startSelection} />
+              {!globalResults && failure && visibleEntries.length > 0 && (
+                <MobileNotice title={failureTitle} onRetry={retryRead}
+                  onDismiss={() => setReadFailure(undefined)} busy={isBrowserRefreshing} />
+              )}
+              {!globalResults && !!visibleEntries.length && searchQuery.trim() && !selection && (
+                <p role="status" className="px-2 py-1 text-xs text-muted-foreground">{tSearch('results', { count: visibleEntries.length })}{hasMore && '+'}</p>
+              )}
+            </div>
+            {globalResults ? (
+              <WorkspaceResults key={searchRevision} active={active} query={searchQuery} hiddenFolder={showAssetsFolders ? undefined : assetsFolderName}
+                onOpen={path => {
+                  navigating.current++
+                  return onSelectFile(path)
+                }} onReveal={revealFile} onClear={() => updateQuery('')} />
+            ) : failure && !visibleEntries.length ? (
+              <MobileState kind="error" title={failureTitle}
+                hint={failure.remote ? undefined : feedback('filesHint')} onAction={retryRead} />
+            ) : showBrowserLoading ? (
+              <MobileLoading layout="files" />
+            ) : visibleEntries.length === 0 ? (
+              searchQuery.trim() ? <MobileState kind="search" title={t('noFiles')} hint={tSearch('tryDifferentKeywords')}
+                action={tSearch('clear')} onAction={() => updateQuery('')} />
+                : <MobileState kind="files" title={tFile('mobile.emptyDir')}
+                  action={tToolbar('newArticle')} onAction={busy || selection ? undefined : () => startCreate('file', currentDir)} />
+            ) : (
+              <MobileVirtualList
+                key={currentDir}
+                api={listApi}
+                items={visibleEntries}
+                itemKey={fileKey}
+                estimate={estimateFile}
+                pinnedKey={dragEntry}
+                inactive={!active}
+                onWindowChange={loadWindowMeta}
+                onNearEnd={hasMore && !selectingAll && !waitingForInput ? preloadFiles : undefined}
+                renderItem={entry => (
+                  <div className="pb-0.5">
+                    <EntryListItem
+                      entry={displayEntry(entry)}
+                      isActive={entry.relativePath === revealPath || (entry.type === 'file' && normalizedActivePath === entry.relativePath)}
+                      onOpen={onOpenEntry}
+                      getSubtitle={getEntrySubtitle}
+                      syncStatus={syncStatus(entry)}
+                      meta={entryMetaMap.get(entry)}
+                      selected={selection?.has(entry.relativePath)}
+                      isDragging={dragEntry === entry.relativePath}
+                      isDropTarget={dragTargetPath === entry.relativePath}
+                      getActions={getEntryActions}
+                    />
+                  </div>
+                )}
+              />
+            )}
+          </div>
+        </div>
+
+        {dragEntry && createPortal(
+          <div ref={preview} aria-hidden className="pointer-events-none fixed top-0 left-0 z-50 flex max-w-[70vw] items-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm shadow-lg"
+            style={{ transform: 'translateY(-200%)' }}>
+            {dragTargetPath !== null ? <Check className="size-4 shrink-0 text-primary" /> : <FolderInput className="size-4 shrink-0" />}
+            <span className="truncate">{dragTargetPath === null ? dragEntry.split('/').pop() : dragTargetPath || tMobile('root')}</span>
+          </div>, document.body
+        )}
+        <FileOperationDialogs onMoved={paths => {
+          mobileHaptic('success')
+          const remaining = getFileSelectionEntries(useArticleStore.getState().fileTree, paths)
+          setSelection(current => current && remaining.length ? new Set(remaining.map(item => item.path)) : null)
+        }} />
+        <NameInputDialog
+          location={targetDir || tMobile('root')}
+          failed={nameError === 'failed'}
+          errorMessage={nameError === 'exists' || (newName && nameTaken(targetDir, createFilename)) ? tFile('error.fileExists') : ''}
+          open={createType !== null}
+          title={createType === 'file' ? tToolbar('newArticle') : tToolbar('newFolder')}
+          placeholder={createType === 'file' ? tMobile('filePlaceholder') : tMobile('folderPlaceholder')}
+          confirmText={tFile('mobile.create')}
+          cancelText={tFile('mobile.cancel')}
+          value={createName}
+          loading={creating}
+          onChange={value => { setNameError(''); setCreateName(value) }}
+          onConfirm={handleCreateConfirm}
+          onOpenChange={(open) => {
+            if (!open) {
+              setCreateType(null)
+              setCreateName('')
+              setCreateTargetDir(null)
+            }
+          }}
+        />
+
+        <NameInputDialog
+          location={parentPath(renameTarget?.relativePath ?? '') || tMobile('root')}
+          original={renameTarget?.name}
+          isAttachment={renameTarget?.type === 'file' && !renameExtension}
+          unchanged={renameFilename === renameTarget?.name}
+          failed={nameError === 'failed'}
+          errorMessage={nameError === 'exists' || (renameTarget && renameName.trim() && nameTaken(parentPath(renameTarget.relativePath), renameFilename, renameTarget.name)) ? tFile('error.fileExists') : ''}
+          open={renameTarget !== null}
+          title={tContext('rename')}
+          confirmText={tFile('mobile.save')}
+          cancelText={tFile('mobile.cancel')}
+          value={renameName}
+          loading={renaming}
+          onChange={value => { setNameError(''); setRenameName(value) }}
+          onConfirm={handleRenameConfirm}
+          onOpenChange={(open) => {
+            if (!open) {
+              setRenameTarget(null)
+              setRenameName('')
+            }
+          }}
+        />
+      </div>
+    </SwipeBack>
   )
 }

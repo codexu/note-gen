@@ -140,7 +140,7 @@ async function execute(moves: WorkspacePathMove[], rename: boolean, undo?: UndoR
         try {
           state.completeFileTreeRenames(operations)
         } catch {
-          toast({ title: t('refresh') })
+          toast({ title: t('refresh'), mobile: true })
           void state.loadFileTree({ skipRemoteSync: true })
         }
         if (undo) return
@@ -157,6 +157,7 @@ async function execute(moves: WorkspacePathMove[], rename: boolean, undo?: UndoR
     }
     const history = recorded
     toast({
+      mobile: true,
       title: t(undo ? 'undone' : rename ? 'renamed' : 'moved', { count: moves.length }),
       description: [changed.length ? t('links', { count: changed.length }) : '',
         options.skipped ? t('skippedLinks', { count: options.skipped }) : '',
@@ -188,7 +189,7 @@ async function execute(moves: WorkspacePathMove[], rename: boolean, undo?: UndoR
       }
       assertCurrent()
       state.setSelectedFilePaths(targets)
-    } catch { toast({ title: t('refresh') }) }
+    } catch { toast({ title: t('refresh'), mobile: true }) }
   }
   return true
 }

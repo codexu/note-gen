@@ -1,38 +1,61 @@
 'use client'
 
-import { ChevronLeft, List, RotateCw, SearchCode } from 'lucide-react'
+import { EditorMenuContents } from '@/contexts/editor-menu'
+import { useSyncActivity } from '@/stores/sync-activity'
+import { MobileActionDrawer } from '@/app/mobile/components/mobile-action-drawer'
+import { shareDocument } from '@/stores/mobile-transfer'
+import { toast } from '@/hooks/use-toast'
+import { Ellipsis, Share, List, PanelLeftClose, PanelLeftOpen, RotateCw, Search, X } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
+import { useMobileSearch, resultIdentity } from '@/stores/mobile-search'
 import { Button } from '@/components/ui/button'
+import { MobileBackButton } from '@/components/mobile-back-button'
 import emitter from '@/lib/emitter'
 import useArticleStore from '@/stores/article'
 
 interface EditorHeaderProps {
+  snapshot: () => string | undefined
   onBack: () => void | Promise<void>
+  sidebarVisible: boolean
+  onToggleSidebar?: () => void
 }
 
-export function EditorHeader({ onBack }: EditorHeaderProps) {
+export function EditorHeader({ snapshot, onBack, sidebarVisible, onToggleSidebar }: EditorHeaderProps) {
+  const tTransfer = useTranslations('mobileTransfer')
+  const tNavigation = useTranslations('navigation')
+  const tCommon = useTranslations('common')
   const tEditor = useTranslations('article.editor')
   const tMobile = useTranslations('article.file.mobile')
   const tOutline = useTranslations('editor.outline')
   const tDiskReload = useTranslations('editor.diskReload')
   const activeFilePath = useArticleStore(state => state.activeFilePath)
+  const tActivity = useTranslations('syncOverview.activity')
+  const warning = useSyncActivity(state => {
+    if (state.saves.get(activeFilePath) === 'failed') return 'saveFailed'
+    const phase = state.files.get(activeFilePath)?.phase
+    return phase === 'failed' || phase === 'conflict' ? phase : null
+  })
   const loading = useArticleStore(state => state.loading)
+  const fromSearch = useMobileSearch(state => state.destination?.identity === resultIdentity('article', activeFilePath))
+  const tSearch = useTranslations('search.mobile')
   const fileName = activeFilePath.split('/').pop() || tMobile('editor')
 
   return (
     <header className="mobile-page-header flex w-full shrink-0 items-center gap-2 border-b bg-background px-2 text-sm">
       <div className="flex min-w-0 flex-1 items-center gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="shrink-0"
-          onClick={onBack}
-          aria-label={tMobile('backToFiles')}
-        >
-          <ChevronLeft />
-        </Button>
-        <div className="min-w-0 flex-1 truncate font-medium" title={fileName}>
+        {fromSearch ? <MobileBackButton label={tSearch('back')} onClick={onBack} /> : onToggleSidebar ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onToggleSidebar}
+            aria-expanded={sidebarVisible}
+            aria-label={tNavigation(sidebarVisible ? 'hideLeftSidebar' : 'showLeftSidebar')}
+          >
+            {sidebarVisible ? <PanelLeftClose /> : <PanelLeftOpen />}
+          </Button>
+        ) : <MobileBackButton onClick={onBack} label={tMobile('backToFiles')} />}
+        <div className="mobile-page-title min-w-0 flex-1 truncate" title={fileName}>
           {fileName}
         </div>
       </div>
@@ -41,27 +64,43 @@ export function EditorHeader({ onBack }: EditorHeaderProps) {
           variant="ghost"
           size="icon"
           disabled={!activeFilePath || loading}
-          onClick={() => emitter.emit('editor-reload-from-disk', { path: activeFilePath })}
-          aria-label={tDiskReload('action')}
+          onClick={() => {
+            const markdown = snapshot()
+            if (markdown === undefined) {
+              toast({ title: tTransfer('notReady'), mobile: true })
+              return
+            }
+            shareDocument({ baseName: fileName, markdown, sourcePath: activeFilePath })
+          }}
+          aria-label={tTransfer('shareTitle')}
         >
-          <RotateCw />
+          <Share />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => emitter.emit('editor-search-trigger')}
-          aria-label={tEditor('search.placeholder')}
-        >
-          <SearchCode />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => emitter.emit('mobile-editor-toggle-outline')}
-          aria-label={tOutline('open')}
-        >
-          <List />
-        </Button>
+        <MobileActionDrawer title={fileName}
+          trigger={
+            <Button variant="ghost" size="icon" className="relative"
+              aria-label={[tTransfer('more'), warning && tActivity(warning)].filter(Boolean).join(' · ')}>
+              <Ellipsis />
+              {warning && <span role="alert" className="absolute top-1.5 right-1.5 size-2 rounded-full bg-destructive">
+                <span className="sr-only">{tActivity(warning)}</span>
+              </span>}
+            </Button>
+          }
+          renderExtraItems={dismiss => <EditorMenuContents dismiss={dismiss} />}
+          items={[
+            { key: 'search', label: tEditor('search.placeholder'), icon: <Search />,
+              afterClose: () => { emitter.emit('editor-search-trigger') } },
+            { key: 'outline', label: tOutline('open'), icon: <List />,
+              afterClose: () => { emitter.emit('mobile-editor-toggle-outline') } },
+            { key: 'reload', label: tDiskReload('action'), icon: <RotateCw />, disabled: !activeFilePath || loading,
+              afterClose: () => { emitter.emit('editor-reload-from-disk', { path: activeFilePath }) } },
+          ]}
+        />
+        {onToggleSidebar && !fromSearch && (
+          <Button variant="ghost" size="icon" onClick={onBack} aria-label={tCommon('close')}>
+            <X />
+          </Button>
+        )}
       </div>
     </header>
   )

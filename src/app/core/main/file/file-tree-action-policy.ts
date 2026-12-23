@@ -57,28 +57,35 @@ function resolveFileTreeSyncStatus(
   return 'remote-only'
 }
 
+// Mobile requests individual visible branches. The desktop tree collects
+// the same statuses for every node in a single traversal.
+export function resolveBranchSyncStatus(
+  item: DirTree,
+  path: string,
+  official?: ReadonlyMap<string, SelfHostedFileStatus>,
+  transfers?: ReadonlyMap<string, SyncItem>,
+  statuses?: Map<string, FileTreeSyncStatus>,
+): FileTreeSyncStatus {
+  const children = item.children?.map(child =>
+    resolveBranchSyncStatus(child, path + '/' + child.name, official, transfers, statuses)) ?? []
+  const phase = !official && transfers?.get(path)?.phase
+  const status = phase === 'conflict' || phase === 'failed' ? 'error'
+    : phase === 'queued' ? 'dirty' : phase === 'syncing' ? 'loading'
+    : phase === 'synced' && item.isLocale && !item.syncDirty ? 'synced'
+    : resolveFileTreeSyncStatus(item, children, official && {
+      status: official.get(path.normalize('NFC')),
+    })
+  statuses?.set(path, status)
+  return status
+}
+
 export function buildFileTreeSyncStatusMap(
   tree: DirTree[],
   official?: ReadonlyMap<string, SelfHostedFileStatus>,
   transfers?: ReadonlyMap<string, SyncItem>,
 ) {
   const statuses = new Map<string, FileTreeSyncStatus>()
-
-  function visit(item: DirTree, parentPath = ''): FileTreeSyncStatus {
-    const path = parentPath ? `${parentPath}/${item.name}` : item.name
-    const childStatuses = (item.children ?? []).map(child => visit(child, path))
-    const phase = !official && transfers?.get(path)?.phase
-    const status = phase === 'conflict' || phase === 'failed' ? 'error'
-      : phase === 'queued' ? 'dirty' : phase === 'syncing' ? 'loading'
-      : phase === 'synced' && item.isLocale && !item.syncDirty ? 'synced'
-      : resolveFileTreeSyncStatus(item, childStatuses, official && {
-        status: official.get(path.normalize('NFC')),
-      })
-    statuses.set(path, status)
-    return status
-  }
-
-  tree.forEach(item => visit(item))
+  tree.forEach(item => resolveBranchSyncStatus(item, item.name, official, transfers, statuses))
   return statuses
 }
 

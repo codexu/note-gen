@@ -1,4 +1,5 @@
-import { DirTree } from '@/stores/article'
+import { isFileTreeEntryVisible, type FileTreeVisibilityOptions } from '@/app/core/main/file/file-tree-model'
+import type { DirTree } from '@/stores/article'
 
 export function normalizePath(path: string) {
   return path.replace(/\\/g, '/')
@@ -13,15 +14,15 @@ export function isMarkdownFile(node: DirTree) {
   return node.isFile && node.name.toLowerCase().endsWith('.md')
 }
 
-export function getNodeByPath(tree: DirTree[], path: string): DirTree | null {
-  if (!path) return null
+export function getNodeByPath(tree: DirTree[], path: string, visibility?: FileTreeVisibilityOptions): DirTree | null {
+  if (!path || visibility?.isPathHidden?.(path)) return null
   const parts = normalizePath(path).split('/').filter(Boolean)
   let nodes = tree
   let current: DirTree | null = null
 
   for (const part of parts) {
     const next = nodes.find((node) => node.isDirectory && node.name === part)
-    if (!next) return null
+    if (!next || (visibility && !isFileTreeEntryVisible(next, visibility))) return null
     current = next
     nodes = next.children || []
   }

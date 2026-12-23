@@ -1,11 +1,13 @@
 'use client'
 
+import { useShallow } from 'zustand/react/shallow'
+
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
-import { TipTapEditor } from '@/app/core/main/editor/markdown/tiptap-editor'
+import { TipTapEditor, type MarkdownFlushRef } from '@/app/core/main/editor/markdown/tiptap-editor'
 import type { Editor } from '@tiptap/react'
-import { Loader2 } from 'lucide-react'
+import { MobileLoading } from '../components/mobile-feedback'
 import useArticleStore from '@/stores/article'
 import { rememberMobileNote, searchWorkspaceKey } from '@/lib/search-recent'
 import useSettingStore from '@/stores/setting'
@@ -23,6 +25,7 @@ interface MobileEditorProps {
 }
 
 export interface MobileEditorHandle {
+  snapshot: () => string | undefined
   flushPendingSave: () => Promise<void>
 }
 
@@ -34,17 +37,26 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
   const workspacePath = useSettingStore((state) => state.workspacePath)
   const {
     saveCurrentArticle,
+  } = useArticleStore.getState()
+  const {
     activeFilePath,
     currentArticle,
     loading: articleLoading,
     aiGeneratingFilePath,
     aiTerminateFn,
-  } = useArticleStore()
+  } = useArticleStore(useShallow(state => ({
+    activeFilePath: state.activeFilePath,
+    currentArticle: state.currentArticle,
+    loading: state.loading,
+    aiGeneratingFilePath: state.aiGeneratingFilePath,
+    aiTerminateFn: state.aiTerminateFn,
+  })))
 
   const aiStreaming = Boolean(activeFilePath && aiGeneratingFilePath === activeFilePath)
   const [content, setContent] = useState('')
   const [isLoading, setIsLoading] = useState(Boolean(activeFilePath))
 
+  const flushMarkdown: MarkdownFlushRef = useRef(null)
   const activePathRef = useRef<string>('')
   const contentRef = useRef<string>('')
   const diskStateRef = useRef<EditorTextSaveState | null>(null)
@@ -219,6 +231,13 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
   }, [saveCurrentArticle])
 
   useImperativeHandle(ref, () => ({
+    snapshot: () => {
+      if (!isActive || isLoading || articleLoading || aiStreaming || activeFilePath !== activePathRef.current
+        || awaitingInitialContentRef.current) return
+      let value: string | undefined
+      flushMarkdown.current?.(markdown => { value = markdown })
+      return value
+    },
     flushPendingSave: async () => {
       if (savePromiseRef.current) {
         await savePromiseRef.current
@@ -227,19 +246,45 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
       const path = activePathRef.current
       if (path) await useArticleStore.getState().flushPendingArticleSave(path)
     },
-  }), [doSave])
+  }), [activeFilePath, aiStreaming, articleLoading, doSave, isActive, isLoading])
 
   // 处理内容变化
   const handleContentChange = useCallback((newContent: string) => {
     if (newContent === contentRef.current) return
     receivedEditRef.current = true
-    setContent(newContent)
     contentRef.current = newContent
 
     // The article store already owns the 500ms debounce and path write gate.
     // Queue there immediately so remote writes can observe or drain it.
     void doSave()
   }, [doSave])
+
+  // Flush the editor's serialization timer before draining the store's write queue.
+  // A composing editor declines the snapshot, keeping the IME draft intact.
+  useEffect(() => {
+    if (!activeFilePath) return
+    let suspended = false
+    const suspend = () => {
+      if (suspended || activeFilePath !== activePathRef.current) return
+      suspended = true
+      if (!aiStreaming && !awaitingInitialContentRef.current) flushMarkdown.current?.()
+      const queued = savePromiseRef.current
+      void (async () => {
+        if (queued) await queued
+        await useArticleStore.getState().flushPendingArticleSave(activeFilePath)
+      })().catch(error => console.error('Failed to persist background edits:', error))
+    }
+    const resume = () => { suspended = false }
+    const visibility = () => document.hidden ? suspend() : resume()
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', suspend)
+    window.addEventListener('pageshow', resume)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', suspend)
+      window.removeEventListener('pageshow', resume)
+    }
+  }, [activeFilePath, aiStreaming])
 
   // 清理定时器
   useEffect(() => {
@@ -250,11 +295,7 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
 
   // 显示加载状态
   if (isLoading || articleLoading || activeFilePath !== activePathRef.current) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="size-8 animate-spin text-muted-foreground" />
-      </div>
-    )
+    return <MobileLoading layout="document" />
   }
 
   return (
@@ -270,6 +311,7 @@ export const MobileEditor = forwardRef<MobileEditorHandle, MobileEditorProps>(fu
             setContent(next)
           },
         }}
+        markdownFlushRef={flushMarkdown}
         onChange={handleContentChange}
         activeFilePath={activeFilePath}
         onEditorReady={onEditorReady}

@@ -10,9 +10,9 @@ export default function GeneralSettingsPage() {
   const t = useTranslations('settings.general')
 
   return (
-    <SettingType id="general" title={t('title')} desc={t('desc')}>
-      <ReopenSetup />
+    <SettingType id="general" title={t('title')}>
       <InterfaceSettings mobile />
+      <ReopenSetup />
       <AdvancedSettings showConfigFileActions={false} />
     </SettingType>
   )

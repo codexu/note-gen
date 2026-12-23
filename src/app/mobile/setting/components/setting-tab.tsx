@@ -1,169 +1,196 @@
-"use client";
+'use client'
 
-import { useRouter } from "next/navigation";
+import { createPortal } from 'react-dom'
+import { useRouter } from 'next/navigation'
+import { useTranslations } from 'next-intl'
+import { ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import baseConfig, { type SettingNavigationGroup } from '@/app/core/setting/config'
-import { useMessages, useTranslations } from 'next-intl'
-import { ChevronRight, Search } from "lucide-react";
-import { useMemo, useState, type ReactNode } from 'react'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from '@/components/ui/input-group'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from '@/components/ui/item'
-import type { SettingSection } from '@/stores/settings-dialog'
+import type { BuiltinSettingSection } from '@/stores/settings-dialog'
+import { MobileSearchField } from '@/app/mobile/components/mobile-search-field'
+import { scrollListToTop } from '../../components/mobile-navigation'
+import { useIsNarrowViewport } from '@/hooks/use-mobile'
+import { mobileHaptic } from '@/lib/mobile-haptics'
 
-const MOBILE_ME_SCROLL_KEY = 'mobile-me-scroll-top'
-let mobileSettingQueryCache = ''
+const sections: { group: SettingNavigationGroup; pages: BuiltinSettingSection[] }[] = [
+  { group: 'basic', pages: ['general', 'editor', 'record', 'canvas', 'imageMethod', 'audio'] },
+  { group: 'data', pages: ['sync', 'file', 'imageHosting'] },
+  { group: 'ai', pages: ['ai', 'webSearch', 'rag', 'memories', 'prompt'] },
+  { group: 'extensions', pages: ['template', 'skills', 'mcp'] },
+]
+const frequentPages: ReadonlySet<string> = new Set<BuiltinSettingSection>(['general', 'editor', 'record', 'audio', 'sync', 'file', 'ai'])
 
-type MobileSettingNavigationItem =
-  | {
-      separator: SettingNavigationGroup
-    }
-  | {
-      title: string
-      icon: ReactNode
-      anchor: SettingSection
-    }
+// Shared translation namespaces also contain desktop-only controls.
+const searchPaths: Partial<Record<BuiltinSettingSection, string[]>> = {
+  general: [
+    'general.interface.appearance.title', 'general.interface.theme', 'general.interface.language',
+    'general.interface.fontFamily', 'general.interface.customTheme', 'general.interface.customCss',
+    'general.interface.reading.title', 'general.interface.editorTextScale', 'general.interface.chatTextSize',
+    'general.interface.fileManagerTextSize', 'general.interface.recordTextSize',
+    'dev.title', 'dev.proxyTitle', 'dev.developerModeTitle', 'dev.performanceInfoTitle',
+    'dev.dangerZoneTitle', 'dev.clearDataTitle', 'dev.clearFileTitle',
+  ],
+  editor: [
+    'defaultModels.title', 'defaultModels.followPrimary', 'editor.reading.title', 'editor.layout.lineHeight',
+    'editor.editing', 'editor.mode', 'editor.typewriterMode', 'editor.writingFocusMode',
+    'editor.sourceLineNumbers', 'editor.sourceWrap', 'editor.showUndoRedo', 'editor.mobileToolbar',
+    'editor.tools', 'editor.showSelectionToolbar', 'editor.enableSlashCommand', 'editor.showImageToolbar',
+    'editor.showTableToolbar', 'editor.display', 'editor.outlineEnable', 'editor.stats',
+  ],
+  record: ['defaultModels.title', 'record.model.markDesc', 'record.save'],
+  canvas: [
+    'canvas.display.title', 'canvas.display.showGrid', 'canvas.display.snapToGrid', 'canvas.display.gridStyle',
+    'canvas.display.gridGap', 'canvas.display.defaultZoom', 'canvas.interaction.title',
+    'canvas.interaction.afterInsert', 'canvas.manager.title', 'canvas.manager.sort',
+  ],
+}
+
+const icons = new Map(baseConfig.flatMap(item => 'anchor' in item ? [[item.anchor, item.icon] as const] : []))
+const queries = { profile: '', index: '', sidebar: '' }
+const expandedByMode = { profile: false, index: false, sidebar: false }
 
 function collectSearchTerms(value: unknown): string[] {
   if (typeof value === 'string') return [value]
-  if (Array.isArray(value)) return value.flatMap(collectSearchTerms)
-  if (value && typeof value === 'object') {
-    return Object.values(value).flatMap(collectSearchTerms)
-  }
-  return []
+  if (!value || typeof value !== 'object') return []
+  return Object.values(value).flatMap(collectSearchTerms)
 }
 
 export function SettingTab({
+  searchHost,
   restoreSheetOnNavigate = false,
   onNavigate,
+  current,
+  fromIndex = false,
 }: {
+  searchHost?: HTMLElement | null
   restoreSheetOnNavigate?: boolean
   onNavigate?: () => void
+  current?: string
+  fromIndex?: boolean
 }) {
   const router = useRouter()
   const t = useTranslations('settings')
-  const messages = useMessages()
-  const [query, setQuery] = useState(() => mobileSettingQueryCache)
-  const notMobilePages = ['about', 'backup', 'shortcuts', 'plugins']
-  
-  const config = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase()
-    const settingsMessages = (
-      messages as { settings?: Record<string, unknown> }
-    ).settings ?? {}
-    const exactAnchorQuery = baseConfig.some(item => (
-      'anchor' in item && item.anchor.toLocaleLowerCase() === normalizedQuery
-    ))
-    const visibleConfig = baseConfig.reduce<MobileSettingNavigationItem[]>((items, item) => {
-      if ('group' in item) {
-        items.push({ separator: item.group })
-      } else if (!notMobilePages.includes(item.anchor)) {
-        const title = t(item.anchor === 'ai' ? 'ai.menuTitle' : `${item.anchor}.title`)
-        const searchTerms = [
-          item.anchor,
-          title,
-          ...collectSearchTerms(settingsMessages[item.anchor]),
-        ]
-        const matchesQuery = exactAnchorQuery
-          ? item.anchor.toLocaleLowerCase() === normalizedQuery
-          : searchTerms.some(term => term.toLocaleLowerCase().includes(normalizedQuery))
-        if (!normalizedQuery || matchesQuery) {
-          items.push({ ...item, title })
-        }
-      }
-      return items
-    }, [])
+  const narrow = useIsNarrowViewport()
+  const mode = current ? 'sidebar' : fromIndex ? 'index' : 'profile'
+  const [query, setQuery] = useState(() => queries[mode])
+  const [showMore, setShowMore] = useState(() =>
+    expandedByMode[mode] || Boolean(current && !frequentPages.has(current))
+  )
+  const nav = useRef<HTMLElement>(null)
+  const search = query.trim().toLocaleLowerCase()
+  const searching = search.length > 0
+  const index = useMemo(() => sections.map(({ group, pages }) => ({
+    group,
+    items: pages.map(anchor => {
+      const title = t(anchor === 'ai' ? 'ai.menuTitle' : `${anchor}.title`)
+      if (!searching) return { anchor, title, text: '' }
+      const paths = searchPaths[anchor] ?? [anchor]
+      const terms = [title, anchor, t(`navigationGroups.${group}`), ...paths.flatMap(path => collectSearchTerms(t.raw(path)))]
+      if (anchor === 'canvas' && !narrow) terms.push(...collectSearchTerms(t.raw('canvas.display.minimap')))
+      return { anchor, title, text: terms.join(' ').toLocaleLowerCase() }
+    }),
+  })), [narrow, searching, t])
+  const words = search.split(/\s+/)
+  const allItems = index.flatMap(({ items }) => items)
+  const exact = allItems.find(item => item.anchor.toLowerCase() === search)
+  const groups = index.map(({ group, items }) => ({
+    group,
+    items: items.filter(item => {
+      if (!searching) return frequentPages.has(item.anchor)
+      return exact ? item === exact : words.every(word => item.text.includes(word))
+    }),
+  })).filter(group => group.items.length)
+  const moreItems = allItems.filter(item => !frequentPages.has(item.anchor))
 
-    return visibleConfig.filter((item, index, items) => {
-      if (!('separator' in item)) return true
-      return index < items.length - 1
-        && !('separator' in items[index + 1])
-        && items.slice(index + 1).some(next => !('separator' in next))
-    })
-  }, [messages, query, t])
+  useLayoutEffect(() => {
+    if (!current || !nav.current) return
+    const selected = nav.current.querySelector<HTMLElement>('[aria-current="page"]')
+    const pane = nav.current.parentElement
+    if (!selected || !pane) return
+    const rect = selected.getBoundingClientRect()
+    const bounds = pane.getBoundingClientRect()
+    if (rect.bottom > bounds.bottom || rect.top < bounds.top + 8) {
+      pane.scrollTop += rect.top - bounds.top - pane.clientHeight / 2
+    }
+  }, [current, searching])
 
-  function handleNavigation(anchor: string) {
-    const mePage = document.getElementById('mobile-me')
-    if (mePage) {
-      window.sessionStorage.setItem(MOBILE_ME_SCROLL_KEY, String(mePage.scrollTop))
-    }
-    if (restoreSheetOnNavigate) {
-      window.sessionStorage.setItem('mobile-me-restore-open', 'true')
-    }
-    onNavigate?.()
-    router.push(`/mobile/setting/pages/${anchor}`)
+  function changeExpanded(open: boolean) {
+    expandedByMode[mode] = open
+    setShowMore(open)
   }
 
-  return (
-    <div className="flex flex-col gap-5">
-      <InputGroup>
-        <InputGroupAddon>
-          <Search />
-        </InputGroupAddon>
-        <InputGroupInput
-          value={query}
-          onChange={event => {
-            mobileSettingQueryCache = event.target.value
-            setQuery(event.target.value)
-          }}
-          placeholder={t('searchPlaceholder')}
-          aria-label={t('searchPlaceholder')}
-        />
-      </InputGroup>
+  function navigate(anchor: BuiltinSettingSection) {
+    if (current && !frequentPages.has(anchor)) changeExpanded(true)
+    if (anchor === current) {
+      scrollListToTop(document.querySelector('.mobile-settings-detail'))
+      return
+    }
+    if (restoreSheetOnNavigate) window.sessionStorage.setItem('mobile-me-restore-open', 'true')
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    mobileHaptic('selection')
+    onNavigate?.()
+    router.replace(`/mobile/setting/pages/${anchor}${fromIndex ? '?from=index' : ''}`, { scroll: false })
+  }
 
-      {config.length > 0 ? (
-        <ItemGroup className="gap-0">
-          {config.map((item, index) => {
-          if ('separator' in item) {
-            return (
-              <div key={`${item.separator}-${index}`} className="pb-1 pt-5 first:pt-0">
-                <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                  {t(`navigationGroups.${item.separator}`)}
-                </h2>
-              </div>
-            )
-          }
-          
-          return (
-            <Item key={item.anchor} asChild className="mobile-setting-inline-item rounded-xl px-1 active:bg-muted">
-              <button type="button" onClick={() => handleNavigation(item.anchor)}>
-                <ItemMedia variant="icon">{item.icon}</ItemMedia>
-                <ItemContent>
-                  <ItemTitle>{item.title}</ItemTitle>
-                </ItemContent>
-                <ItemActions className="mobile-setting-inline-action">
-                  <ChevronRight className="size-4 text-muted-foreground" />
-                </ItemActions>
-              </button>
-            </Item>
-          )
-          })}
-        </ItemGroup>
-      ) : (
-        <Empty className="min-h-40 border-0 p-4">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><Search /></EmptyMedia>
-            <EmptyTitle>{t('noSearchResults')}</EmptyTitle>
-            <EmptyDescription>{t('searchPlaceholder')}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+  function renderLink({ title, anchor }: { title: string; anchor: BuiltinSettingSection }) {
+    return (
+      <button key={anchor} type="button" data-setting-target={anchor}
+        aria-current={current === anchor ? 'page' : undefined}
+        className="mobile-settings-link" onClick={() => navigate(anchor)}>
+        {current && <span aria-hidden className="shrink-0 text-muted-foreground">{icons.get(anchor)}</span>}
+        <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+        {!current && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />}
+      </button>
+    )
+  }
+
+  const searchField = (
+    <MobileSearchField
+      value={query}
+      onChange={value => {
+        const root = nav.current
+        const pane = root?.closest<HTMLElement>('#mobile-me, .mobile-settings-detail, aside')
+        if (root && pane) {
+          const offset = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
+          if (offset < 0 || (searchHost && value.trim())) pane.scrollTop += offset - 8
+        }
+        queries[mode] = value
+        setQuery(value)
+      }}
+      placeholder={t('searchPlaceholder')}
+    />
+  )
+
+  return (
+    <nav ref={nav} className="mobile-settings-nav" aria-label={t('title')}>
+      {searchHost ? createPortal(searchField, searchHost) : searchField}
+      {groups.map(({ group, items }) => (
+        <section key={group}>
+          <h2 className="mb-1.5 px-3 text-sm font-medium text-muted-foreground">{t(`navigationGroups.${group}`)}</h2>
+          <div className="mobile-settings-group">
+            {items.map(renderLink)}
+          </div>
+        </section>
+      ))}
+      {!searching && (
+        <section className="mobile-settings-group">
+          <button type="button" className="mobile-settings-link" aria-expanded={showMore}
+            onClick={() => {
+              mobileHaptic('selection')
+              changeExpanded(!showMore)
+            }}>
+            <span className="min-w-0 flex-1">{t('mobile.moreSettings')}</span>
+            <ChevronDown aria-hidden className={`size-4 shrink-0 text-muted-foreground/60 ${showMore ? 'rotate-180' : ''}`} />
+          </button>
+          {showMore && moreItems.map(renderLink)}
+        </section>
       )}
-    </div>
+      {!groups.length && (
+        <div role="status" className="flex min-h-40 flex-col items-center justify-center gap-3 p-4 text-muted-foreground">
+          <Search aria-hidden />
+          <p className="text-sm">{t('noSearchResults')}</p>
+        </div>
+      )}
+    </nav>
   )
 }

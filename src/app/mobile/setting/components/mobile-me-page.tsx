@@ -1,9 +1,9 @@
 'use client'
 
-import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
+import { captureBackPreview } from '../../components/back-preview'
+import { useMobileNavigation } from '../../components/mobile-navigation'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { motion, useReducedMotion, type Variants } from 'framer-motion'
 import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
 import { Store } from '@tauri-apps/plugin-store'
@@ -13,10 +13,12 @@ import { platform } from '@tauri-apps/plugin-os'
 import { ActivityHeatmap } from '@/components/activity/activity-heatmap'
 import { UnifiedSyncStatus } from '@/app/core/main/unified-sync-status'
 import { PendingSelfHostedSetup } from '@/app/core/setting/sync/components/pending-self-hosted-setup'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { usePendingSelfHostedSetup } from '@/hooks/use-pending-self-hosted-setup'
-import { loadActivityCalendarData } from '@/lib/activity'
-import type { ActivityCalendarData, ActivityDaySummary } from '@/lib/activity/types'
+import { useActivityData } from '@/components/activity/use-activity-data'
+import { buildActivityHeatmap } from '@/lib/activity/aggregate'
+import type { ActivityDaySummary } from '@/lib/activity/types'
 import { SyncStateEnum, type UserInfo } from '@/lib/sync/github.types'
 import { getOptionalSyncRepoName } from '@/lib/sync/repo-utils'
 import { getGiteaConnection } from '@/lib/sync/gitea-connection'
@@ -28,138 +30,61 @@ import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
 import { cn } from '@/lib/utils'
 import { MobileMeActivityDrawer } from './mobile-me-activity-drawer'
-import { buildProfileCardData, getBackupMethodStatus, getBackupProviderName, getCurrentActivityStreak, getCurrentWeekActivityCount } from './mobile-me-helpers'
+import { buildProfileCardData, getBackupProviderName, getCurrentActivityStreak, getCurrentWeekActivityCount } from './mobile-me-helpers'
 import { MobileMeProfileCard } from './mobile-me-profile-card'
 import { MobileUpdateSettings } from './mobile-update-settings'
 import { SettingTab } from './setting-tab'
 
 const MOBILE_HEATMAP_WEEKS = 16
-const MOBILE_ME_SCROLL_KEY = 'mobile-me-scroll-top'
-const MOBILE_ACTIVITY_CACHE_TTL = 30_000
-
-let mobileActivityCache: ActivityCalendarData | null = null
-let mobileActivityCacheTime = 0
-
-function getInitialSelectedDay(data: ActivityCalendarData | null) {
-  if (!data) return undefined
-  return data.days.find((day) => day.day === data.endDate)
-    || [...data.days].reverse().find((day) => day.totalCount > 0)
-}
-
-const embeddedContainerVariants: Variants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      delayChildren: 0.14,
-      staggerChildren: 0.06,
-    },
-  },
-}
-
-const embeddedItemVariants: Variants = {
-  hidden: { opacity: 0, y: 16, scale: 0.985 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    transition: {
-      duration: 0.4,
-      ease: [0.22, 1, 0.36, 1],
-    },
-  },
-}
+// Scroll events stay in memory. The activity and settings panes have different heights.
+const panePositions = new Map<string, number>()
+let returnSection = 'activity'
 
 export function MobileMePage({
   embedded = false,
-  animateEntrance = true,
-  refreshOnMount = true,
+  settled = true,
+  settingsSearchHost,
+  restoring = false,
   onNavigate,
+  onDismiss,
 }: {
   embedded?: boolean
-  animateEntrance?: boolean
-  refreshOnMount?: boolean
+  settled?: boolean
+  settingsSearchHost?: HTMLElement | null
+  restoring?: boolean
   onNavigate?: () => void
+  onDismiss?: () => void
 }) {
   const tActivity = useTranslations('activity')
   const tMe = useTranslations('mobile.me')
   const tSync = useTranslations('settings.sync')
   const router = useRouter()
-  const reduceMotion = useReducedMotion()
+  const { settingsPreview, setSettingsPreview } = useMobileNavigation()
 
-  const [activityData, setActivityData] = useState<ActivityCalendarData | null>(
-    () => mobileActivityCache
-  )
-  const [selectedDay, setSelectedDay] = useState<ActivityDaySummary | undefined>(
-    () => getInitialSelectedDay(mobileActivityCache)
-  )
+  const { data: activityData, selectedDay, setSelectedDay, loading, refreshActivity } = useActivityData(true, settled)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [loading, setLoading] = useState(() => !mobileActivityCache)
   const [cloudFolderProvider, setCloudFolderProvider] = useState<CloudFolderConfig['provider']>()
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const restoredScrollRef = useRef(false)
-  const refreshOnMountRef = useRef(refreshOnMount)
-  const settingsReady = useSettingsHydrationStore(state => state.status === 'ready')
+  const [section, setSection] = useState(() => restoring || (!embedded && settingsPreview) ? returnSection : 'activity')
+  const paneKey = (embedded ? 'drawer:' : 'page:') + section
+  const hydrated = useSettingsHydrationStore(state => state.status === 'ready')
+  const settingsReady = hydrated && settled
   const pendingSetupProfileId = usePendingSelfHostedSetup(!embedded && settingsReady)
 
-  const {
-    primaryBackupMethod,
-    workspacePath,
-    githubCustomSyncRepo,
-    giteeCustomSyncRepo,
-    gitlabCustomSyncRepo,
-    giteaCustomSyncRepo,
-    giteaConnectionRevision,
-  } = useSettingStore()
-  const {
-    userInfo,
-    giteeUserInfo,
-    gitlabUserInfo,
-    giteaUserInfo,
-    syncRepoState,
-    giteeSyncRepoState,
-    gitlabSyncProjectState,
-    giteaSyncRepoState,
-    s3Connected,
-    webdavConnected,
-    cloudFolderConnected,
-    selfHostedConnected,
-  } = useSyncStore()
-
-  async function refreshActivity() {
-    if (!settingsReady) return
-    setLoading(true)
-    try {
-      const nextData = await loadActivityCalendarData()
-      mobileActivityCache = nextData
-      mobileActivityCacheTime = Date.now()
-      setActivityData(nextData)
-      setSelectedDay((currentDay) => {
-        if (currentDay) {
-          return nextData.days.find((day) => day.day === currentDay.day) || currentDay
-        }
-
-        return nextData.days.find((day) => day.day === nextData.endDate)
-          || [...nextData.days].reverse().find((day) => day.totalCount > 0)
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const primaryBackupMethod = useSettingStore(state => state.primaryBackupMethod)
+  const workspacePath = useSettingStore(state => state.workspacePath)
+  const githubCustomSyncRepo = useSettingStore(state => state.githubCustomSyncRepo)
+  const giteeCustomSyncRepo = useSettingStore(state => state.giteeCustomSyncRepo)
+  const gitlabCustomSyncRepo = useSettingStore(state => state.gitlabCustomSyncRepo)
+  const giteaCustomSyncRepo = useSettingStore(state => state.giteaCustomSyncRepo)
+  const giteaConnectionRevision = useSettingStore(state => state.giteaConnectionRevision)
+  const userInfo = useSyncStore(state => state.userInfo)
+  const giteeUserInfo = useSyncStore(state => state.giteeUserInfo)
+  const gitlabUserInfo = useSyncStore(state => state.gitlabUserInfo)
+  const giteaUserInfo = useSyncStore(state => state.giteaUserInfo)
 
   useEffect(() => {
-    if (!refreshOnMountRef.current || !settingsReady) return
-    if (
-      mobileActivityCache
-      && Date.now() - mobileActivityCacheTime < MOBILE_ACTIVITY_CACHE_TTL
-    ) {
-      return
-    }
-    return scheduleInitialLoad(refreshActivity)
-  }, [settingsReady])
-
-  useEffect(() => {
-    if (!refreshOnMountRef.current || !settingsReady) return
+    if (!settingsReady || (restoring && primaryBackupMethod !== 'cloudFolder')) return
 
     let cancelled = false
     const isCurrent = () => !cancelled
@@ -340,7 +265,7 @@ export function MobileMePage({
             const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
             if (!isCurrent()) return
             setCloudFolderProvider(config?.provider)
-            if (!config?.path) return
+            if (restoring || !config?.path) return
             const connected = await testCloudFolderConnection(config).catch(() => false)
             if (isCurrent()) syncState.setCloudFolderConnected(connected)
             return
@@ -386,6 +311,7 @@ export function MobileMePage({
       cancelled = true
     }
   }, [
+    restoring,
     settingsReady,
     primaryBackupMethod,
     workspacePath,
@@ -397,23 +323,18 @@ export function MobileMePage({
   ])
 
   useLayoutEffect(() => {
-    if (restoredScrollRef.current) return
-    if (!containerRef.current) return
-
-    const savedScrollTop = window.sessionStorage.getItem(MOBILE_ME_SCROLL_KEY)
-    if (!savedScrollTop) {
-      restoredScrollRef.current = true
-      return
-    }
-
-    containerRef.current.scrollTop = Number(savedScrollTop)
-    restoredScrollRef.current = true
-  }, [activityData])
+    const pane = containerRef.current
+    if (!pane) return
+    const top = panePositions.get(paneKey) ?? 0
+    pane.scrollTop = top
+    const frame = requestAnimationFrame(() => { pane.scrollTop = top })
+    return () => cancelAnimationFrame(frame)
+  }, [paneKey])
 
   const currentWeekCount = useMemo(() => getCurrentWeekActivityCount(activityData), [activityData])
   const currentStreak = useMemo(() => getCurrentActivityStreak(activityData), [activityData])
   const visibleWeeks = useMemo(
-    () => activityData ? activityData.weeks.slice(-MOBILE_HEATMAP_WEEKS) : [],
+    () => activityData ? buildActivityHeatmap(activityData, MOBILE_HEATMAP_WEEKS) : [],
     [activityData]
   )
 
@@ -433,45 +354,11 @@ export function MobileMePage({
     ? tMe('activity.drawerSummary', { total: selectedDay.totalCount, ...selectedDay.counts })
     : tMe('activity.drawerEmpty')
 
-  const syncStatus = useMemo(() => getBackupMethodStatus({
-    primaryBackupMethod,
-    syncRepoState,
-    giteeSyncRepoState,
-    gitlabSyncProjectState,
-    giteaSyncRepoState,
-    s3Connected,
-    webdavConnected,
-    cloudFolderConnected,
-    selfHostedConnected,
-    configuredLabel: tMe('sync.configured'),
-    unavailableLabel: tMe('sync.unconfigured'),
-  }), [
-    primaryBackupMethod,
-    syncRepoState,
-    giteeSyncRepoState,
-    gitlabSyncProjectState,
-    giteaSyncRepoState,
-    s3Connected,
-    webdavConnected,
-    cloudFolderConnected,
-    selfHostedConnected,
-    tMe,
-  ])
-
-  const profileProviderType = useMemo<'git' | 'storage' | 'unconfigured'>(() => {
-    const hasGitIdentity = Boolean(profile.avatarUrl)
-    if (hasGitIdentity) return 'git'
-    if (primaryBackupMethod === 'local' || primaryBackupMethod === 's3' || primaryBackupMethod === 'webdav' || primaryBackupMethod === 'cloudFolder') return 'storage'
-    if (syncStatus === tMe('sync.unconfigured')) return 'unconfigured'
-    return 'git'
-  }, [profile.avatarUrl, primaryBackupMethod, syncStatus, tMe])
+  const profileProviderType = primaryBackupMethod === 'selfHosted' ? 'cloud'
+    : ['local', 's3', 'webdav', 'cloudFolder'].includes(primaryBackupMethod) ? 'storage' : 'git'
 
   const providerName = useMemo(() => {
     if (primaryBackupMethod === 'local') return tMe('sync.localOnly')
-    if (syncStatus === tMe('sync.unconfigured')) {
-      return tMe('sync.localOnly')
-    }
-
     const cloudFolderName = platform() === 'ios' && cloudFolderProvider !== 'oneDrive'
       ? tSync('iCloud.title')
       : tSync('oneDrive.title')
@@ -480,15 +367,15 @@ export function MobileMePage({
       cloudFolderName,
       tSync('selfHosted.title'),
     )
-  }, [cloudFolderProvider, primaryBackupMethod, syncStatus, tMe, tSync])
+  }, [cloudFolderProvider, primaryBackupMethod, tMe, tSync])
 
-  const profileCardName = useMemo(() => {
-    if (profileProviderType === 'git') {
-      return profile.name
-    }
-
-    return tMe('profile.syncPlatform')
-  }, [profile.name, profileProviderType, tMe])
+  function handleNavigate() {
+    const pane = containerRef.current
+    const sheet = pane?.closest<HTMLElement>('.mobile-me-sheet-surface')
+    setSettingsPreview(captureBackPreview(sheet ?? pane))
+    returnSection = section
+    onNavigate?.()
+  }
 
   function handleSelectDay(day: ActivityDaySummary) {
     setSelectedDay(day)
@@ -498,104 +385,108 @@ export function MobileMePage({
   return (
     <div
       id="mobile-me"
+      data-me-section={section}
       ref={containerRef}
       className={cn(
         "mobile-setting-screen flex h-full w-full flex-col overflow-y-auto",
         !embedded && "mobile-under-dock-scroll"
       )}
       onScroll={(event) => {
-        window.sessionStorage.setItem(MOBILE_ME_SCROLL_KEY, String(event.currentTarget.scrollTop))
+        panePositions.set(paneKey, Math.max(0, event.currentTarget.scrollTop))
       }}
     >
-      <motion.div
-        className="flex flex-1 flex-col gap-4 px-3 py-4"
-        variants={embeddedContainerVariants}
-        initial={embedded && animateEntrance && !reduceMotion ? "hidden" : false}
-        animate="visible"
-      >
-        {!embedded && <UnifiedSyncStatus mobile />}
+      <div className="flex flex-1 flex-col gap-4 px-3 py-4">
         {pendingSetupProfileId && <PendingSelfHostedSetup profileId={pendingSetupProfileId}
-          onContinue={() => router.push('/mobile/setting/pages/sync')} />}
-        <motion.div variants={embeddedItemVariants}>
+          onContinue={() => {
+            handleNavigate()
+            router.replace('/mobile/setting/pages/sync')
+          }} />}
+        <div className="empty:hidden">
           <MobileUpdateSettings />
-        </motion.div>
+        </div>
 
-        <motion.div variants={embeddedItemVariants}>
+        <div>
           <MobileMeProfileCard
-            name={profileCardName}
+            name={profile.name}
             avatarUrl={profile.avatarUrl}
-            syncStatus={syncStatus}
             providerName={providerName}
             providerType={profileProviderType}
-          />
-        </motion.div>
+          >
+            <UnifiedSyncStatus mobile inProfile mobileProviderLabel={providerName}
+              onNavigate={handleNavigate} onDismiss={onDismiss} />
+          </MobileMeProfileCard>
+        </div>
 
-        <motion.section variants={embeddedItemVariants} className="mobile-dock-surface rounded-[1.35rem] p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold">{tActivity('drawer.title')}</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {activityData ? tMe('activity.range', { count: MOBILE_HEATMAP_WEEKS }) : tMe('activity.rangePlaceholder')}
-              </p>
-            </div>
-            <Button variant="ghost" size="icon" onClick={refreshActivity} aria-label={tActivity('refresh')}>
-              <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
-          </div>
+        <div>
+          <Tabs value={section} onValueChange={setSection} className="gap-3">
+            <TabsList className="mobile-me-tabs w-full">
+              <TabsTrigger value="activity">{tActivity('drawer.title')}</TabsTrigger>
+              <TabsTrigger value="settings">{tMe('settings.title')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="activity" className="space-y-3">
+              <section className="mobile-dock-surface rounded-[1.35rem] p-4">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold">{tActivity('drawer.title')}</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {activityData ? tMe('activity.range', { count: MOBILE_HEATMAP_WEEKS }) : tMe('activity.rangePlaceholder')}
+                    </p>
+                  </div>
+                  <Button variant="ghost" size="icon" onClick={refreshActivity} aria-label={tActivity('refresh')}>
+                    <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} />
+                  </Button>
+                </div>
 
-          {loading && !activityData ? (
-            <div className="py-10 text-center text-sm text-muted-foreground">{tActivity('loading')}</div>
-          ) : activityData ? (
-            <>
-              <ActivityHeatmap
-                weeks={visibleWeeks}
-                selectedDay={selectedDay?.day}
-                onSelectDay={handleSelectDay}
-                compact
-                adaptive
-                labels={{
-                  dayCount: tActivity('heatmap.dayCount'),
-                  emptyDay: tActivity('heatmap.emptyDay'),
-                }}
+                {loading && !activityData ? (
+                  <div className="py-10 text-center text-sm text-muted-foreground">{tActivity('loading')}</div>
+                ) : activityData ? (
+                  <>
+                    <ActivityHeatmap
+                      weeks={visibleWeeks}
+                      selectedDay={selectedDay?.day}
+                      onSelectDay={handleSelectDay}
+                      compact
+                      adaptive
+                      labels={{
+                        dayCount: tActivity('heatmap.dayCount'),
+                        emptyDay: tActivity('heatmap.emptyDay'),
+                      }}
+                    />
+                    <p className="mt-3 text-xs leading-5 text-muted-foreground">{tMe('activity.tip')}</p>
+                  </>
+                ) : (
+                  <div className="py-10 text-center text-sm text-muted-foreground">{tActivity('empty')}</div>
+                )}
+              </section>
+
+              <section className="grid grid-cols-2 gap-3">
+                <div className="mobile-dock-surface rounded-[1.35rem] p-4">
+                  <p className="text-xs text-muted-foreground">{tMe('stats.weekly')}</p>
+                  <p className="mt-2 text-2xl font-semibold">{currentWeekCount}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{tMe('stats.weeklyHint')}</p>
+                </div>
+                <div className="mobile-dock-surface rounded-[1.35rem] p-4">
+                  <p className="text-xs text-muted-foreground">{tMe('stats.streak')}</p>
+                  <p className="mt-2 text-2xl font-semibold">{currentStreak}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{tMe('stats.streakHint')}</p>
+                </div>
+              </section>
+            </TabsContent>
+            <TabsContent value="settings">
+              <SettingTab
+                searchHost={section === 'settings' ? settingsSearchHost : null}
+                restoreSheetOnNavigate={embedded}
+                onNavigate={handleNavigate}
               />
-              <p className="mt-3 text-xs leading-5 text-muted-foreground">{tMe('activity.tip')}</p>
-            </>
-          ) : (
-            <div className="py-10 text-center text-sm text-muted-foreground">{tActivity('empty')}</div>
-          )}
-        </motion.section>
-
-        <motion.section variants={embeddedItemVariants} className="grid grid-cols-2 gap-3">
-          <div className="mobile-dock-surface rounded-[1.35rem] p-4">
-            <p className="text-xs text-muted-foreground">{tMe('stats.weekly')}</p>
-            <p className="mt-2 text-2xl font-semibold">{currentWeekCount}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{tMe('stats.weeklyHint')}</p>
-          </div>
-          <div className="mobile-dock-surface rounded-[1.35rem] p-4">
-            <p className="text-xs text-muted-foreground">{tMe('stats.streak')}</p>
-            <p className="mt-2 text-2xl font-semibold">{currentStreak}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{tMe('stats.streakHint')}</p>
-          </div>
-        </motion.section>
-
-        <motion.section variants={embeddedItemVariants} className="flex flex-col gap-3 px-1">
-          <div className="px-1">
-            <h2 className="text-base font-semibold">{tMe('settings.title')}</h2>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              {tMe('settings.description')}
-            </p>
-          </div>
-          {typeof window !== 'undefined' && platform() === 'ios' && (
-            <Button variant="link" className="h-11 px-0" onClick={() => void openUrl('https://notegen.top/cn/docs/privacy')}>
-              {tMe('privacyPolicy')}
-            </Button>
-          )}
-          <SettingTab
-            restoreSheetOnNavigate={embedded}
-            onNavigate={onNavigate}
-          />
-        </motion.section>
-      </motion.div>
+              {typeof window !== 'undefined' && platform() === 'ios' && (
+                <Button variant="link" className="mt-2 h-11 w-full" onClick={() => void openUrl('https://notegen.top/cn/docs/privacy')}>
+                  {tMe('privacyPolicy')}
+                </Button>
+              )}
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
 
       <MobileMeActivityDrawer
         day={selectedDay}

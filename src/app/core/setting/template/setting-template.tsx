@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { CalendarRange, LayoutTemplate, Plus } from 'lucide-react'
 import { ResponsiveSelect } from '@/components/responsive-select'
@@ -15,7 +15,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/hooks/use-toast'
 import { getTemplateRangeLabel, getTemplateRangeOptions } from '@/lib/template-range-utils'
 import useSettingStore, { type GenTemplate, GenTemplateRange } from '@/stores/setting'
-import { SettingType } from '../components/setting-base'
+import { SettingType, useMobileSettingAdd } from '../components/setting-base'
 import {
   CollectionEditMenu,
   CollectionEmpty,
@@ -34,6 +34,10 @@ export function SettingTemplate({ id, icon }: { id: string; icon?: ReactNode }) 
   const [query, setQuery] = useState('')
   const [draft, setDraft] = useState<GenTemplate | null>(null)
   const [saving, setSaving] = useState(false)
+  const createTemplate = useCallback(() => {
+    setDraft({ id: '', title: '', content: '', range: GenTemplateRange.All, status: tab !== 'disabled' })
+  }, [tab])
+  const addInHeader = useMobileSettingAdd(label('addTemplate'), createTemplate)
   const enabled = templateList.filter((item) => item.status !== false).length
   const keyword = query.trim().toLocaleLowerCase()
   const matches = templateList.filter(
@@ -78,20 +82,12 @@ export function SettingTemplate({ id, icon }: { id: string; icon?: ReactNode }) 
       >
         <div className="flex flex-wrap items-center gap-2">
           <CollectionSearch value={query} onChange={setQuery} placeholder={label('search')} />
-          <Button
-            onClick={() =>
-              setDraft({
-                id: '',
-                title: '',
-                content: '',
-                range: GenTemplateRange.All,
-                status: tab !== 'disabled',
-              })
-            }
-          >
-            <Plus data-icon="inline-start" />
-            {label('addTemplate')}
-          </Button>
+          {!addInHeader && (
+            <Button onClick={createTemplate}>
+              <Plus data-icon="inline-start" />
+              {label('addTemplate')}
+            </Button>
+          )}
         </div>
         {matches.length ? (
           <ItemGroup className="gap-2">

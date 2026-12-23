@@ -15,7 +15,7 @@ import {
   ResponsivePopoverContent,
   ResponsivePopoverTrigger,
 } from "@/components/responsive-popover"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useWorkspaceDisplayName } from "@/hooks/use-workspace-display-name"
 import { Field, FieldDescription, FieldTitle } from "@/components/ui/field"
 import { toast } from "@/hooks/use-toast"
@@ -29,7 +29,9 @@ import {
   type IOSFolderAccess,
 } from '@/lib/sync/cloud-folder'
 
-export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
+export function WorkspaceSwitcher({ renderTrigger }: {
+  renderTrigger?: (action: { label: string; disabled: boolean; onSelect: () => void }) => ReactNode
+}) {
   const {
     workspacePath,
     setWorkspacePath,
@@ -189,44 +191,34 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
 
   return (
     <ResponsivePopover open={open} onOpenChange={setOpen} mobileTitle={t('workspace.current')}>
-      <ResponsivePopoverTrigger asChild>
-        {compact ? (
+      {renderTrigger ? renderTrigger({
+        label: t('workspace.select'),
+        disabled: switchingWorkspace,
+        onSelect: () => setOpen(true),
+      }) : (
+        <ResponsivePopoverTrigger asChild>
           <Button
-            variant="ghost"
-            size="icon-lg"
-            disabled={switchingWorkspace}
-            title={t('workspace.current')}
+            variant="outline"
+            role="combobox"
+            aria-expanded={open}
             aria-label={t('workspace.current')}
+            disabled={switchingWorkspace}
+            className="w-full justify-between p-3 h-auto text-left font-normal"
           >
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <FolderOpen className="w-4 h-4 flex-shrink-0" />
+              <span className="truncate text-sm">
+                {getWorkspaceDisplayName(workspacePath, t('workspace.default'))}
+              </span>
+            </div>
             {switchingWorkspace ? (
-              <Loader2 className="animate-spin" />
+              <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
             ) : (
-              <FolderOpen />
+              <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
             )}
           </Button>
-        ) : (
-              <Button
-                variant="outline"
-                role="combobox"
-                aria-expanded={open}
-                aria-label={t('workspace.current')}
-                disabled={switchingWorkspace}
-                className="w-full justify-between p-3 h-auto text-left font-normal"
-              >
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <FolderOpen className="w-4 h-4 flex-shrink-0" />
-                  <span className="truncate text-sm">
-                    {getWorkspaceDisplayName(workspacePath, t('workspace.default'))}
-                  </span>
-                </div>
-                {switchingWorkspace ? (
-                  <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
-                ) : (
-                  <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                )}
-              </Button>
-        )}
-      </ResponsivePopoverTrigger>
+        </ResponsivePopoverTrigger>
+      )}
       <ResponsivePopoverContent className="w-full p-0" align="start">
         <Command>
           <CommandInput placeholder={t('workspace.searchPlaceholder')} />

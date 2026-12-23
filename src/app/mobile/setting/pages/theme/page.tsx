@@ -5,7 +5,7 @@ import { Download, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { Label } from '@/components/ui/label'
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '@/components/ui/item'
 import useSettingStore from '@/stores/setting'
 import { HSLValue } from '@/types/theme'
 import { applyThemeColors, hslToHex } from '@/lib/theme-utils'
@@ -320,6 +320,7 @@ const presetNameKeys = [
 
 export default function ThemeSettingsPage() {
   const t = useTranslations('settings.general.interface.customTheme')
+  const theme = useTranslations('settings.general.interface.theme.options')
   const { customThemeColors } = useSettingStore()
   const [activeTab, setActiveTab] = useState<'custom' | 'presets' | 'import-export'>('custom')
   const [importCode, setImportCode] = useState('')
@@ -499,109 +500,107 @@ export default function ThemeSettingsPage() {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex flex-col gap-1.5">
-        <h1 className="text-xl font-semibold tracking-tight">{t('title')}</h1>
-      </header>
-      <div className="min-w-0">
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'custom' | 'presets' | 'import-export')} className="w-full">
-          <TabsList className="grid w-full grid-cols-3 mb-4">
-            <TabsTrigger value="custom">{t('tabs.custom')}</TabsTrigger>
-            <TabsTrigger value="presets">{t('tabs.presets')}</TabsTrigger>
-            <TabsTrigger value="import-export">{t('tabs.importExport')}</TabsTrigger>
-          </TabsList>
+    <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'custom' | 'presets' | 'import-export')} className="w-full gap-4">
+      <TabsList className="grid w-full grid-cols-3">
+        <TabsTrigger value="custom">{t('tabs.custom')}</TabsTrigger>
+        <TabsTrigger value="presets">{t('tabs.presets')}</TabsTrigger>
+        <TabsTrigger value="import-export">{t('tabs.importExport')}</TabsTrigger>
+      </TabsList>
 
-          <TabsContent value="custom" className="space-y-3">
-            {colorConfig.map((config) => {
-              const value = customThemeColors.light[config.key as keyof typeof customThemeColors.light]
-              const hexValue = value ? hslToHex(value) : config.defaultColor
+      <TabsContent value="custom">
+        <ItemGroup>
+          {colorConfig.map((config) => {
+            const value = customThemeColors.light[config.key as keyof typeof customThemeColors.light]
+            const hexValue = value ? hslToHex(value) : config.defaultColor
 
-              return (
-                <div key={config.key} className="flex items-center gap-3 py-2">
+            return (
+              <Item key={config.key} variant="outline">
+                <ItemContent>
+                  <ItemTitle><label htmlFor={`theme-color-${config.key}`}>{config.label}</label></ItemTitle>
+                  <ItemDescription className="font-mono">{hexValue}</ItemDescription>
+                </ItemContent>
+                <ItemActions className="mobile-setting-inline-action">
                   <input
+                    id={`theme-color-${config.key}`}
                     type="color"
                     value={hexValue}
                     onChange={(e) => {
                       const hsl = hexToHsl(e.target.value)
                       if (hsl) handleColorChange(config.key, hsl)
                     }}
-                    className="w-12 h-12 rounded-lg cursor-pointer border-2 border-border"
+                    className="size-11 cursor-pointer rounded-lg"
                   />
-                  <div className="flex-1">
-                    <Label className="text-sm font-medium">{config.label}</Label>
-                    <p className="text-xs text-muted-foreground">{hexValue}</p>
-                  </div>
-                </div>
-              )
-            })}
-          </TabsContent>
+                </ItemActions>
+              </Item>
+            )
+          })}
+        </ItemGroup>
+      </TabsContent>
 
-          <TabsContent value="presets" className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              {presets.map((preset, index) => (
-                <button
-                  key={preset.name}
-                  onClick={() => applyPreset(preset)}
-                  className="flex flex-col gap-2 p-3 rounded-lg border-2 border-border hover:border-primary transition-all"
-                >
-                  <div className="flex h-2 rounded-full overflow-hidden">
-                    <div className="flex-1" style={{ backgroundColor: preset.colors.background }} />
-                    <div className="flex-1" style={{ backgroundColor: preset.colors.foreground }} />
-                    <div className="flex-1" style={{ backgroundColor: preset.colors.primary }} />
-                    <div className="flex-1" style={{ backgroundColor: preset.colors.secondary }} />
-                    <div className="flex-1" style={{ backgroundColor: preset.colors.accent }} />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
-                      {preset.mode === 'light' ? 'Light' : 'Dark'}
-                    </span>
-                    <span className="text-xs font-medium">{t(`presets.${presetNameKeys[index]}.name`)}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </TabsContent>
-
-          <TabsContent value="import-export" className="space-y-4">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold">{t('export.title')}</h3>
-                <Button variant="outline" size="sm" onClick={handleExport}>
-                  <Download className="h-4 w-4 mr-1" />
-                  {t('export.button')}
-                </Button>
+      <TabsContent value="presets" className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          {presets.map((preset, index) => (
+            <button
+              key={preset.name}
+              onClick={() => applyPreset(preset)}
+              className="mobile-settings-panel flex min-w-0 flex-col gap-3 text-left active:opacity-70"
+            >
+              <div className="flex h-3 w-full overflow-hidden rounded-full">
+                <div className="flex-1" style={{ backgroundColor: preset.colors.background }} />
+                <div className="flex-1" style={{ backgroundColor: preset.colors.foreground }} />
+                <div className="flex-1" style={{ backgroundColor: preset.colors.primary }} />
+                <div className="flex-1" style={{ backgroundColor: preset.colors.secondary }} />
+                <div className="flex-1" style={{ backgroundColor: preset.colors.accent }} />
               </div>
-              <Textarea
-                value={exportCode}
-                onChange={(e) => setExportCode(e.target.value)}
-                placeholder={t('export.placeholder')}
-                className="font-mono text-xs"
-                rows={6}
-                maxRows={14}
-                readOnly
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold">{t('import.title')}</h3>
-                <Button variant="outline" size="sm" onClick={handleImport} disabled={!importCode.trim()}>
-                  <Upload className="h-4 w-4 mr-1" />
-                  {t('import.button')}
-                </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                  {theme(preset.mode)}
+                </span>
+                <span className="text-xs font-medium">{t(`presets.${presetNameKeys[index]}.name`)}</span>
               </div>
-              <Textarea
-                value={importCode}
-                onChange={(e) => setImportCode(e.target.value)}
-                placeholder={t('import.placeholder')}
-                className="font-mono text-xs"
-                rows={6}
-                maxRows={14}
-              />
-            </div>
-          </TabsContent>
-        </Tabs>
-      </div>
-    </div>
+            </button>
+          ))}
+        </div>
+      </TabsContent>
+
+      <TabsContent value="import-export" className="space-y-4">
+        <div className="mobile-settings-panel">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{t('export.title')}</h3>
+            <Button variant="outline" size="sm" onClick={handleExport}>
+              <Download className="h-4 w-4 mr-1" />
+              {t('export.button')}
+            </Button>
+          </div>
+          <Textarea
+            value={exportCode}
+            onChange={(e) => setExportCode(e.target.value)}
+            placeholder={t('export.placeholder')}
+            className="font-mono text-xs"
+            rows={6}
+            maxRows={14}
+            readOnly
+          />
+        </div>
+
+        <div className="mobile-settings-panel">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{t('import.title')}</h3>
+            <Button variant="outline" size="sm" onClick={handleImport} disabled={!importCode.trim()}>
+              <Upload className="h-4 w-4 mr-1" />
+              {t('import.button')}
+            </Button>
+          </div>
+          <Textarea
+            value={importCode}
+            onChange={(e) => setImportCode(e.target.value)}
+            placeholder={t('import.placeholder')}
+            className="font-mono text-xs"
+            rows={6}
+            maxRows={14}
+          />
+        </div>
+      </TabsContent>
+    </Tabs>
   )
 }

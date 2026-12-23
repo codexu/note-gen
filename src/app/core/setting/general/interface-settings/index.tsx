@@ -5,6 +5,7 @@ import { ThemeSettings } from './theme'
 import { LanguageSettings } from './language'
 import { FontFamilySettings } from './font-family'
 import { ScaleSettings } from './scale'
+import { ChatTextSizeSettings } from './chat-text-size'
 import { ContentTextScaleSettings } from './content-text-scale'
 import { FileManagerTextSizeSettings } from './file-manager-text-size'
 import { RecordTextSizeSettings } from './record-text-size'
@@ -16,21 +17,22 @@ export function InterfaceSettings({ mobile = false }: { mobile?: boolean }) {
 
   return (
     <>
-      <SettingSection title={t('appearance.title')} desc={t('appearance.desc')}>
-        <div className="flex flex-col gap-3">
-          <ThemeSettings />
+      <SettingSection title={t('appearance.title')} desc={mobile ? undefined : t('appearance.desc')}>
+        <div className={mobile ? 'mobile-setting-rows mobile-setting-choices flex flex-col' : 'flex flex-col gap-3'}>
+          <ThemeSettings mobile={mobile} />
           <LanguageSettings mobile={mobile} />
           <FontFamilySettings />
           <CustomThemeSettings />
           <CustomCssSettings />
         </div>
       </SettingSection>
-      <SettingSection title={t('reading.title')} desc={t('reading.desc')}>
-        <div className="flex flex-col gap-3">
+      <SettingSection title={t('reading.title')} desc={mobile ? undefined : t('reading.desc')}>
+        <div className={mobile ? 'mobile-setting-rows flex flex-col' : 'flex flex-col gap-3'}>
           {!mobile && <ScaleSettings />}
-          <ContentTextScaleSettings />
-          {!mobile && <FileManagerTextSizeSettings />}
-          {!mobile && <RecordTextSizeSettings />}
+          <ContentTextScaleSettings mobile={mobile} />
+          {mobile && <ChatTextSizeSettings />}
+          <FileManagerTextSizeSettings />
+          <RecordTextSizeSettings />
         </div>
       </SettingSection>
     </>

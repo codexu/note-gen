@@ -434,14 +434,23 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
     return config
   }
 
-  // 当选中的配置改变时，更新headers
-  if (useInputsChanged([currentConfig], true)) {
-    if (currentConfig) {
-      setHeaderPairs(parseHeadersToKeyValue(currentConfig.customHeaders))
-      setApiKeyVisible(false)
-    } else {
-      setHeaderPairs([])
+  // Keep stable row IDs and the IME selection when our own header edits
+  // come back through the store. Incoming configuration changes still apply.
+  const changedProvider = useInputsChanged([currentConfig?.key], true)
+  const changedHeaders = useInputsChanged([currentConfig?.customHeaders], true)
+  useEffect(() => {
+    if (!apiKeyVisible) return
+    const hide = () => {
+      if (document.hidden) setApiKeyVisible(false)
     }
+    document.addEventListener('visibilitychange', hide)
+    return () => document.removeEventListener('visibilitychange', hide)
+  }, [apiKeyVisible])
+
+  if (changedProvider) setApiKeyVisible(false)
+  if (changedProvider || (changedHeaders && JSON.stringify(currentConfig?.customHeaders ?? {})
+    !== JSON.stringify(convertKeyValueToJson(headerPairs)))) {
+    setHeaderPairs(parseHeadersToKeyValue(currentConfig?.customHeaders))
   }
 
   useEffect(() => {
@@ -531,13 +540,13 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
   return (
     <>
       {!embedded && supportsNoteGenModels() && userCustomModels.length === 0 && <DefaultModelsSection />}
-      <div className={embedded ? "grid min-w-0 items-start gap-4" : "grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]"}>
-            <Card size="sm" className={embedded ? undefined : "lg:sticky lg:top-2"}>
+      <div className={embedded || mobile ? "grid min-w-0 items-start gap-4" : "grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]"}>
+            <Card size="sm" className={embedded || mobile ? undefined : "lg:sticky lg:top-2"}>
               <CardHeader>
                 <CardTitle>{t('providerListTitle')}</CardTitle>
               </CardHeader>
-              <CardContent className={embedded ? "flex flex-wrap items-center gap-3" : "flex flex-col gap-3"}>
-                <div className={embedded ? "min-w-48 flex-1" : "lg:hidden"}>
+              <CardContent className={embedded || mobile ? "flex flex-wrap items-center gap-3" : "flex flex-col gap-3"}>
+                <div className={embedded ? "min-w-48 flex-1" : mobile ? "min-w-0 flex-[1_1_11rem]" : "lg:hidden"}>
                   <ResponsiveSelect
                     title={t('selectConfig')}
                     value={selectedAiConfig || ''}
@@ -554,12 +563,13 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                     }}
                     options={providerList.map(({ provider, template, modelCount, value }) => ({
                       value,
+                      searchText: provider.title,
                       label: <ProviderTitle config={provider} template={template} modelCount={modelCount} />,
                     }))}
                   />
                 </div>
 
-                {!embedded && <div className="app-panel-scrollbar hidden max-h-[52vh] flex-col gap-3 overflow-y-auto pr-1 lg:flex">
+                {!embedded && !mobile && <div className="app-panel-scrollbar hidden max-h-[52vh] flex-col gap-3 overflow-y-auto pr-1 lg:flex">
                   <ItemGroup className="gap-2">
                     {providerList.map(({ provider, template, modelCount, value, needsAdding }) => {
                       const selected = value === selectedAiConfig
@@ -618,7 +628,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                   ) : null}
                 </div>}
 
-                <div className={embedded ? undefined : "border-t pt-3 [&>button]:w-full"}>
+                <div className={embedded ? undefined : mobile ? "ml-auto" : "border-t pt-3 [&>button]:w-full"}>
                   <CreateConfig
                     onConfigCreated={(configId) => setSelectedAiConfig(configId)}
                   />
@@ -713,15 +723,15 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                 </Card>
 
                 <Tabs orientation="horizontal" value={activeTab} onValueChange={setActiveTab}>
-                  <TabsList className={mobile ? "grid !h-11 w-full grid-cols-2 items-center !overflow-hidden !p-1" : "grid h-9 w-full grid-cols-2"}>
+                  <TabsList className={mobile ? "grid w-full grid-cols-2" : "grid h-9 w-full grid-cols-2"}>
                     <TabsTrigger
-                      className={mobile ? "!h-9 !min-h-9 !justify-center !py-0" : "!justify-center"}
+                      className="!justify-center"
                       value="connection"
                     >
                       <Settings2 data-icon="inline-start" />{t('connectionTab')}
                     </TabsTrigger>
                     <TabsTrigger
-                      className={mobile ? "!h-9 !min-h-9 !justify-center !py-0" : "!justify-center"}
+                      className="!justify-center"
                       value="models"
                     >
                       <BotMessageSquare data-icon="inline-start" />{t('modelsTab')}
@@ -740,6 +750,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                             <FieldLabel htmlFor={`provider-url-${currentConfig.key}`}>{t('apiEndpoint')}</FieldLabel>
                             <Input
                               id={`provider-url-${currentConfig.key}`}
+                              inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                               value={currentConfig.baseURL || ''}
                               placeholder="https://api.example.com/v1"
                               onChange={event => void updateAiConfig({ ...currentConfig, baseURL: event.target.value })}
@@ -770,6 +781,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                                 id={`provider-key-${currentConfig.key}`}
                                 value={currentConfig.apiKey || ''}
                                 type={apiKeyVisible ? 'text' : 'password'}
+                                autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
                                 placeholder={t('apiKeyPlaceholder')}
                                 onChange={event => void updateAiConfig({ ...currentConfig, apiKey: event.target.value })}
                               />
@@ -777,6 +789,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                                 <InputGroupButton
                                   size="icon-xs"
                                   aria-label={apiKeyVisible ? t('hideApiKey') : t('showApiKey')}
+                                  onPointerDown={event => event.preventDefault()}
                                   onClick={() => setApiKeyVisible(current => !current)}
                                 >
                                   {apiKeyVisible ? <EyeOff /> : <Eye />}
@@ -803,6 +816,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                             {currentConfig.proxyMode === 'custom' ? (
                               <Input
                                 id="ai-provider-proxy-url"
+                                aria-label={t('proxyModeTitle')} inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                                 value={currentConfig.proxyURL || ''}
                                 placeholder={t('proxyURLPlaceholder')}
                                 aria-invalid={proxyURLInvalid}
@@ -838,6 +852,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                                           <Input
                                             aria-label={t('headerKey')}
                                             placeholder={t('headerKey')}
+                                            autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
                                             value={pair.key}
                                             onChange={event => {
                                               const pairs = [...headerPairs]
@@ -852,6 +867,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                                           <Input
                                             aria-label={t('headerValue')}
                                             placeholder={t('headerValue')}
+                                            autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
                                             value={pair.value}
                                             onChange={event => {
                                               const pairs = [...headerPairs]
@@ -891,7 +907,7 @@ export function AiSettings({ mobile = false, embedded = false }: { mobile?: bool
                   </TabsContent>
 
                   <TabsContent value="models">
-                    <Card>
+                    <Card className={mobile ? 'mobile-settings-models' : undefined}>
                       <CardHeader>
                         <CardTitle>{t('models')}</CardTitle>
                         <CardDescription>{t('modelsDesc')}</CardDescription>

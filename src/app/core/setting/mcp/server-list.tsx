@@ -1,6 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useMobileSettingAdd } from '../components/setting-base'
+import { CollectionSearch } from '../components/setting-collection'
 import { useTranslations } from 'next-intl'
 import {
   ItemGroup,
@@ -139,10 +141,11 @@ export function ServerList({ mobile = false, onBrowse }: { mobile?: boolean; onB
     }
   }
 
-  const handleAddServer = () => {
+  const handleAddServer = useCallback(() => {
     setEditingServer(null)
     setDialogOpen(true)
-  }
+  }, [])
+  const addInHeader = useMobileSettingAdd(t('addServer'), handleAddServer, mobile && servers.length > 0)
 
   const handleEditServer = (server: MCPServerConfig) => {
     setEditingServer(server)
@@ -238,7 +241,9 @@ export function ServerList({ mobile = false, onBrowse }: { mobile?: boolean; onB
         </Alert>
       )}
       <div className={cn('flex flex-wrap items-center gap-2', !mobile && !servers.length && 'hidden')}>
-        {servers.length > 0 && (
+        {servers.length > 0 && (mobile ? (
+          <CollectionSearch value={query} onChange={setQuery} placeholder={t('filterServers')} />
+        ) : (
           <InputGroup className="min-w-32 flex-1">
             <InputGroupAddon>
               <Search />
@@ -250,7 +255,7 @@ export function ServerList({ mobile = false, onBrowse }: { mobile?: boolean; onB
               onChange={(e) => setQuery(e.target.value)}
             />
           </InputGroup>
-        )}
+        ))}
         {mobile && <McpDiagnostics />}
         <div className="ml-auto flex items-center gap-2">
           {servers.length > 0 && (
@@ -298,7 +303,7 @@ export function ServerList({ mobile = false, onBrowse }: { mobile?: boolean; onB
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {servers.length > 0 && (
+          {!addInHeader && servers.length > 0 && (
             <Button onClick={handleAddServer}>
               <Plus data-icon="inline-start" />
               {t('addServer')}
@@ -349,7 +354,7 @@ export function ServerList({ mobile = false, onBrowse }: { mobile?: boolean; onB
                 const state = getServerState(server.id)
                 const Icon = server.type === 'stdio' ? Terminal : Globe
                 return (
-                  <Item key={server.id} variant="outline" size="sm" className="relative min-w-0 flex-nowrap">
+                  <Item key={server.id} variant="outline" size="sm" className={cn('relative min-w-0 flex-nowrap', mobile && 'setting-collection-row')}>
                     <ItemMedia variant="icon">
                       <Icon />
                     </ItemMedia>

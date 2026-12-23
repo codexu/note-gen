@@ -390,7 +390,7 @@ export default function ModelCard({
                           <Field>
                             <FieldLabel>{t('maxTokens')}</FieldLabel>
                             <Input
-                              type="number"
+                              type="number" inputMode="numeric" aria-label={t('maxTokens')}
                               min={1}
                               step={1}
                               value={modelConfig.maxTokens ?? ''}
@@ -406,7 +406,7 @@ export default function ModelCard({
                           <Field>
                             <FieldLabel>{t('contextWindow')}</FieldLabel>
                             <Input
-                              type="number"
+                              type="number" inputMode="numeric" aria-label={t('contextWindow')}
                               min={1024}
                               step={1024}
                               value={modelConfig.contextWindow ?? ''}

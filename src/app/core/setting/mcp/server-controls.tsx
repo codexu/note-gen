@@ -37,7 +37,7 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ResponsiveSelect } from '@/components/responsive-select'
 import { useToast } from '@/hooks/use-toast'
 import { useMcpStore } from '@/stores/mcp'
 import { mcpServerManager as manager } from '@/lib/mcp/server-manager'
@@ -235,7 +235,7 @@ export function ToolControls({ server, tool }: { server: MCPServerConfig; tool: 
       <span className="text-xs text-muted-foreground">
         ≈ {estimateTokens(JSON.stringify(tool.inputSchema))} tokens
       </span>
-      <Select
+      <ResponsiveSelect
         value={policy}
         onValueChange={(value) => {
           const toolPolicy = { ...server.toolPolicy }
@@ -246,20 +246,9 @@ export function ToolControls({ server, tool }: { server: MCPServerConfig; tool: 
             .updateServer(server.id, { toolPolicy })
             .catch((error) => toast({ description: String(error), variant: 'destructive' }))
         }}
-      >
-        <SelectTrigger aria-label={tool.name}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {(['inherit', 'ask', 'auto-read', 'disabled'] as const).map((v) => (
-              <SelectItem key={v} value={v}>
-                {t(v)}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+        title={tool.name}
+        options={(['inherit', 'ask', 'auto-read', 'disabled'] as const).map(value => ({ value, label: t(value) }))}
+      />
       {policy !== 'disabled' && <RequestDialog server={server} tool={tool} />}
     </div>
   )

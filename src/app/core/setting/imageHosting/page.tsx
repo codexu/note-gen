@@ -240,10 +240,11 @@ export default function ImageHostingPage({ mobile = false }: { mobile?: boolean 
       title={t('settings.imageHosting.title')}
       desc={t('settings.imageHosting.desc')}
     >
-      <div className="grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <div className={mobile ? 'flex min-w-0 flex-col gap-4' : 'grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)]'}>
         {mobile ? (
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
+          <div className="mobile-settings-panel flex flex-wrap items-center gap-2">
+            <h2 className="w-full text-sm font-medium">{t('settings.imageHosting.platformSettings')}</h2>
+            <div className="min-w-0 flex-[1_1_10rem]">
               <ResponsiveSelect
                 title={t('settings.imageHosting.platformSettings')}
                 value={section}

@@ -14,7 +14,6 @@ import ShowUndoRedo from '@/app/core/setting/editor/show-undo-redo'
 import ShowMobileToolbar from '@/app/core/setting/editor/show-mobile-toolbar'
 import { EditorTools, WritingModes } from '@/app/core/setting/editor/editor-switches'
 import ShowEditorStats from '@/app/core/setting/editor/show-editor-stats'
-import { ContentTextScaleSettings } from '@/app/core/setting/general/interface-settings/content-text-scale'
 import useSettingStore from '@/stores/setting'
 
 export default function EditorPage() {
@@ -22,11 +21,10 @@ export default function EditorPage() {
   const editorViewMode = useSettingStore((state) => state.editorViewMode)
 
   return (
-    <SettingType id="editor" title={t('title')} desc={t('desc')}>
+    <SettingType id="editor" title={t('title')}>
       <DefaultModelsSettings type="editor" />
-      <SettingSection title={t('reading.title')} desc={t('reading.desc')}>
+      <SettingSection title={t('reading.title')}>
         <ItemGroup>
-          <ContentTextScaleSettings />
           <LayoutSettings showContentWidth={false} />
         </ItemGroup>
       </SettingSection>

@@ -1,4 +1,5 @@
 'use client';
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { Eye, ImageIcon } from "lucide-react"
 import { useTranslations } from 'next-intl';
 import { SettingType } from '../components/setting-base';
@@ -9,12 +10,13 @@ import { Switch } from "@/components/ui/switch";
 import { Item, ItemMedia, ItemContent, ItemTitle, ItemDescription, ItemActions } from '@/components/ui/item';
 
 export default function ImageMethod() {
+  const mobile = useIsMobileApp()
   const t = useTranslations('settings.imageMethod');
   const { enableImageRecognition, setEnableImageRecognition } = useSettingStore()
   
   return (
     <SettingType id="imageMethod" icon={<ImageIcon />} title={t('title')} desc={t('desc')}>
-      <div className="space-y-4">
+      <div className={mobile ? 'mobile-setting-rows flex flex-col' : 'space-y-4'}>
         <Item variant="outline">
           <ItemMedia variant="icon"><Eye className="size-4" /></ItemMedia>
           <ItemContent>
@@ -23,6 +25,7 @@ export default function ImageMethod() {
           </ItemContent>
           <ItemActions className="mobile-setting-inline-action">
             <Switch
+              aria-label={t('enable.title')}
               checked={enableImageRecognition}
               onCheckedChange={setEnableImageRecognition}
             />

@@ -29,6 +29,7 @@ export function AppLockSettings() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const confirmationRef = useRef<HTMLInputElement>(null)
   const submitting = useRef(false)
 
   async function load() {
@@ -122,6 +123,12 @@ export function AppLockSettings() {
               <Field data-invalid={!!error}>
                 <FieldLabel htmlFor="app-lock-password">{t(enabled ? 'currentPassword' : 'newPassword')}</FieldLabel>
                 <Input id="app-lock-password" type="password" autoComplete={enabled ? 'current-password' : 'new-password'}
+                  enterKeyHint={enabled ? 'done' : 'next'}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229 || enabled) return
+                    event.preventDefault()
+                    confirmationRef.current?.focus()
+                  }}
                   minLength={enabled ? undefined : 4} value={password}
                   onChange={event => setPassword(event.target.value)} required disabled={busy}
                   aria-invalid={!!error} aria-describedby={error ? 'app-lock-error' : undefined} />
@@ -129,7 +136,7 @@ export function AppLockSettings() {
               {!enabled && (
                 <Field data-invalid={!!error}>
                   <FieldLabel htmlFor="app-lock-confirmation">{t('confirmPassword')}</FieldLabel>
-                  <Input id="app-lock-confirmation" type="password" autoComplete="new-password" minLength={4}
+                  <Input ref={confirmationRef} enterKeyHint="done" id="app-lock-confirmation" type="password" autoComplete="new-password" minLength={4}
                     value={confirmation} onChange={event => setConfirmation(event.target.value)} required disabled={busy}
                     aria-invalid={!!error} aria-describedby={error ? 'app-lock-error' : undefined} />
                 </Field>

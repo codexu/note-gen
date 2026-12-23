@@ -188,8 +188,8 @@ function SortableProviderField({
         <GripVertical />
       </Button> : null}
 
-      <Field className="rounded-lg border p-3" data-disabled={disabled}>
-        <div className="flex min-w-0 items-center gap-2">
+      <Field className={mobile ? 'border-t py-1' : 'rounded-lg border p-3'} data-disabled={disabled}>
+        <div className={cn('flex min-w-0 items-center', mobile ? '-mx-2 gap-1' : 'gap-2')}>
         {mobile ? (
           <Button
             type="button"
@@ -204,11 +204,11 @@ function SortableProviderField({
             <GripVertical />
           </Button>
         ) : null}
-        <Avatar size="sm">
+        {!mobile && <Avatar size="sm">
           <AvatarFallback>{provider.avatar}</AvatarFallback>
-        </Avatar>
+        </Avatar>}
         <FieldLabel
-          htmlFor={`web-search-key-${provider.id}`}
+          htmlFor={mobile && !expanded ? undefined : `web-search-key-${provider.id}`}
           className="min-w-0 flex-1 truncate"
         >
           {provider.name}
@@ -245,7 +245,7 @@ function SortableProviderField({
               type={visible ? 'text' : 'password'}
               value={apiKey}
               disabled={disabled}
-              autoComplete="off"
+              autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
               aria-label={labels.placeholder}
               placeholder={labels.placeholder}
               onChange={(event) => onApiKeyChange(event.target.value)}
@@ -255,6 +255,7 @@ function SortableProviderField({
                 size="icon-xs"
                 disabled={!apiKey}
                 aria-label={visible ? labels.hideApiKey : labels.showApiKey}
+                onPointerDown={event => event.preventDefault()}
                 onClick={onToggleVisibility}
               >
                 {visible ? <EyeOff /> : <Eye />}
@@ -425,14 +426,14 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
   return (
     <SettingType id="webSearch" title={t('title')} desc={t('desc')} icon={<Globe2 />}>
       <div className="flex flex-col">
-          <div className="rounded-xl border border-dashed bg-muted/20 p-4 sm:p-5">
+          <div className={mobile ? 'mobile-settings-panel' : "rounded-xl border border-dashed bg-muted/20 p-4 sm:p-5"}>
             <div className="flex min-w-0 items-start justify-between gap-4">
               <div className="flex min-w-0 items-start gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                {!mobile && <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                   <Sparkles className="size-4" />
-                </div>
+                </div>}
                 <div className="min-w-0 flex-1">
-                  <CardTitle>{t('nativeLayerTitle')}</CardTitle>
+                  <CardTitle role={mobile ? 'heading' : undefined} aria-level={mobile ? 2 : undefined}>{t('nativeLayerTitle')}</CardTitle>
                   <CardDescription>{t('nativeLayerDesc')}</CardDescription>
                 </div>
               </div>
@@ -445,8 +446,8 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
             </div>
           </div>
 
-          <div className="flex h-14 items-center gap-3 pl-5 text-muted-foreground sm:pl-8">
-            <div className="h-full w-px bg-border" />
+          <div className={cn('flex items-center text-muted-foreground', mobile ? 'gap-1.5 px-2 py-3' : 'h-14 gap-3 pl-5 sm:pl-8')}>
+            {!mobile && <div className="h-full w-px bg-border" />}
             <ArrowDown className="size-4 shrink-0" />
             <span className="text-xs font-medium">
               {settings?.nativeEnabled === false
@@ -455,14 +456,14 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
             </span>
           </div>
 
-          <div className="rounded-xl border border-dashed bg-card">
-            <div className="flex items-start justify-between gap-4 p-4 sm:p-5">
+          <div className={mobile ? 'mobile-settings-panel' : "rounded-xl border border-dashed bg-card"}>
+            <div className={cn('flex items-start justify-between gap-4', !mobile && 'p-4 sm:p-5')}>
               <div className="flex min-w-0 items-start gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                {!mobile && <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                   <KeyRound className="size-4" />
-                </div>
+                </div>}
                 <div className="min-w-0 flex-1">
-                  <CardTitle>{t('thirdPartyLayerTitle')}</CardTitle>
+                  <CardTitle role={mobile ? 'heading' : undefined} aria-level={mobile ? 2 : undefined}>{t('thirdPartyLayerTitle')}</CardTitle>
                   <CardDescription>{t('thirdPartyLayerDesc')}</CardDescription>
                 </div>
               </div>
@@ -476,7 +477,7 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
               </div>
             </div>
 
-            <div className="p-4 pt-0 sm:p-5 sm:pt-0">
+            <div className={mobile ? 'mt-3' : 'p-4 pt-0 sm:p-5 sm:pt-0'}>
               <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
@@ -486,7 +487,7 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
                   items={orderedProviders.map(provider => provider.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  <FieldGroup className="gap-2">
+                  <FieldGroup className={mobile ? 'mobile-search-providers' : 'gap-2'}>
                     {orderedProviders.map(provider => (
                       <SortableProviderField
                         key={provider.id}
@@ -526,8 +527,8 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
             </div>
           </div>
 
-          <div className="flex h-14 items-center gap-3 pl-5 text-muted-foreground sm:pl-8">
-            <div className="h-full w-px bg-border" />
+          <div className={cn('flex items-center text-muted-foreground', mobile ? 'gap-1.5 px-2 py-3' : 'h-14 gap-3 pl-5 sm:pl-8')}>
+            {!mobile && <div className="h-full w-px bg-border" />}
             <ArrowDown className="size-4 shrink-0" />
             <span className="text-xs font-medium">
               {settings?.thirdPartyEnabled === false
@@ -536,14 +537,14 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
             </span>
           </div>
 
-          <div className="rounded-xl border border-dashed bg-muted/10 p-4 sm:p-5">
+          <div className={mobile ? 'mobile-settings-panel' : "rounded-xl border border-dashed bg-muted/10 p-4 sm:p-5"}>
             <div className="flex min-w-0 items-start justify-between gap-4">
               <div className="flex min-w-0 items-start gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                {!mobile && <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                   <Globe2 className="size-4" />
-                </div>
+                </div>}
                 <div className="min-w-0 flex-1">
-                  <CardTitle>{t('basicLayerTitle')}</CardTitle>
+                  <CardTitle role={mobile ? 'heading' : undefined} aria-level={mobile ? 2 : undefined}>{t('basicLayerTitle')}</CardTitle>
                   <CardDescription>{t('basicLayerDesc')}</CardDescription>
                 </div>
               </div>

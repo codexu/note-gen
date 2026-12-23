@@ -1,7 +1,6 @@
-import { endOfWeek, startOfWeek } from 'date-fns'
+import { format, startOfWeek } from 'date-fns'
 
 import type { ActivityCalendarData } from '@/lib/activity/types'
-import { SyncStateEnum } from '@/lib/sync/github.types'
 
 type SyncProvider = 'local' | 'github' | 'gitee' | 'gitlab' | 'gitea' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'
 
@@ -17,36 +16,6 @@ interface BuildProfileCardDataInput {
   streakLabel: string
 }
 
-interface QuickLinkStatusInput {
-  primaryBackupMethod: SyncProvider
-  syncRepoState?: SyncStateEnum
-  giteeSyncRepoState?: SyncStateEnum
-  gitlabSyncProjectState?: SyncStateEnum
-  giteaSyncRepoState?: SyncStateEnum
-  s3Connected?: boolean
-  webdavConnected?: boolean
-  cloudFolderConnected?: boolean
-  selfHostedConnected?: boolean
-  configuredLabel: string
-  unavailableLabel: string
-}
-
-function formatDateInTimeZone(date: Date, timeZone: string) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  })
-
-  const parts = formatter.formatToParts(date)
-  const year = parts.find((part) => part.type === 'year')?.value ?? '0000'
-  const month = parts.find((part) => part.type === 'month')?.value ?? '01'
-  const day = parts.find((part) => part.type === 'day')?.value ?? '01'
-
-  return `${year}-${month}-${day}`
-}
-
 function toTitleCase(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
@@ -54,38 +23,24 @@ function toTitleCase(value: string) {
 export function getCurrentWeekActivityCount(data: ActivityCalendarData | null) {
   if (!data) return 0
 
-  const now = new Date()
-  const weekStart = formatDateInTimeZone(startOfWeek(now, { weekStartsOn: 1 }), data.timeZone)
-  const weekEnd = formatDateInTimeZone(endOfWeek(now, { weekStartsOn: 1 }), data.timeZone)
-
-  return data.days.reduce((total, day) => {
-    if (day.day >= weekStart && day.day <= weekEnd) {
-      return total + day.totalCount
-    }
-
-    return total
-  }, 0)
+  const cursor = startOfWeek(data.generatedAt, { weekStartsOn: 1 })
+  let total = 0
+  for (let index = 0; index < 7; index++) {
+    total += data.days.get(format(cursor, 'yyyy-MM-dd'))?.totalCount ?? 0
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return total
 }
 
 export function getCurrentActivityStreak(data: ActivityCalendarData | null) {
   if (!data) return 0
 
-  const dayMap = new Map(data.days.map((day) => [day.day, day]))
-  const cursor = new Date()
+  const cursor = new Date(data.generatedAt)
   let streak = 0
-
-  while (true) {
-    const currentDay = formatDateInTimeZone(cursor, data.timeZone)
-    const summary = dayMap.get(currentDay)
-
-    if (!summary || summary.totalCount <= 0) {
-      break
-    }
-
+  while (data.days.has(format(cursor, 'yyyy-MM-dd'))) {
     streak += 1
     cursor.setDate(cursor.getDate() - 1)
   }
-
   return streak
 }
 
@@ -146,47 +101,6 @@ export function buildProfileCardData({
     subtitle: streak > 0 ? streakLabel : fallbackSubtitle,
     avatarUrl: '',
   }
-}
-
-export function getBackupMethodStatus({
-  primaryBackupMethod,
-  syncRepoState,
-  giteeSyncRepoState,
-  gitlabSyncProjectState,
-  giteaSyncRepoState,
-  s3Connected,
-  webdavConnected,
-  cloudFolderConnected,
-  selfHostedConnected,
-  configuredLabel,
-  unavailableLabel,
-}: QuickLinkStatusInput) {
-  const isConnected = (() => {
-    switch (primaryBackupMethod) {
-      case 'local':
-        return true
-      case 'github':
-        return syncRepoState === SyncStateEnum.success
-      case 'gitee':
-        return giteeSyncRepoState === SyncStateEnum.success
-      case 'gitlab':
-        return gitlabSyncProjectState === SyncStateEnum.success
-      case 'gitea':
-        return giteaSyncRepoState === SyncStateEnum.success
-      case 's3':
-        return Boolean(s3Connected)
-      case 'webdav':
-        return Boolean(webdavConnected)
-      case 'cloudFolder':
-        return Boolean(cloudFolderConnected)
-      case 'selfHosted':
-        return Boolean(selfHostedConnected)
-      default:
-        return false
-    }
-  })()
-
-  return isConnected ? configuredLabel : unavailableLabel
 }
 
 export function getBackupProviderName(

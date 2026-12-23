@@ -142,7 +142,7 @@ export function AdvancedSettings({ showConfigFileActions = true }: { showConfigF
 
   return (
     <>
-      <SettingSection title={t('title')} desc={t('desc')}>
+      <SettingSection title={t('title')} desc={showConfigFileActions ? t('desc') : undefined}>
         <ItemGroup className="gap-3">
           {desktop || systemProxy ? (
             <Item variant="outline">
@@ -173,6 +173,7 @@ export function AdvancedSettings({ showConfigFileActions = true }: { showConfigF
             <ItemActions className="basis-full sm:ml-auto sm:basis-auto">
               <Input
                 className="w-full sm:w-[280px]"
+                inputMode="url" enterKeyHint="done" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                 placeholder={t('proxyPlaceholder')}
                 aria-label={t('proxyTitle')}
                 disabled={!proxyLoaded || systemProxy}

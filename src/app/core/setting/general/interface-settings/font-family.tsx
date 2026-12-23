@@ -109,11 +109,13 @@ export function FontFamilySettings() {
           options={[
             ...defaultOptions.map(option => ({
               value: option.value,
+              searchText: option.label,
               label: <span style={{ fontFamily: option.previewFamily }}>{option.label}</span>,
               group: t('fontFamily.groups.default'),
             })),
             ...genericOptions.map(option => ({
               value: option.value,
+              searchText: option.label,
               label: <span style={{ fontFamily: option.previewFamily }}>{option.label}</span>,
               group: t('fontFamily.groups.generic'),
             })),
@@ -131,6 +133,7 @@ export function FontFamilySettings() {
             }] : []),
             ...systemOptions.map(option => ({
               value: option.value,
+              searchText: option.label,
               label: <span style={{ fontFamily: option.previewFamily }}>{option.label}</span>,
               group: t('fontFamily.groups.system'),
             })),

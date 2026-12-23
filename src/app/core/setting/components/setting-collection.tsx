@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 import { useState } from 'react'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { useTranslations } from 'next-intl'
 import { Ellipsis, Pencil, Search, SearchX, Trash2, X } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
@@ -49,7 +50,7 @@ interface CollectionTabsProps {
 
 export function CollectionTabs({ label, value, onChange, tabs, actions, children }: CollectionTabsProps) {
   return (
-    <Tabs value={value} onValueChange={onChange} className="@container min-w-0 gap-5">
+    <Tabs value={value} onValueChange={onChange} className="setting-collection @container min-w-0 gap-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <TabsList
           aria-label={label}
@@ -62,7 +63,7 @@ export function CollectionTabs({ label, value, onChange, tabs, actions, children
             </TabsTrigger>
           ))}
         </TabsList>
-        {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
+        {actions && <div className="setting-collection-actions ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
       <TabsContent value={value} className="flex min-w-0 flex-col gap-4">
         {children}
@@ -81,12 +82,19 @@ export function CollectionSearch({
   placeholder: string
 }) {
   const t = useTranslations('settings.collection')
+  const mobile = useIsMobileApp()
   return (
     <InputGroup className="min-w-36 flex-1">
       <InputGroupAddon>
         <Search />
       </InputGroupAddon>
       <InputGroupInput
+        role="searchbox" enterKeyHint="search" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+        onKeyDown={event => {
+          if (!mobile || event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
+          event.preventDefault()
+          event.currentTarget.blur()
+        }}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -94,7 +102,7 @@ export function CollectionSearch({
       />
       {value && (
         <InputGroupAddon align="inline-end">
-          <InputGroupButton size="icon-xs" aria-label={t('clear')} onClick={() => onChange('')}>
+          <InputGroupButton size="icon-xs" aria-label={t('clear')} onPointerDown={event => event.preventDefault()} onClick={() => onChange('')}>
             <X />
           </InputGroupButton>
         </InputGroupAddon>

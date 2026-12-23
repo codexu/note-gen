@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { ExternalLink, FileText, Plus, Sparkles } from 'lucide-react'
@@ -16,7 +16,7 @@ import { toast } from '@/hooks/use-toast'
 import { fetchAi } from '@/lib/ai/chat'
 import usePromptStore, { type Prompt } from '@/stores/prompt'
 import useSettingStore from '@/stores/setting'
-import { SettingType } from '../components/setting-base'
+import { SettingType, useMobileSettingAdd } from '../components/setting-base'
 import {
   CollectionEditMenu,
   CollectionEmpty,
@@ -146,6 +146,8 @@ export function SettingPrompt({ id, icon }: { id: string; icon?: ReactNode }) {
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Prompt | null>(null)
   const [draft, setDraft] = useState<string | null>(null)
+  const createPrompt = useCallback(() => setEditing({ id: '', title: '', content: '' }), [])
+  const addInHeader = useMobileSettingAdd(t('addPrompt'), createPrompt, tab === 'prompts')
   const guidance = draft ?? systemPrompt
   const keyword = query.trim().toLocaleLowerCase()
   const matches = promptList.filter((item) =>
@@ -197,10 +199,12 @@ export function SettingPrompt({ id, icon }: { id: string; icon?: ReactNode }) {
           <>
             <div className="flex flex-wrap items-center gap-2">
               <CollectionSearch value={query} onChange={setQuery} placeholder={t('search')} />
-              <Button onClick={() => setEditing({ id: '', title: '', content: '' })}>
-                <Plus data-icon="inline-start" />
-                {t('addPrompt')}
-              </Button>
+              {!addInHeader && (
+                <Button onClick={createPrompt}>
+                  <Plus data-icon="inline-start" />
+                  {t('addPrompt')}
+                </Button>
+              )}
             </div>
             {matches.length ? (
               <ItemGroup className="gap-2">

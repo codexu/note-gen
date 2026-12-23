@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { Plus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -44,12 +45,22 @@ export function useMobileSettingAction(action: MobileSettingAction | null) {
   }, [action, setAction])
 }
 
-export function MobileSettingActionOutlet() {
+// Collection pages share the header action. Keep the inline button outside this layout.
+export function useMobileSettingAdd(label: string, onClick: () => void, enabled = true) {
+  const mobile = useContext(MobileSettingLayoutContext)
+  const action = useMemo(() => mobile && enabled
+    ? { label, icon: <Plus />, onClick }
+    : null, [mobile, enabled, label, onClick])
+  useMobileSettingAction(action)
+  return Boolean(action)
+}
+
+export function MobileSettingActionOutlet({ children }: { children?: ReactNode }) {
   const { action } = useContext(MobileSettingActionContext)
 
   return (
-    <div className="flex size-10 shrink-0 items-center justify-center">
-      {action && (
+    <div className="flex size-11 shrink-0 items-center justify-center">
+      {action ? (
         <Button
           type="button"
           variant="ghost"
@@ -61,7 +72,7 @@ export function MobileSettingActionOutlet() {
         >
           {action.icon}
         </Button>
-      )}
+      ) : children}
     </div>
   )
 }

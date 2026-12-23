@@ -1,5 +1,7 @@
 'use client'
 
+import { useId } from 'react'
+import { useTranslations } from 'next-intl'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { HSLValue } from '@/types/theme'
@@ -90,6 +92,8 @@ interface ColorInputProps {
 }
 
 function ColorInput({ label, value, defaultColor, onChange }: ColorInputProps) {
+  const id = useId()
+  const t = useTranslations('settings.mobile')
   const hexValue = value ? hslToHex(value) : defaultColor
   const hasCustomValue = value !== null
 
@@ -115,15 +119,16 @@ function ColorInput({ label, value, defaultColor, onChange }: ColorInputProps) {
     <div className="flex items-center gap-2 py-1">
       {/* 颜色选择器 */}
       <input
+        id={id}
         type="color"
         value={hexValue}
         onChange={handleColorChange}
         className="w-8 h-8 rounded cursor-pointer border-2 border-border hover:border-primary transition-colors shrink-0"
-        title="点击选择颜色"
+        title={label}
       />
 
       {/* 标签 */}
-      <Label className="text-xs font-medium flex-1 cursor-pointer" title={label}>
+      <Label htmlFor={id} className="text-xs font-medium flex-1 cursor-pointer" title={label}>
         {label}
       </Label>
 
@@ -133,7 +138,7 @@ function ColorInput({ label, value, defaultColor, onChange }: ColorInputProps) {
       </span>
 
       {/* 重置按钮 - 始终占位 */}
-      <div className="h-6 w-6 shrink-0 flex items-center justify-center">
+      <div data-color-reset className="h-6 w-6 shrink-0 flex items-center justify-center">
         {hasCustomValue ? (
           <Button
             type="button"
@@ -141,7 +146,8 @@ function ColorInput({ label, value, defaultColor, onChange }: ColorInputProps) {
             size="sm"
             className="h-6 w-6 p-0"
             onClick={handleReset}
-            title="恢复默认值"
+            aria-label={t('resetColor', { name: label })}
+            title={t('resetColor', { name: label })}
           >
             <RotateCcw className="h-3 w-3" />
           </Button>

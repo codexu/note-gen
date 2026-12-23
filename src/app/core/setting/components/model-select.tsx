@@ -1,3 +1,5 @@
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { scheduleInitialLoad } from '@/lib/schedule-initial-load'
 import * as React from "react"
 import { useEffect, useState } from "react"
@@ -53,6 +55,8 @@ export function ModelSelect({
   const model = value ?? localModel
   const [open, setOpen] = React.useState(false)
   const t = useTranslations('settings.defaultModel')
+  const mobileT = useTranslations('settings.mobile')
+  const mobile = useIsMobileApp()
 
   // 获取正确的存储键名
   function getStoreKey(modelKey: string): string {
@@ -258,36 +262,37 @@ export function ModelSelect({
   }, [])
   
   return (
-    <ResponsivePopover open={open} onOpenChange={setOpen} mobileTitle={t('tooltip')}>
-      <div className="flex w-full min-w-0 gap-2 sm:w-auto">
-        <ResponsivePopoverTrigger asChild>
-          <div className="min-w-0 flex-1 overflow-hidden">
+    <ResponsivePopover open={open} onOpenChange={setOpen} mobileTitle={mobileT('chooseModel')}>
+      <div className="setting-model-picker flex w-full min-w-0 gap-2 sm:w-auto">
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <ResponsivePopoverTrigger asChild>
             <Button
+              type="button"
               variant="outline"
               role="combobox"
               aria-expanded={open}
               className="w-full min-w-0 justify-between sm:w-[280px]"
             >
-              {model
+              <span className="min-w-0 truncate">{model
                 ? findSelectedModelDisplay() || t('modelUnavailable')
-                : emptyLabel || (modelKey === 'primaryModel' ? t('noModel') : t('tooltip'))}
+                : emptyLabel || (modelKey === 'primaryModel' ? t('noModel') : t('tooltip'))}</span>
               <ChevronsUpDown className="opacity-50" />
             </Button>
-          </div>
-        </ResponsivePopoverTrigger>
+          </ResponsivePopoverTrigger>
+        </div>
         <TooltipButton
           disabled={!model}
           icon={<X className="h-4 w-4" />}
           onClick={resetDefaultModel}
           variant="outline"
-          tooltipText={clearTooltip || t('tooltip')}
+          tooltipText={clearTooltip || mobileT('clearModel')}
         />
       </div>
       <ResponsivePopoverContent align="end" className="p-0">
         <Command>
-          <CommandInput placeholder={t('placeholder')} className="h-9" />
+          <CommandInput autoCorrect="off" autoCapitalize="none" spellCheck={false} aria-label={t('placeholder')} placeholder={t('placeholder')} className="h-9" />
           <CommandList>
-            <CommandEmpty>No model found.</CommandEmpty>
+            <CommandEmpty>{mobileT('noModels')}</CommandEmpty>
             {Object.entries(groupedByConfig).map(([configTitle, models]) => (
               <CommandGroup
                 key={configTitle}
@@ -300,7 +305,8 @@ export function ModelSelect({
                     keywords={[item.configTitle, noteGenModelDisplayName(item.model.model, item.configKey === 'note-gen-free', item.model.modelType)]}
                     data-checked={isModelSelected(item)}
                     onSelect={(currentValue) => {
-                      modelSelectChangeHandler(currentValue)
+                      if (mobile) mobileHaptic('selection')
+                      void modelSelectChangeHandler(currentValue)
                       setOpen(false)
                     }}
                   >

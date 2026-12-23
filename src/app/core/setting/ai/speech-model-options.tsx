@@ -109,7 +109,7 @@ export function SpeechModelOptions({ model, onUpdate, onVoiceChange }: Props) {
                 </Field>
                 <Field>
                   <FieldLabel htmlFor={id + 'temperature'}>{s('temperature')}</FieldLabel>
-                  <Input id={id + 'temperature'} type="number" min={0} max={1} step={0.1} placeholder={s('auto')}
+                  <Input id={id + 'temperature'} type="number" inputMode="decimal" min={0} max={1} step={0.1} placeholder={s('auto')}
                     value={options.temperature ?? ''} onChange={e => update({ temperature: e.target.value === '' ? undefined : Math.min(1, Math.max(0, Number(e.target.value))) })} />
                 </Field>
               </>

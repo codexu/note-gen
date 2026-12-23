@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { toast } from 'sonner'
 import { Brain, CheckCheck, Plus } from 'lucide-react'
@@ -11,14 +11,13 @@ import { ResponsiveSelect } from '@/components/responsive-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import { useMobileSettingAction } from '@/app/core/setting/components/setting-base'
+import { useMobileSettingAdd } from '@/app/core/setting/components/setting-base'
 import {
   CollectionEmpty,
   CollectionSearch,
   CollectionSheet,
   CollectionTabs,
 } from '@/app/core/setting/components/setting-collection'
-import { useIsMobileApp } from '@/hooks/use-mobile'
 import type { MemoryStatus } from '@/db/memories'
 import useMemoriesStore from '@/stores/memories'
 import { MemoryForm } from './memory-form'
@@ -38,16 +37,8 @@ export function MemoryList() {
   const [scope, setScope] = useState('all')
   const [status, setStatus] = useState<MemoryStatus>('active')
   const [approving, setApproving] = useState(false)
-  const mobile = useIsMobileApp()
-  const mobileAddAction = useMemo(
-    () => ({
-      label: t('addMemory'),
-      icon: <Plus />,
-      onClick: () => setOpen(true),
-    }),
-    [t],
-  )
-  useMobileSettingAction(mobileAddAction)
+  const createMemory = useCallback(() => setOpen(true), [])
+  const addInHeader = useMobileSettingAdd(t('addMemory'), createMemory)
 
   useEffect(() => {
     void Promise.all([loadMemories(), loadPolicy()])
@@ -116,7 +107,7 @@ export function MemoryList() {
       >
         <div className="flex flex-wrap items-center gap-2">
           <CollectionSearch value={query} onChange={setQuery} placeholder={t('filters.search')} />
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="setting-memory-filters flex flex-wrap items-center gap-2">
             <ResponsiveSelect
               className="w-fit"
               title={t('filters.allKinds')}
@@ -138,8 +129,8 @@ export function MemoryList() {
               ]}
             />
           </div>
-          {!mobile && (
-            <Button className="ml-auto" onClick={() => setOpen(true)}>
+          {!addInHeader && (
+            <Button className="ml-auto" onClick={createMemory}>
               <Plus data-icon="inline-start" />
               {t('addMemory')}
             </Button>

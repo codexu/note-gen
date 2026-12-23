@@ -12,7 +12,7 @@ export default function RecordSettingsPage() {
   const t = useTranslations('settings.record')
 
   return (
-    <SettingType id="record" title={t('title')} desc={t('desc')}>
+    <SettingType id="record" title={t('title')}>
       <DefaultModelsSettings type="record" />
       <SettingSection title={t('save.title')} desc={t('save.desc')}>
         <SaveSettings />

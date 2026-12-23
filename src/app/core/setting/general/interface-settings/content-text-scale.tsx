@@ -5,9 +5,11 @@ import { Type } from 'lucide-react'
 import { Slider } from "@/components/ui/slider"
 import useSettingStore from '@/stores/setting'
 
-export function ContentTextScaleSettings() {
+export function ContentTextScaleSettings({ mobile = false }: { mobile?: boolean }) {
   const t = useTranslations('settings.general.interface')
-  const { contentTextScale, setContentTextScale } = useSettingStore()
+  const title = t(mobile ? 'editorTextScale.title' : 'contentTextScale.title')
+  const contentTextScale = useSettingStore(state => state.contentTextScale)
+  const setContentTextScale = useSettingStore(state => state.setContentTextScale)
 
   const handleScaleChange = (value: number[]) => {
     setContentTextScale(value[0])
@@ -17,8 +19,8 @@ export function ContentTextScaleSettings() {
     <Item variant="outline">
       <ItemMedia variant="icon"><Type /></ItemMedia>
       <ItemContent>
-        <ItemTitle>{t('contentTextScale.title')}</ItemTitle>
-        <ItemDescription>{t('contentTextScale.desc')}</ItemDescription>
+        <ItemTitle>{title}</ItemTitle>
+        <ItemDescription>{t(mobile ? 'editorTextScale.desc' : 'contentTextScale.desc')}</ItemDescription>
       </ItemContent>
       <ItemActions className="basis-full sm:ml-auto sm:basis-auto">
         <div className="flex w-full flex-col gap-3 sm:w-[180px]">
@@ -28,6 +30,7 @@ export function ContentTextScaleSettings() {
             <span className="text-xs text-muted-foreground">150%</span>
           </div>
           <Slider
+            thumbProps={{ 'aria-label': title, 'aria-valuetext': String(contentTextScale) + '%' }}
             value={[contentTextScale]}
             onValueChange={handleScaleChange}
             min={75}

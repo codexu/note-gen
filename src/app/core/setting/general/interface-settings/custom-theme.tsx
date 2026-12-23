@@ -6,10 +6,12 @@ import { Store } from '@tauri-apps/plugin-store'
 import { useTranslations } from 'next-intl'
 import { useTheme } from 'next-themes'
 import { Item, ItemMedia, ItemContent, ItemTitle, ItemDescription, ItemActions } from '@/components/ui/item'
-import { Palette, Download, Upload } from 'lucide-react'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { Palette, Download, Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   ResponsiveDialog as Dialog,
+  ResponsiveDialogClose as DialogClose,
   ResponsiveDialogContent as DialogContent,
   ResponsiveDialogDescription as DialogDescription,
   ResponsiveDialogHeader as DialogHeader,
@@ -47,6 +49,8 @@ interface ColorScheme {
 }
 
 export function CustomThemeSettings() {
+  const mobile = useIsMobile()
+  const common = useTranslations('common')
   const t = useTranslations('settings.general.interface.customTheme')
   const { customThemeColors } = useSettingStore()
   const { setTheme } = useTheme()
@@ -223,7 +227,14 @@ export function CustomThemeSettings() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{t('dialogTitle')}</DialogTitle>
+            <div className="flex items-center justify-between gap-2">
+              <DialogTitle>{t('dialogTitle')}</DialogTitle>
+              {mobile && (
+                <DialogClose asChild>
+                  <Button variant="ghost" size="icon" aria-label={common('close')}><X /></Button>
+                </DialogClose>
+              )}
+            </div>
             <DialogDescription>{t('dialogDesc')}</DialogDescription>
           </DialogHeader>
 

@@ -6,9 +6,11 @@ import { Palette, Moon, Sun, SunMoon } from 'lucide-react'
 import { useTheme } from "next-themes"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
-export function ThemeSettings() {
+export function ThemeSettings({ mobile = false }: { mobile?: boolean }) {
   const t = useTranslations('settings.general.interface')
   const { theme, setTheme } = useTheme()
+  const options = mobile ? ['system', 'light', 'dark'] as const : ['light', 'dark', 'system'] as const
+  const icons = { system: SunMoon, light: Sun, dark: Moon }
   const activeTheme = theme || 'system'
 
   function handleThemeChange(value: string) {
@@ -31,18 +33,16 @@ export function ThemeSettings() {
           aria-label={t('theme.title')}
           className="w-full sm:w-auto"
         >
-          <ToggleGroupItem value="light" aria-label={t('theme.options.light')} className="flex-1 sm:flex-none">
-            <Sun />
-            <span>{t('theme.options.light')}</span>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="dark" aria-label={t('theme.options.dark')} className="flex-1 sm:flex-none">
-            <Moon />
-            <span>{t('theme.options.dark')}</span>
-          </ToggleGroupItem>
-          <ToggleGroupItem value="system" aria-label={t('theme.options.system')} className="flex-1 sm:flex-none">
-            <SunMoon />
-            <span>{t('theme.options.system')}</span>
-          </ToggleGroupItem>
+          {options.map(value => {
+            const Icon = icons[value]
+            const label = t(`theme.options.${value}`)
+            return (
+              <ToggleGroupItem key={value} value={value} aria-label={label} className="flex-1 sm:flex-none">
+                {!mobile && <Icon />}
+                <span>{label}</span>
+              </ToggleGroupItem>
+            )
+          })}
         </ToggleGroup>
       </ItemActions>
     </Item>

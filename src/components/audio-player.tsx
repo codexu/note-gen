@@ -19,19 +19,9 @@ import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
 import { decodeAudioWaveform, getPcmWaveform } from '@/lib/audio-waveform'
 import emitter from '@/lib/emitter'
+import { AUDIO_MIME_TYPES } from '@/lib/audio-mime'
 import { cn } from '@/lib/utils'
 
-const AUDIO_MIME_TYPES: Record<string, string> = {
-  aac: 'audio/aac',
-  flac: 'audio/flac',
-  m4a: 'audio/mp4',
-  mp3: 'audio/mpeg',
-  mp4: 'audio/mp4',
-  ogg: 'audio/ogg',
-  wav: 'audio/wav',
-  webm: 'audio/webm',
-  wma: 'audio/x-ms-wma',
-}
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const SKIP_SECONDS = 15
 

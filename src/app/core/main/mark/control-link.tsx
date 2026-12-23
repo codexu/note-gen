@@ -28,7 +28,7 @@ import { insertMark } from "@/db/marks"
 import useMarkStore from "@/stores/mark"
 import useTagStore from "@/stores/tag"
 import { Link, CircleX } from "lucide-react"
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { v4 as uuidv4 } from 'uuid'
 import emitter from '@/lib/emitter'
 import { useIsMobileApp } from '@/hooks/use-mobile'
@@ -63,6 +63,8 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState('')
+  const urlInput = useRef<HTMLInputElement>(null)
+  const clipboardRequest = useRef(0)
   const [loading, setLoading] = useState(false)
   const [autoReadClipboard, setAutoReadClipboard] = useState(true)
   const mobileApp = useIsMobileApp()
@@ -91,50 +93,30 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
     loadSetting()
   }, [browserToolbar])
 
-  // 保存设置到 store
+  const checkClipboard = useCallback(async (enabled = autoReadClipboard) => {
+    const request = ++clipboardRequest.current
+    if (!enabled || url) return
+    try {
+      if (!await hasText()) return
+      const value = await readText()
+      if (value && isValidUrl(value) && request === clipboardRequest.current) {
+        setUrl(current => current || value.trim())
+      }
+    } catch {
+      // Clipboard access is optional.
+    }
+  }, [autoReadClipboard, url])
+
   const handleAutoReadChange = useCallback(async (checked: boolean) => {
     setAutoReadClipboard(checked)
+    void checkClipboard(checked)
     try {
       const store = await Store.load('store.json')
       await store.set('autoReadClipboard', checked)
-      // 如果勾选了 checkbox，立即读取剪贴板
-      if (checked) {
-        try {
-          const hasTextRes = await hasText()
-          if (hasTextRes) {
-            const clipboardText = await readText()
-            if (clipboardText && isValidUrl(clipboardText)) {
-              setUrl(clipboardText)
-            }
-          }
-        } catch {
-          // 忽略剪贴板读取错误
-        }
-      }
     } catch {
-      // 忽略保存错误
+      // Keep the in-memory preference.
     }
-  }, [])
-
-  // 检查剪贴板中的链接
-  const checkClipboard = useCallback(async () => {
-    // 只有启用自动读取时才检查剪贴板
-    if (!autoReadClipboard) {
-      return
-    }
-
-    try {
-      const hasTextRes = await hasText()
-      if (hasTextRes) {
-        const clipboardText = await readText()
-        if (clipboardText && isValidUrl(clipboardText)) {
-          setUrl(clipboardText)
-        }
-      }
-    } catch {
-      // 如果读取失败（比如在 Web 环境），静默忽略
-    }
-  }, [autoReadClipboard])
+  }, [checkClipboard])
 
   const prepareUrl = useCallback(async () => {
     if (browserToolbar) {
@@ -150,6 +132,7 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
   }, [prepareUrl])
 
   const handleOpenChange = useCallback(async (open: boolean) => {
+    if (!open) ++clipboardRequest.current
     setOpen(open)
     if (open) {
       await prepareUrl()
@@ -194,11 +177,14 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
 
   // 清空输入框
   function handleClear() {
+    ++clipboardRequest.current
     setUrl('')
+    urlInput.current?.focus({ preventScroll: true })
   }
 
   async function handleSuccess() {
-    if (!url || creatingTag) return
+    if (!url.trim() || creatingTag || loading) return
+    ++clipboardRequest.current
     let targetUrl = url.trim()
     if (!/^https?:\/\//i.test(targetUrl)) {
       targetUrl = `https://${targetUrl}`
@@ -265,6 +251,7 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
 
       if (page.status !== 'success' && !useBrowserContent) {
         toast({
+          mobile: true,
           title: t('record.mark.link.savedPartialTitle'),
           description: page.method === 'search'
             ? t('record.mark.link.savedFromSearch')
@@ -298,7 +285,10 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
           <DrawerTrigger asChild>
             <TooltipButton shortcut={shortcut} icon={<Link />} tooltipText={t('record.mark.type.link') || '链接'} />
           </DrawerTrigger>
-          <DrawerContent onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
+          <DrawerContent onOpenAutoFocus={event => {
+            event.preventDefault()
+            urlInput.current?.focus({ preventScroll: true })
+          }} onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}>
             <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
               <DrawerTitle>{t('record.mark.link.title') || '链接记录'}</DrawerTitle>
               <DrawerDescription className="[.mobile-keyboard-open_&]:sr-only">
@@ -307,6 +297,7 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
             </DrawerHeader>
             <div className="space-y-4 px-4">
               <RecordSaveTarget
+                mobile
                 selectedTagId={selectedTagId}
                 tags={tags}
                 onTagChange={setSelectedTagId}
@@ -316,19 +307,30 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
               <div className="relative">
                 <Input
                   placeholder="https://example.com"
+                  ref={urlInput}
+                  aria-label={t('record.mark.detail.linkUrl')}
+                  enterKeyHint="done"
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                      event.preventDefault()
+                      event.currentTarget.blur()
+                    }
+                  }}
                   inputMode="url"
                   autoCapitalize="off"
                   autoCorrect="off"
                   spellCheck={false}
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                  onChange={event => { ++clipboardRequest.current; setUrl(event.target.value) }}
                   disabled={loading}
                   className="pr-10"
                 />
                 {url && !loading && (
                   <button
+                    aria-label={t('search.clear')}
+                    onPointerDown={event => event.preventDefault()}
                     onClick={handleClear}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 transition-colors"
+                    className="absolute right-0 grid place-items-center top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 transition-colors"
                   >
                     <CircleX className="w-4 h-4" />
                   </button>
@@ -351,15 +353,12 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
                 </Label>
               </div>
               <div className="flex items-center gap-2">
-                <p className="text-sm text-zinc-500">
-                  {loading ? '正在爬取页面内容...' : ''}
-                </p>
                 <Button
                   type="submit"
                   onClick={handleSuccess}
-                  disabled={!url || loading || creatingTag}
+                  disabled={!url.trim() || loading || creatingTag || !tags.some(tag => tag.id === selectedTagId)}
                 >
-                  {loading ? '处理中...' : (t('record.mark.link.save') || '保存')}
+                  {loading ? t('common.saving') : t('record.mark.link.save')}
                 </Button>
               </div>
             </DrawerFooter>
@@ -408,7 +407,7 @@ export function ControlLink({ shortcut, pageUrl, browserTabId, browserToolbar = 
               <Input
                 placeholder="https://example.com"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={event => { ++clipboardRequest.current; setUrl(event.target.value) }}
                 disabled={loading}
                 className="pr-10"
               />

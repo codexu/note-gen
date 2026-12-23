@@ -2,6 +2,7 @@ import { create } from 'zustand'
 
 interface RecordingState {
   // 录音状态
+  isStarting: boolean
   isRecording: boolean
   isPaused: boolean
   recordingDuration: number // 录音时长（秒）
@@ -14,7 +15,7 @@ interface RecordingState {
   timerId?: NodeJS.Timeout
 
   // 控制方法
-  startRecording: () => Promise<void>
+  startRecording: (onInterrupted?: (audio: Blob) => void) => Promise<void>
   pauseRecording: () => void
   resumeRecording: () => void
   stopRecording: () => Promise<Blob | null>
@@ -30,7 +31,11 @@ let activeCapture: symbol | undefined
 
 function createRecordingStore() {
   let capture: symbol | undefined
+  let startedAt = 0
+  let elapsed = 0
+  let finishing = false
   return create<RecordingState>((set, get) => ({
+    isStarting: false,
     isRecording: false,
     isPaused: false,
     recordingDuration: 0,
@@ -39,10 +44,11 @@ function createRecordingStore() {
 
     setRecordingDuration: (duration) => set({ recordingDuration: duration }),
 
-    startRecording: async () => {
+    startRecording: async (onInterrupted) => {
       if (activeCapture) throw new Error('麦克风正在使用中')
       const id = Symbol()
       capture = activeCapture = id
+      set({ isStarting: true })
       let stream: MediaStream | undefined
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -57,7 +63,7 @@ function createRecordingStore() {
         }
 
         // 优先尝试更兼容的格式
-        let mimeType = 'audio/webm'
+        let mimeType = ''
         const supportedTypes = [
           'audio/wav',
           'audio/mp4',
@@ -74,7 +80,7 @@ function createRecordingStore() {
         }
 
         // 创建MediaRecorder实例
-        const mediaRecorder = new MediaRecorder(stream, { mimeType })
+        const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
 
         const chunks: Blob[] = []
 
@@ -84,22 +90,31 @@ function createRecordingStore() {
           }
         }
 
-        // 系统中断录音时也要释放麦克风和计时器。
+        // Only a system stop delivers the recovery callback. Explicit stop
+        // resolves its own promise and cancel has already cleared the owner.
         mediaRecorder.onstop = () => {
           mediaRecorder.stream.getTracks().forEach(track => track.stop())
-          if (get().mediaRecorder === mediaRecorder) get().resetState()
+          if (get().mediaRecorder !== mediaRecorder) return
+          const interrupted = !finishing
+          get().resetState()
+          if (interrupted) onInterrupted?.(new Blob(chunks, {
+            type: mediaRecorder.mimeType || chunks[0]?.type || 'audio/webm',
+          }))
         }
+        finishing = false
         mediaRecorder.start()
-
-        // 启动计时器，保存到 state
+        elapsed = 0
+        startedAt = performance.now()
+        // The WebView may throttle timers while the app is inactive.
         const timerId = setInterval(() => {
           const state = get()
-          if (state.isRecording && !state.isPaused) {
-            set({ recordingDuration: state.recordingDuration + 1 })
-          }
-        }, 1000)
+          if (state.mediaRecorder !== mediaRecorder || state.isPaused) return
+          const duration = Math.floor((elapsed + performance.now() - startedAt) / 1000)
+          if (duration !== state.recordingDuration) set({ recordingDuration: duration })
+        }, 250)
 
         set({
+          isStarting: false,
           isRecording: true,
           isPaused: false,
           audioChunks: chunks,
@@ -133,7 +148,8 @@ function createRecordingStore() {
       const { mediaRecorder } = get()
       if (mediaRecorder?.state === 'recording') {
         mediaRecorder.pause()
-        set({ isPaused: true })
+        elapsed += performance.now() - startedAt
+        set({ isPaused: true, recordingDuration: Math.floor(elapsed / 1000) })
       }
     },
 
@@ -141,6 +157,7 @@ function createRecordingStore() {
       const { mediaRecorder } = get()
       if (mediaRecorder && mediaRecorder.state === 'paused') {
         mediaRecorder.resume()
+        startedAt = performance.now()
         set({ isPaused: false })
       }
     },
@@ -157,6 +174,7 @@ function createRecordingStore() {
         return null
       }
 
+      finishing = true
       return new Promise((resolve) => {
         mediaRecorder.addEventListener('stop', () => {
           resolve(new Blob(audioChunks, { type: mediaRecorder.mimeType || audioChunks[0]?.type || 'audio/webm' }))
@@ -186,6 +204,7 @@ function createRecordingStore() {
         clearInterval(timerId)
       }
       set({
+        isStarting: false,
         isRecording: false,
         isPaused: false,
         recordingDuration: 0,

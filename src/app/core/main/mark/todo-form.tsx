@@ -1,3 +1,4 @@
+import { useIsMobileApp } from "@/hooks/use-mobile"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
@@ -44,6 +45,7 @@ export function TodoForm({
   onCancel,
 }: TodoFormProps) {
   const t = useTranslations()
+  const mobile = useIsMobileApp()
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -59,6 +61,7 @@ export function TodoForm({
     <div className="space-y-4">
       {showTagSelector && onTagChange && (
         <RecordSaveTarget
+          mobile={mobile}
           selectedTagId={selectedTagId ?? 0}
           tags={tags}
           onTagChange={onTagChange}

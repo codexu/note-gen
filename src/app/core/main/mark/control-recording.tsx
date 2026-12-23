@@ -1,4 +1,6 @@
-import { insertMark } from "@/db/marks"
+'use client'
+
+import { getMarkById, insertMark } from "@/db/marks"
 import useMarkStore from "@/stores/mark"
 import { selectedSttId } from "@/lib/speech/preferences"
 import useSettingStore from "@/stores/setting"
@@ -12,28 +14,30 @@ import { toast } from '@/hooks/use-toast'
 import { transcribeRecording, transcriptionErrorKey } from '@/lib/audio'
 import { open } from '@tauri-apps/plugin-dialog'
 import { readFile, writeFile, BaseDirectory, exists, mkdir } from '@tauri-apps/plugin-fs'
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
+import { audioExtension, normalizeAudioFile } from '@/lib/audio-mime'
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { replaceRecordBodyMarkdown } from './mark-list-item-content'
 import { isMobileDevice } from '@/lib/check'
 import { convertToWav } from '@/lib/audio-converter'
-import { useEffect } from 'react'
 import emitter from '@/lib/emitter'
 import { getTranscriptionFallbackMessage } from '@/lib/speech/transcription-fallback.ts'
 import { useRecordCompletion } from './use-record-completion'
 import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 
-export function ControlRecording({ shortcut }: { shortcut?: string } = {}) {
 function recordingQueueEntry() {
-  const startTime = Date.now()
-  return { queueId: `recording-${startTime}`, startTime }
+  return { queueId: crypto.randomUUID(), startTime: Date.now() }
 }
 
+export function ControlRecording({ shortcut }: { shortcut?: string } = {}) {
   const t = useTranslations();
   const sttModel = useSettingStore(selectedSttId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isMobile = isMobileDevice();
   const lastClickTime = useRef<number>(0);
   const clickTimer = useRef<NodeJS.Timeout | null>(null);
-  const completeRecord = useRecordCompletion();
+  const completeRecord = useRecordCompletion()
+  const captureTag = useRef<Promise<number | null> | null>(null)
 
   const { addQueue, removeQueue } = useMarkStore()
   
@@ -55,7 +59,15 @@ function recordingQueueEntry() {
   // 开始录音
   const handleStart = async () => {
     try {
-      await startRecording()
+      if (useRecordingStore.getState().isStarting) return
+      if (isMobile) {
+        const target = getDefaultRecordSaveTagId().catch(() => null)
+        captureTag.current = target
+        await startRecording(blob => { void saveMobileAudio(blob, target, true) })
+        if (useRecordingStore.getState().isRecording) mobileHaptic('pickup')
+      } else {
+        await startRecording()
+      }
     } catch (error) {
       toast({
         title: t('recording.error'),
@@ -68,11 +80,18 @@ function recordingQueueEntry() {
   // 停止录音
   const handleStop = async () => {
     try {
+      const target = captureTag.current
+      if (useRecordingStore.getState().mediaRecorder?.state === 'inactive') return
       const audioBlob = await stopRecording()
       if (!audioBlob) {
         throw new Error(t('recording.noAudioData'))
       }
       
+      if (isMobile) {
+        await saveMobileAudio(audioBlob, target)
+        return
+      }
+
       // 转换为 WAV 格式
       const wavBlob = await convertToWav(audioBlob)
       
@@ -104,16 +123,7 @@ function recordingQueueEntry() {
   
   // 保存音频文件到本地
   const saveAudioFile = async (audioBlob: Blob): Promise<string> => {
-    const timestamp = Date.now()
-    // 根据 MIME 类型确定文件扩展名
-    const extension = audioBlob.type.includes('wav') ? 'wav' :
-                      audioBlob.type.includes('mpeg') || audioBlob.type.includes('mp3') ? 'mp3' :
-                      audioBlob.type.includes('mp4') || audioBlob.type.includes('m4a') ? 'mp4' : 
-                      audioBlob.type.includes('webm') ? 'webm' : 
-                      audioBlob.type.includes('ogg') ? 'ogg' :
-                      audioBlob.type.includes('flac') ? 'flac' :
-                      audioBlob.type.includes('aac') ? 'aac' : 'webm'
-    const filename = `recording_${timestamp}.${extension}`
+    const filename = `recording_${crypto.randomUUID()}.${audioExtension(audioBlob)}`
     const audioDir = 'recordings'
     
     // 确保目录存在
@@ -133,6 +143,49 @@ function recordingQueueEntry() {
     return filePath
   }
   
+  // Persist the original compressed recording before starting network work.
+  // A late transcript must never replace a note edited during transcription.
+  async function saveMobileAudio(blob: Blob, target: Promise<number | null> | null, interrupted = false) {
+    const { queueId, startTime } = recordingQueueEntry()
+    try {
+      if (!blob.size) throw new Error(t('recording.noAudioData'))
+      const tagId = await target ?? await getDefaultRecordSaveTagId()
+      const model = selectedSttId(useSettingStore.getState())
+      addQueue({ queueId, tagId, type: 'recording', progress: t('record.mark.progress.save'), startTime })
+      const url = await saveAudioFile(blob)
+      const content = t(model ? 'recording.pendingTranscription' : 'recording.pendingModelConfiguration')
+      const result = await insertMark({ tagId, type: 'recording', url, content, desc: content.slice(0, 100) })
+      const markId = Number(result.lastInsertId)
+      if (!markId) throw new Error(t('record.mark.detail.saveFailed'))
+      if (interrupted) toast({ title: t('recording.interrupted'), mobile: true })
+      await completeRecord({ markId, tagId, typeLabel: t('record.mark.type.recording'), background: interrupted })
+      if (!model || model !== selectedSttId(useSettingStore.getState())) return
+
+      useMarkStore.getState().setQueue(queueId, { progress: t('recording.processing') })
+      try {
+        const text = (await transcribeRecording(blob)).trim()
+        if (!text) {
+          toast({ title: t('recording.transcriptionEmpty'), mobile: true })
+          return
+        }
+        const latest = await getMarkById(markId)
+        if (!latest || latest.deleted || latest.url !== url || latest.content !== content) return
+        const saved = await useMarkStore.getState().updateMarkIfCurrent(replaceRecordBodyMarkdown(latest, text), latest)
+        if (saved) emitter.emit('record-transcribed', markId)
+      } catch (error) {
+        toast({
+          title: t('recording.pendingTranscription'),
+          description: t(`recording.${transcriptionErrorKey(error)}`),
+          variant: 'destructive',
+        })
+      }
+    } catch (error) {
+      toast({ title: t('recording.error'), description: String(error), variant: 'destructive' })
+    } finally {
+      removeQueue(queueId)
+    }
+  }
+
   // 后台处理识别
   const processTranscription = async (
     audioBlob: Blob,
@@ -269,35 +322,8 @@ function recordingQueueEntry() {
   // 处理移动端文件选择
   const handleFileInputChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
-    if (!file) return
-
-    try {
-      // 创建队列ID
-      const { queueId, startTime } = recordingQueueEntry()
-      const tagId = await getDefaultRecordSaveTagId()
-      
-      // 添加到队列中显示识别中的状态
-      addQueue({
-        queueId,
-        tagId,
-        type: 'recording',
-        progress: t('recording.processing'),
-        startTime
-      })
-      
-      // 后台异步识别（File 对象就是 Blob，直接传递）
-      processTranscription(file, queueId, tagId)
-      
-      // 重置 input
-      event.target.value = ''
-    } catch (error) {
-      console.error('文件处理失败:', error)
-      toast({
-        title: t('recording.error'),
-        description: error instanceof Error ? error.message : '文件处理失败',
-        variant: 'destructive'
-      })
-    }
+    event.target.value = ''
+    if (file) await saveMobileAudio(normalizeAudioFile(file), null)
   }
 
   // 处理点击事件（单击录音，双击选择文件）
@@ -311,8 +337,16 @@ function recordingQueueEntry() {
       }
     }
 
+    const stopActiveRecording = () => {
+      if (useRecordingStore.getState().isRecording) void handleStop()
+    }
+    emitter.on('toolbar-stop-recording', stopActiveRecording)
+    const importAudio = () => fileInputRef.current?.click()
+    emitter.on('toolbar-shortcut-audio', importAudio)
     emitter.on('toolbar-shortcut-recording', handleToggleRecording)
     return () => {
+      emitter.off('toolbar-stop-recording', stopActiveRecording)
+      emitter.off('toolbar-shortcut-audio', importAudio)
       emitter.off('toolbar-shortcut-recording', handleToggleRecording)
     }
   })

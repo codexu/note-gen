@@ -20,7 +20,6 @@ import {
   Drawer,
   DrawerContent,
   DrawerDescription,
-  DrawerFooter,
   DrawerHeader,
   DrawerTitle,
   DrawerTrigger,
@@ -66,6 +65,8 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
   const practiceCaptureRef = useRef<{ attempt: CreateRecordOnboardingAttempt; previousDraft: string } | null>(null)
   const saveInProgress = useRef(false)
   const clipboardReadId = useRef(0)
+  const draftTag = useRef<number | null>(null)
+  const composing = useRef(false)
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null)
   const completeRecord = useRecordCompletion()
 
@@ -80,7 +81,11 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
       setText(practiceCapture.previousDraft)
       const onboarding = useDesktopOnboardingStore.getState()
       if (!saved && onboarding.attempt?.id === practiceCapture.attempt.id) onboarding.cancelAttempt()
-    } else if (saved) setText('')
+    } else if (saved) {
+      draftTag.current = null
+      setText('')
+    }
+    composing.current = false
     setOpen(false)
   }, [])
 
@@ -131,7 +136,9 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
     try {
       if (await hasText()) {
         const clipboardText = await readText()
-        if (clipboardText && readId === clipboardReadId.current) setText(clipboardText)
+        if (clipboardText && readId === clipboardReadId.current) {
+          setText(current => current || clipboardText)
+        }
       }
     } catch {
       // Ignore unreadable clipboard contents.
@@ -158,8 +165,8 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
   }
 
   async function handleSuccess() {
-    if (creatingTag || saveInProgress.current) return
-    const resetText = text.replace(/'/g, '').trim()
+    if (creatingTag || composing.current || saveInProgress.current || !tags.some(tag => tag.id === selectedTagId)) return
+    const resetText = text.trim()
 
     if (!resetText) {
       toast({
@@ -220,10 +227,10 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
     if (payload?.prefillText) {
       ++clipboardReadId.current
       setText(payload.prefillText)
-    } else if (autoReadClipboard) {
+    } else if (autoReadClipboard && !text) {
       await readClipboardIntoDraft()
     }
-  }, [autoReadClipboard, readClipboardIntoDraft])
+  }, [autoReadClipboard, readClipboardIntoDraft, text])
 
   const handleOpenChange = useCallback((open: boolean) => {
     if (open) void handleOpen()
@@ -242,6 +249,10 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
       if (!cancelled) {
         const tagState = useTagStore.getState()
         const settingState = useSettingStore.getState()
+        if (isMobile && draftTag.current !== null && tagState.tags.some(tag => tag.id === draftTag.current)) {
+          setSelectedTagId(draftTag.current)
+          return
+        }
         setSelectedTagId(getRecordSaveTagIdFromTags({
           mode: settingState.recordSaveTargetMode,
           currentTagId: tagState.currentTagId,
@@ -256,7 +267,7 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
     return () => {
       cancelled = true
     }
-  }, [fetchTags, initTags, open])
+  }, [fetchTags, initTags, isMobile, open])
 
   useEffect(() => {
     if (!open || isMobile) return
@@ -303,49 +314,66 @@ export function ControlText({ shortcut, setupCapturePath, showTrigger = true }: 
             }}
             onEscapeKeyDown={event => { if (creatingTag) event.preventDefault() }}
           >
-            <DrawerHeader className="[.mobile-keyboard-open_&]:py-2">
-              <DrawerTitle>{t('record.mark.text.title')}</DrawerTitle>
-              <DrawerDescription className="[.mobile-keyboard-open_&]:sr-only">
-                {t('record.mark.text.description')}
-              </DrawerDescription>
+            <DrawerHeader className="flex-row items-center justify-between gap-2 px-3 py-1">
+              <Button variant="ghost" disabled={saving} onClick={() => closeCapture()}>{t('common.close')}</Button>
+              <DrawerTitle className="min-w-0 truncate">{t('record.mark.text.title')}</DrawerTitle>
+              <Button
+                className="rounded-full px-4"
+                disabled={creatingTag || saving || !text.trim() || !tags.some(tag => tag.id === selectedTagId)}
+                onClick={handleSuccess}
+              >
+                {saving ? t('common.saving') : t('record.mark.text.save')}
+              </Button>
             </DrawerHeader>
-            <div className="shrink-0 px-4">
-              <RecordSaveTarget
-                mobile
-                selectedTagId={selectedTagId}
-                tags={tags}
-                onTagChange={setSelectedTagId}
-                onCreatingChange={setCreatingTag}
-              />
-            </div>
+            <DrawerDescription className="sr-only">{t('record.mark.text.description')}</DrawerDescription>
             <Textarea
               ref={textAreaRef}
               aria-label={t('record.mark.text.title')}
-              className="mx-4 mt-3 w-auto resize-none"
-              rows={10}
-              maxRows={24}
+              placeholder={t('record.mark.text.description')}
+              className="mx-3 min-h-28 w-auto resize-none overscroll-contain border-none bg-transparent leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent"
+              rows={5}
+              maxRows={12}
+              enterKeyHint="enter"
               value={text}
+              readOnly={saving}
               onChange={handleTextChange}
+              onCompositionStart={() => { composing.current = true }}
+              onCompositionEnd={() => { composing.current = false }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault()
+                  if (!event.repeat) void handleSuccess()
+                }
+              }}
             />
-            <DrawerFooter className="items-center justify-between gap-3 [.mobile-keyboard-open_&]:flex-row [.mobile-keyboard-open_&]:py-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <Checkbox
-                  id="auto-read-clipboard-mobile"
-                  checked={autoReadClipboard}
-                  onCheckedChange={(checked) => handleAutoReadChange(checked === true)}
-                />
-                <Label
-                  htmlFor="auto-read-clipboard-mobile"
-                  className="text-sm cursor-pointer"
-                >
+            <div className="shrink-0 space-y-2 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <RecordSaveTarget
+                mobile
+                disabled={saving}
+                selectedTagId={selectedTagId}
+                tags={tags}
+                onTagChange={id => {
+                  draftTag.current = id
+                  setSelectedTagId(id)
+                }}
+                onCreatingChange={setCreatingTag}
+              />
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <Label htmlFor="auto-read-clipboard-mobile" className="min-h-11 gap-2 text-sm">
+                  <Checkbox
+                    id="auto-read-clipboard-mobile"
+                    checked={autoReadClipboard}
+                    disabled={saving}
+                    onCheckedChange={checked => void handleAutoReadChange(checked === true)}
+                  />
                   {t('record.mark.text.autoReadClipboard')}
                 </Label>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {t('record.mark.text.characterCount', { count: text.length })}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
-                <p className="text-sm text-zinc-500">{t('record.mark.text.characterCount', { count: text.length })}</p>
-                <Button type="submit" disabled={creatingTag || saving} onClick={handleSuccess}>{t('record.mark.text.save')}</Button>
-              </div>
-            </DrawerFooter>
+            </div>
           </DrawerContent>
         </Drawer>
       ) : (

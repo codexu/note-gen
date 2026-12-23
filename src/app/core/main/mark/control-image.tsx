@@ -1,3 +1,5 @@
+'use client'
+
 import { TooltipButton } from "@/components/tooltip-button"
 import { insertMark, Mark } from "@/db/marks"
 import { useTranslations } from 'next-intl'
@@ -13,7 +15,7 @@ import { useRef, useEffect, useCallback } from 'react'
 import { isMobileDevice } from '@/lib/check'
 import emitter from '@/lib/emitter'
 import { toast } from '@/hooks/use-toast'
-import { useRecordCompletion } from './use-record-completion'
+import { useMobileRecordImport, useRecordCompletion } from './use-record-completion'
 import { getImageRecognitionProgressText } from "@/lib/image-recognition-progress"
 import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
 
@@ -63,6 +65,9 @@ function normalizeImageExtension(extension: string | null | undefined) {
   case 'svg':
   case 'bmp':
   case 'ico':
+  case 'heic':
+  case 'heif':
+  case 'avif':
     return normalized
   default:
     return null
@@ -104,6 +109,9 @@ function detectImageExtension(bytes: Uint8Array) {
     return 'ico'
   }
 
+  const brand = String.fromCharCode(...bytes.subarray(4, 12))
+  if (brand === 'ftypheic' || brand === 'ftypheix') return 'heic'
+  if (brand === 'ftypavif' || brand === 'ftypavis') return 'avif'
   const textHead = new TextDecoder().decode(bytes.slice(0, 256)).trimStart().toLowerCase()
   if (textHead.startsWith('<svg') || (textHead.startsWith('<?xml') && textHead.includes('<svg'))) {
     return 'svg'
@@ -130,6 +138,10 @@ function getImageMimeType(extension: string) {
     return 'image/bmp'
   case 'ico':
     return 'image/x-icon'
+  case 'heic':
+  case 'heif':
+  case 'avif':
+    return `image/${extension}`
   default:
     return 'image/png'
   }
@@ -139,6 +151,8 @@ export function ControlImage({ shortcut }: { shortcut?: string } = {}) {
   const t = useTranslations();
   const { primaryModel, enableImageRecognition } = useSettingStore()
   const { addQueue, setQueue, removeQueue } = useMarkStore()
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const importSelection = useMobileRecordImport()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const isMobile = isMobileDevice()
   const completeRecord = useRecordCompletion()
@@ -148,8 +162,11 @@ export function ControlImage({ shortcut }: { shortcut?: string } = {}) {
   }, [])
 
   useEffect(() => {
+    const capture = () => cameraInput.current?.click()
+    emitter.on('toolbar-shortcut-camera', capture)
     emitter.on('toolbar-shortcut-image', handleSelectImages)
     return () => {
+      emitter.off('toolbar-shortcut-camera', capture)
       emitter.off('toolbar-shortcut-image', handleSelectImages)
     }
   }, [handleSelectImages])
@@ -190,105 +207,49 @@ export function ControlImage({ shortcut }: { shortcut?: string } = {}) {
     }
   }
 
-  // 处理移动端文件选择
   async function handleFileInputChange(event: React.ChangeEvent<HTMLInputElement>) {
-    try {
-      const files = event.target.files
-      if (!files || files.length === 0) {
-        return
-      }
-      
-      for (let i = 0; i < files.length; i++) {
-        await uploadMobileFile(files[i])
-      }
-      
-      // 重置 input
-      event.target.value = ''
-    } catch (error) {
-      console.error('Error in handleFileInputChange:', error)
-    }
-  }
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    await importSelection(files, 'image', async (file, tagId, progress) => {
+      progress(t('record.mark.progress.cacheImage'))
+      if (!file.size) throw new Error(t('record.capture.emptyImage'))
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const ext = getImageExtension(file.name, bytes)
+      const filename = `${uuid()}.${ext}`
+      const imagePath = `image/${filename}`
+      await mkdir('image', { baseDir: BaseDirectory.AppData, recursive: true })
+      await writeFile(imagePath, bytes, { baseDir: BaseDirectory.AppData })
 
-  // 移动端文件上传
-  async function uploadMobileFile(file: File) {
-    const queueId = uuid()
-    const tagId = await getDefaultRecordSaveTagId()
-    
-    try {
-      addQueue({ queueId, tagId, progress: t('record.mark.progress.cacheImage'), type: 'image', startTime: Date.now() })
-      
-      const fileData = new Uint8Array(await file.arrayBuffer())
-      const ext = getImageExtension(file.name, fileData)
-      const filename = `${queueId}.${ext}`
-      const cachedFile = new File([fileData], filename, { type: getImageMimeType(ext) })
-      
-      const isImageFolderExists = await exists('image', { baseDir: BaseDirectory.AppData})
-      if (!isImageFolderExists) {
-        await mkdir('image', { baseDir: BaseDirectory.AppData})
-      }
-      
-      await writeFile(`image/${filename}`, fileData, { baseDir: BaseDirectory.AppData })
-      
       let content = ''
       let desc = ''
-      
-      // Skip image recognition if disabled
-      if (!enableImageRecognition) {
-        setQueue(queueId, { progress: t('record.mark.progress.save') });
-        content = ''
-        desc = ''
-      } else {
-        const result = await recognizeImageWithFallback({
-          imagePath: `image/${filename}`,
-          base64: bytesToDataUrl(fileData, ext),
-          shouldGenerateDescription: Boolean(primaryModel),
-          onProgress: (stage) => {
-            setQueue(queueId, {
-              progress: getImageRecognitionProgressText(t, stage),
-            })
-          },
-        })
-        content = result.content
-        desc = result.desc
-      }
-      
-      const mark: Partial<Mark> = {
-        tagId,
-        type: 'image',
-        content,
-        url: filename,
-        desc,
-      }
-      
-      // 尝试上传图片到图床（如果配置了图床）
-      try {
-        const url = await uploadImage(cachedFile)
-        if (url) {
-          setQueue(queueId, { progress: t('record.mark.progress.uploadImage') });
-          mark.url = url
+      let notice: string | undefined
+      if (enableImageRecognition) {
+        try {
+          const result = await recognizeImageWithFallback({
+            imagePath,
+            base64: bytesToDataUrl(bytes, ext),
+            shouldGenerateDescription: Boolean(primaryModel),
+            onProgress: stage => progress(getImageRecognitionProgressText(t, stage)),
+          })
+          content = result.content
+          desc = result.desc
+        } catch {
+          notice = desc = t('record.capture.screenshotRecognitionFailed')
         }
-      } catch (uploadError) {
-        console.error('Failed to upload to image hosting:', uploadError)
-        // 继续使用本地文件
       }
-      
-      const result = await insertMark(mark)
-      removeQueue(queueId)
-      const markId = Number(result.lastInsertId || 0) || null
-      await completeRecord({
-        markId,
-        tagId,
-        typeLabel: t('record.mark.type.image'),
-      })
-    } catch (error) {
-      console.error('Error in uploadMobileFile:', error)
-      removeQueue(queueId)
-      toast({
-        title: t('common.error'),
-        description: error instanceof Error ? error.message : t('common.error'),
-        variant: 'destructive',
-      })
-    }
+
+      let url = filename
+      try {
+        progress(t('record.mark.progress.uploadImage'))
+        const uploaded = await uploadImage(new File([file], filename, { type: getImageMimeType(ext) }))
+        if (uploaded) url = uploaded
+      } catch {
+        notice = t('record.capture.imageUploadFallbackDescription')
+      }
+      progress(t('record.mark.progress.save'))
+      const result = await insertMark({ tagId, type: 'image', content, url, desc })
+      return { id: Number(result.lastInsertId), notice }
+    })
   }
 
   async function upload(path: string) {
@@ -372,7 +333,10 @@ export function ControlImage({ shortcut }: { shortcut?: string } = {}) {
 
   return (
     <>
-      {/* 移动端文件选择 */}
+      {isMobile && (
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment"
+          onChange={handleFileInputChange} className="hidden" />
+      )}
       {isMobile && (
         <input
           ref={fileInputRef}

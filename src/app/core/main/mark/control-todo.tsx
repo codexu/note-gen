@@ -20,6 +20,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer"
+import { toast } from '@/hooks/use-toast'
 import { insertMark } from "@/db/marks"
 import useTagStore from "@/stores/tag"
 import { CheckSquare } from "lucide-react"
@@ -48,11 +49,26 @@ export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
   const [creatingTag, setCreatingTag] = useState(false)
   const [selectedTagId, setSelectedTagId] = useState<number>(currentTagId)
 
-  async function handleSuccess() {
-    if (creatingTag || !formData.title.trim()) {
-      return
-    }
+  const submitting = useRef(false)
+  const [saving, setSaving] = useState(false)
 
+  const canSubmit = !creatingTag && !saving && !!formData.title.trim() && tags.some(tag => tag.id === selectedTagId)
+
+  async function handleSuccess() {
+    if (!canSubmit || submitting.current) return
+    submitting.current = true
+    setSaving(true)
+    try {
+      await createTodo()
+    } catch (error) {
+      toast({ title: t('common.error'), description: String(error), variant: 'destructive' })
+    } finally {
+      submitting.current = false
+      setSaving(false)
+    }
+  }
+
+  async function createTodo() {
     const todoData = {
       title: formData.title.trim(),
       description: formData.description.trim(),
@@ -68,18 +84,17 @@ export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
     })
     const markId = Number(result.lastInsertId || 0) || null
 
-    await completeRecord({
-      markId,
-      tagId: selectedTagId,
-      typeLabel: t('record.mark.type.todo'),
-    })
-
     setFormData({
       title: '',
       description: '',
       priority: 'medium'
     })
     setOpen(false)
+    await completeRecord({
+      markId,
+      tagId: selectedTagId,
+      typeLabel: t('record.mark.type.todo'),
+    })
   }
 
   const handleOpen = useCallback(() => {
@@ -87,7 +102,7 @@ export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
   }, [])
 
   const handleOpenChange = useCallback((open: boolean) => {
-    setOpen(open)
+    if (!submitting.current) setOpen(open)
   }, [])
 
   useEffect(() => {
@@ -163,14 +178,14 @@ export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
                 {t('record.mark.todo.description')}
               </DrawerDescription>
             </DrawerHeader>
-            <div className="px-4">
+            <div inert={saving} className="px-4">
               {formContent}
             </div>
             <DrawerFooter className="[.mobile-keyboard-open_&]:py-2">
               <Button
                 type="submit"
                 onClick={handleSuccess}
-                disabled={creatingTag || !formData.title.trim()}
+                disabled={!canSubmit}
                 className="w-full"
               >
                 {t('record.mark.todo.save')}
@@ -195,7 +210,7 @@ export function ControlTodo({ shortcut }: { shortcut?: string } = {}) {
               <Button
                 type="submit"
                 onClick={handleSuccess}
-                disabled={creatingTag || !formData.title.trim()}
+                disabled={!canSubmit}
               >
                 {t('record.mark.todo.save')}
               </Button>

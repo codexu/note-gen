@@ -4,6 +4,7 @@ import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
+import { syncErrorText } from '@/stores/sync-activity'
 import {
   AlertTriangle, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight,
   CircleX, CloudDownload, FileText, FolderOpen, GitMerge, HardDrive, ListChecks, LogIn, Minimize2, RefreshCcw, Search, Settings2, SkipForward, X,
@@ -414,7 +415,7 @@ export function PlatformSwitchProgress({ autoOpen = true }: { autoOpen?: boolean
   useEffect(() => {
     const pathname = window.location.pathname.replace(/\/$/, '')
     if (!returnRequest || autoOpen || pathname.endsWith('/sync')) return
-    if (pathname.startsWith('/mobile')) router.push('/mobile/setting/pages/sync')
+    if (pathname.startsWith('/mobile')) router.replace('/mobile/setting/pages/sync')
     else useSettingsDialogStore.getState().openSettings('sync')
   }, [autoOpen, returnRequest, router])
   if (useInputsChanged([platform, hideCancelled, autoOpen], true)) {
@@ -467,7 +468,7 @@ export function PlatformSwitchProgress({ autoOpen = true }: { autoOpen?: boolean
     SELF_HOSTED_BACKUP_LEGACY: 'nativeBackupLegacy',
     SELF_HOSTED_BACKUP_FILE_JOURNAL_PENDING: 'nativeBackupFileJournalPending',
   }
-  const errorMessage = error && errorKeys[error] ? p(errorKeys[error]) : formatSyncDataError(error || p('failed'), p)
+  const errorMessage = error && errorKeys[error] ? p(errorKeys[error]) : syncErrorText(formatSyncDataError(error || p('failed'), p))
   useEffect(() => {
     if (!window.location.pathname.startsWith('/mobile')) return
     if (step === 'error' && !open) {
@@ -644,7 +645,7 @@ export function PlatformSwitchProgress({ autoOpen = true }: { autoOpen?: boolean
             {stopped && !state.selfHostedSafetyBackupPath && (!nativeEngine || mutated) && <Button type="button" variant="outline" onClick={() => setConfirmation('skip')}><SkipForward data-icon="inline-start" />{p(step === 'cancelled' ? 'confirmSkip' : 'skipError')}</Button>}
             {(stopped || skipped) && state.selfHostedBackupPath && <Button type="button" variant="outline" onClick={() => setConfirmation('restore')}><HardDrive data-icon="inline-start" />{p('nativeRestoreBackup')}</Button>}
             {step === 'error' && error === 'SELF_HOSTED_PREVIEW_SETTING_DECRYPTION_FAILED' && !mutated && <Button type="button" variant="outline" onClick={() => {
-              void continueSelfHostedSwitchWithoutSettings().catch(failure => toast({ title: p('failed'), description: failure instanceof Error ? failure.message : String(failure), variant: 'destructive' }))
+              void continueSelfHostedSwitchWithoutSettings().catch(failure => toast({ title: p('failed'), description: syncErrorText(failure), variant: 'destructive' }))
             }}>{p('nativeContinueWithoutSettings')}<ArrowRight data-icon="inline-end" /></Button>}
             {canRetry && <Button type="button" onClick={() => void retryPlatformSwitch()}><RefreshCcw data-icon="inline-start" />{p(skipped ? 'verifySkipped' : 'rescanRetry')}</Button>}
             {step === 'cancelled' && !mutated && <Button type="button" variant="outline" onClick={() => void dismissPlatformSwitch()}>{p('done')}</Button>}

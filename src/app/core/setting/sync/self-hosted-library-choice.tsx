@@ -5,7 +5,7 @@ import { useEffect, useId, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ResponsiveSelect } from '@/components/responsive-select'
 import { Spinner } from '@/components/ui/spinner'
 import {
   automaticInitialLibrary, getInitialLibraryLocation, isInitialLibraryCandidate, readInitialLibraryChoice,
@@ -107,25 +107,30 @@ export function SelfHostedLibraryChoice({ profileId, onReadyChange, onSavingChan
         <span className="text-muted-foreground">{t('initialLibraryLocalRoot')}</span>
         <span className="break-all">{current.localRoot}</span>
       </div>
-      <Select value={current.workspaceId ?? (needsChoice ? '' : AUTOMATIC)} disabled={saving} onValueChange={value => void changeChoice(value)}>
-        <SelectTrigger id={id} className="w-full min-w-0" aria-describedby={needsChoice || selectedUnavailable ? `${id}-required` : undefined}>
-          <SelectValue placeholder={t('initialLibraryChoose')} />
-        </SelectTrigger>
-        <SelectContent position="popper" align="start" className="w-(--radix-select-trigger-width) max-w-[calc(100vw-2rem)] [&_[data-slot=select-item]]:[overflow-wrap:anywhere]">
-          <SelectGroup>
-            {current.automatic !== undefined && <SelectItem value={AUTOMATIC}>
-              {current.automatic ? t('initialLibraryAutomaticExisting', { name: current.automatic.name }) : t('initialLibraryAutomaticNew')}
-            </SelectItem>}
-            {selectedUnavailable && current.workspaceId && <SelectItem disabled value={current.workspaceId}>
-              {selectedByOtherAccount ? t('initialLibraryBoundToOtherAccount', { name: selectedByOtherAccount.name }) : t('initialLibraryUnavailable')}
-            </SelectItem>}
-            {current.candidates.map(library => <SelectItem key={library.id} value={library.id}>{library.name}</SelectItem>)}
-            {current.otherAccountLibraries.filter(library => library.id !== current.workspaceId).map(library => <SelectItem key={library.id} disabled value={library.id}>
-              {t('initialLibraryBoundToOtherAccount', { name: library.name })}
-            </SelectItem>)}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+      <ResponsiveSelect
+        id={id}
+        title={t('initialLibraryTitle')}
+        className="w-full min-w-0"
+        value={current.workspaceId ?? (needsChoice ? '' : AUTOMATIC)}
+        placeholder={t('initialLibraryChoose')}
+        disabled={saving}
+        describedBy={needsChoice || selectedUnavailable ? `${id}-required` : undefined}
+        onValueChange={value => void changeChoice(value)}
+        options={[
+          ...(current.automatic !== undefined ? [{
+            value: AUTOMATIC,
+            label: current.automatic ? t('initialLibraryAutomaticExisting', { name: current.automatic.name }) : t('initialLibraryAutomaticNew'),
+          }] : []),
+          ...(selectedUnavailable && current.workspaceId ? [{
+            value: current.workspaceId, disabled: true,
+            label: selectedByOtherAccount ? t('initialLibraryBoundToOtherAccount', { name: selectedByOtherAccount.name }) : t('initialLibraryUnavailable'),
+          }] : []),
+          ...current.candidates.map(library => ({ value: library.id, label: library.name })),
+          ...current.otherAccountLibraries.filter(library => library.id !== current.workspaceId).map(library => ({
+            value: library.id, disabled: true, label: t('initialLibraryBoundToOtherAccount', { name: library.name }),
+          })),
+        ]}
+      />
       {(needsChoice || selectedUnavailable) && <FieldDescription id={`${id}-required`} role="status">{t('initialLibraryRequired')}</FieldDescription>}
     </> : !error && <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner />{t('initialLibraryLoading')}</p>}
     {error && <div className="flex flex-wrap items-center gap-2">

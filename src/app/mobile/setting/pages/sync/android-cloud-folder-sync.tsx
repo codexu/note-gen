@@ -7,6 +7,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { platform } from '@tauri-apps/plugin-os'
 import { Store } from '@tauri-apps/plugin-store'
 import { CircleCheck, Cloud, CloudDownload, Copy, CopyCheck, ExternalLink, FolderSync, LogIn, LogOut, TriangleAlert } from 'lucide-react'
+import { syncErrorText } from '@/stores/sync-activity'
 import { useTranslations } from 'next-intl'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -94,6 +95,8 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
   const refreshSkills = useSkillsStore(state => state.refreshSkills)
   const [config, setConfig] = useState<CloudFolderConfig>({ path: '' })
   const [clientId, setClientId] = useState(ONE_DRIVE_CLIENT_ID)
+  const mobileSync = useTranslations('syncOverview.mobile')
+  const [checkRevision, setCheckRevision] = useState(0)
   const [initialized, setInitialized] = useState(false)
   const [connectionMode, setConnectionMode] = useState<OneDriveConnectionMode>('none')
   const [accountConnected, setAccountConnected] = useState(false)
@@ -138,6 +141,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
         const store = await Store.load('store.json')
         const saved = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
         const pending = await store.get<CloudFolderConfig>(PENDING_ONE_DRIVE_CONFIG_KEY)
+        if (cancelled) return
         const candidate = saved?.path && saved.provider === 'oneDrive'
           ? saved
           : pending?.path && pending.provider === 'oneDrive'
@@ -193,7 +197,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
       cancelled = true
       loginAbortController.current?.abort()
     }
-  }, [oneDriveT, setCloudFolderConnected, t])
+  }, [oneDriveT, setCloudFolderConnected, t, checkRevision])
 
   useEffect(() => {
     if (switchTarget !== 'cloudFolder' || switchStep !== 'completed' || primaryBackupMethod !== 'cloudFolder') return
@@ -518,7 +522,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
       case 'disconnecting': return oneDriveT('statusDisconnectingDescription')
       case 'error': return error === ONE_DRIVE_CREDENTIAL_STORAGE_UNAVAILABLE
         ? oneDriveT('credentialStorageUnavailable')
-        : error || oneDriveT('connectFailed')
+        : syncErrorText(error) || oneDriveT('connectFailed')
     }
   }
 
@@ -552,7 +556,15 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
           {renderStatusIcon()}
           <AlertTitle>{getStatusTitle()}</AlertTitle>
           <AlertDescription className="flex flex-col gap-3">
-            <span>{getStatusDescription()}</span>
+            <span role={panelStatus === 'error' ? 'alert' : 'status'} className="[overflow-wrap:anywhere]">{getStatusDescription()}</span>
+            {panelStatus === 'error' && !canReopenLogin && !oneDriveConnected && (
+              <Button variant="outline" className="min-h-11" disabled={Boolean(pendingAction) || switchPending}
+                onClick={() => {
+                  setError('')
+                  setInitialized(false)
+                  setCheckRevision(value => value + 1)
+                }}>{mobileSync('check')}</Button>
+            )}
             {canReopenLogin ? (
               <Button variant="outline" size="sm" onClick={() => void openLoginPage()}>
                 <ExternalLink data-icon="inline-start" />

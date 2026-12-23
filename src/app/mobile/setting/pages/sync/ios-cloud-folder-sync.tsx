@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { Store } from '@tauri-apps/plugin-store'
 import { ArrowRightLeft, FolderOpen, Loader2, TriangleAlert } from 'lucide-react'
+import { syncErrorText } from '@/stores/sync-activity'
 import { useTranslations } from 'next-intl'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -49,6 +50,8 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
   } = useArticleStore()
   const refreshSkills = useSkillsStore(state => state.refreshSkills)
   const [config, setConfig] = useState<CloudFolderConfig>({ path: '' })
+  const mobileSync = useTranslations('syncOverview.mobile')
+  const [checkRevision, setCheckRevision] = useState(0)
   const [initialized, setInitialized] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [migrating, setMigrating] = useState(false)
@@ -70,7 +73,7 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
       try {
         const store = await Store.load('store.json')
         const saved = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-        if (!saved?.path || saved.provider === 'oneDrive') return
+        if (cancelled || !saved?.path || saved.provider === 'oneDrive') return
 
         let next = saved
         if (saved.bookmarkBase64) {
@@ -87,6 +90,10 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
         if (cancelled) return
         setConfig(next)
         setCloudFolderConnected(connected)
+        if (!connected) {
+          setError(t('accessFailedDescription'))
+          return
+        }
         if (JSON.stringify(saved) !== JSON.stringify(next)) {
           await store.set('cloudFolderSyncConfig', next)
           await store.save()
@@ -105,7 +112,7 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
     return () => {
       cancelled = true
     }
-  }, [setCloudFolderConnected, t])
+  }, [setCloudFolderConnected, t, checkRevision])
 
   async function saveConfig(next: CloudFolderConfig) {
     const store = await Store.load('store.json')
@@ -244,7 +251,7 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
       console.error('Cloud folder workspace migration failed:', cause)
       toast({
         title: t('migrationFailed'),
-        description: cause instanceof Error ? cause.message : t('migrationFailedDescription'),
+        description: cause instanceof Error ? syncErrorText(cause) : t('migrationFailedDescription'),
         variant: 'destructive',
       })
     } finally {
@@ -297,7 +304,15 @@ export function ICloudFolderSync({ onActiveProviderChange, isActive: isCallerAct
             <Alert variant="destructive">
               <TriangleAlert />
               <AlertTitle>{t('accessFailedTitle')}</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription className="gap-2 [overflow-wrap:anywhere]">
+                <span role="alert">{syncErrorText(error)}</span>
+                <Button variant="outline" className="min-h-11" disabled={selecting || migrating}
+                  onClick={() => {
+                    setError('')
+                    setInitialized(false)
+                    setCheckRevision(value => value + 1)
+                  }}>{mobileSync('check')}</Button>
+              </AlertDescription>
             </Alert>
           ) : null}
 

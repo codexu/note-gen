@@ -4,7 +4,7 @@ import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
-import { ChevronRight, ChevronUp, CircleAlert, CloudAlert, CloudCheck, HardDrive, LoaderCircle, RefreshCw, Settings2 } from 'lucide-react'
+import { ChevronRight, ChevronUp, CircleAlert, CloudAlert, CloudCheck, HardDrive, LoaderCircle, RefreshCw, Settings2, X } from 'lucide-react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,7 @@ import { useSidebarStore } from '@/stores/sidebar'
 import { getSyncPushQueue } from '@/lib/sync/sync-push-queue'
 import emitter from '@/lib/emitter'
 import { formatSyncDataError } from '@/lib/sync/remote-file'
+import { mobileHaptic } from '@/lib/mobile-haptics'
 import { cn } from '@/lib/utils'
 import {
   getAutoDataSyncState,
@@ -97,9 +98,24 @@ function SyncDetailsTooltip({ details, suppressed, children }: {
   </Tooltip>
 }
 
+function requiresAuthorization(message?: string) {
+  return /\b40[13]\b|unauthor|forbidden|invalid.token|token.expired|凭据|权限|授权/i.test(message ?? '')
+}
+
+function failureHint(message?: string) {
+  if (requiresAuthorization(message)) return 'auth'
+  return /network|offline|fetch|timeout|timed out|connection|网络|超时/i.test(message ?? '') ? 'network' : 'other'
+}
+
 async function retryTransfer(item: SyncItem) {
   const { path, action } = item
-  const current = () => useSyncActivity.getState().files.get(path) === item
+  let expected = item
+  const { workspacePath, primaryBackupMethod } = useSettingStore.getState()
+  const { scope } = useSyncActivity.getState()
+  const current = () => useSyncActivity.getState().scope === scope
+    && useSyncActivity.getState().files.get(path) === expected
+    && useSettingStore.getState().workspacePath === workspacePath
+    && useSettingStore.getState().primaryBackupMethod === primaryBackupMethod
   if (!current() || useSyncActivity.getState().offline || item.phase === 'conflict') return
   try {
     if (action === 'asset') {
@@ -109,7 +125,8 @@ async function retryTransfer(item: SyncItem) {
     }
     const document = useDocumentSyncStore.getState().document
     if (useArticleStore.getState().activeFilePath === path) {
-      if (document?.path === path && document.busy) return
+      if (document?.path === path && (document.busy || document.workspacePath !== workspacePath
+        || document.provider !== primaryBackupMethod || document.phase === 'conflict')) return
       if (document?.path === path) {
         await (action === 'pull' ? document.pull() : document.push())
         return
@@ -120,6 +137,7 @@ async function retryTransfer(item: SyncItem) {
       }
       if (!await prepareActiveEditorDeactivationDurably(path)) return
     }
+    if (!current()) return
     await useArticleStore.getState().flushPendingArticleSave(path)
     if (!current()) return
     if (action === 'push') {
@@ -129,12 +147,12 @@ async function retryTransfer(item: SyncItem) {
       const comparison = await compareFileVersions(path)
       if (!current() || useArticleStore.getState().activeFilePath === path) return
       if (comparison.action === 'pull' && comparison.localGuard) {
-        const entry = updateTransfer(path, action, 'syncing')
+        expected = updateTransfer(path, action, 'syncing')
         const result = await getSyncManager().pullFile(path, revision, {
           ...comparison.localGuard,
-          isCurrent: () => useArticleStore.getState().activeFilePath !== path && useSyncActivity.getState().files.get(path) === entry,
+          isCurrent: () => useArticleStore.getState().activeFilePath !== path && current(),
         })
-        if (useSyncActivity.getState().files.get(path) === entry && (result.action !== 'pull' || !result.success)) {
+        if (current() && (result.action !== 'pull' || !result.success)) {
           updateTransfer(path, action, 'failed', result.error)
         }
       } else if (comparison.confirmed) updateTransfer(path, 'check', 'synced')
@@ -147,10 +165,13 @@ async function retryTransfer(item: SyncItem) {
   }
 }
 
-export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
+export function UnifiedSyncStatus({ mobile = false, inProfile = false, onNavigate, onDismiss, onConfigure, mobileProviderLabel }: {
   mobile?: boolean
+  inProfile?: boolean
   onNavigate?: () => void
-  onOpenSetup?: () => void
+  onDismiss?: () => void
+  onConfigure?: () => void
+  mobileProviderLabel?: string
 } = {}) {
   const router = useRouter()
   const settingsStatus = useSettingsHydrationStore(state => state.status)
@@ -226,7 +247,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
         messages.add(formatSyncDataError(message, p))
       }
     }
-    return [...messages]
+    return mobile ? [...new Set([...messages].map(syncErrorText))] : [...messages]
   }, [reportedErrors, engineResult, mobile, switchStep, switchError, method, dataState.phase, dataState.lastError, p, t])
   const selfHostedServiceIssue = useSyncStore(state => state.selfHostedServiceIssue)
   const realtimeFallback = useSyncStore(state => state.selfHostedRealtimeFallback)
@@ -238,6 +259,9 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     || dataState.phase === 'downloading' || dataState.phase === 'checking_remote')
   const syncInProgress = engineSyncing || Boolean(activeTransfer || activeBatch) || dataSyncActive || currentDocument?.phase === 'syncing'
   const [retrying, setRetrying] = useState(false)
+  const [pendingKey, setPendingKey] = useState<string | null>(null)
+  const [retryProgress, setRetryProgress] = useState<{ current: number; total: number; path: string } | null>(null)
+  const [expanded, setExpanded] = useState<SyncItem['phase'][]>([])
   const [openingConflict, setOpeningConflict] = useState(false)
   const openingConflictRef = useRef(false)
   const { conflicts: noteConflicts } = useSelfHostedNoteConflicts()
@@ -267,7 +291,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     setReportedErrors(errors)
     const options = {
       title: t('failedCount', { count: errors.length }),
-      description: method === 'selfHosted' ? t('selfHostedStatus.failedHint') : (
+      description: method === 'selfHosted' ? t('selfHostedStatus.failedHint') : mobile ? a(failureHint(fresh[0])) : (
         <ol tabIndex={0} aria-label={t('failed')} className="flex max-h-48 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
           {errors.map(error => <li key={error}>{error}</li>)}
         </ol>
@@ -276,13 +300,13 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       duration: 5000,
       closeButton: true,
       classNames: { content: 'min-w-0 flex-1', description: 'w-full' },
-      action: method === 'selfHosted'
+      action: mobile || method === 'selfHosted'
         ? { label: t('selfHostedStatus.viewStatus'), onClick: () => setOpen(true) }
         : { label: t('retry'), onClick: () => void retryAction.current() },
     }
     if (failureToast.current) failureToast.current.update(options)
     else failureToast.current = toast(options)
-  }, [t, p, method])
+  }, [t, p, method, mobile, a])
 
   useEffect(() => subscribeAutoDataSyncState(setDataState), [])
   useEffect(() => { void restorePlatformSwitchRecovery() }, [])
@@ -379,10 +403,28 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     return () => { active = false }
   }, [method, dataState.phase, dataState.lastError, notifyFailure, t, mobile])
 
+  async function retryOne(key: string, action: () => Promise<unknown>, local = false) {
+    if (retryingRef.current || (!local && transferDisabled)) return
+    retryingRef.current = true
+    setPendingKey(key)
+    if (mobile) mobileHaptic('selection')
+    try {
+      await action()
+    } catch (error) {
+      if (useSyncActivity.getState().scope !== scope) return
+      if (local) toast({ title: a('saveFailed'), description: a('saveHint'), variant: 'destructive' })
+      else notifyFailure(syncErrorText(error))
+    } finally {
+      setPendingKey(null)
+      retryingRef.current = false
+    }
+  }
+
   const retrySync = useCallback(async () => {
     if (retryingRef.current || syncInProgress || (method === 'selfHosted' && useSyncStore.getState().selfHostedSyncRunning)) return
     retryingRef.current = true
     setRetrying(true)
+    if (mobile) mobileHaptic('selection')
     lastEngineErrors.current = ''
     notifiedErrors.current.clear()
     setReportedErrors([])
@@ -391,13 +433,16 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     const isCurrent = () => {
       const current = useSettingStore.getState()
       return current.primaryBackupMethod === method && current.workspacePath === workspacePath
+        && useSyncActivity.getState().scope === scope
     }
     try {
       await restorePlatformSwitchRecovery()
+      if (!isCurrent()) return
       const switching = usePlatformSwitchStore.getState()
       if (switching.platform) {
         setOpen(false)
-        if (mobile) { onNavigate?.(); router.push('/mobile/setting/pages/sync') }
+        if (onConfigure) onConfigure()
+        else if (mobile) { onNavigate?.(); router.replace('/mobile/setting/pages/sync') }
         else useSettingsDialogStore.getState().openSettings('sync')
         if (switching.step === 'error' || switching.step === 'cancelled' || switching.skipped) await retryPlatformSwitch()
         return
@@ -412,7 +457,10 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       const configuration = await availability.refresh()
       if (!isCurrent()) return
       if (!configuration.configured) throw new Error(t('notConfigured'))
-      if (document?.phase === 'error' && (!useSyncActivity.getState().files.has(document.path) || useSyncActivity.getState().files.get(document.path)?.phase === 'synced') && document.path === useArticleStore.getState().activeFilePath
+      if (document?.phase === 'error' && document === useDocumentSyncStore.getState().document
+        && useSyncActivity.getState().saves.get(document.path) !== 'failed'
+        && (!useSyncActivity.getState().files.has(document.path) || useSyncActivity.getState().files.get(document.path)?.phase === 'synced')
+        && document.path === useArticleStore.getState().activeFilePath
         && document.workspacePath === workspacePath && document.provider === method) {
         await document.sync()
         if (!isCurrent()) return
@@ -427,6 +475,8 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       }
       const directories = [...failedDirectories.current.keys()]
       const failed = [...useSyncActivity.getState().files.values()].filter(item => item.phase === 'failed'
+        && useSyncActivity.getState().saves.get(item.path) !== 'failed'
+        && (!mobile || availability.status === 'available' || !requiresAuthorization(item.error))
         && (item.action !== 'asset' || useArticleStore.getState().syncStaticAssets))
       const domains = getAutoDataSyncState()
       const operations: Promise<unknown>[] = []
@@ -438,10 +488,12 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           ? useArticleStore.getState().loadFolderRemoteFiles(path)
           : useArticleStore.getState().loadRemoteSyncFiles())
       }
-      for (const item of failed) {
-        if (!isCurrent()) return
+      for (const [index, item] of failed.entries()) {
+        if (!isCurrent() || useSyncActivity.getState().offline) break
+        if (mobile) setRetryProgress({ current: index, total: failed.length, path: item.path })
         await retryTransfer(item)
       }
+      setRetryProgress(null)
       if (domains.phase === 'failed' || (domains.phase === 'conflict' && !failed.length)) {
         // 使用现有重试和冲突检查，不强制覆盖本地或远端数据。
         if (isCurrent()) operations.push(retryAutoDataSync())
@@ -457,9 +509,10 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       if (isCurrent()) notifyFailure(error instanceof Error ? error.message : String(error))
     } finally {
       retryingRef.current = false
+      setRetryProgress(null)
       setRetrying(false)
     }
-  }, [availability.refresh, method, workspacePath, notifyFailure, t, mobile, onNavigate, router, syncInProgress])
+  }, [availability.refresh, availability.status, method, workspacePath, notifyFailure, t, mobile, onNavigate, onConfigure, router, syncInProgress, scope])
 
   useEffect(() => { retryAction.current = retrySync }, [retrySync])
   useEffect(() => () => { failureToast.current?.dismiss() }, [])
@@ -532,6 +585,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     if (missingRepository) return [t('missingRepository'), 'warning']
     if (availability.status === 'not-configured') return [t('notConfigured'), 'warning']
     if (hasConflict) return [conflictCount ? a('conflicts', { count: conflictCount }) : t('document.conflict'), 'warning']
+    if (mobile && (selfHostedOffline || (fileProvider && offline))) return [a('offline'), 'warning']
     if (failedCount || batchErrors.length) return [t('failedCount', { count: failedCount + batchErrors.length }), 'error']
     if (storageError) return [a('storageError'), 'error']
     if (mobile && fileProvider && dataFailed && dataState.affectedDomains.length === 1
@@ -568,7 +622,12 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   const providerLabel = method === 'local' || method === 'cloudFolder' || method === 'selfHosted'
     ? tSync(`${method}.title`)
     : SYNC_PLATFORM_INFO[method].name
-  const opensConfiguration = canContinuePendingSetup || (settingsReady && availability.status !== 'checking'
+  const authFailure = mobile && fileProvider && availability.status !== 'available' && !switchStep && (
+    items.some(item => item.phase === 'failed' && requiresAuthorization(item.error))
+    || errorMessages.some(requiresAuthorization))
+  const onlySaveFailures = failedCount > 0 && items.every(item => item.phase !== 'failed' || saves.get(item.path) === 'failed')
+    && !directoryError && !dataFailed && !dataConflict && !switchStep && !errorMessages.length
+  const opensConfiguration = authFailure || canContinuePendingSetup || (settingsReady && availability.status !== 'checking'
     && (!switchStep || switchStep === 'completed') && !switchSkipped
     && (method === 'local' || missingRepository || availability.status === 'not-configured'
       || needsReauthentication || needsConfirmation || (!selfHostedOffline && (serverInstanceChanged || protocolMismatch))))
@@ -590,17 +649,24 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     : selfHostedStatus.lastSuccessAt ? t('selfHostedStatus.syncedHint') : t('selfHostedConnection')
 
   const showSelfHostedDetails = settingsReady && !canContinuePendingSetup && method === 'selfHosted'
-  const transferDisabled = !settingsReady || offline || retrying || !availability.configured
+  const transferDisabled = !settingsReady || offline || retrying || !!pendingKey || !availability.configured
     || (switchStep !== null && switchStep !== 'completed') || switchSkipped
-  const showSyncAction = canRetry || (method === 'selfHosted' && !switchNeedsReview && !opensConfiguration)
-  const syncActionBusy = retrying || syncInProgress || statusTone === 'busy'
+  const showSyncAction = (canRetry && !(mobile && onlySaveFailures)) || (method === 'selfHosted' && !switchNeedsReview && !opensConfiguration)
+  const syncActionBusy = retrying || !!pendingKey || syncInProgress || statusTone === 'busy'
+  const syncActionLabel = pendingKey?.startsWith('save:') ? a('saving')
+    : syncActionBusy ? t('syncing')
+    : recoveryNeedsReview ? p('resumeReview')
+    : method === 'selfHosted' && !showFailure && !selfHostedOffline && !selfHostedUnavailable ? t('selfHostedStatus.syncNow')
+    : failedCount ? a('retryFailed')
+    : mobile && dataConflict ? t('mobile.recheck') : t('retry')
   const conflictingNotes = settingsReady && method === 'selfHosted'
     ? Array.from(new Map(noteConflicts.map(item => [item.relativePath, item])).values()) : []
   const operation = mobile && switchBusy ? switchProgress : engineProgress
-  const progress = operation ?? activeBatch
+  const progress = operation ?? activeBatch ?? retryProgress
   const stage = operation?.startupTask ? p(`startupTasks.${operation.startupTask}`)
     : operation ? p(`phases.${operation.phase}`)
     : activeBatch ? tLibrary(`operations.${activeBatch.operation}`)
+    : retryProgress ? a('retryFailed')
     : mobile && switchBusy && switchStep ? tSync(`switchProgress.${switchStep}`) : ''
   const counter = progress && progress.total > 0 ? p('counts', { current: progress.current, total: progress.total })
     : progress && progress.current > 0 ? p(operation?.kind === 'directory' ? 'discoveredFiles' : 'processedItems', { count: progress.current }) : ''
@@ -612,9 +678,16 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     selfHostedStatus.pendingCount > 0 && t('selfHostedStatus.pendingCount', { count: selfHostedStatus.pendingCount }),
     selfHostedStatus.incomingCount > 0 && t('selfHostedStatus.incomingCount', { count: selfHostedStatus.incomingCount }),
   ].filter(Boolean).join(' · ') : ''
-  const mobileStage = stage || transferStage || dataStage || pendingStage
+  const mobileStage = stage || transferStage || dataStage || (pendingKey?.startsWith('save:') ? a('saving')
+    : retrying || pendingKey ? t('syncing') : pendingStage)
+  const lastActivity = method === 'local' ? null : method === 'selfHosted' ? selfHostedStatus.lastSuccessAt
+    : Math.max(lastFileSync?.at ?? 0, lastSuccess?.at ?? 0)
+  const activityLabel = lastActivity ? t('lastSuccess') + ' · ' + formatSyncTime(lastActivity, locale) : ''
+  const percent = progress && progress.total > 0
+    ? Math.min(100, Math.max(0, progress.current / progress.total * 100)) : null
+  const service = mobileProviderLabel || providerLabel
   const details: string[] = []
-  if (stage) details.push([stage, counter, progress?.path].filter(Boolean).join(' · '))
+  if (!mobile && stage) details.push([stage, counter, progress?.path].filter(Boolean).join(' · '))
   if (waitingCount) details.push(a(autoSync === 'disabled' ? 'manualCount' : 'waitingCount', { count: waitingCount }))
   if (fileProvider && offline) details.push(a(autoSync === 'disabled' ? 'offlineManual' : 'offlineHint'))
   if (saveFailures.length) details.push(a('saveHint'))
@@ -623,7 +696,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
   if (!mobile && errorMessages.length) details.push(t('failedCount', { count: errorMessages.length }))
   if (conflictingNotes.length) details.push(tConflict('pendingCount', { count: conflictingNotes.length }))
   else if (hasConflict) details.push(t('document.conflict'))
-  if (dataConflict && dataState.lastError) details.push(formatSyncDataError(dataState.lastError, p))
+  if (dataConflict && dataState.lastError) details.push(formatSyncDataError(mobile ? syncErrorText(dataState.lastError) : dataState.lastError, p))
 
   if (canContinuePendingSetup) details.push(t('selfHostedStatus.confirmationHint'))
   else if (settingsReady && method === 'local') details.push(t('localOnlyDescription'))
@@ -640,7 +713,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     details.push(selfHostedStatus.lastSuccessAt
       ? `${t('lastSuccess')} · ${formatSyncTime(selfHostedStatus.lastSuccessAt, locale)}` : t('noActivity'))
   } else if (settingsReady) {
-    if (dataStage) details.push(dataStage)
+    if (dataStage && (!mobile || dataStage !== mobileStage)) details.push(dataStage)
     details.push(lastFileSync && (!lastSuccess || lastFileSync.at > lastSuccess.at)
       ? a('lastTransfer', { time: formatSyncTime(lastFileSync.at, locale) }) : lastSuccess ? t('recentlySynced', {
       type: lastSuccess.types.map(type => t(type)).join(t('typeSeparator')),
@@ -652,7 +725,8 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
 
   function openSyncSettings() {
     setOpen(false)
-    if (mobile) { onNavigate?.(); router.push('/mobile/setting/pages/sync') }
+    if (onConfigure) onConfigure()
+    else if (mobile) { onNavigate?.(); router.replace('/mobile/setting/pages/sync') }
     else useSettingsDialogStore.getState().openSettings('sync')
   }
 
@@ -665,13 +739,25 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     if (method === 'selfHosted' && (needsReauthentication || serverInstanceChanged)) {
       useSelfHostedSetupReturnStore.setState({ request: { intent: needsReauthentication ? 'login' : 'connection' } })
     }
-    if (method !== 'local' || (switchStep && switchStep !== 'completed') || switchSkipped) {
+    if (onConfigure || method !== 'local' || (switchStep && switchStep !== 'completed') || switchSkipped) {
       openSyncSettings()
       return
     }
     setOpen(false)
-    onOpenSetup?.()
+    onDismiss?.()
     void useInitialSetupStore.getState().openStep('sync')
+  }
+
+  function showNote() {
+    setOpen(false)
+    if (!mobile) return
+    // Opening a note leaves settings. Do not restore the profile sheet over the editor.
+    onDismiss?.()
+    window.sessionStorage.removeItem('mobile-me-restore-open')
+    window.sessionStorage.removeItem('mobile-me-restore-open-instant')
+    window.sessionStorage.removeItem('mobile-me-return-url')
+    window.sessionStorage.removeItem('mobile-settings-origin')
+    router.replace('/mobile/writing')
   }
 
   async function openNoteConflict(conflict: SelfHostedNoteConflictSummary) {
@@ -694,17 +780,16 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       if (!editorPathsReferToSameFile(articles.activeFilePath, conflict.relativePath, localRoot)) {
         if (!await prepareActiveEditorDeactivationDurably(articles.activeFilePath) || !isCurrent()) return
         activated = true
-        await articles.setActiveFilePath(conflict.relativePath, false, { tabOpenMode: 'pinned', deactivationAlreadyPrepared: true })
+        await articles.setActiveFilePath(conflict.relativePath, false, { tabOpenMode: 'pinned', createIfMissing: false, deactivationAlreadyPrepared: true })
       }
       if (!isCurrent() || !editorPathsReferToSameFile(
         useArticleStore.getState().activeFilePath, conflict.relativePath, localRoot,
       )) return
       useSelfHostedConflictStore.getState().request(conflict.id)
-      setOpen(false)
-      if (mobile) { onNavigate?.(); router.push('/mobile/writing') }
+      showNote()
     } catch (error) {
       if (isCurrent()) toast({ title: tConflict('failed'),
-        description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        description: syncErrorText(error), variant: 'destructive' })
     } finally {
       openingConflictRef.current = false
       setOpeningConflict(false)
@@ -730,11 +815,12 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
         })
       }
       if (!current() || useArticleStore.getState().activeFilePath !== item.path) return
-      if (item.phase === 'conflict' && useSyncActivity.getState().files.get(item.path)?.phase === 'conflict') {
+      const document = useDocumentSyncStore.getState().document
+      if (item.phase === 'conflict' && (useSyncActivity.getState().files.get(item.path)?.phase === 'conflict'
+        || (document?.path === item.path && document.phase === 'conflict'))) {
         useSyncActivity.setState({ requested: item.path })
       }
-      setOpen(false)
-      if (mobile) { onNavigate?.(); router.push('/mobile/writing') }
+      showNote()
     } catch (error) {
       if (current()) toast({ title: t('failed'), description: syncErrorText(error), variant: 'destructive' })
     } finally {
@@ -755,15 +841,24 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
       {showSyncAction && <Button type="button" variant="outline" size="sm" className="flex-1"
         disabled={!canRetry || syncActionBusy || (fileProvider && offline)} aria-busy={syncActionBusy} onClick={() => void retrySync()}>
         <RefreshCw data-icon="inline-start" aria-hidden="true" className={cn(syncActionBusy && 'animate-spin')} />
-        <span>{syncActionBusy ? t('syncing') : recoveryNeedsReview ? p('resumeReview') : method === 'selfHosted' && !showFailure && !selfHostedOffline && !selfHostedUnavailable ? t('selfHostedStatus.syncNow') : failedCount ? a('retryFailed') : t('retry')}</span>
+        <span>{syncActionLabel}</span>
       </Button>}
     </div>
   )
 
   function changeOpen(next: boolean) {
     setOpen(next)
-    if (next) selfHostedStatus.refresh()
+    if (next) {
+      if (mobile) mobileHaptic('selection')
+      selfHostedStatus.refresh()
+    } else setExpanded([])
   }
+  // Routine availability checks are also marked busy. Only surface actual
+  // transfers and failures here, and let an open details drawer finish normally.
+  const showProfileStatus = statusTone === 'error' || hasConflict || switchBusy
+    || syncInProgress || retrying || Boolean(pendingKey)
+  if (mobile && inProfile && !showProfileStatus && !open) return null
+
   const trigger = (
     <Button
       type="button"
@@ -777,17 +872,17 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
     </Button>
   )
   const panel = open && (
-    <div className={cn('flex flex-col gap-3 p-4 [overflow-wrap:anywhere]', mobile && 'pb-[max(1rem,env(safe-area-inset-bottom))]')}>
-      <div className="flex shrink-0 items-start gap-3">
+    <div className={cn('flex flex-col gap-3 p-4 [overflow-wrap:anywhere]', mobile && 'mobile-sync-panel shrink-0 pt-0 pb-[max(1rem,env(safe-area-inset-bottom))]')}>
+      <div className={cn('flex shrink-0 items-start gap-3', mobile && 'sticky top-0 z-10 items-center gap-1 bg-popover py-3')}>
         <div aria-hidden="true" className={cn('flex size-10 shrink-0 items-center justify-center rounded-xl', appearance.surface)}>
           <StatusIcon className={cn('size-5', statusTone === 'busy' && 'animate-spin')} />
         </div>
         <PopoverHeader className="min-w-0 flex-1 gap-1">
-          {mobile ? <DrawerTitle>{currentStatus}</DrawerTitle>
+          {mobile ? <DrawerTitle aria-live="polite" className="text-left">{currentStatus}</DrawerTitle>
             : <PopoverTitle id={popoverTitleId} role="status">{currentStatus}</PopoverTitle>}
           {canContinuePendingSetup && <p className="text-xs text-muted-foreground">{tSync('selfHosted.title')}</p>}
           {settingsReady && !canContinuePendingSetup && method !== 'local' && <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            <span className="truncate" title={repository ? `${providerLabel} · ${repository}` : providerLabel}>{providerLabel}</span>
+            <span className="truncate" title={repository ? `${providerLabel} · ${repository}` : service}>{service}</span>
             {availability.configured && fileProvider && <>
               <span aria-hidden="true">·</span>
               <span className="truncate">{t(autoSync === 'disabled' ? 'document.autoDisabled' : 'document.autoEnabled')}</span>
@@ -798,16 +893,47 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           aria-label={t('openSettings')} title={t('openSettings')} onClick={openSyncSettings}>
           <Settings2 aria-hidden="true" />
         </Button>}
+        {mobile && <Button type="button" variant="ghost" size="icon" aria-label={tCommon('close')} onClick={() => changeOpen(false)}>
+          <X aria-hidden="true" />
+        </Button>}
       </div>
+      {mobile && mobileStage && <div className="space-y-2 rounded-xl bg-muted/60 p-3 text-sm">
+        <div className="flex items-center gap-2">
+          {percent === null && (syncActionBusy || switchBusy) && <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />}
+          <span className="min-w-0 flex-1">{mobileStage}</span>
+          {counter && <span className="tabular-nums">{counter}</span>}
+        </div>
+        {percent !== null && <Progress value={percent} aria-label={stage} aria-valuetext={counter} />}
+        {progress?.path && <p className="text-xs text-muted-foreground">{progress.path}</p>}
+      </div>}
 
       <div className="space-y-1 text-xs text-muted-foreground">
         {Array.from(new Set(details)).map(line => <p key={line}>{line}</p>)}
         {saveFailures.map(([path]) => <div key={path} className="flex items-center justify-between gap-2 text-destructive dark:text-red-300">
-          <span>{a('saveFailed')} · {path}</span>
-          <Button size="sm" variant="outline" onClick={() => void useArticleStore.getState().flushPendingArticleSave(path)
-            .catch(() => toast({ title: a('saveFailed'), variant: 'destructive' }))}>{a('retrySave')}</Button>
+          <span className="min-w-0">{a('saveFailed')} · {path}</span>
+          <Button size="sm" variant="outline" disabled={!!pendingKey || retrying}
+            onClick={() => void retryOne('save:' + path, () => useArticleStore.getState().flushPendingArticleSave(path), true)}>
+            {pendingKey === 'save:' + path && <LoaderCircle className="motion-safe:animate-spin" />}{a('retrySave')}
+          </Button>
         </div>)}
       </div>
+      {conflictingNotes.length > 0 && (
+        <Alert>
+          <CircleAlert aria-hidden="true" />
+          <AlertTitle>{tConflict('pendingCount', { count: conflictingNotes.length })}</AlertTitle>
+          <AlertDescription className="flex min-w-0 flex-col gap-2">
+            {conflictingNotes.map(conflict => (
+              <Button key={conflict.id} type="button" variant="outline" size="sm"
+                disabled={openingConflict} title={conflict.relativePath}
+                aria-label={`${tConflict('openNote')}: ${conflict.relativePath}`}
+                onClick={() => void openNoteConflict(conflict)}>
+                <span className="min-w-0 flex-1 truncate">{conflict.relativePath}</span>
+                <span>{tConflict('resolve')}</span>
+              </Button>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
       {batchErrors.length > 0 && <Alert variant="destructive" className="dark:text-red-300">
         <CircleAlert aria-hidden="true" />
         <AlertTitle className="flex items-center justify-between gap-2">
@@ -815,6 +941,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           <Button variant="ghost" size="sm" onClick={dismissLibraryErrors}>{tCommon('close')}</Button>
         </AlertTitle>
         <AlertDescription className="min-w-0">
+          <p>{t('mobile.batchHint')}</p>
           <ul className="max-h-52 space-y-2 overflow-y-auto overscroll-contain text-sm text-foreground select-text">
             {batchErrors.map(({ path, message }, index) => <li key={index}>
               {path && <p className="font-medium">{path}</p>}
@@ -823,7 +950,7 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
           </ul>
         </AlertDescription>
       </Alert>}
-      {settingsReady && currentDocument && <DocumentSyncPanel
+      {settingsReady && currentDocument && !(mobile && files.get(currentDocument.path)?.phase === 'conflict') && <DocumentSyncPanel
         document={currentDocument} disabled={transferDisabled} onBeforeAction={() => setOpen(false)}
       />}
       {(['conflict', 'failed', 'syncing', 'queued'] as const).map(phase => {
@@ -832,38 +959,52 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
         return <section key={phase} className="space-y-2">
           <h3 className="text-xs font-medium">{a(phase)} · {group.length}</h3>
           <ul className="max-h-52 divide-y overflow-y-auto">
-            {group.map(item => {
-              const auth = /401|403|unauthor|forbidden|token|凭据|权限/i.test(item.error ?? '')
-              const network = /network|offline|fetch|timeout|timed out|connection|网络|超时/i.test(item.error ?? '')
+            {(mobile && !expanded.includes(phase) ? group.slice(0, 10) : group).map(item => {
+              const auth = requiresAuthorization(item.error)
+              const configure = auth && (!mobile || availability.status !== 'available')
+              const key = 'file:' + item.path
               const note = /\.md$/i.test(item.path)
               return <li key={item.path} className="flex items-start gap-2 py-2 text-xs">
                 <div className="min-w-0 flex-1">
                   {note ? <button className="text-left hover:underline" disabled={openingConflict}
                     onClick={() => void openFile(item)}>{item.path}</button> : item.path}
                   <p className="text-muted-foreground">{a(item.action)} · {formatSyncTime(item.at, locale)}</p>
-                  {phase === 'failed' && <p className="text-destructive dark:text-red-300">{a(auth ? 'auth' : network ? 'network' : 'other')}</p>}
-                  {item.error && <details open={mobile}>
+                  {phase === 'failed' && <p className="text-destructive dark:text-red-300">{a(failureHint(item.error))}</p>}
+                  {mobile && auth && availability.status === 'available' && (
+                    <button className="text-left underline" onClick={openSyncSettings}>{configureLabel}</button>
+                  )}
+                  {item.error && <details>
                     <summary className="cursor-pointer text-muted-foreground">{t('selfHostedStatus.technicalDetails')}</summary>
-                    <p className="select-text">{item.error}</p>
+                    <p className="select-text">{mobile ? syncErrorText(item.error) : item.error}</p>
                   </details>}
                 </div>
-                {phase === 'conflict' && note && <Button size="sm" variant="outline" disabled={openingConflict || transferDisabled}
+                {phase === 'conflict' && note && <Button size="sm" variant="outline" disabled={openingConflict || transferDisabled || saves.get(item.path) === 'failed'}
                   onClick={() => void openFile(item)}>{t('document.resolve')}</Button>}
                 {(phase === 'failed' || phase === 'queued') && <Button size="sm" variant="outline"
-                  disabled={!auth && (transferDisabled || saves.get(item.path) === 'failed')}
-                  onClick={() => auth ? openSyncSettings() : void retryTransfer(item)}>
-                  {auth ? configureLabel : phase === 'queued' ? a('syncNow') : t('retry')}
+                  disabled={!configure && (transferDisabled || saves.get(item.path) === 'failed')}
+                  onClick={() => configure ? openSyncSettings() : void retryOne(key, () => retryTransfer(item))}>
+                  {pendingKey === key && <LoaderCircle className="motion-safe:animate-spin" />}
+                  {configure ? configureLabel : phase === 'queued' ? a('syncNow') : t('retry')}
                 </Button>}
               </li>
             })}
           </ul>
+          {mobile && group.length > 10 && <Button variant="ghost" className="w-full"
+            aria-expanded={expanded.includes(phase)}
+            onClick={() => setExpanded(previous => previous.includes(phase)
+              ? previous.filter(value => value !== phase) : [...previous, phase])}>
+            {expanded.includes(phase) ? t('mobile.less') : t('mobile.more', { count: group.length - 10 })}
+          </Button>}
         </section>
       })}
       {fileProvider && !(failedDomain && showSyncAction) && (dataFailed || dataConflict || dataQueued || dataSyncActive) && dataState.affectedDomains.map(domain =>
         <div key={domain} className="flex items-center justify-between gap-2 text-xs">
           <span>{t(domain)} · {tDataStatus(dataState.phase)}</span>
-          {(dataFailed || dataConflict) && <Button size="sm" variant="outline" disabled={transferDisabled}
-            onClick={() => void retryAutoDataSync(domain).catch(error => notifyFailure(syncErrorText(error)))}>{t('retry')}</Button>}
+          {(dataFailed || dataConflict) && <Button size="sm" variant="outline" disabled={transferDisabled || authFailure}
+            onClick={() => void retryOne('data:' + domain, () => retryAutoDataSync(domain))}>
+            {pendingKey === 'data:' + domain && <LoaderCircle className="motion-safe:animate-spin" />}
+            {mobile && dataConflict ? t('mobile.recheck') : t('retry')}
+          </Button>}
         </div>)}
       {hostedProblems.length > 0 && <ul className="max-h-52 divide-y overflow-y-auto text-xs">
         {hostedProblems.map(([path, status]) => <li key={path} className="flex items-center justify-between gap-2 py-2">
@@ -886,9 +1027,15 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
             <CircleAlert aria-hidden="true" />
             <AlertTitle>{mobile ? t('failureReason') : t('failedCount', { count: errorMessages.length })}</AlertTitle>
             <AlertDescription className="min-w-0">
-              {mobile ? <ul className="mt-1 max-h-56 space-y-3 overflow-y-auto overscroll-contain text-sm leading-relaxed text-foreground select-text">
-                {errorMessages.map(error => <li key={error} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</li>)}
-              </ul> : method === 'selfHosted' ? <details>
+              {mobile ? <div>
+                <p>{a(failureHint(errorMessages[0]))}</p>
+                <details>
+                  <summary>{t('selfHostedStatus.technicalDetails')}</summary>
+                  <ul className="space-y-3 text-sm leading-relaxed text-foreground select-text">
+                    {errorMessages.map(error => <li key={error} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</li>)}
+                  </ul>
+                </details>
+              </div> : method === 'selfHosted' ? <details>
                 <summary className="cursor-pointer">{t('selfHostedStatus.technicalDetails')}</summary>
                 <ol tabIndex={0} aria-label={t('failed')} className="mt-2 flex max-h-36 list-decimal flex-col gap-2 overflow-y-auto overscroll-contain pl-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {errorMessages.map(error => <li key={error}>{error}</li>)}
@@ -899,43 +1046,29 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
             </AlertDescription>
           </Alert>
         )}
-
-        {conflictingNotes.length > 0 && (
-          <Alert>
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>{tConflict('pendingCount', { count: conflictingNotes.length })}</AlertTitle>
-            <AlertDescription className="flex min-w-0 flex-col gap-2">
-              {conflictingNotes.map(conflict => (
-                <Button key={conflict.id} type="button" variant="outline" size="sm"
-                  disabled={openingConflict} title={conflict.relativePath}
-                  aria-label={`${tConflict('openNote')}: ${conflict.relativePath}`}
-                  onClick={() => void openNoteConflict(conflict)}>
-                  <span className="min-w-0 flex-1 truncate">{conflict.relativePath}</span>
-                  <span>{tConflict('resolve')}</span>
-                </Button>
-              ))}
-            </AlertDescription>
-          </Alert>
-        )}
-
       </div>
-      {actions && <><Separator />{actions}</>}
+      {!mobile && actions && <><Separator />{actions}</>}
       {fileProvider && history.length > 0 && <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground">{a('recent')}</summary>
         <ol className="mt-2 max-h-52 divide-y overflow-y-auto">
           {history.map((item, i) => <li key={i} className="py-2">
             <p>{item.path}</p>
             <p className="text-muted-foreground">{a(item.action)} · {a(item.phase)} · {formatSyncTime(item.at, locale)}</p>
-            {item.error && <p className="select-text">{item.error}</p>}
+            {item.error && <p className="select-text">{mobile ? syncErrorText(item.error) : item.error}</p>}
           </li>)}
         </ol>
       </details>}
+      {mobile && actions && <div className="sticky bottom-0 z-10 border-t bg-popover pt-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">{actions}</div>}
     </div>
   )
   return mobile ? <Drawer open={open} onOpenChange={changeOpen}>
-    <div className="relative min-w-0">
+    <div className={cn('relative min-w-0', onConfigure && 'rounded-2xl border bg-card p-2',
+      inProfile && 'mt-3 border-t border-border/60 pt-1', inProfile && !showProfileStatus && 'hidden')}>
       <DrawerTrigger asChild>
         <Button type="button" variant="ghost" className="h-auto min-h-11 w-full flex-col gap-1 px-2 py-2 text-left">
+          {!inProfile && settingsReady && <span className="w-full truncate text-xs font-medium text-muted-foreground">
+            {t('target')} · {service}
+          </span>}
           <span className="flex w-full items-center gap-2">
             <span role="status" className={cn('flex min-w-0 flex-1 items-center gap-2 whitespace-normal [overflow-wrap:anywhere]',
               statusTone === 'error' && 'text-destructive dark:text-red-300', statusTone === 'warning' && 'text-warning-foreground')}>
@@ -946,14 +1079,15 @@ export function UnifiedSyncStatus({ mobile = false, onNavigate, onOpenSetup }: {
               {t('details')}<ChevronRight aria-hidden="true" className="size-3.5" />
             </span>
           </span>
+          {!inProfile && !mobileStage && activityLabel && <span className="w-full whitespace-normal text-xs font-normal text-muted-foreground">{activityLabel}</span>}
           {mobileStage && <span className="flex w-full items-center gap-2 text-xs font-normal text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{mobileStage}</span>
             {counter && <span className="tabular-nums">{counter}</span>}
           </span>}
         </Button>
       </DrawerTrigger>
-      {progress && progress.total > 0 && <div className="pointer-events-none absolute inset-x-2 bottom-0">
-        <Progress value={Math.min(100, progress.current / progress.total * 100)} aria-label={stage} aria-valuetext={counter} />
+      {percent !== null && <div className="pointer-events-none absolute inset-x-2 bottom-0">
+        <Progress value={percent} aria-label={stage} aria-valuetext={counter} />
       </div>}
     </div>
     <DrawerContent aria-describedby={undefined}>{panel}</DrawerContent>

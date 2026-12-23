@@ -17,7 +17,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ResponsiveSelect } from '@/components/responsive-select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -463,20 +463,15 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
               </div>}
               <Field>
                 <FieldLabel>{t('switchWorkspace')}</FieldLabel>
-                <Select
+                <ResponsiveSelect
+                  title={t('switchWorkspace')}
                   value={currentLibrary?.id ?? ''}
                   disabled={busy || libraries.length === 0}
+                  placeholder={t('notBound')}
+                  className="w-full min-w-0 [&_[data-slot=select-value]]:min-w-0"
+                  options={libraries.map(library => ({ value: library.id, label: libraryLabel(library) }))}
                   onValueChange={value => void selectLibrary(value)}
-                >
-                  <SelectTrigger className="w-full min-w-0 [&_[data-slot=select-value]]:min-w-0"><SelectValue placeholder={t('notBound')} /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {libraries.map(library => (
-                        <SelectItem key={library.id} value={library.id}>{libraryLabel(library)}</SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                />
                 <FieldDescription className="break-all">{t('currentWorkspacePath', { path: currentLocalRoot })}</FieldDescription>
               </Field>
               <Accordion type="single" collapsible>
@@ -552,16 +547,10 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
                     </div>
                     <div className="flex items-center gap-2">
                       {member.role !== 'owner' && selected.capabilities.includes('member.update') ? (
-                        <Select value={member.role} disabled={busy} onValueChange={value => void runMemberAction(() => changeMemberRole(member, value as 'viewer' | 'editor' | 'manager'))}>
-                          <SelectTrigger size="sm"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              <SelectItem value="viewer">{t('roles.viewer')}</SelectItem>
-                              <SelectItem value="editor">{t('roles.editor')}</SelectItem>
-                              <SelectItem value="manager">{t('roles.manager')}</SelectItem>
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
+                        <ResponsiveSelect value={member.role} disabled={busy} onValueChange={value => void runMemberAction(() => changeMemberRole(member, value as 'viewer' | 'editor' | 'manager'))}
+                          title={member.login + ' · ' + t('roleTemplate')}
+                          options={(['viewer', 'editor', 'manager'] as const).map(value => ({ value, label: t(`roles.${value}`) }))}
+                        />
                       ) : null}
                       {member.role !== 'owner' && selected.capabilities.includes('member.remove') ? (
                         <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={t('removeMember')} onClick={() => void runMemberAction(() => removeMember(member.accountId))}>
@@ -609,16 +598,10 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
                     </Field>
                     <Field>
                       <FieldLabel>{t('roleTemplate')}</FieldLabel>
-                      <Select value={role} onValueChange={value => changeRole(value as typeof role)}>
-                        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="viewer">{t('roles.viewer')}</SelectItem>
-                            <SelectItem value="editor">{t('roles.editor')}</SelectItem>
-                            <SelectItem value="manager">{t('roles.manager')}</SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
+                      <ResponsiveSelect value={role} onValueChange={value => changeRole(value as typeof role)}
+                          title={t('roleTemplate')}
+                          options={(['viewer', 'editor', 'manager'] as const).map(value => ({ value, label: t(`roles.${value}`) }))}
+                        />
                     </Field>
                     <Accordion type="single" collapsible>
                       <AccordionItem value="permissions">
@@ -677,16 +660,12 @@ export function SelfHostedWorkspaces({ profileId }: { profileId: string }) {
           <AccordionContent className="pb-0">
             <CardContent className="flex flex-col gap-3">
               {conflicts.some(conflict => conflict.conflictType === 'viewer-local-edit') && libraries.some(library => library.owner && library.localRoot && library.accessMode === 'read-write') ? (
-                <Select value={conflictTargetId} onValueChange={setConflictTargetId}>
-                  <SelectTrigger className="w-full"><SelectValue placeholder={t('transferTarget')} /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {libraries.filter(library => library.owner && library.localRoot && library.accessMode === 'read-write').map(library => (
-                        <SelectItem key={library.id} value={library.id}>{library.name}</SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                <ResponsiveSelect
+                  title={t('transferTarget')} placeholder={t('transferTarget')}
+                  value={conflictTargetId} onValueChange={setConflictTargetId} className="w-full"
+                  options={libraries.filter(library => library.owner && library.localRoot && library.accessMode === 'read-write')
+                    .map(library => ({ value: library.id, label: libraryLabel(library) }))}
+                />
               ) : null}
               {conflicts.length === 0 ? <p className="text-sm text-muted-foreground">{t('noConflicts')}</p> : null}
               {conflicts.map(conflict => (

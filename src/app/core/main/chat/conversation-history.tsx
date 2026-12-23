@@ -13,7 +13,9 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { MobileLoading, MobileNotice } from '@/app/mobile/components/mobile-feedback'
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useIsMobileApp, useIsMobile } from '@/hooks/use-mobile'
 import { isActiveTask, needsAttention, type ConversationTask } from '@/lib/agent/agent-session-manager'
 import emitter from '@/lib/emitter'
 import { cn } from '@/lib/utils'
@@ -42,6 +44,21 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
   const t = useTranslations()
   const [open, setOpen] = useState(false)
   const mobile = useIsMobile()
+  const mobileApp = useIsMobileApp()
+  const session = useRef<AbortController | null>(null)
+  const [sessionId, setSessionId] = useState(0)
+  useEffect(() => () => session.current?.abort(), [])
+
+  function changeOpen(next: boolean) {
+    session.current?.abort()
+    if (next) {
+      session.current = new AbortController()
+      setSessionId(id => id + 1)
+      if (mobileApp && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur()
+    }
+    setOpen(next)
+  }
+
   const current = useVisibleConversation()
   const temporary = useChatStore(state => state.isTemporaryConversation)
   const creating = useChatStore(state => state.loading && state.currentConversationId === null)
@@ -60,7 +77,7 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
   const iconOnly = variant === 'icon'
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={setOpen}>
+    <ResponsiveDialog open={open} onOpenChange={changeOpen}>
       <ResponsiveDialogTrigger asChild>
         {variant === 'all' ? (
           <Button size="xs" variant="ghost" className="text-muted-foreground pointer-coarse:h-11" disabled={creating}>
@@ -72,7 +89,7 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
             variant="ghost"
             size={iconOnly ? 'icon' : 'default'}
             className={cn('relative', iconOnly ? 'size-11' : 'min-w-0 shrink justify-start px-2')}
-            aria-label={label}
+            aria-label={title === history ? label : `${label} · ${title}`}
             title={iconOnly || title === history ? label : `${label} · ${title}`}
             disabled={creating}
           >
@@ -98,22 +115,24 @@ export function ConversationHistory({ variant = 'header' }: { variant?: 'header'
       <ResponsiveDialogContent
         aria-describedby={undefined}
         className={cn('flex min-h-0 flex-col gap-0 overflow-hidden p-0', mobile
-          ? 'h-[78dvh]' : 'h-[min(38rem,82dvh)] sm:max-w-xl')}
+          ? 'chat-history-drawer h-[78dvh]' : 'h-[min(38rem,82dvh)] sm:max-w-xl')}
         onOpenAutoFocus={event => { if (mobile) event.preventDefault() }}
       >
-        <HistoryBrowser tasks={tasks} activeCount={active.length} onClose={() => setOpen(false)} />
+        <HistoryBrowser key={sessionId} tasks={tasks} activeCount={active.length} session={session} onClose={() => changeOpen(false)} />
       </ResponsiveDialogContent>
     </ResponsiveDialog>
   )
 }
 
-function HistoryBrowser({ tasks, activeCount, onClose }: {
+function HistoryBrowser({ tasks, activeCount, session, onClose }: {
+  session: React.RefObject<AbortController | null>
   tasks: ReadonlyMap<number, ConversationTask>
   activeCount: number
   onClose: () => void
 }) {
   const t = useTranslations()
   const locale = useLocale()
+  const mobileApp = useIsMobileApp()
   const conversations = useChatStore(state => state.conversations)
   const currentId = useChatStore(state => state.currentConversationId)
   const plans = useChatScheduleStore(state => state.plans)
@@ -126,14 +145,17 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
   const lastArchived = conversations.find(item => item.id === lastArchivedId && item.archivedAt)
   const [search, setSearch] = useState('')
   const [limit, setLimit] = useState(PAGE_SIZE)
-  const [switching, setSwitching] = useState(false)
+  const [openFailure, setOpenFailure] = useState<HistoryTarget>()
+  const [previewRequest, setPreviewRequest] = useState<object>()
+  const [openingId, setOpeningId] = useState<number>()
+  const switching = openingId !== undefined
   const [leaveTarget, setLeaveTarget] = useState<HistoryTarget>()
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const submittedQuery = useRef<string | null>(null)
   const query = search.trim()
   const EmptyIcon = query ? SearchX : scopeInfo[scope].icon
-  const result = useConversationPreviews({ query, activeCount })
+  const result = useConversationPreviews({ query, activeCount, request: previewRequest })
   const searching = !!query && !result && conversations.length > 0
 
   useEffect(() => {
@@ -169,9 +191,6 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const yesterday = new Date(today).setDate(today.getDate() - 1)
     const week = new Date(today).setDate(today.getDate() - 6)
-    const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' })
-    const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
-    const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' })
     return matches[scope].map(item => {
       const task = tasks.get(item.id)
       const timestamp = item.archivedAt ?? (scope === 'scheduled' ? plans.get(item.syncId)?.lastAt : undefined) ?? item.updatedAt
@@ -179,19 +198,30 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
       const group: (typeof groups)[number] = priority ?? (item.isPinned && !item.archivedAt ? 'pinned'
         : timestamp >= today.getTime() ? 'today' : timestamp >= yesterday ? 'yesterday'
           : timestamp >= week ? 'week' : 'earlier')
-      const formatter = timestamp >= today.getTime() ? clock : new Date(timestamp).getFullYear() === now.getFullYear() ? date : fullDate
-      return { item, task, group, timestamp, time: formatter.format(timestamp) }
+      return { item, task, group, timestamp }
     }).sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || b.timestamp - a.timestamp)
-  }, [matches, scope, locale, tasks, plans])
+  }, [matches, scope, tasks, plans])
 
-  // Only parse Markdown for displayed rows without a matching search excerpt.
-  const visible = useMemo(() => rows.slice(0, limit), [rows, limit])
+  // Format dates and request previews only for the displayed page.
+  const visible = useMemo(() => {
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' })
+    const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
+    const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+    return rows.slice(0, limit).map(row => {
+      const formatter = row.timestamp >= today.getTime() ? clock
+        : new Date(row.timestamp).getFullYear() === now.getFullYear() ? date : fullDate
+      return { ...row, time: formatter.format(row.timestamp) }
+    })
+  }, [rows, limit, locale])
   const previewIds = useMemo(() => searching ? [] : visible
     .filter(({ item }) => !result?.previews.has(item.id))
     .map(({ item }) => item.id), [visible, searching, result])
-  const latest = useConversationPreviews({ ids: previewIds, activeCount })
+  const latest = useConversationPreviews({ ids: previewIds, activeCount, request: previewRequest })
 
   function changeSearch(value: string) {
+    setOpenFailure(undefined)
     submittedQuery.current = null
     setSearch(value)
     setLimit(PAGE_SIZE)
@@ -199,6 +229,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
   }
 
   function switchList(next: Scope) {
+    if (mobileApp && next !== scope) mobileHaptic('selection')
     setScope(next)
     setLastArchivedId(undefined)
     changeSearch(search)
@@ -206,21 +237,36 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
 
   async function openConversation(target: HistoryTarget, confirmed = false) {
     const state = useChatStore.getState()
-    if (switching || (state.loading && state.currentConversationId === null)) return
-    if (state.isTemporaryConversation && state.chats.length && !confirmed) {
+    const signal = session.current?.signal
+    if (!signal || signal.aborted || switching || (state.loading && state.currentConversationId === null)) return
+    if (state.isTemporaryConversation && (mobileApp || state.chats.length) && !confirmed) {
       setLeaveTarget(target)
       return
     }
-    setSwitching(true)
-    try {
-      if (target.conversationId !== state.currentConversationId) await state.switchConversation(target.conversationId)
+    setOpenFailure(undefined)
+    setOpeningId(target.conversationId)
+    if (mobileApp) input.current?.blur()
+    const activated = () => {
+      if (mobileApp && target.conversationId !== state.currentConversationId) mobileHaptic('selection')
       if (target.chatId !== undefined) {
         emitter.emit('chat-history-focus', { conversationId: target.conversationId, chatId: target.chatId })
       }
       onClose()
+    }
+    if (target.conversationId === state.currentConversationId) return activated()
+    try {
+      await state.switchConversation(target.conversationId, () => {
+        const current = useChatStore.getState()
+        return !signal.aborted && current.currentConversationId === state.currentConversationId
+          && current.placeholderSequence === state.placeholderSequence
+      }, activated)
+      if (!signal.aborted) setOpeningId(undefined)
     } catch {
-      toast.error(t('record.chat.history.openFailed'))
-      setSwitching(false)
+      if (!signal.aborted) {
+        if (mobileApp) setOpenFailure(target)
+        else toast.error(t('record.chat.history.openFailed'))
+        setOpeningId(undefined)
+      }
     }
   }
 
@@ -230,6 +276,10 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
     if (!fromInput && !(event.target instanceof HTMLElement && event.target.hasAttribute('data-conversation-id'))) return
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && !(fromInput && event.key === 'Enter')) return
     event.preventDefault()
+    if (mobileApp && event.key === 'Enter') {
+      input.current?.blur()
+      return
+    }
     if (searching && event.key === 'Enter') {
       submittedQuery.current = query
       return
@@ -250,16 +300,27 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
       onKeyDown={navigate}
     >
       <ResponsiveDialogHeader className="gap-3 border-b px-4 pt-4 pb-1">
-        <ResponsiveDialogTitle className="flex items-center gap-2">
-          {t('record.chat.empty.conversationHistory')}
-          <span className="text-xs font-normal tabular-nums text-muted-foreground" aria-live="polite">
-            {searching ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : query && t('search.results', { count: rows.length })}
-          </span>
-        </ResponsiveDialogTitle>
+        <div className="chat-history-heading flex items-center justify-between">
+          <ResponsiveDialogTitle className="flex items-center gap-2">
+            {t('record.chat.empty.conversationHistory')}
+            <span className="text-xs font-normal tabular-nums text-muted-foreground" aria-live="polite">
+              {searching ? <Loader2 className="size-3.5 motion-safe:animate-spin" /> : query && t('search.results', { count: rows.length })}
+            </span>
+          </ResponsiveDialogTitle>
+          {mobileApp && (
+            <Button size="icon" variant="ghost" aria-label={t('common.close')} onClick={onClose}>
+              <X />
+            </Button>
+          )}
+        </div>
         <InputGroup focusRing="subtle" className="h-11 md:h-9">
           <InputGroupAddon><Search /></InputGroupAddon>
           <InputGroupInput
             ref={input}
+            role="searchbox"
+            enterKeyHint={mobileApp ? 'search' : undefined}
+            autoCapitalize="none"
+            autoCorrect="off"
             value={search}
             onChange={event => changeSearch(event.target.value)}
             placeholder={t('record.chat.empty.searchPlaceholder')}
@@ -272,7 +333,8 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
               <InputGroupButton
                 size="icon-xs"
                 aria-label={t('search.clear')}
-                onClick={() => { changeSearch(''); input.current?.focus() }}
+                onPointerDown={event => event.preventDefault()}
+                onClick={() => { changeSearch(''); input.current?.focus({ preventScroll: true }) }}
               >
                 <X />
               </InputGroupButton>
@@ -300,19 +362,31 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
           {scope === 'scheduled' && <ScheduleDefaults />}
         </div>
       </ResponsiveDialogHeader>
+      {mobileApp && openFailure && (
+        <MobileNotice title={t('record.chat.history.openFailed')} onRetry={() => void openConversation(openFailure)}
+          onDismiss={() => setOpenFailure(undefined)} />
+      )}
       <TabsContent
         key={scope}
         value={scope}
         ref={list}
         aria-busy={searching || switching}
-        className="app-panel-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"
+        onPointerDown={event => {
+          // Keep the row under the finger until click, even with search focused.
+          if (mobileApp && input.current === document.activeElement && event.target instanceof Element
+            && event.target.closest('[data-conversation-id]')) event.preventDefault()
+        }}
+        className="app-panel-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-1 pb-[calc(0.5rem+var(--mobile-safe-bottom,env(safe-area-inset-bottom)))]"
         onScroll={event => {
           const { scrollTop, clientHeight, scrollHeight } = event.currentTarget
           if (limit < rows.length && scrollHeight - scrollTop - clientHeight < 240) setLimit(limit + PAGE_SIZE)
         }}
       >
-        {(result?.failed || latest?.failed) && <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{t('record.chat.history.previewFailed')}</p>}
-        {!rows.length && !searching && (
+        {(result?.failed || latest?.failed) && (mobileApp
+          ? <MobileNotice title={t('record.chat.history.previewFailed')} onRetry={() => setPreviewRequest({})} />
+          : <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">{t('record.chat.history.previewFailed')}</p>)}
+        {!rows.length && mobileApp && searching && <MobileLoading layout="history" />}
+        {!rows.length && !searching && !(mobileApp && result?.failed) && (
           <Empty className="min-h-44">
             <EmptyHeader>
               <EmptyMedia variant="icon"><EmptyIcon /></EmptyMedia>
@@ -342,6 +416,7 @@ function HistoryBrowser({ tasks, activeCount, onClose }: {
                 conversation={item}
                 current={item.id === currentId}
                 disabled={switching}
+                opening={item.id === openingId}
                 task={task}
                 time={time}
                 query={query}

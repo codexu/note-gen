@@ -1,7 +1,7 @@
 import { useMcpStore } from '@/stores/mcp'
 import { create } from 'zustand'
 import { Chat, clearChatsByConversationId, clearChatsByTagId, deleteChat, insertChat, updateChat, updateChatsInsertedById, getChatsByConversation } from '@/db/chats'
-import { initAllDatabases } from '@/db'
+import { initChatDatabases } from '@/db'
 import { hasChatSchedule } from '@/db/chat-schedules'
 import useChatScheduleStore from '@/stores/chat-schedule'
 import { Store } from '@tauri-apps/plugin-store';
@@ -68,7 +68,7 @@ interface ChatState {
 
   // 兼容旧代码：按标签加载（内部映射到默认会话）
   chats: Chat[]
-  init: (tagId: number) => Promise<void> // 初始化 chats
+  init: (tagId?: number) => Promise<void> // 初始化 chats
   insert: (
     chat: Omit<Chat, 'id' | 'createdAt'>,
     generateTitle?: (text: string) => Promise<string | null>,
@@ -147,7 +147,7 @@ interface ChatState {
   // 会话初始化和管理
   initConversations: () => Promise<void> // 初始化会话列表
   createConversation: (title?: string) => Promise<number> // 创建新会话
-  switchConversation: (id: number, shouldActivate?: () => boolean) => Promise<void> // 切换会话
+  switchConversation: (id: number, shouldActivate?: () => boolean, onActivated?: () => void) => Promise<void> // 切换会话
   updateConversationTitle: (id: number, title: string) => Promise<void> // 更新会话标题
   setConversationArchived: (id: number, archived: boolean) => Promise<void>
   deleteArchivedConversation: (id: number) => Promise<void>
@@ -184,6 +184,15 @@ let appliedConversationListRequest = 0
 // Advance only on explicit new chats. The first message just assigns a database ID.
 let placeholderSequence = 0
 const conversationPlaceholders = new Map<number, number>()
+
+// Keep the mobile textarea mounted when a new draft receives its first ID.
+// Existing database conversations can all share placeholder sequence zero.
+export function mobileComposerKey(state: ChatState) {
+  const id = state.currentConversationId
+  return id !== null && !conversationPlaceholders.has(id)
+    ? `conversation:${id}`
+    : `draft:${state.placeholderSequence}`
+}
 
 function idleAgent(): AgentState {
   return {
@@ -227,6 +236,50 @@ function agentSnapshot(store: ChatState, id: number | null, agentState: AgentSta
   if (!agentState.isRunning && agentState.activeChatId === undefined && agentState.status !== 'preparing_context') backgroundAgents.delete(id)
   else backgroundAgents.set(id, agentState)
   return { backgroundAgents }
+}
+
+let chatRestoration: Promise<void> | undefined
+let conversationSwitchRequest = 0
+
+async function restoreConversation(): Promise<void> {
+  const get = useChatStore.getState
+  const before = get()
+  const initialSwitch = conversationSwitchRequest
+  await initChatDatabases()
+  await get().initConversations()
+
+  // Ignore a stale restore if the user switched, started a draft or sent a
+  // message while the database was opening.
+  const { currentConversationId, placeholderSequence } = before
+  const unchanged = () => {
+    const current = get()
+    return current.currentConversationId === currentConversationId
+      && current.placeholderSequence === placeholderSequence
+      && current.chats === before.chats && !current.isTemporaryConversation && !current.loading
+  }
+  if (!unchanged() || initialSwitch !== conversationSwitchRequest) return
+  if (currentConversationId === null) {
+    if (placeholderSequence) return
+    let preferredSyncId: string | null = null
+    try {
+      preferredSyncId = window.localStorage.getItem(LAST_CONVERSATION_KEY)
+    } catch {
+      // Storage can be unavailable in a restricted webview.
+    }
+    const target = conversationToResume(get().conversations, preferredSyncId)
+    if (target) {
+      await get().switchConversation(target.id, () => unchanged()
+        && get().conversations.some(item => item.syncId === target.syncId && item.archivedAt == null))
+    }
+    return
+  }
+
+  const streaming = () => agentSessionManager.get(`conversation:${currentConversationId}`)?.isStreaming
+  if (before.loading || streaming()) return
+  const data = await getChatsByConversation(currentConversationId)
+  if (initialSwitch === conversationSwitchRequest && unchanged() && !streaming()) {
+    useChatStore.setState({ chats: data })
+  }
 }
 
 const useChatStore = create<ChatState>((set, get) => ({
@@ -322,33 +375,9 @@ const useChatStore = create<ChatState>((set, get) => ({
   },
 
   chats: [],
-  // 兼容旧的按标签初始化入口，恢复上次查看的会话。
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  init: async (_tagId: number) => {
-    // 子组件的 effect 可能早于布局初始化执行，查询会话前必须等待所有表和迁移就绪。
-    await initAllDatabases()
-    // 先初始化会话列表
-    await get().initConversations()
-
-    const { currentConversationId, conversations, isTemporaryConversation, placeholderSequence } = get()
-
-    // 如果没有当前会话
-    if (!currentConversationId) {
-      if (isTemporaryConversation || placeholderSequence) return
-      let preferredSyncId: string | null = null
-      try {
-        preferredSyncId = window.localStorage.getItem(LAST_CONVERSATION_KEY)
-      } catch {
-        // Storage can be unavailable in a restricted webview.
-      }
-      const target = conversationToResume(conversations, preferredSyncId)
-      if (target) await get().switchConversation(target.id)
-      // 如果没有历史会话，保持空状态，不创建新会话
-    } else {
-      // 加载当前会话的聊天记录
-      const data = await getChatsByConversation(currentConversationId)
-      if (get().currentConversationId === currentConversationId) set({ chats: data })
-    }
+  init: () => {
+    chatRestoration ??= restoreConversation().finally(() => { chatRestoration = undefined })
+    return chatRestoration
   },
   insert: async (chat, generateTitle, preserveOrder = false) => {
     const { currentConversationId, isTemporaryConversation } = get()
@@ -622,21 +651,17 @@ const useChatStore = create<ChatState>((set, get) => ({
     return id
   },
 
-  switchConversation: async (id: number, shouldActivate) => {
+  switchConversation: async (id: number, shouldActivate, onActivated) => {
+    // A user selection can overtake an automatic restore, before either read finishes.
+    const request = ++conversationSwitchRequest
     const previousConversationId = get().currentConversationId
     const target = get().conversations.find(item => item.id === id)
     if (previousConversationId && previousConversationId !== id) {
       const { scheduleConversationMemoryExtraction } = await import('@/lib/memory/auto-memory')
       scheduleConversationMemoryExtraction(previousConversationId)
     }
-    // 先同步消息数量，确保 messageCount 与实际消息数量一致
-    if (!agentSessionManager.get(`conversation:${id}`)?.isStreaming) {
-      const { syncConversationMessageCount } = await import('@/db/conversations')
-      await syncConversationMessageCount(id)
-    }
-    // 然后加载消息
     const data = await getChatsByConversation(id)
-    if (shouldActivate && !shouldActivate()) return
+    if (request !== conversationSwitchRequest || (shouldActivate && !shouldActivate())) return
     // 加载期间已删除的对话不能再成为当前会话。
     if (target && !get().conversations.some(item => item.id === id && item.syncId === target.syncId)) return
     set({
@@ -648,8 +673,21 @@ const useChatStore = create<ChatState>((set, get) => ({
       pendingQuote: null,
       editorSelectionQuote: null,
     })
-    // 刷新会话列表以确保 UI 显示最新的会话状态
-    await get().initConversations()
+    onActivated?.()
+
+    // A normal switch already has both the header and the messages. Only
+    // repair a stale count after showing the conversation.
+    if (target?.messageCount !== data.length) {
+      try {
+        if (!agentSessionManager.get(`conversation:${id}`)?.isStreaming) {
+          const { syncConversationMessageCount } = await import('@/db/conversations')
+          await syncConversationMessageCount(id)
+        }
+        await get().initConversations()
+      } catch (error) {
+        console.warn('Could not refresh the conversation message count', error)
+      }
+    }
   },
 
   updateConversationTitle: async (id: number, title: string) => {

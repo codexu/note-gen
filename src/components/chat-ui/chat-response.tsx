@@ -111,10 +111,8 @@ export interface ChatResponseProps {
 export function ChatResponse({ chat, text, streaming = false, artifacts, workspaceNotes }: ChatResponseProps) {
   const t = useTranslations('record.chat.input.agent.ui')
   const responseT = useTranslations('record.chat.response')
-  const contentTextScale = useSettingStore(state => state.contentTextScale)
   const workspaceKey = useSettingStore(state => state.workspacePath)
-  const agentState = useChatStore(state => state.agentState)
-  const live = agentState.activeChatId === chat.id ? agentState : undefined
+  const live = useChatStore(state => state.agentState.activeChatId === chat.id ? state.agentState : undefined)
   const candidate = live?.isRunning && live.responsePreview?.runId === live.runId ? live.responsePreview : undefined
   const [previewWorkspace, setPreviewWorkspace] = useState<{ key: string; identity: string }>()
   useEffect(() => {
@@ -153,7 +151,7 @@ export function ChatResponse({ chat, text, streaming = false, artifacts, workspa
     ? <ChatResponseContext.Provider value={context}><ChatPreview text={fallbackText} artifacts={artifacts} /></ChatResponseContext.Provider>
     : <Alert><AlertDescription>{t('renderError')}</AlertDescription></Alert>
   return <section aria-label={response?.title || preview?.title || responseT('generating')} aria-busy={isPreview}
-    className="streamdown-document flex min-w-0 w-full select-text flex-col gap-3" style={{ fontSize: `${(16 * contentTextScale) / 100}px` }}>
+    className="streamdown-document flex min-w-0 w-full select-text flex-col gap-3" style={{ fontSize: 'var(--chat-body-size, 16px)' }}>
     {isPreview && <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner aria-hidden="true" />{responseT('generating')}</div>}
     <ResponseErrorBoundary key={response?.id ?? `${preview?.runId}:${preview?.toolCallId}`} fallback={fallback}>
       <ChatResponseContext.Provider value={context}>

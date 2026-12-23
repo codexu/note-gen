@@ -1,4 +1,6 @@
 "use client"
+import { useIsMobileApp } from '@/hooks/use-mobile'
+import { previewMedia } from '@/stores/mobile-preview'
 import { useState } from "react"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useTranslations } from "next-intl"
@@ -14,6 +16,7 @@ interface ChatImagesProps {
 }
 
 export function ChatImages({ images, analyses = [], onRetry }: ChatImagesProps) {
+  const mobile = useIsMobileApp()
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
   const previewT = useTranslations('record.chat.preview')
   const t = useTranslations('record.chat.input.imageAttachment.analysis')
@@ -33,7 +36,8 @@ export function ChatImages({ images, analyses = [], onRetry }: ChatImagesProps) 
                 type="button"
                 className="relative cursor-pointer overflow-hidden rounded-lg border transition-colors hover:border-primary"
                 style={{ width: '120px', height: '120px' }}
-                onClick={() => setSelectedImage(imageUrl)}
+                aria-label={previewT('image') + ' ' + (index + 1)}
+                onClick={() => mobile ? previewMedia(images.map(src => ({ src })), index) : setSelectedImage(imageUrl)}
               >
                 <LocalImage
                   src={imageUrl}

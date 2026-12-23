@@ -56,6 +56,7 @@ interface ConversationRowProps {
   current?: boolean
   compact?: boolean
   disabled?: boolean
+  opening?: boolean
   query?: string
   preview?: string
   time: string
@@ -64,7 +65,7 @@ interface ConversationRowProps {
 }
 
 export function ConversationRow({
-  conversation, task, current, compact, disabled, query = '', preview, time, onOpen, onArchived,
+  conversation, task, current, compact, disabled, opening, query = '', preview, time, onOpen, onArchived,
 }: ConversationRowProps) {
   const t = useTranslations('record.chat.history')
   const showStatus = compact ? !!taskGroup(task) : task && task.status !== 'idle'
@@ -79,6 +80,7 @@ export function ConversationRow({
         disabled={disabled}
         data-conversation-id={conversation.id}
         aria-current={current || undefined}
+        aria-busy={opening || undefined}
         title={title}
         className={cn(
           'flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
@@ -86,6 +88,7 @@ export function ConversationRow({
         )}
         onClick={onOpen}
       >
+        {opening && <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />}
         {compact && (conversation.isPinned ? <Pin className="size-3.5 shrink-0" /> : <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />)}
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">

@@ -40,7 +40,7 @@ function useResponseAction(sourceKey?: string) {
     })
     await checkWorkspace()
     if (useArticleStore.getState().activeFilePath !== target) throw new Error('RESPONSE_NOTE_UNAVAILABLE')
-    if (mobile) router.push('/mobile/writing')
+    if (mobile) router.replace('/mobile/writing')
     else {
       await useSidebarStore.getState().showCenterPanel()
       await checkWorkspace()

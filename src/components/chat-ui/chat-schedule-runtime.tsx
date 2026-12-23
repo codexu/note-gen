@@ -58,7 +58,8 @@ export function ChatScheduleRuntime() {
           if (getSkillWorkspaceIdentity(await getWorkspacePath()) !== turn.plan.workspace) throw new Error('WORKSPACE_CHANGED')
           await articles.getState().setActiveFilePath(path, true, { createIfMissing: false, tabOpenMode: mobile ? undefined : 'regular' })
           if (!mobile) await useSidebarStore.getState().showCenterPanel()
-          router.push(mobile ? '/mobile/writing' : '/core/main')
+          if (mobile) router.replace('/mobile/writing')
+          else router.push('/core/main')
         } else {
           const target = await getConversationBySyncId(turn.plan.syncId)
           const state = useChatStore.getState()
@@ -68,7 +69,8 @@ export function ChatScheduleRuntime() {
           }
           if (state.currentConversationId !== target.id) await state.switchConversation(target.id)
           if (!mobile && !useSidebarStore.getState().rightSidebarVisible) await useSidebarStore.getState().toggleRightSidebar()
-          router.push(mobile ? '/mobile/chat' : '/core/main')
+          if (mobile) router.replace('/mobile/chat')
+          else router.push('/core/main')
         }
       } catch {
         toast.error(t('record.chat.history.openFailed'))

@@ -16,6 +16,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
+import { mobileHaptic } from '@/lib/mobile-haptics'
 import emitter from '@/lib/emitter'
 
 export default function ChatEmpty() {
@@ -24,7 +25,7 @@ export default function ChatEmpty() {
   const now = useNow({ updateInterval: 60_000 })
   const tasks = useConversationTasks()
   const history = useTranslations('record.chat.history')
-  const [opening, setOpening] = useState(false)
+  const [openingId, setOpeningId] = useState<number>()
 
   const {
     conversations,
@@ -60,14 +61,19 @@ export default function ChatEmpty() {
   const recent = useConversationPreviews({ ids: recentIds })
 
   async function openRecent(id: number) {
-    if (opening || useChatStore.getState().loading) return
-    setOpening(true)
+    const state = useChatStore.getState()
+    if (openingId !== undefined || state.loading) return
+    setOpeningId(id)
     try {
-      await switchConversation(id)
+      await switchConversation(id, () => {
+        const current = useChatStore.getState()
+        return current.currentConversationId === state.currentConversationId
+          && current.placeholderSequence === state.placeholderSequence && !current.loading
+      }, () => mobileHaptic('selection'))
     } catch {
       toast.error(history('openFailed'))
     } finally {
-      setOpening(false)
+      setOpeningId(undefined)
     }
   }
 
@@ -158,7 +164,8 @@ export default function ChatEmpty() {
               <ConversationRow
                 key={conversation.id}
                 compact
-                disabled={loading || opening}
+                disabled={loading || openingId !== undefined}
+                opening={openingId === conversation.id}
                 conversation={conversation}
                 preview={recent?.previews.get(conversation.id)?.preview}
                 task={tasks.get(conversation.id)}

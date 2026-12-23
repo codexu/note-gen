@@ -3,6 +3,13 @@
 import React, { createContext, useContext, ReactNode } from 'react'
 import useSettingStore from '@/stores/setting'
 
+// The same base sizes drive settings and the two mobile list surfaces.
+export const listTextSizes = new Map([['xs', 12], ['sm', 14], ['md', 16], ['lg', 18], ['xl', 20]])
+export const listTextSizeOptions = Array.from(listTextSizes, ([value, size]) => ({
+  value,
+  label: `${size}px`,
+}))
+
 interface TextSizeContextType {
   fileManagerTextSize: string
   recordTextSize: string
@@ -25,7 +32,8 @@ interface TextSizeProviderProps {
 }
 
 export function TextSizeProvider({ children }: TextSizeProviderProps) {
-  const { fileManagerTextSize, recordTextSize } = useSettingStore()
+  const fileManagerTextSize = useSettingStore(state => state.fileManagerTextSize)
+  const recordTextSize = useSettingStore(state => state.recordTextSize)
 
   const getContextMenuTextSize = (type: 'file' | 'record') => {
     return type === 'file' ? fileManagerTextSize : recordTextSize

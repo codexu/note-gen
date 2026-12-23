@@ -12,6 +12,8 @@ import {
   DrawerContent,
   DrawerHeader,
   DrawerTitle,
+  DrawerTrigger,
+  DrawerClose,
 } from "@/components/ui/drawer"
 import { cn } from '@/lib/utils'
 import { Switch } from '@/components/ui/switch'
@@ -49,7 +51,7 @@ function McpListContent() {
               <div className="flex flex-col gap-1.5 flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-sm truncate">{server.name}</span>
-                  <Badge variant="outline" className="text-[10px] px-1 py-0 h-4 shrink-0">
+                  <Badge variant="outline" className="mobile-caption px-1.5 py-0 min-h-5 shrink-0">
                     {server.type}
                   </Badge>
                 </div>
@@ -95,6 +97,7 @@ export function McpSelector() {
   const t = useTranslations('mcp')
   const tTools = useTranslations('record.chat.input.toolsMenu')
   const { selectedServerIds, initMcpData } = useMcpStore()
+  const common = useTranslations('common')
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
@@ -102,25 +105,24 @@ export function McpSelector() {
   }, [])
 
   return (
-    <>
-      <ChatToolItem
-        icon={Plug}
-        title={tTools('mcp.title')}
-        description={tTools('mcp.description')}
-        value={selectedServerIds.length > 0 ? <Badge variant="secondary">{selectedServerIds.length}</Badge> : undefined}
-        onClick={() => setOpen(true)}
-      />
-
-      <Drawer open={open} onOpenChange={setOpen}>
-        <DrawerContent className="max-h-[70vh]">
-          <DrawerHeader>
-            <DrawerTitle>{t('selectServers')}</DrawerTitle>
-          </DrawerHeader>
-          <div className="p-4">
-            <McpListContent />
-          </div>
-        </DrawerContent>
-      </Drawer>
-    </>
+    <Drawer open={open} onOpenChange={setOpen}>
+      <DrawerTrigger asChild>
+        <ChatToolItem
+          icon={Plug}
+          title={tTools('mcp.title')}
+          description={tTools('mcp.description')}
+          value={selectedServerIds.length > 0 ? <Badge variant="secondary">{selectedServerIds.length}</Badge> : undefined}
+        />
+      </DrawerTrigger>
+      <DrawerContent aria-describedby={undefined} className="max-h-[70vh]">
+        <DrawerHeader className="flex-row items-center gap-2 py-2">
+          <DrawerTitle className="min-w-0 flex-1 text-start">{t('selectServers')}</DrawerTitle>
+          <DrawerClose className="mobile-picker-done">{common('done')}</DrawerClose>
+        </DrawerHeader>
+        <div className="mobile-panel-end p-4">
+          <McpListContent />
+        </div>
+      </DrawerContent>
+    </Drawer>
   )
 }

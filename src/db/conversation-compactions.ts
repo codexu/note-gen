@@ -1,4 +1,4 @@
-import { getDb } from './index'
+import { ensureChatColumns, getDb } from './index'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
 import { nextConversationSyncTimestamp } from './conversation-sync-state'
 
@@ -21,8 +21,23 @@ export interface ConversationCompaction {
 
 export type NewConversationCompaction = Omit<ConversationCompaction, 'id' | 'createdAt' | 'revision'>
 
+type ChatDatabase = Awaited<ReturnType<typeof getDb>>
+const compactionSchema = new WeakMap<ChatDatabase, Promise<void>>()
+
 export async function initConversationCompactionsDb() {
   const db = await getDb()
+  let schema = compactionSchema.get(db)
+  if (!schema) {
+    schema = createCompactionSchema(db).catch(error => {
+      compactionSchema.delete(db)
+      throw error
+    })
+    compactionSchema.set(db, schema)
+  }
+  return schema
+}
+
+async function createCompactionSchema(db: ChatDatabase) {
   await db.execute(`
     create table if not exists conversation_compactions (
       id integer primary key autoincrement,
@@ -34,21 +49,18 @@ export async function initConversationCompactionsDb() {
       summaryTokenCount integer not null,
       model text not null,
       promptVersion integer not null,
+      retainedTurnCount integer not null default 0,
+      prunedToolResultCount integer not null default 0,
+      prunedToolTokenCount integer not null default 0,
       revision integer not null,
       createdAt integer not null
     )
   `)
-  for (const column of [
-    'retainedTurnCount integer not null default 0',
-    'prunedToolResultCount integer not null default 0',
-    'prunedToolTokenCount integer not null default 0',
-  ]) {
-    try {
-      await db.execute(`alter table conversation_compactions add column ${column}`)
-    } catch {
-      // Idempotent migration.
-    }
-  }
+  await ensureChatColumns('conversation_compactions', {
+    retainedTurnCount: 'integer not null default 0',
+    prunedToolResultCount: 'integer not null default 0',
+    prunedToolTokenCount: 'integer not null default 0',
+  })
   await db.execute(`
     create index if not exists idx_conversation_compactions_latest
     on conversation_compactions(conversationId, revision desc)

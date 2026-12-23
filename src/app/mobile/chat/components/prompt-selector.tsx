@@ -11,6 +11,8 @@ import {
   DrawerContent,
   DrawerHeader,
   DrawerTitle,
+  DrawerTrigger,
+  DrawerClose,
 } from "@/components/ui/drawer"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +61,7 @@ function PromptListContent({
 
 export function PromptSelector() {
   const { promptList, currentPrompt, initPromptData, setCurrentPrompt } = usePromptStore()
+  const common = useTranslations('common')
   const [open, setOpen] = useState(false)
   const t = useTranslations('record.chat.input.promptSelect')
   const tTools = useTranslations('record.chat.input.toolsMenu')
@@ -74,32 +77,31 @@ export function PromptSelector() {
   }
 
   return (
-    <>
-      <ChatToolItem
-        icon={Drama}
-        title={tTools('prompt.title')}
-        description={tTools('prompt.description')}
-        value={<span title={currentPrompt?.title}>{currentPrompt?.title || '-'}</span>}
-        onClick={() => setOpen(true)}
-      />
-
-      <Drawer open={open} onOpenChange={setOpen}>
-        <DrawerContent className="max-h-[70vh]">
-          <DrawerHeader>
-            <DrawerTitle>{t('tooltip')}</DrawerTitle>
-          </DrawerHeader>
-          <div className="p-4">
-            <PromptListContent
-              promptList={promptList.map(({ id, title }) => ({ id, title }))}
-              currentPromptId={currentPrompt?.id}
-              onSelect={async (id) => {
-                await promptSelectChangeHandler(id)
-                setOpen(false)
-              }}
-            />
-          </div>
-        </DrawerContent>
-      </Drawer>
-    </>
+    <Drawer open={open} onOpenChange={setOpen}>
+      <DrawerTrigger asChild>
+        <ChatToolItem
+          icon={Drama}
+          title={tTools('prompt.title')}
+          description={tTools('prompt.description')}
+          value={<span title={currentPrompt?.title}>{currentPrompt?.title || '-'}</span>}
+        />
+      </DrawerTrigger>
+      <DrawerContent aria-describedby={undefined} className="max-h-[70vh]">
+        <DrawerHeader className="flex-row items-center gap-2 py-2">
+          <DrawerTitle className="min-w-0 flex-1 text-start">{t('tooltip')}</DrawerTitle>
+          <DrawerClose className="mobile-picker-done">{common('done')}</DrawerClose>
+        </DrawerHeader>
+        <div className="mobile-panel-end p-4">
+          <PromptListContent
+            promptList={promptList.map(({ id, title }) => ({ id, title }))}
+            currentPromptId={currentPrompt?.id}
+            onSelect={async (id) => {
+              await promptSelectChangeHandler(id)
+              setOpen(false)
+            }}
+          />
+        </div>
+      </DrawerContent>
+    </Drawer>
   )
 }

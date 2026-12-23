@@ -12,7 +12,8 @@ export function MarkText({chat}: {chat: Chat}) {
 
   const { currentTagId, fetchTags, getCurrentTag } = useTagStore()
   const { fetchMarks, marks } = useMarkStore()
-  const { updateInsert, chats } = useChatStore()
+  const updateInsert = useChatStore(state => state.updateInsert)
+  const chats = useChatStore(state => state.chats)
   const t = useTranslations('record.queue')
 
   const previous = chats[chats.findIndex(item => item.id === chat.id) - 1]

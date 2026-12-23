@@ -1,10 +1,14 @@
 'use client'
 
+import { MobileLoading, MobileState } from '@/app/mobile/components/mobile-feedback'
+import { useMobileChatSession } from '@/contexts/mobile-chat-session'
+import { listTextSizes } from '@/contexts/text-size-context'
+import { useMobileSearch } from '@/stores/mobile-search'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import React from 'react'
 import useChatStore, { currentArchivedConversation } from '@/stores/chat'
-import useTagStore from '@/stores/tag'
-import { BotMessageSquare, ChevronDown, X, Loader2, QuoteIcon } from 'lucide-react'
+import { onForegroundIdle } from '@/app/mobile/foreground'
+import { ArrowDown, BotMessageSquare, ChevronDown, X, Loader2, QuoteIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Chat } from '@/db/chats'
 import type { RagSourceDetail } from '@/types/knowledge'
@@ -28,6 +32,7 @@ import { AgentExecutionStatus } from './agent-execution-status'
 import { AgentPanelWithRag } from './agent-panel-with-rag'
 import { CreatedConversations } from './created-conversations'
 import { groupScheduledMessages, ScheduledMessage } from './scheduled-message'
+import { previewEditorImage } from '@/stores/mobile-preview'
 import { ChatImages } from "./chat-images"
 import {
   buildChatImageContext,
@@ -35,7 +40,9 @@ import {
   serializeChatImageAnalyses,
   type PersistedChatImageAnalysis,
 } from '@/lib/chat-image-context'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useMobileChatScroll, type ReadingPositions } from './use-mobile-chat-scroll'
+import { useIsMobileApp, useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { parsePersistedChatAttachments } from '@/lib/chat-attachments'
 import { ChatAttachmentSummary } from './chat-file-attachments'
@@ -77,20 +84,83 @@ interface DisplayedConversationCompaction {
 
 type HistoryTarget = Events['chat-history-focus']
 
-function ChatViewport({ chats, children }: { chats: Chat[]; children: React.ReactNode }) {
+const HISTORY_PAGE_SIZE = 20
+
+// Keep the store complete for AI context and export. A growing reply or a
+// new send must not push already mounted messages out of the viewport.
+function useChatHistoryWindow(
+  chats: Chat[], conversationId: number | null, placeholderSequence: number,
+  savedId: string | undefined, focusedId: number | null,
+) {
+  const reset = useInputsChanged([conversationId, placeholderSequence, chats.length > 0], true)
+  const focusChanged = useInputsChanged([focusedId])
+  const [historyStart, setHistoryStart] = useState(0)
+  const newestPage = Math.max(0, chats.length - HISTORY_PAGE_SIZE)
+  let start = reset ? newestPage : Math.min(historyStart, newestPage)
+  if (reset || focusChanged) {
+    const destination = focusedId ?? (reset && savedId ? Number(savedId) : undefined)
+    if (destination !== undefined) {
+      const index = chats.findIndex(chat => chat.id === destination)
+      if (index >= 0) start = Math.min(start, Math.max(0, index - HISTORY_PAGE_SIZE))
+    }
+  }
+  if (start !== historyStart) setHistoryStart(start)
+  const loadEarlier = useCallback(() => setHistoryStart(Math.max(0, start - HISTORY_PAGE_SIZE)), [start])
+  const visibleChats = useMemo(() => start ? chats.slice(start) : chats, [chats, start])
+  return { visibleChats, loadEarlier: start > 0 ? loadEarlier : undefined }
+}
+
+function ChatViewport({ chats, children, positions, positionKey, streaming, target, onHighlight, loadEarlier }: {
+  loadEarlier?: () => void
+  chats: Chat[]
+  children: React.ReactNode
+  positions: ReadingPositions
+  positionKey: string | null
+  streaming: boolean
+  target: HistoryTarget | null
+  onHighlight: (id: number | null) => void
+}) {
+  const mobile = useIsMobileApp()
+  const session = useMobileChatSession()
+  const desktopScale = useSettingStore(state => mobile ? 100 : state.contentTextScale)
+  const scale = Number.isFinite(desktopScale) && desktopScale >= 75 && desktopScale <= 150 ? desktopScale : 100
+  const bodySize = mobile ? (listTextSizes.get(session?.textSize ?? 'sm') ?? 14) : 16 * scale / 100
+  const t = useTranslations('record.chat')
+  const hasMessages = chats.length > 0
+  const { viewport, resume, jump } = useMobileChatScroll(mobile && hasMessages, positions, positionKey, loadEarlier)
   const { scrollToEnd } = useMessageScroller()
   const { end: canScrollDown } = useMessageScrollerScrollable()
   const previousCount = useRef(chats.length)
   const followFrame = useRef<number | null>(null)
 
-  // 只在追加用户消息时主动恢复跟随。流式更新和后台任务沿用当前阅读位置。
+  // A page of collapsed schedule runs may not fill the viewport. In that
+  // case there is no upward scroll gesture to request the preceding page.
+  useEffect(() => {
+    const view = viewport.current
+    if (!view || !loadEarlier) return
+    const observer = new ResizeObserver(() => {
+      if (view.clientHeight && view.scrollHeight <= view.clientHeight + 8) loadEarlier()
+    })
+    observer.observe(view)
+    if (view.firstElementChild) observer.observe(view.firstElementChild)
+    return () => observer.disconnect()
+  }, [loadEarlier, viewport])
+
+  // Mobile follows the send gesture. A queued follow-up can reach the list
+  // much later, after the reader has already scrolled back up.
+  useEffect(() => {
+    if (!mobile) return
+    emitter.on('mobile-chat-follow', resume)
+    return () => emitter.off('mobile-chat-follow', resume)
+  }, [mobile, resume])
+
   useLayoutEffect(() => {
     const from = previousCount.current
     previousCount.current = chats.length
-    if (chats.length > from && chats.slice(from).some(chat => chat.role === 'user' && chat.type === 'chat')) {
+    if (!mobile && chats.length > from && chats.slice(from).some(chat => chat.role === 'user' && chat.type === 'chat')) {
       scrollToEnd()
     }
-  }, [chats, scrollToEnd])
+  }, [chats, mobile, scrollToEnd])
 
   const cancelFollow = useCallback(() => {
     if (followFrame.current === null) return
@@ -110,22 +180,53 @@ function ChatViewport({ chats, children }: { chats: Chat[]; children: React.Reac
   }
 
   return (
-    <MessageScrollerViewport
-      id="chats-wrapper"
-      className="overflow-x-hidden p-4"
-      onScroll={cancelFollow}
-      onWheel={followIfStationary}
-      onTouchMove={followIfStationary}
-      onKeyDown={event => {
-        if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) && !event.shiftKey) followIfStationary()
-      }}
-    >
-      {children}
-    </MessageScrollerViewport>
+    <>
+      <MessageScrollerViewport
+        id="chats-wrapper"
+        style={{ '--chat-body-size': `${bodySize}px` } as React.CSSProperties}
+        ref={viewport}
+        aria-label={t('messageList')}
+        className="overflow-x-hidden p-4"
+        preserveScrollOnPrepend
+        onScroll={mobile ? undefined : ({ currentTarget: view }) => {
+          cancelFollow()
+          if (loadEarlier && view.scrollTop <= 320 && view.scrollHeight - view.clientHeight - view.scrollTop > 8) {
+            loadEarlier()
+          }
+        }}
+        onWheel={mobile ? undefined : followIfStationary}
+        onTouchMove={mobile ? undefined : followIfStationary}
+        onKeyDown={event => {
+          if (!mobile && ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) && !event.shiftKey) followIfStationary()
+        }}
+      >
+        {children}
+      </MessageScrollerViewport>
+      {mobile && hasMessages && (
+        <MessageScrollerButton
+          aria-label={t('jumpToLatest')}
+          size={streaming ? 'default' : 'icon'}
+          className="bottom-2 z-10 h-11 rounded-full border bg-background shadow-sm motion-reduce:transition-none"
+          onPointerDown={event => event.preventDefault()}
+          onClick={event => {
+            event.preventDefault()
+            mobileHaptic('selection')
+            window.getSelection()?.removeAllRanges()
+            resume()
+          }}
+        >
+          <ArrowDown />
+          {streaming && <span className="text-xs">{t('replyInProgress')}</span>}
+        </MessageScrollerButton>
+      )}
+      {!mobile && <MessageScrollerButton behavior={streaming ? 'auto' : 'smooth'} />}
+      <ChatHistoryFocus target={target} onHighlight={onHighlight} jump={mobile ? jump : undefined} />
+    </>
   )
 }
 
-function ChatHistoryFocus({ target, onHighlight }: {
+function ChatHistoryFocus({ target, onHighlight, jump }: {
+  jump?: (id: string) => boolean
   target: HistoryTarget | null
   onHighlight: (id: number | null) => void
 }) {
@@ -135,7 +236,7 @@ function ChatHistoryFocus({ target, onHighlight }: {
     if (!target) return
     const { conversationId, chatId } = target
     const scrollToMatch = () => useChatStore.getState().currentConversationId === conversationId
-      && scrollToMessage(String(chatId), { align: 'start' })
+      && (jump ? jump(String(chatId)) : scrollToMessage(String(chatId), { align: 'start' }))
     // 在命中的报告拆组、展开并挂载后，再等待滚动容器完成默认定位。
     let frame: number
     let timer: number | undefined
@@ -157,33 +258,66 @@ function ChatHistoryFocus({ target, onHighlight }: {
       window.clearTimeout(timer)
       onHighlight(null)
     }
-  }, [target, onHighlight, scrollToMessage])
+  }, [target, onHighlight, scrollToMessage, jump])
 
   return null
 }
 
 const ChatContent = React.memo(function ChatContent() {
-  const { chats, init, agentState, loading, currentConversationId, placeholderSequence } = useChatStore()
+  const chats = useChatStore(state => state.chats)
+  const init = useChatStore(state => state.init)
+  const running = useChatStore(state => state.agentState.isRunning)
+  const activeChatId = useChatStore(state => state.agentState.activeChatId)
+  const loading = useChatStore(state => state.loading)
+  const currentConversationId = useChatStore(state => state.currentConversationId)
+  const placeholderSequence = useChatStore(state => state.placeholderSequence)
   const archived = !!useChatStore(currentArchivedConversation)
-  const { currentTagId } = useTagStore()
+  const mobile = useIsMobileApp()
+  const session = useMobileChatSession()
+  const [localPositions] = useState<ReadingPositions>(() => new Map())
+  const positions = session?.positions ?? localPositions
+  const workspaceKey = useSettingStore(state => state.workspacePath)
+  const positionKey = currentConversationId ? JSON.stringify([workspaceKey, currentConversationId]) : null
   const t = useTranslations()
-  const [searchTarget, setSearchTarget] = useState<HistoryTarget | null>(null)
+  // A result opened outside Chat can arrive before the event listener mounts.
+  const [searchTarget, setSearchTarget] = useState<HistoryTarget | null>(() => {
+    const focus = useMobileSearch.getState().destination?.focus
+    return focus?.conversationId === currentConversationId ? focus ?? null : null
+  })
   const [highlightedChatId, setHighlightedChatId] = useState<number | null>(null)
   const target = searchTarget?.conversationId === currentConversationId ? searchTarget : null
   const focusedChatId = target?.chatId ?? null
-  const rows = useMemo(() => groupScheduledMessages(chats, focusedChatId), [chats, focusedChatId])
+  const { visibleChats, loadEarlier } = useChatHistoryWindow(
+    chats, currentConversationId, placeholderSequence,
+    positionKey ? positions.get(positionKey)?.id : undefined, focusedChatId,
+  )
+  const rows = useMemo(() => groupScheduledMessages(visibleChats, focusedChatId), [visibleChats, focusedChatId])
   const [compactionRunning, setCompactionRunning] = useState(false)
   const [latestCompaction, setLatestCompaction] = useState<DisplayedConversationCompaction | null>(null)
   const [expandedCompactionRevision, setExpandedCompactionRevision] = useState<number | null>(null)
 
+  const [readStatus, setReadStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [readAttempt, setReadAttempt] = useState(0)
   useEffect(() => {
-    init(currentTagId)
-  }, [currentTagId, init])
+    let current = true
+    void init().then(() => {
+      if (current) setReadStatus('ready')
+    }).catch(error => {
+      if (!current) return
+      console.error('Could not restore conversation', error)
+      setReadStatus('failed')
+    })
+    return () => { current = false }
+  }, [init, readAttempt])
 
   useEffect(() => {
     emitter.on('chat-history-focus', setSearchTarget)
     return () => emitter.off('chat-history-focus', setSearchTarget)
   }, [])
+
+  if (useInputsChanged([currentConversationId, placeholderSequence]) && readStatus === 'failed') {
+    setReadStatus('ready')
+  }
 
   if (useInputsChanged([currentConversationId])) {
     setSearchTarget(current => current?.conversationId === currentConversationId ? current : null)
@@ -286,7 +420,7 @@ const ChatContent = React.memo(function ChatContent() {
   const shouldShowLoading = useMemo(() => {
     if (!loading) return false
     if (compactionRunning) return false
-    if (agentState.isRunning) return false
+    if (running) return false
 
     const lastChat = chats[chats.length - 1]
     // 如果最后一个消息是 system 角色且有内容或思考内容，说明 AI 已经开始输出了
@@ -295,24 +429,25 @@ const ChatContent = React.memo(function ChatContent() {
     }
 
     return true
-  }, [loading, compactionRunning, agentState.isRunning, chats])
+  }, [loading, compactionRunning, running, chats])
 
-  const workspaceKey = useSettingStore(state => state.workspacePath)
   const fileTree = useArticleStore(state => state.fileTree)
-  const latestNoteReplyId = chats.findLast(chat => chat.role === 'system' && chat.agentHistory
+  const latestNoteReplyId = visibleChats.findLast(chat => chat.role === 'system' && chat.agentHistory
     && (/\.md/i.test(chat.content ?? '') || /\.md/i.test(chat.uiBlocks ?? '')))?.id
   const [workspaceNotes, setWorkspaceNotes] = useState<(ChatWorkspaceNotes & { workspaceKey: string })>()
   useEffect(() => {
     if (latestNoteReplyId === undefined) return
-    let active = true
-    void (async () => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const loadNotes = async () => {
       const workspace = await getWorkspacePath()
+      if (signal.aborted) return
       const identity = getSkillWorkspaceIdentity(workspace)
-      const files = await getAllMarkdownFiles(false, true)
-      if (!active) return
+      const files = await getAllMarkdownFiles(false, true, { signal, onReadError: () => undefined })
+      if (signal.aborted) return
       const fingerprint = await fingerprintWorkspaceIdentity(identity)
       const currentIdentity = getSkillWorkspaceIdentity(await getWorkspacePath())
-      if (!active || currentIdentity !== identity || useSettingStore.getState().workspacePath !== workspaceKey) return
+      if (signal.aborted || currentIdentity !== identity || useSettingStore.getState().workspacePath !== workspaceKey) return
       const links = createWorkspaceNoteLinks(files.map(file => file.relativePath))
       setWorkspaceNotes(previous => {
         if (previous?.workspaceKey === workspaceKey && previous.fingerprint === fingerprint
@@ -320,22 +455,36 @@ const ChatContent = React.memo(function ChatContent() {
           && links.notes.every((path, index) => path === previous.links.notes[index])) return previous
         return { workspaceKey, links, fingerprint, revision: (previous?.revision ?? 0) + 1 }
       })
-    })().catch(() => {
-      if (active) setWorkspaceNotes(undefined)
+    }
+    const cancel = onForegroundIdle(() => {
+      void loadNotes().catch(() => {
+        if (!signal.aborted) setWorkspaceNotes(undefined)
+      })
     })
-    return () => { active = false }
+    return () => {
+      controller.abort()
+      cancel()
+    }
   }, [workspaceKey, fileTree, latestNoteReplyId])
   const notes = workspaceNotes?.workspaceKey === workspaceKey ? workspaceNotes : undefined
 
   return (
     <MessageScrollerProvider
       key={currentConversationId ?? `draft-${placeholderSequence}`}
-      autoScroll
-      defaultScrollPosition="end"
+      autoScroll={!mobile}
+      defaultScrollPosition={mobile && !chats.length ? 'start' : 'end'}
       scrollMargin={16}
     >
       <MessageScroller className="flex-1">
-        <ChatViewport chats={chats}>
+        <ChatViewport
+          chats={chats}
+          positions={positions}
+          positionKey={positionKey}
+          loadEarlier={loadEarlier}
+          streaming={loading || running}
+          target={target}
+          onHighlight={setHighlightedChatId}
+        >
           <MessageScrollerContent
             className={cn("items-end gap-3", chats.length === 0 && "h-full")}
             spacerClassName="shrink-0"
@@ -353,7 +502,7 @@ const ChatContent = React.memo(function ChatContent() {
                     <ScheduledMessage
                       chat={chat}
                       record={record}
-                      running={record.status === 'running' && loading && (agentState.activeChatId === chat.id || chats.at(-1)?.id === chat.id)}
+                      running={record.status === 'running' && loading && (activeChatId === chat.id || chats.at(-1)?.id === chat.id)}
                       expanded={Boolean(latest)}
                       focused={focusedChatId === chat.id}
                       onDismissFocus={() => setSearchTarget(null)}
@@ -404,7 +553,16 @@ const ChatContent = React.memo(function ChatContent() {
               </React.Fragment>
             )) : (
               <MessageScrollerItem className="flex min-h-full w-full flex-1">
-                <ChatEmpty />
+                {readStatus === 'loading' ? (
+                  mobile ? <MobileLoading layout="history" /> : <Loader2 className="m-auto size-5 animate-spin text-muted-foreground" />
+                ) : mobile && readStatus === 'failed' ? (
+                  <div className="w-full">
+                    <MobileState kind="error" title={t('mobileFeedback.history')} onAction={() => {
+                      setReadStatus('loading')
+                      setReadAttempt(value => value + 1)
+                    }} />
+                  </div>
+                ) : <ChatEmpty />}
               </MessageScrollerItem>
             )}
 
@@ -433,8 +591,6 @@ const ChatContent = React.memo(function ChatContent() {
             )}
           </MessageScrollerContent>
         </ChatViewport>
-        <MessageScrollerButton behavior={loading || agentState.isRunning ? 'auto' : 'smooth'} />
-        <ChatHistoryFocus target={target} onHighlight={setHighlightedChatId} />
       </MessageScroller>
     </MessageScrollerProvider>
   )
@@ -442,14 +598,33 @@ const ChatContent = React.memo(function ChatContent() {
 ChatContent.displayName = 'ChatContent'
 
 const MessageWrapper = React.memo(function MessageWrapper({ chat, children, archived }: { chat: Chat, children: React.ReactNode, archived: boolean }) {
-  const { deleteChat } = useChatStore()
+  const deleteChat = useChatStore(state => state.deleteChat)
   const [showActions, setShowActions] = useState(false)
+  const mobileApp = useIsMobileApp()
   const isMobile = useIsMobile()
   const t = useTranslations('common')
 
   const handleDelete = useCallback(() => {
     deleteChat(chat.id)
   }, [chat.id, deleteChat])
+
+  function toggleActions(event: React.MouseEvent) {
+    if (!isMobile || event.defaultPrevented || !(event.target instanceof Element)
+      || event.target.closest('button, a, input, textarea, select, summary, [role="button"], [contenteditable], pre, [data-message-actions]')
+      || window.getSelection()?.isCollapsed === false) return
+    if (mobileApp && event.target instanceof HTMLImageElement && event.currentTarget instanceof HTMLElement) {
+      previewEditorImage(event.currentTarget, event.target)
+      return
+    }
+    setShowActions(previous => !previous)
+  }
+
+  function toggleWithKeyboard(event: React.KeyboardEvent) {
+    if (!isMobile || event.target !== event.currentTarget || event.repeat
+      || (event.key !== 'Enter' && event.key !== ' ')) return
+    event.preventDefault()
+    setShowActions(previous => !previous)
+  }
 
   // Keep controls outside the inverse bubble and reserve their space on hover.
   if (chat.role === 'user') {
@@ -466,12 +641,12 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children, arch
         >
           <div className="min-w-0 max-w-full rounded-2xl bg-foreground px-4 py-3 text-sm leading-6 wrap-break-word text-background"
             tabIndex={0}
-            onClick={() => {
-              if (isMobile) setShowActions(previous => !previous)
-            }}>
+            data-message-bubble=""
+            onClick={toggleActions}
+            onKeyDown={toggleWithKeyboard}>
             {children}
           </div>
-          <div className={cn('flex min-h-6 max-w-full flex-wrap items-center justify-end gap-0.5 text-muted-foreground transition-opacity motion-reduce:transition-none',
+          <div data-message-actions="user" className={cn('flex min-h-6 max-w-full flex-wrap items-center justify-end gap-0.5 text-muted-foreground transition-opacity motion-reduce:transition-none',
             showActions ? 'opacity-100' : 'pointer-events-none opacity-0',
             !isMobile && 'group-focus-within/user-message:pointer-events-auto group-focus-within/user-message:opacity-100')}
             onClick={event => event.stopPropagation()}>
@@ -490,13 +665,10 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children, arch
   return (
     <div className="group/assistant-message flex w-full min-w-0"
       data-actions-visible={isMobile && showActions}
-      onClick={event => {
-        if (!isMobile || !(event.target instanceof Element)
-          || event.target.closest('button, a, input, textarea, select, [role="button"]')
-          || window.getSelection()?.isCollapsed === false) return
-        setShowActions(previous => !previous)
-      }}>
-      <div className='text-sm leading-6 flex-1 word-break min-w-0 overflow-hidden [&_[data-slot=card]]:ring-inset'>
+      tabIndex={isMobile ? 0 : undefined}
+      onKeyDown={toggleWithKeyboard}
+      onClick={toggleActions}>
+      <div data-message-reply="" className='text-sm leading-6 flex-1 word-break min-w-0 overflow-hidden [&_[data-slot=card]]:ring-inset'>
         {children}
         <PluginChatMessageActions conversationId={chat.conversationId} messageId={chat.id} role={chat.role} messageType={chat.type} />
       </div>
@@ -507,33 +679,31 @@ MessageWrapper.displayName = 'MessageWrapper'
 
 const Message = React.memo(function Message({ chat, workspaceNotes, archived }: { chat: Chat; workspaceNotes?: ChatWorkspaceNotes; archived: boolean }) {
   const t = useTranslations()
-  const { chats, deleteChat, getMcpToolCallsByChatId, loading, agentState, saveChat } = useChatStore()
+  const deleteChat = useChatStore(state => state.deleteChat)
+  const saveChat = useChatStore(state => state.saveChat)
+  const calls = useChatStore(state => state.mcpToolCalls)
+  const loading = useChatStore(state => state.loading && state.chats.at(-1)?.id === chat.id)
+  // Only the active reply needs per-token state. Completed rows read their
+  // persisted content and should stay memoized as the reply grows.
+  const agentState = useChatStore(state => chat.role === 'system' && state.agentState.activeChatId === chat.id
+    ? state.agentState : undefined)
   const content = chat.content
-  const isActiveAgentMessage = chat.role === 'system' && agentState.activeChatId === chat.id
-  const hasCreatedConversation = (isActiveAgentMessage && agentState.toolCalls.some(call => call.toolName === 'conversation_create'))
+  const hasCreatedConversation = agentState?.toolCalls.some(call => call.toolName === 'conversation_create')
     || chat.agentHistory?.includes('conversation_create')
-  const latestChatId = chats[chats.length - 1]?.id
-  const isLatestSystemMessage = chat.role === 'system' && latestChatId === chat.id
-  const isGeneratingMessage = chat.role === 'system' && (
-    (loading && isLatestSystemMessage) ||
-    (isActiveAgentMessage && agentState.isRunning)
-  )
-  const liveAgentContent = isActiveAgentMessage && agentState.isFinalAnswerMode
-    ? agentState.finalAnswerContent
-    : undefined
+  const isGeneratingMessage = chat.role === 'system' && (loading || !!agentState?.isRunning)
+  const liveAgentContent = agentState?.isFinalAnswerMode ? agentState.finalAnswerContent : undefined
   const hasLiveAgentTrace = Boolean(
-    agentState.completedSteps?.length ||
-    agentState.traceEvents?.some((event) => event.type !== 'final') ||
-    agentState.pendingConfirmation
+    agentState?.completedSteps?.length ||
+    agentState?.traceEvents?.some(event => event.type !== 'final') ||
+    agentState?.pendingConfirmation
   )
-  const isLiveAgentVisible = isActiveAgentMessage && (agentState.isRunning || agentState.isFinalAnswerMode || hasLiveAgentTrace)
+  const isLiveAgentVisible = agentState && (agentState.isRunning || agentState.isFinalAnswerMode || hasLiveAgentTrace)
   // Streaming agent text belongs to its model item in the timeline. Only the
   // completed reply (or a structured response preview) belongs below it.
-  const isStreamingAgentTimeline = isLiveAgentVisible && agentState.isRunning
+  const isStreamingAgentTimeline = isLiveAgentVisible && agentState?.isRunning
   const artifacts = useMemo(() => getAgentArtifactPaths(
-    chat.agentHistory,
-    isActiveAgentMessage ? agentState.toolCalls : undefined,
-  ), [chat.agentHistory, isActiveAgentMessage, agentState.toolCalls])
+    chat.agentHistory, agentState?.toolCalls,
+  ), [chat.agentHistory, agentState?.toolCalls])
 
   const handleRemoveClearContext = useCallback(() => {
     deleteChat(chat.id)
@@ -560,7 +730,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes, archived }: 
   }, [chat.ragSourceDetails])
 
   // 获取该消息关联的 MCP 工具调用
-  const mcpToolCalls = useMemo(() => getMcpToolCallsByChatId(chat.id), [chat.id, getMcpToolCallsByChatId])
+  const mcpToolCalls = useMemo(() => calls.filter(call => call.chatId === chat.id), [chat.id, calls])
 
   // 解析图片数组
   const images = useMemo(() => {
@@ -767,7 +937,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes, archived }: 
 
             {isLiveAgentVisible && (
               <div className="space-y-2">
-                {(agentState.isRunning || hasLiveAgentTrace) && (
+                {(agentState?.isRunning || hasLiveAgentTrace) && (
                   <AgentExecutionStatus chat={chat} />
                 )}
               </div>
@@ -787,7 +957,7 @@ const Message = React.memo(function Message({ chat, workspaceNotes, archived }: 
               <CreatedConversations
                 parentId={chat.conversationId}
                 agentHistory={chat.agentHistory}
-                toolCalls={isActiveAgentMessage ? agentState.toolCalls : undefined}
+                toolCalls={agentState?.toolCalls}
               >
                 {reply}
               </CreatedConversations>

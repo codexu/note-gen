@@ -11,7 +11,7 @@
   }
 }
 
-/* Keep chat typography proportional to the editor's 16px content-size baseline. */
+/* Keep chat headings proportional to the reader's chosen text size. */
 .streamdown-document [data-streamdown="heading-1"] {
   font-size: 2em;
 }

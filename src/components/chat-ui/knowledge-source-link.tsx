@@ -113,7 +113,7 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
     const mobile = pathname.startsWith('/mobile')
     if (target.type === 'record') {
       if (mobile) {
-        router.push(`/mobile/record/detail?id=${target.markId}`)
+        router.replace(`/mobile/record/detail?id=${target.markId}`)
         return true
       }
       const mark = await getMarkById(target.markId)
@@ -133,7 +133,7 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
       const project = await canvas.openProject(target.canvasId)
       if (!project || !current()) return false
       canvas.setPendingFocus({ canvasId: target.canvasId, nodeIds: target.nodeIds })
-      if (mobile) router.push(`/mobile/canvas/editor?id=${encodeURIComponent(target.canvasId)}`)
+      if (mobile) router.replace(`/mobile/canvas/editor?id=${encodeURIComponent(target.canvasId)}`)
       else {
         await useArticleStore.getState().addTab(createCanvasTab(project))
         if (!current()) return false
@@ -145,7 +145,7 @@ export function useKnowledgeSourceLink(source?: Source, fingerprint?: string | n
         createIfMissing: false, tabOpenMode: mobile ? undefined : tabOpenMode,
       })
       if (!current() || useArticleStore.getState().activeFilePath !== target.path) return false
-      if (mobile) router.push('/mobile/writing')
+      if (mobile) router.replace('/mobile/writing')
       else {
         await useSidebarStore.getState().showCenterPanel()
         if (revealInFileTree && current()) await revealChatNote(target.path)

@@ -64,7 +64,8 @@ export function NoteOutput({chat}: {chat: Chat}) {
     }
     setOpen(false)
     await loadFileTree()
-    router.push(isMobile ? '/mobile/writing' : '/core/article')
+    if (isMobile) router.replace('/mobile/writing')
+    else router.push('/core/article')
   }
 
   async function readArticleDir() {

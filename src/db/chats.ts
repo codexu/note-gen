@@ -1,4 +1,4 @@
-import { executeRecordTransaction, getDb } from "./index"
+import { ensureChatColumns, executeRecordTransaction, getDb } from "./index"
 import { insertActivityEvent } from './activity'
 import { truncateActivityText } from '@/lib/activity/events'
 import { readScheduleRecord } from '@/lib/chat-schedule/record'
@@ -88,186 +88,43 @@ export async function initChatsDb() {
       agentHistory text default null,
       thinking text default null,
       quoteData text default null,
-      uiBlocks text default null
+      uiBlocks text default null,
+      ragSourceDetails text,
+      condensedFrom text,
+      originalTokenCount integer,
+      originalMessageCount integer,
+      condensedAt integer,
+      condensedContent text,
+      conversationId integer,
+      syncId text,
+      syncUpdatedAt integer
     )
   `)
-  
-  // 迁移：为现有表添加 ragSources 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column ragSources text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-    // SQLite 会抛出 "duplicate column name" 错误
-  }
-  
-  // 迁移：为现有表添加 agentHistory 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column agentHistory text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
 
-  try {
-    await db.execute(`alter table chats add column uiBlocks text default null`)
-  } catch {
-    // Idempotent migration.
-  }
-  
-  // 迁移：为现有表添加 images 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column images text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
+  await ensureChatColumns('chats', {
+    ragSources: 'text', agentHistory: 'text', uiBlocks: 'text', images: 'text',
+    imageAnalyses: 'text', attachments: 'text', thinking: 'text', quoteData: 'text',
+    ragSourceDetails: 'text', condensedFrom: 'text', originalTokenCount: 'integer',
+    originalMessageCount: 'integer', condensedAt: 'integer', condensedContent: 'text',
+    conversationId: 'integer', syncId: 'text', syncUpdatedAt: 'integer',
+  })
 
-  // 迁移：保存图片识别状态和结果，供多轮对话继续引用
-  try {
-    await db.execute(`
-      alter table chats add column imageAnalyses text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：附件历史只保存可同步的展示信息，不保存本地路径
-  try {
-    await db.execute(`
-      alter table chats add column attachments text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-  
-  // 迁移：为现有表添加 thinking 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column thinking text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-  
-  // 迁移：为现有表添加 quoteData 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column quoteData text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 ragSourceDetails 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column ragSourceDetails text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 condensedFrom 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column condensedFrom text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 originalTokenCount 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column originalTokenCount integer default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 originalMessageCount 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column originalMessageCount integer default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 condensedAt 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column condensedAt integer default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 condensedContent 列（如果不存在）
-  try {
-    await db.execute(`
-      alter table chats add column condensedContent text default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  // 迁移：为现有表添加 conversationId 列（如果不存在）
-  // 注意：这个迁移已移到 conversations.ts 的 initConversationsDb 中执行
-  // 这里保留是为了向后兼容，如果 conversations 初始化失败，这里会确保列存在
-  try {
-    await db.execute(`
-      alter table chats add column conversationId integer default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
-
-  try {
-    await db.execute(`alter table chats add column syncId text default null`)
-  } catch {
-    // Idempotent migration.
-  }
-  try {
-    await db.execute(`alter table chats add column syncUpdatedAt integer default null`)
-  } catch {
-    // Idempotent migration.
-  }
-
-  const legacyChats = await db.select<Array<{
-    id: number
-    conversationId: number | null
-    createdAt: number
-    role: Role
-    type: ChatType
-    content: string | null
-  }>>(
-    `select id, conversationId, createdAt, role, type, content
-     from chats where syncId is null or syncUpdatedAt is null`,
-    []
-  )
-  for (const chat of legacyChats) {
-    const syncId = uuidv5(
-      JSON.stringify([
-        'chat',
-        chat.conversationId,
-        chat.id,
-        chat.createdAt,
-        chat.role,
-        chat.type,
-      ]),
-      LEGACY_CHAT_SYNC_NAMESPACE,
+  // An up-to-date database has no entries in this partial index. Do not
+  // scan message bodies and agent histories at every launch.
+  await db.execute(`create index if not exists idx_chats_missing_sync
+    on chats(id) where syncId is null or syncUpdatedAt is null`)
+  while (true) {
+    const legacy = await db.select<Pick<Chat, 'id' | 'conversationId' | 'createdAt' | 'role' | 'type'>[]>(
+      `select id, conversationId, createdAt, role, type from chats
+       where syncId is null or syncUpdatedAt is null order by id limit 256`
     )
-    await db.execute(
-      `update chats
-       set syncId = coalesce(syncId, $1), syncUpdatedAt = coalesce(syncUpdatedAt, createdAt)
-       where id = $2`,
-      [syncId, chat.id]
-    )
+    if (!legacy.length) break
+    await executeRecordTransaction(legacy.map(chat => ({
+      sql: `update chats set syncId = coalesce(syncId, $1), syncUpdatedAt = coalesce(syncUpdatedAt, createdAt, 0)
+        where id = $2 and (syncId is null or syncUpdatedAt is null)`,
+      values: [uuidv5(JSON.stringify(['chat', chat.conversationId, chat.id, chat.createdAt, chat.role, chat.type]),
+        LEGACY_CHAT_SYNC_NAMESPACE), chat.id],
+    })))
   }
   await db.execute(`create unique index if not exists idx_chats_sync_id on chats(syncId)`)
   await db.execute(`
@@ -361,7 +218,7 @@ export async function getChats(tagId: number) {
 export async function getChatsByConversation(conversationId: number) {
   const db = await getDb()
   const result = await db.select<Chat[]>(
-    "select * from chats where conversationId = $1 order by createdAt",
+    "select * from chats where conversationId = $1 order by createdAt, id",
     [conversationId]
   )
   return result

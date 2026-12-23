@@ -1,4 +1,4 @@
-import { executeRecordTransaction, getDb } from "./index"
+import { ensureChatColumns, executeRecordTransaction, getDb } from "./index"
 import { hasChatSchedule } from './chat-schedules'
 import { v4 as uuid, v5 as uuidv5 } from 'uuid'
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
@@ -56,7 +56,9 @@ export async function initConversationsDb() {
       messageCount integer default 0,
       isPinned integer default 0,
       archivedAt integer default null,
-      archiveUpdatedAt integer default null
+      archiveUpdatedAt integer default null,
+      syncId text,
+      syncUpdatedAt integer
     )
   `)
 
@@ -68,123 +70,62 @@ export async function initConversationsDb() {
     create index if not exists idx_conversations_updated on conversations(updatedAt desc)
   `)
 
-  // 检查并添加 conversationId 列到 chats 表
-  try {
-    await db.execute(`
-      alter table chats add column conversationId integer default null
-    `)
-  } catch {
-    // 如果列已存在，忽略错误
-  }
+  await ensureChatColumns('conversations', {
+    syncId: 'text', syncUpdatedAt: 'integer', archivedAt: 'integer', archiveUpdatedAt: 'integer',
+  })
+  await db.execute(`create index if not exists idx_conversations_history
+    on conversations(isPinned desc, updatedAt desc)`)
 
-  try {
-    await db.execute(`alter table conversations add column syncId text default null`)
-  } catch {
-    // Idempotent migration.
-  }
-  try {
-    await db.execute(`alter table conversations add column syncUpdatedAt integer default null`)
-  } catch {
-    // Idempotent migration.
-  }
-  const columns = await db.select<Array<{ name: string }>>('pragma table_info(conversations)')
-  for (const name of ['archivedAt', 'archiveUpdatedAt']) {
-    if (columns.some(column => column.name === name)) continue
-    try {
-      await db.execute(`alter table conversations add column ${name} integer default null`)
-    } catch (error) {
-      // 多个窗口可能同时初始化同一个数据库。
-      if (!String(error).toLowerCase().includes('duplicate column name')) throw error
-    }
-  }
-
-  // 先创建兼容旧数据的默认会话，再为所有会话补齐同步标识。
+  // initChatsDb has already installed the conversationId column and index.
   await migrateExistingChats()
-
-  const legacyConversations = await db.select<Array<{
-    id: number
-    title: string
-    createdAt: number
-  }>>(
-    `select id, title, createdAt
-     from conversations where syncId is null or syncUpdatedAt is null`,
-    []
-  )
-  for (const conversation of legacyConversations) {
-    const syncId = uuidv5(
-      JSON.stringify(['conversation', conversation.id, conversation.createdAt]),
-      LEGACY_CONVERSATION_SYNC_NAMESPACE,
+  await db.execute(`create index if not exists idx_conversations_missing_sync
+    on conversations(id) where syncId is null or syncUpdatedAt is null`)
+  while (true) {
+    const legacy = await db.select<Pick<Conversation, 'id' | 'createdAt'>[]>(
+      `select id, createdAt from conversations
+       where syncId is null or syncUpdatedAt is null order by id limit 256`
     )
-    await db.execute(
-      `update conversations
-       set syncId = coalesce(syncId, $1), syncUpdatedAt = coalesce(syncUpdatedAt, updatedAt)
-       where id = $2`,
-      [syncId, conversation.id]
-    )
+    if (!legacy.length) break
+    await executeRecordTransaction(legacy.map(item => ({
+      sql: `update conversations set syncId = coalesce(syncId, $1), syncUpdatedAt = coalesce(syncUpdatedAt, updatedAt, createdAt, 0)
+        where id = $2 and (syncId is null or syncUpdatedAt is null)`,
+      values: [uuidv5(JSON.stringify(['conversation', item.id, item.createdAt]), LEGACY_CONVERSATION_SYNC_NAMESPACE), item.id],
+    })))
   }
-  await db.execute(
-    `create unique index if not exists idx_conversations_sync_id on conversations(syncId)`
-  )
-
+  await db.execute('create unique index if not exists idx_conversations_sync_id on conversations(syncId)')
 }
 
-// 迁移现有聊天记录到默认会话
+// An indexed existence probe makes the normal startup path independent of
+// history size. Only pre-conversation databases need the aggregate and writes.
 async function migrateExistingChats() {
   const db = await getDb()
-
-  // 获取所有现有聊天记录
-  const allChats = await db.select<{ createdAt: number }[]>(
-    "select createdAt from chats order by createdAt",
-    []
-  )
-
-  // 如果没有聊天记录，不需要迁移
-  if (allChats.length === 0) {
-    return
-  }
-
-  // 检查是否有聊天记录没有 conversationId
-  const chatsWithoutConversation = await db.select<{ id: number }[]>(
-    "select id from chats where conversationId is null limit 1",
-    []
-  )
-
-  // 如果所有聊天记录都已经有 conversationId，不需要迁移
-  if (chatsWithoutConversation.length === 0) {
-    return
-  }
-
-  // 检查是否已经有默认会话
-  const existingConversations = await db.select<Conversation[]>(
-    "select * from conversations where title = '历史对话' and archivedAt is null limit 1",
-    []
-  )
-
-  let defaultConversationId: number
-
-  if (existingConversations.length === 0) {
-    // 创建历史会话
-    const firstChat = allChats[0]
-    const lastChat = allChats[allChats.length - 1]
-    const result = await db.execute(
-      "insert into conversations (title, createdAt, updatedAt, messageCount, isPinned) values ($1, $2, $3, $4, $5)",
-      ['历史对话', firstChat.createdAt, lastChat.createdAt, allChats.length, 0]
-    )
-    defaultConversationId = result.lastInsertId as number
-
-    // 更新所有现有聊天记录的 conversationId
-    await db.execute(
-      "update chats set conversationId = $1 where conversationId is null",
-      [defaultConversationId]
-    )
-  } else {
-    defaultConversationId = existingConversations[0].id
-    // 更新所有没有 conversationId 的聊天记录
-    await db.execute(
-      "update chats set conversationId = $1 where conversationId is null",
-      [defaultConversationId]
-    )
-  }
+  const orphan = await db.select<{ id: number }[]>('select id from chats where conversationId is null limit 1')
+  if (!orphan.length) return
+  await executeRecordTransaction([
+    {
+      sql: `insert into conversations (title, createdAt, updatedAt, messageCount, isPinned)
+            select '历史对话', min(createdAt), max(createdAt), count(*), 0
+            from chats where conversationId is null
+            having count(*) > 0 and not exists (
+              select 1 from conversations where title = '历史对话' and archivedAt is null
+            )`,
+      values: [],
+    },
+    {
+      sql: `update chats set conversationId = (
+              select id from conversations where title = '历史对话' and archivedAt is null order by id limit 1
+            ) where conversationId is null`,
+      values: [],
+    },
+    {
+      sql: `update conversations set messageCount = (
+              select count(*) from chats where conversationId = conversations.id
+            ) where id = (
+              select id from conversations where title = '历史对话' and archivedAt is null order by id limit 1
+            )`,
+      values: [],
+    },
+  ])
 }
 
 // 创建新会话

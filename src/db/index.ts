@@ -136,35 +136,69 @@ export const db = {
       database = null
       databaseLoading = null
       databaseInitialization = null
+      chatInitialization = null
     }
   },
 }
 
 let databaseInitialization: Promise<void> | null = null
 
+let chatInitialization: Promise<void> | null = null
+
+// A conversation needs its own migrations and sync clock, independently of
+// workspace indexing, activity backfill and the rest of application startup.
+async function initializeChatDatabases() {
+  const [chats, conversations, compactions, sync] = await Promise.all([
+    import('./chats'), import('./conversations'),
+    import('./conversation-compactions'), import('./conversation-sync-state'), getDb(),
+  ])
+  await chats.initChatsDb()
+  await conversations.initConversationsDb()
+  await compactions.initConversationCompactionsDb()
+  await sync.initConversationSyncStateDb()
+}
+
+export function initChatDatabases() {
+  chatInitialization ??= initializeChatDatabases().catch(error => {
+    chatInitialization = null
+    throw error
+  })
+  return chatInitialization
+}
+
+// Older databases may lack more than one column. Read the schema once,
+// and only tolerate a duplicate if a different window won the migration.
+export async function ensureChatColumns(
+  table: 'chats' | 'conversations' | 'conversation_compactions',
+  columns: Record<string, 'text' | 'integer' | 'integer not null default 0'>,
+) {
+  const db = await getDb()
+  const existing = await db.select<{ name: string }[]>(`pragma table_info(${table})`)
+  const names = new Set(existing.map(column => column.name))
+  for (const [name, definition] of Object.entries(columns)) {
+    if (names.has(name)) continue
+    try {
+      await db.execute(`alter table ${table} add column ${name} ${definition}`)
+    } catch (error) {
+      if (!String(error).toLowerCase().includes('duplicate column name')) throw error
+    }
+  }
+}
+
 async function initializeAllDatabases() {
-  // 引入各数据库初始化函数
-  const { initChatsDb } = await import('./chats');
+  await initChatDatabases()
   const { initMarksDb } = await import('./marks');
   const { initNotesDb } = await import('./notes');
   const { initTagsDb } = await import('./tags');
   const { initVectorDb } = await import('./vector');
-  const { initConversationsDb } = await import('./conversations');
   const { initMemoriesDb } = await import('./memories');
   const { initActivityDb } = await import('./activity');
   const { initCanvasesDb } = await import('./canvases');
-  const { initConversationCompactionsDb } = await import('./conversation-compactions');
-  const { initConversationSyncStateDb } = await import('./conversation-sync-state');
   const { initImageAnalysisCacheDb } = await import('./image-analysis-cache');
   const { initKnowledgeDb } = await import('./knowledge');
   const { initWikiDb } = await import('./wiki');
   const { initSelfHostedSyncDb } = await import('./self-hosted-sync');
 
-  // 执行初始化：先确保基础表存在，再做 conversations 对 chats 的迁移/补列。
-  await initChatsDb();
-  await initConversationsDb();
-  await initConversationCompactionsDb();
-  await initConversationSyncStateDb();
   await initImageAnalysisCacheDb();
   await initMarksDb();
   await initNotesDb();

@@ -1,6 +1,5 @@
 'use client'
 
-import useSettingStore from '@/stores/setting'
 import {
   type DragEvent,
   useCallback,
@@ -35,15 +34,15 @@ function isMacOS() {
 
 export default function ChatPreview({ text, streaming = false, containerClassName, artifacts, interactive = true, onDisplayComplete }: ChatPreviewProps) {
   const t = useTranslations('record.chat.messageControl')
-  const { contentTextScale } = useSettingStore()
   const streamdownTranslations = useMemo(() => ({
     copied: t('copied'),
     copyCode: t('copy'),
   }), [t])
-  const [displayedText, setDisplayedText] = useState('')
+  // Render existing history on the first frame. Only smooth incoming deltas.
+  const [displayedText, setDisplayedText] = useState(text)
   const animationRef = useRef<number | null>(null)
-  const displayedTextRef = useRef('')
-  const targetTextRef = useRef('')
+  const displayedTextRef = useRef(text)
+  const targetTextRef = useRef(text)
   const carryCharsRef = useRef(0)
   const lastFrameTimeRef = useRef<number | null>(null)
   const lastRenderTimeRef = useRef(0)
@@ -201,11 +200,11 @@ export default function ChatPreview({ text, streaming = false, containerClassNam
   }
 
   return (
-    <div className={cn('flex-1 max-w-[calc(100vw-30px)] md:max-w-[calc(100vw-440px)]', containerClassName)}>
+    <div data-chat-preview="" className={cn('flex-1 max-w-[calc(100vw-30px)] md:max-w-[calc(100vw-440px)]', containerClassName)}>
       <div
         className="w-full select-text"
         onDragStart={handleDragStart}
-        style={{ fontSize: `${(16 * contentTextScale) / 100}px` }}
+        style={{ fontSize: 'var(--chat-body-size, 16px)' }}
       >
         <StreamdownRenderer
           markdown={displayedText}

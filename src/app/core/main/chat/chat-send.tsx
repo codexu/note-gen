@@ -193,6 +193,7 @@ interface ChatSendProps {
     onFailure: (reason: 'unavailable' | 'retry') => void
   } | null;
   preparingAttachments?: boolean;
+  composing?: boolean;
   onSent?: () => void;
   linkedResource?: LinkedResource | null;
   attachedImages?: ImageAttachment[];
@@ -1472,6 +1473,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
   inputValue,
   guidedSend,
   preparingAttachments = false,
+  composing = false,
   onSent,
   linkedResource,
   attachedImages = [],
@@ -1489,10 +1491,8 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
 }, ref) => {
   const { primaryModel, agentPermissionMode } = useSettingStore()
   const { currentTagId } = useTagStore()
-  const {
-    loading,
-    linkedResourcePreview,
-  } = useChatStore()
+  const loading = useChatStore(state => state.loading)
+  const linkedResourcePreview = useChatStore(state => state.linkedResourcePreview)
   const t = useTranslations()
   const isMobile = useIsMobile()
   const { session: agentSession } = useChatAgentSession()
@@ -1548,7 +1548,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
 
   // 对话（Agent 模式）
   async function handleSubmit(overrideText?: string) {
-    if (preparingAttachments || controls.onboarding) return
+    if (composing || preparingAttachments || controls.onboarding) return
     if (overrideText === undefined && guidedSend !== undefined) {
       if (!guidedSend) return
       const result = await handleOnboardingSubmit(inputValue, guidedSend)
@@ -1633,6 +1633,11 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
         variant={dockStyle ? "ghost" : showStop ? "destructive" : "default"}
         size={dockStyle ? "icon" : "sm"}
         icon={showStop ? <Square className="fill-current" /> : <Send />}
+        onPointerDown={event => {
+          if (dockStyle && !composing && document.activeElement?.id === 'onboarding-chat-composer') {
+            event.preventDefault()
+          }
+        }}
         disabled={!showStop && (preparingAttachments || guidedSend === null || !primaryModel || !hasInput)}
         tooltipText={showStop
           ? t('record.chat.input.stop')
@@ -1643,7 +1648,7 @@ export const ChatSend = forwardRef<ChatSendHandle, ChatSendProps>(({
               : t('record.chat.input.send')}
         onClick={showStop ? handleStop : () => void handleSubmit()}
         buttonClassName={dockStyle ? cn(
-          "size-8 rounded-full border border-border/50 bg-[hsl(var(--component-active-bg))] text-foreground shadow-none hover:bg-[hsl(var(--component-active-bg))] hover:text-foreground",
+          "size-8 rounded-full bg-primary text-primary-foreground shadow-none hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground",
           showStop && "border-destructive bg-background text-destructive hover:bg-background hover:text-destructive"
         ) : undefined}
       />

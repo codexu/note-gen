@@ -317,6 +317,12 @@ pub fn run() {
             storefront::get_app_storefront_country_code,
             printing::print_webview,
             mobile_system_bars::set_mobile_system_bars,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_system_bars::mobile_haptic,
+            #[cfg(target_os = "android")]
+            mobile_system_bars::set_android_back_enabled,
+            #[cfg(target_os = "android")]
+            mobile_system_bars::background_android_task,
             system_trash::move_paths_to_trash,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             open_developer_tools,

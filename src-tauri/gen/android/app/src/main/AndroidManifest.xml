@@ -21,6 +21,7 @@
     android:usesCleartextTraffic="${usesCleartextTraffic}">
     <activity
       android:name=".MainActivity"
+      android:enableOnBackInvokedCallback="true"
       android:label="NoteGen"
       android:exported="true"
       android:launchMode="singleTask"

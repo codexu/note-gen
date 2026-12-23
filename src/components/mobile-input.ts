@@ -39,6 +39,8 @@ function scrollDelta(top: number, bottom: number, start: number, end: number) {
 // Only scroll input containers. scrollIntoView can also pan the document,
 // the cached route, or the transformed surface of a canvas.
 export function revealMobileInput(field: HTMLElement, viewportTop: number, viewportBottom: number) {
+  const layer = field.closest('[role="dialog"], [role="alertdialog"]')
+  if (layer?.closest('[data-state="closed"], [aria-hidden="true"], [inert]')) return
   const rect = field.getBoundingClientRect()
   if (!rect.height || !field.clientWidth) return
   let { top, bottom } = rect
@@ -60,7 +62,7 @@ export function revealMobileInput(field: HTMLElement, viewportTop: number, viewp
   }
   if (textarea && textarea.scrollHeight > textarea.clientHeight) measureCaret()
 
-  for (let parent = field.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+  for (let parent = field.parentElement; parent && parent !== document.body && parent !== layer?.parentElement; parent = parent.parentElement) {
     if (parent.classList.contains('react-flow')) break
     if (parent.scrollHeight <= parent.clientHeight) continue
     const style = getComputedStyle(parent)
@@ -68,9 +70,9 @@ export function revealMobileInput(field: HTMLElement, viewportTop: number, viewp
     const bounds = parent.getBoundingClientRect()
     let start = bounds.top + (parseFloat(style.scrollPaddingTop) || 0)
     let end = bounds.bottom - (parseFloat(style.scrollPaddingBottom) || 0)
-    if (parent.dataset.slot === 'drawer-scroll-area') {
-      const header = parent.querySelector<HTMLElement>('[data-slot="drawer-header"]')
-      const footer = parent.querySelector<HTMLElement>('[data-slot="drawer-footer"]')
+    if (parent === layer || parent.dataset.slot === 'drawer-scroll-area') {
+      const header = parent.querySelector<HTMLElement>('[data-slot="drawer-header"], [data-slot="dialog-header"], [data-slot="sheet-header"]')
+      const footer = parent.querySelector<HTMLElement>('[data-slot="drawer-footer"], [data-slot="dialog-footer"], [data-slot="sheet-footer"], [data-slot="alert-dialog-footer"]')
       if (header && !header.contains(field) && getComputedStyle(header).position === 'sticky') {
         start = Math.max(start, header.getBoundingClientRect().bottom)
       }

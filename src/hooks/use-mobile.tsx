@@ -63,6 +63,11 @@ export function useIsMobileApp() {
   return React.useContext(MobileModeContext) === true
 }
 
+// Unlike the app mode, viewport width still changes on tablets and rotation.
+export function useIsNarrowViewport() {
+  return React.useSyncExternalStore(subscribeToMobileViewport, getMobileSnapshot, getServerMobileSnapshot)
+}
+
 export function useIsMobile() {
   const forcedMobileMode = React.useContext(MobileModeContext)
   const viewportMobile = React.useSyncExternalStore(
@@ -72,4 +77,19 @@ export function useIsMobile() {
   )
 
   return forcedMobileMode ?? viewportMobile
+}
+
+function subscribeToWindowSize(callback: () => void) {
+  window.addEventListener('resize', callback)
+  return () => window.removeEventListener('resize', callback)
+}
+
+function canShowMobilePanes() {
+  // Use the available window for split-screen/Stage Manager, and the physical
+  // screen's short side to exclude landscape phones. IME height is irrelevant.
+  return window.innerWidth >= 744 && Math.min(screen.width, screen.height) >= 600
+}
+
+export function useMobileSplitView() {
+  return React.useSyncExternalStore(subscribeToWindowSize, canShowMobilePanes, getServerMobileSnapshot)
 }

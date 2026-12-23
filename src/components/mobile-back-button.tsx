@@ -1,6 +1,6 @@
 "use client"
 
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, ChevronLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -20,11 +20,12 @@ export function MobileBackButton({
       type="button"
       variant="ghost"
       size="icon"
-      className={cn("size-10 rounded-full", className)}
+      className={cn("mobile-back-button size-11 shrink-0 rounded-full", className)}
       onClick={onClick}
       aria-label={label}
     >
-      <ArrowLeft />
+      <ArrowLeft className="mobile-back-arrow" />
+      <ChevronLeft className="mobile-back-chevron" />
     </Button>
   )
 }

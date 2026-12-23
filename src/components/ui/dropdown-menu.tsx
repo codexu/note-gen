@@ -3,6 +3,7 @@
 import * as React from "react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
+import { keepLayerForToast } from "./mobile-toast-interaction"
 import { cn } from "@/lib/utils"
 import { CheckIcon, ChevronRightIcon } from "lucide-react"
 
@@ -35,12 +36,14 @@ function DropdownMenuContent({
   className,
   align = "start",
   sideOffset = 4,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
+        onPointerDownOutside={keepLayerForToast(onPointerDownOutside)}
         collisionPadding={8}
         sideOffset={sideOffset}
         align={align}

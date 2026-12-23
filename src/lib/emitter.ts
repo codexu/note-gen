@@ -95,7 +95,11 @@ interface Events {
   'toolbar-shortcut-file': unknown;
   'toolbar-shortcut-todo': unknown;
   'toolbar-shortcut-recording': unknown;
-  'mobile-dock-swipe': 'previous' | 'next';
+  'toolbar-stop-recording': void;
+  'toolbar-shortcut-audio': void;
+  'toolbar-shortcut-camera': void;
+  'record-transcribed': number;
+  'mobile-tab-reselect': import('./mobile-routes').MobileTab;
   'toolbar-shortcut-scan': unknown;
   'desktop-screenshot-trigger': unknown;
   'toolbar-shortcut-text': unknown;
@@ -152,6 +156,7 @@ interface Events {
       | { kind: 'canvas'; project: CanvasProject } | { kind: 'conversation'; key: string; title: string; excerpt: string }
     accept: () => void
   };
+  'mobile-chat-follow': void;
   'chat-history-focus': { conversationId: number; chatId: number };
   'conversation-compaction-status': {
     conversationId: number;

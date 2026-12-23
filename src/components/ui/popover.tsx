@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
+import { keepLayerForToast } from "./mobile-toast-interaction"
 import { cn } from "@/lib/utils"
 
 function Popover({
@@ -22,6 +23,7 @@ function PopoverContent({
   align = "center",
   sideOffset = 4,
   portalled = true,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content> & {
   portalled?: boolean
@@ -29,6 +31,7 @@ function PopoverContent({
   const content = (
     <PopoverPrimitive.Content
       data-slot="popover-content"
+      onPointerDownOutside={keepLayerForToast(onPointerDownOutside)}
       collisionPadding={8}
       align={align}
       sideOffset={sideOffset}

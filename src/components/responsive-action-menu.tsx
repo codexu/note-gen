@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, type ReactNode, useState } from 'react'
+import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { Check, Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,7 @@ export type ResponsiveActionMenuItem = {
   selected?: boolean
   separatorBefore?: boolean
   keepOpen?: boolean
+  deferUntilClose?: boolean
   multiline?: boolean
   groupLabel?: ReactNode
 }
@@ -57,6 +58,9 @@ export function ResponsiveActionMenu({
   const isMobile = useIsMobileApp()
   const [open, setOpen] = useState(false)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
+
+  const afterClose = useRef<ResponsiveActionMenuItem['onSelect'] | null>(null)
+  useLayoutEffect(() => () => { afterClose.current = null }, [])
 
   if (!isMobile) {
     return (
@@ -103,9 +107,19 @@ export function ResponsiveActionMenu({
   }
 
   return (
-    <Drawer open={open} onOpenChange={setOpen}>
+    <Drawer open={open} onOpenChange={next => {
+      if (next) afterClose.current = null
+      setOpen(next)
+    }}>
       <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-      <DrawerContent>
+      <DrawerContent onCloseAutoFocus={event => {
+        const action = afterClose.current
+        afterClose.current = null
+        if (!action) return
+        // Hand focus to the picker only once the menu has released it.
+        event.preventDefault()
+        void action()
+      }}>
         <DrawerHeader>
           <DrawerTitle>{title}</DrawerTitle>
         </DrawerHeader>
@@ -129,6 +143,12 @@ export function ResponsiveActionMenu({
                   item.destructive && 'mt-2',
                 )}
                 onClick={async () => {
+                  if (afterClose.current) return
+                  if (item.deferUntilClose) {
+                    afterClose.current = item.onSelect
+                    setOpen(false)
+                    return
+                  }
                   setPendingKey(item.key)
                   try {
                     await item.onSelect()

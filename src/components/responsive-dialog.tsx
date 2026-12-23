@@ -63,7 +63,7 @@ export function ResponsiveDialogContent({
     void _showCloseButton
     return (
       <DrawerContent
-        className={cn(className, 'max-h-[92vh] !w-full !max-w-none')}
+        className={cn(className, 'max-h-[92vh] w-full max-w-[42rem] mx-auto')}
         {...drawerProps}
       >
         {children}

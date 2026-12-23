@@ -109,7 +109,7 @@ export function InitialSetupScreen({ ready }: { ready: boolean }) {
           className={cn(
             'fixed inset-x-0 bottom-0 z-40 flex min-h-0 flex-col overflow-hidden bg-background text-foreground',
             mobile
-              ? 'top-0 h-[var(--mobile-viewport-height,100dvh)] translate-y-[var(--mobile-viewport-offset-top,0px)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
+              ? 'top-0 h-[var(--mobile-viewport-height,100dvh)] translate-y-[var(--mobile-viewport-offset-top,0px)] pt-[var(--mobile-safe-top)] pb-[var(--mobile-safe-bottom)] pl-[var(--mobile-safe-left)] pr-[var(--mobile-safe-right)]'
               : 'top-[var(--title-bar-height)]',
           )}
           onKeyDown={event => event.stopPropagation()}>

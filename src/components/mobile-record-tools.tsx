@@ -1,5 +1,7 @@
 'use client'
 
+import { mobileHaptic } from '@/lib/mobile-haptics'
+import { useState } from 'react'
 import { SimpleMobileTool } from '@/components/simple-mobile-tool'
 import emitter from '@/lib/emitter'
 import { exists, writeTextFile } from '@tauri-apps/plugin-fs'
@@ -15,20 +17,24 @@ import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivatio
 interface MobileRecordToolsProps {
   onClose?: () => void
   onOrganize?: () => void
+  onOpenForm?: (id: 'text' | 'link' | 'todo') => void
 }
 
-export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProps) {
+export function MobileRecordTools({ onClose, onOrganize, onOpenForm }: MobileRecordToolsProps) {
   const router = useRouter()
   const t = useTranslations()
   const { loadFileTree, setActiveFilePath } = useArticleStore()
-  const { isRecording } = useRecordingStore()
+  const { isRecording, isStarting } = useRecordingStore()
+  const [creating, setCreating] = useState(false)
 
   const recordTools = [
     { id: 'text' },
     { id: 'recording' },
+    { id: 'camera' },
     { id: 'image' },
-    { id: 'link' },
     { id: 'file' },
+    { id: 'audio' },
+    { id: 'link' },
     { id: 'todo' },
   ]
 
@@ -71,7 +77,7 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
         true,
         { deactivationAlreadyPrepared: true },
       )
-      router.push('/mobile/writing')
+      router.replace('/mobile/writing')
       onClose?.()
     } catch {
       toast({
@@ -83,8 +89,15 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
   }
 
   const handleToolClick = async (toolId: string) => {
+    if (creating) return
+    mobileHaptic('selection')
     if (toolId === 'write') {
-      await handleQuickWrite()
+      setCreating(true)
+      try {
+        await handleQuickWrite()
+      } finally {
+        setCreating(false)
+      }
       return
     }
 
@@ -93,8 +106,13 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
       return
     }
 
-    // 发射工具快捷键事件
-    emitter.emit(`toolbar-shortcut-${toolId}` as any)
+    if (onOpenForm && (toolId === 'text' || toolId === 'todo' || toolId === 'link')) {
+      onOpenForm(toolId)
+      return
+    }
+
+    // Native file pickers must run synchronously within the tap.
+    emitter.emit(`toolbar-shortcut-${toolId}`, undefined)
     // 点击后关闭弹窗
     if (onClose) {
       onClose()
@@ -102,15 +120,23 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
   }
 
   return (
-    <div className="flex w-full flex-col gap-2">
-      <div className="flex items-center gap-2 px-2 py-1">
-        <span className="text-xs font-medium text-[hsl(var(--component-inactive-color))]">{t('navigation.write')}</span>
-        <Separator className="flex-1 bg-border/60" />
+    <div className="flex w-full flex-col gap-2 px-1" aria-busy={creating}>
+      <div className="grid w-full grid-cols-2 gap-1.5 sm:grid-cols-4">
+        {recordTools.map((tool) => (
+          <SimpleMobileTool
+            key={tool.id}
+            toolId={tool.id}
+            onToolClick={handleToolClick}
+            active={tool.id === 'recording' && (isStarting || isRecording)}
+            label={tool.id === 'recording' && (isStarting || isRecording) ? t(isStarting ? 'recording.openingMic' : 'recording.recording') : undefined}
+          />
+        ))}
       </div>
-      <div className="grid w-full grid-cols-2 gap-1.5">
+      <Separator />
+      <div className="grid grid-cols-2 gap-1.5">
         <SimpleMobileTool
           toolId="write"
-          label={t('navigation.files')}
+          label={t('article.file.toolbar.newArticle')}
           onToolClick={handleToolClick}
         />
         <SimpleMobileTool
@@ -118,21 +144,6 @@ export function MobileRecordTools({ onClose, onOrganize }: MobileRecordToolsProp
           label={t('record.mark.toolbar.organizeNotes')}
           onToolClick={handleToolClick}
         />
-      </div>
-      <div className="flex items-center gap-2 px-2 py-1">
-        <span className="text-xs font-medium text-[hsl(var(--component-inactive-color))]">{t('navigation.record')}</span>
-        <Separator className="flex-1 bg-border/60" />
-      </div>
-      <div className="grid w-full grid-cols-2 gap-1.5">
-        {recordTools.map((tool) => (
-          <SimpleMobileTool
-            key={tool.id}
-            toolId={tool.id}
-            onToolClick={handleToolClick}
-            active={tool.id === 'recording' && isRecording}
-            label={tool.id === 'recording' && isRecording ? t('recording.recording') : undefined}
-          />
-        ))}
       </div>
     </div>
   )

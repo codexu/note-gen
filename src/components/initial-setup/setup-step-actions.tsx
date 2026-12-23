@@ -28,7 +28,7 @@ export function SetupStepActions({ onBack, onNext, nextLabel, busy, disableBack,
     <footer className="shrink-0">
       <Separator />
       <div className="flex items-center justify-between gap-3 py-4">
-        <Button type="button" variant="ghost" size="lg" className="h-11" disabled={disableBack} onClick={onBack}>
+        <Button type="button" variant="ghost" size="lg" className="h-11" data-mobile-dismiss disabled={disableBack} onClick={onBack}>
           <ArrowLeft data-icon="inline-start" />{t('back')}
         </Button>
         <Button type="button" size="lg" className="h-11 px-5" disabled={busy || disableNext} onClick={onNext}>

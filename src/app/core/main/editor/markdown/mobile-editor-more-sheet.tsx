@@ -77,6 +77,38 @@ function ActionButton({
   )
 }
 
+// Keep the native long-press menu for selection. Subscribe to plugin changes
+// only while this drawer is visible, never on every keystroke in the document.
+function MobilePluginActions({ editor, close }: { editor: Editor, close: () => void }) {
+  const overflow = usePluginEditorCommands('mobile/writing/overflow', editor)
+  const context = usePluginEditorCommands('editor/context', editor)
+  const ids = new Set(overflow.map(command => command.id))
+  const commands = [...overflow, ...context.filter(command => !ids.has(command.id))]
+
+  function run(command: RegisteredPluginCommand) {
+    close()
+    const argument = ids.has(command.id) ? undefined : { kind: 'editor', editorKind: 'markdown' } as const
+    void executePluginUserCommand(command.id, argument).catch((error) => {
+      toast({
+        title: command.title,
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      })
+    })
+  }
+
+  return commands.map(command => (
+    <ActionButton
+      key={command.id}
+      label={command.title}
+      description={command.description}
+      icon={command.icon}
+      disabled={command.disabled}
+      onClick={() => run(command)}
+    />
+  ))
+}
+
 export function MobileEditorMoreSheet({
   editor,
   pluginsEnabled = false,
@@ -95,67 +127,43 @@ export function MobileEditorMoreSheet({
   onAction,
 }: MobileEditorMoreSheetProps) {
   const controls = useTranslations('editor.controls')
+  const tools = useTranslations('mobile.editorTools')
+  const sheet = useTranslations('mobile.editorSheet')
   const [confirmDelete, setConfirmDelete] = useState(false)
   if (useInputsChanged([open, mode, editor])) { setConfirmDelete(false) }
   const colorLabel = useTranslations('editor.bubbleMenu.colors')
-  const contributions = usePluginEditorCommands('mobile/writing/overflow', editor)
-  const pluginCommands = pluginsEnabled ? contributions : []
-
-  const runPluginCommand = (command: RegisteredPluginCommand) => {
-    onOpenChange(false)
-    void executePluginUserCommand(command.id).catch((error) => {
-      toast({
-        title: command.title,
-        description: error instanceof Error ? error.message : String(error),
-        variant: 'destructive',
-      })
-    })
-  }
-
-  const titleMap: Record<Exclude<MobileSheetMode, null>, string> = {
-    insert: '插入内容',
-    format: '文本格式',
-    ai: 'AI 处理',
-    'ai-write': 'AI 写作',
-    'ai-custom': '自定义 AI',
-    'mobile-more': '更多写作工具',
-    'image-src': '编辑图片地址',
-    'image-alt': '编辑图片说明',
-    'table-align': '表格对齐',
-    'table-more': '更多表格操作',
-  }
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerContent className="max-h-[80vh]">
+      <DrawerContent className="max-h-[80vh]" onCloseAutoFocus={event => event.preventDefault()}>
         <DrawerHeader>
-          <DrawerTitle>{mode ? titleMap[mode] : '更多操作'}</DrawerTitle>
+          <DrawerTitle>{mode ? sheet(mode) : tools('more')}</DrawerTitle>
         </DrawerHeader>
 
-        <div className="flex flex-col gap-3 overflow-y-auto px-4 pb-6">
+        <div className="flex shrink-0 flex-col gap-3 px-4 pb-6">
           {mode === 'insert' && (
             <div className="grid grid-cols-2 gap-2">
-              <ActionButton label="二级标题" onClick={() => onAction('insert-heading-2')} />
-              <ActionButton label="无序列表" onClick={() => onAction('insert-bullet-list')} />
-              <ActionButton label="有序列表" onClick={() => onAction('insert-ordered-list')} />
-              <ActionButton label="待办列表" onClick={() => onAction('insert-task-list')} />
-              <ActionButton label="引用" onClick={() => onAction('insert-blockquote')} />
-              <ActionButton label="代码块" onClick={() => onAction('insert-code-block')} />
-              <ActionButton label="分割线" onClick={() => onAction('insert-horizontal-rule')} />
-              <ActionButton label="图片" onClick={() => onAction('insert-image')} />
-              <ActionButton label="表格" onClick={() => onAction('insert-table')} />
+              <ActionButton label={tools('format-heading-2')} onClick={() => onAction('insert-heading-2')} />
+              <ActionButton label={tools('insert-bullet-list')} onClick={() => onAction('insert-bullet-list')} />
+              <ActionButton label={tools('insert-ordered-list')} onClick={() => onAction('insert-ordered-list')} />
+              <ActionButton label={tools('insert-task-list')} onClick={() => onAction('insert-task-list')} />
+              <ActionButton label={tools('insert-blockquote')} onClick={() => onAction('insert-blockquote')} />
+              <ActionButton label={tools('insert-code-block')} onClick={() => onAction('insert-code-block')} />
+              <ActionButton label={tools('insert-horizontal-rule')} onClick={() => onAction('insert-horizontal-rule')} />
+              <ActionButton label={tools('insert-image')} onClick={() => onAction('insert-image')} />
+              <ActionButton label={tools('insert-table')} onClick={() => onAction('insert-table')} />
             </div>
           )}
 
           {mode === 'format' && (
             <div className="grid grid-cols-2 gap-2">
-              <ActionButton label="正文" onClick={() => onAction('format-paragraph')} />
-              <ActionButton label="一级标题" onClick={() => onAction('format-heading-1')} />
-              <ActionButton label="二级标题" onClick={() => onAction('format-heading-2')} />
-              <ActionButton label="三级标题" onClick={() => onAction('format-heading-3')} />
-              <ActionButton label="粗体" onClick={() => onAction('format-bold')} />
-              <ActionButton label="斜体" onClick={() => onAction('format-italic')} />
-              <ActionButton label="高亮" onClick={() => onAction('format-highlight')} />
+              <ActionButton label={tools('format-paragraph')} onClick={() => onAction('format-paragraph')} />
+              <ActionButton label={tools('format-heading-1')} onClick={() => onAction('format-heading-1')} />
+              <ActionButton label={tools('format-heading-2')} onClick={() => onAction('format-heading-2')} />
+              <ActionButton label={tools('format-heading-3')} onClick={() => onAction('format-heading-3')} />
+              <ActionButton label={tools('bold')} onClick={() => onAction('format-bold')} />
+              <ActionButton label={tools('italic')} onClick={() => onAction('format-italic')} />
+              <ActionButton label={tools('highlight')} onClick={() => onAction('format-highlight')} />
               {(['text-color', 'highlight-color'] as const).map(kind => (
                 <FieldSet key={kind} className="col-span-2 gap-2">
                   <FieldLegend>{colorLabel(kind === 'text-color' ? 'text' : 'highlight')}</FieldLegend>
@@ -175,92 +183,87 @@ export function MobileEditorMoreSheet({
 
           {mode === 'ai' && (
             <>
-              <ActionButton label="润色选中文本" onClick={() => onAction('ai-polish')} />
-              <ActionButton label="精简选中文本" onClick={() => onAction('ai-concise')} />
-              <ActionButton label="扩写选中文本" onClick={() => onAction('ai-expand')} />
+              <ActionButton label={sheet('ai-polish')} onClick={() => onAction('ai-polish')} />
+              <ActionButton label={sheet('ai-concise')} onClick={() => onAction('ai-concise')} />
+              <ActionButton label={sheet('ai-expand')} onClick={() => onAction('ai-expand')} />
             </>
           )}
 
           {mode === 'ai-write' && (
             <>
-              <ActionButton label="继续写" description="根据光标前后内容续写" onClick={() => onAction('ai-continue')} />
-              <ActionButton label="生成章节" description="在当前位置补充一个完整段落" onClick={() => onAction('ai-generate-section')} />
-              <ActionButton label="总结全文" description="基于当前笔记生成摘要" onClick={() => onAction('ai-generate-summary')} />
+              <ActionButton label={tools('ai-continue')} description={sheet('continueHint')} onClick={() => onAction('ai-continue')} />
+              <ActionButton label={tools('ai-generate-section')} description={sheet('sectionHint')} onClick={() => onAction('ai-generate-section')} />
+              <ActionButton label={tools('ai-generate-summary')} description={sheet('summaryHint')} onClick={() => onAction('ai-generate-summary')} />
               <Textarea
+                aria-label={sheet('ai-custom')}
                 value={customAiInstruction}
                 onChange={(event) => onCustomAiInstructionChange(event.target.value)}
-                placeholder="输入自定义 AI 指令，例如：整理成会议纪要"
+                placeholder={sheet('prompt')}
                 rows={3}
                 maxRows={8}
               />
-              <Button onClick={onSubmitCustomAiInstruction}>执行自定义指令</Button>
+              <Button onClick={onSubmitCustomAiInstruction}>{sheet('run')}</Button>
             </>
           )}
 
           {mode === 'ai-custom' && (
             <>
               <Textarea
+                aria-label={sheet('ai-custom')}
                 value={customAiInstruction}
                 onChange={(event) => onCustomAiInstructionChange(event.target.value)}
-                placeholder="输入自定义 AI 指令，例如：整理成会议纪要"
+                placeholder={sheet('prompt')}
                 rows={3}
                 maxRows={8}
               />
-              <Button onClick={onSubmitCustomAiInstruction}>执行自定义指令</Button>
+              <Button onClick={onSubmitCustomAiInstruction}>{sheet('run')}</Button>
             </>
           )}
 
           {mode === 'mobile-more' && (
             <div className="grid grid-cols-2 gap-2">
-              <ActionButton label="文本格式" onClick={() => onAction('open-format-sheet')} />
-              <ActionButton label="搜索替换" onClick={() => onAction('open-search-replace')} />
-              <ActionButton label="大纲" onClick={() => onAction('toggle-outline')} />
-              <ActionButton label="行内公式" onClick={() => onAction('insert-inline-math')} />
-              <ActionButton label="块级公式" onClick={() => onAction('insert-block-math')} />
-              <ActionButton label="Mermaid 图表" onClick={() => onAction('insert-mermaid')} />
-              {pluginCommands.map((command) => (
-                <ActionButton
-                  key={command.id}
-                  label={command.title}
-                  description={command.description}
-                  icon={command.icon}
-                  disabled={command.disabled}
-                  onClick={() => runPluginCommand(command)}
-                />
-              ))}
+              <ActionButton label={sheet('format')} onClick={() => onAction('open-format-sheet')} />
+              <ActionButton label={sheet('search')} onClick={() => onAction('open-search-replace')} />
+              <ActionButton label={sheet('outline')} onClick={() => onAction('toggle-outline')} />
+              <ActionButton label={tools('insert-inline-math')} onClick={() => onAction('insert-inline-math')} />
+              <ActionButton label={tools('insert-block-math')} onClick={() => onAction('insert-block-math')} />
+              <ActionButton label={sheet('mermaid')} onClick={() => onAction('insert-mermaid')} />
+              {pluginsEnabled && editor && (
+                <MobilePluginActions editor={editor} close={() => onOpenChange(false)} />
+              )}
             </div>
           )}
 
           {mode === 'image-src' && (
             <>
-              <Input value={imageSrc} onChange={(event) => onImageSrcChange(event.target.value)} placeholder="输入图片地址" />
-              <Button onClick={onSubmitImageSrc}>保存地址</Button>
+              <Input aria-label={sheet('image-src')} inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={imageSrc} onChange={(event) => onImageSrcChange(event.target.value)} placeholder={sheet('address')} />
+              <Button onClick={onSubmitImageSrc}>{sheet('saveAddress')}</Button>
             </>
           )}
 
           {mode === 'image-alt' && (
             <>
-              <Input value={imageAlt} onChange={(event) => onImageAltChange(event.target.value)} placeholder="输入图片说明" />
-              <Button onClick={onSubmitImageAlt}>保存说明</Button>
+              <Input aria-label={sheet('image-alt')} value={imageAlt} onChange={(event) => onImageAltChange(event.target.value)} placeholder={sheet('description')} />
+              <Button onClick={onSubmitImageAlt}>{sheet('saveDescription')}</Button>
             </>
           )}
 
           {mode === 'table-align' && (
             <div className="grid grid-cols-3 gap-2">
-              <ActionButton label="左对齐" onClick={() => onAction('align-left')} />
-              <ActionButton label="居中对齐" onClick={() => onAction('align-center')} />
-              <ActionButton label="右对齐" onClick={() => onAction('align-right')} />
+              <ActionButton label={sheet('left')} onClick={() => onAction('align-left')} />
+              <ActionButton label={sheet('center')} onClick={() => onAction('align-center')} />
+              <ActionButton label={sheet('right')} onClick={() => onAction('align-right')} />
             </div>
           )}
 
           {mode === 'table-more' && (
             <div className="grid grid-cols-2 gap-2">
-              <ActionButton label="在上方插入行" onClick={() => onAction('add-row-before')} />
-              <ActionButton label="在下方插入行" onClick={() => onAction('add-row-after')} />
-              <ActionButton label="在左侧插入列" onClick={() => onAction('add-column-before')} />
-              <ActionButton label="在右侧插入列" onClick={() => onAction('add-column-after')} />
-              <ActionButton label="删除当前行" onClick={() => onAction('delete-row')} destructive />
-              <ActionButton label="删除当前列" onClick={() => onAction('delete-column')} destructive />
+              <ActionButton label={sheet('rowBefore')} onClick={() => onAction('add-row-before')} />
+              <ActionButton label={sheet('rowAfter')} onClick={() => onAction('add-row-after')} />
+              <ActionButton label={sheet('columnBefore')} onClick={() => onAction('add-column-before')} />
+              <ActionButton label={sheet('columnAfter')} onClick={() => onAction('add-column-after')} />
+              <ActionButton label={sheet('deleteRow')} onClick={() => onAction('delete-row')} destructive />
+              <ActionButton label={sheet('deleteColumn')} onClick={() => onAction('delete-column')} destructive />
               <div className="col-span-2">
                 {confirmDelete ? (
                   <div className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/5 p-2">
@@ -269,7 +272,7 @@ export function MobileEditorMoreSheet({
                     <Button variant="destructive" onClick={() => onAction('delete-table')}>{controls('remove')}</Button>
                   </div>
                 ) : (
-                  <ActionButton label="删除整个表格" onClick={() => setConfirmDelete(true)} destructive />
+                  <ActionButton label={sheet('deleteTable')} onClick={() => setConfirmDelete(true)} destructive />
                 )}
               </div>
             </div>

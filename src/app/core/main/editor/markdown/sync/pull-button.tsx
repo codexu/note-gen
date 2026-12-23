@@ -1,11 +1,12 @@
 'use client'
 
+import { EditorMenuSlot } from '@/contexts/editor-menu'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useTranslations } from 'next-intl'
 import { replaceSyncSnapshot } from '@/lib/sync/guarded-local-write'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
-import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import { dismissTransfer, updateTransfer, syncErrorText, useSyncActivity } from '@/stores/sync-activity'
 import { decodeSyncText } from '@/lib/sync/file-content'
 import { Editor } from '@tiptap/react'
 import { ArrowDownCircle, Loader2 } from 'lucide-react'
@@ -302,7 +303,7 @@ export function usePullSync({ editor, markdown, getMarkdown, prepareExternalActi
       setStatus('error')
       toast({
         title: a('pullFailed'),
-        description: error instanceof Error ? error.message : a('network'),
+        description: error instanceof Error ? syncErrorText(error) : a('network'),
         variant: 'destructive',
       })
     } finally {
@@ -396,54 +397,56 @@ export function PullButton(props: PullButtonProps) {
 
   return (
     <>
-      <div className="flex items-center gap-1">
-        {/* 拉取中状态 */}
-        {pullStatus === 'pulling' ? (
-          <span className="text-xs text-muted-foreground flex items-center gap-1">
-            <Loader2 size={12} className="animate-spin" />
-            {a('downloading')}
-          </span>
-        ) : pullStatus === 'conflict' ? (
-          /* 冲突状态 - 提示用户处理 */
-          <button
-            disabled={offline}
-            onClick={handleConflict}
-            className="p-0.5 rounded transition-colors hover:bg-red-500/10 text-red-500 flex items-center gap-1"
-            title={t('document.resolve')}
-          >
-            <ArrowDownCircle size={14} />
-            <span className="text-xs">{a('conflict')}</span>
-          </button>
-        ) : hasUpdate ? (
-          /* 有更新可以拉取 */
-          <button
-            disabled={offline}
-            onClick={handlePull}
-            className="p-0.5 rounded transition-colors hover:bg-amber-500/10 text-amber-500 flex items-center gap-1"
-            title={t('document.download')}
-          >
-            <ArrowDownCircle size={14} />
-            <span className="text-xs">{a('updated')}</span>
-          </button>
-        ) : pullStatus === 'checking' ? (
-          /* 检查中状态 */
-          <span className="text-xs text-muted-foreground flex items-center gap-1">
-            <Loader2 size={12} className="animate-spin" />
-            {t('checking')}
-          </span>
-        ) : (
-          /* 无需拉取时也显示可点击的按钮，让用户可以手动拉取 */
-          <button
-            disabled={offline}
-            onClick={handlePull}
-            className="p-0.5 rounded transition-colors hover:bg-accent text-muted-foreground flex items-center gap-1"
-            title={t('document.download')}
-          >
-            <ArrowDownCircle size={14} />
-            <span className="text-xs">{a('pullLabel')}</span>
-          </button>
-        )}
-      </div>
+      <EditorMenuSlot name="pull">
+        <div className="flex items-center gap-1">
+          {/* 拉取中状态 */}
+          {pullStatus === 'pulling' ? (
+            <span className="text-xs text-muted-foreground flex items-center gap-1">
+              <Loader2 size={12} className="animate-spin" />
+              {a('downloading')}
+            </span>
+          ) : pullStatus === 'conflict' ? (
+            /* 冲突状态 - 提示用户处理 */
+            <button
+              disabled={offline}
+              onClick={handleConflict}
+              className="p-0.5 rounded transition-colors hover:bg-red-500/10 text-red-500 flex items-center gap-1"
+              title={t('document.resolve')}
+            >
+              <ArrowDownCircle size={14} />
+              <span className="text-xs">{a('conflict')}</span>
+            </button>
+          ) : hasUpdate ? (
+            /* 有更新可以拉取 */
+            <button
+              disabled={offline}
+              onClick={handlePull}
+              className="p-0.5 rounded transition-colors hover:bg-amber-500/10 text-amber-500 flex items-center gap-1"
+              title={t('document.download')}
+            >
+              <ArrowDownCircle size={14} />
+              <span className="text-xs">{a('updated')}</span>
+            </button>
+          ) : pullStatus === 'checking' ? (
+            /* 检查中状态 */
+            <span className="text-xs text-muted-foreground flex items-center gap-1">
+              <Loader2 size={12} className="animate-spin" />
+              {t('checking')}
+            </span>
+          ) : (
+            /* 无需拉取时也显示可点击的按钮，让用户可以手动拉取 */
+            <button
+              disabled={offline}
+              onClick={handlePull}
+              className="p-0.5 rounded transition-colors hover:bg-accent text-muted-foreground flex items-center gap-1"
+              title={t('document.download')}
+            >
+              <ArrowDownCircle size={14} />
+              <span className="text-xs">{a('pullLabel')}</span>
+            </button>
+          )}
+        </div>
+      </EditorMenuSlot>
 
       {conflictDialog}
     </>

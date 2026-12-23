@@ -1831,7 +1831,7 @@
 }
 
 #mobile-writing .mobile-scroll-top-button {
-  bottom: calc(var(--mobile-footbar-reserved-space) + 2.25rem);
+  bottom: 3.5rem;
   z-index: 38;
 }
 
@@ -1840,93 +1840,75 @@
 }
 
 .mobile-record-editor-scroll {
-  scroll-padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  scroll-padding-bottom: var(--mobile-safe-bottom, env(safe-area-inset-bottom, 0px));
+  padding-bottom: var(--mobile-safe-bottom, env(safe-area-inset-bottom, 0px));
 }
 
-.mobile-keyboard-open .mobile-record-editor-scroll,
+[data-docked-keyboard] .mobile-record-editor-scroll,
 [data-record-audio-player] .mobile-record-editor-scroll {
   scroll-padding-bottom: 0.5rem;
   padding-bottom: 0;
 }
 
-/* Both toolbars are flex siblings of the viewport, including on tablets. */
-#mobile-writing .mobile-editor-context-bar,
-#mobile-writing .mobile-editor-footer,
-#mobile-writing .mobile-writing-toolbar {
-  flex-shrink: 0;
-}
-
-#mobile-writing .mobile-writing-toolbar,
-.mobile-keyboard-open #mobile-writing .mobile-editor-footer,
-.mobile-keyboard-minimal #mobile-writing .mobile-editor-context-bar {
+/* The accessory is a flex sibling of the scroller, never an overlay. */
+.mobile-keyboard-open #mobile-writing .mobile-editor-footer {
   display: none;
 }
 
-html.mobile-keyboard-open:not(.mobile-keyboard-compact) #mobile-writing .mobile-writing-toolbar {
-  display: block;
+.mobile-app-active .mobile-writing-toolbar {
+  min-height: var(--mobile-editor-toolbar-height, 3rem);
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
-#mobile-writing .mobile-editor-context-bar [data-slot="button"],
-#mobile-writing .mobile-writing-toolbar [data-slot="button"] {
-  min-height: 2.25rem;
-  min-width: 2.25rem;
+.mobile-app-active .mobile-writing-toolbar [data-slot="button"] {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
 }
 
-#mobile-writing .mobile-writing-toolbar-track {
+.mobile-app-active .mobile-writing-toolbar-track {
   touch-action: pan-x;
   overscroll-behavior-x: contain;
   overscroll-behavior-y: none;
   -webkit-overflow-scrolling: touch;
 }
 
-#mobile-writing .tiptap-editor .ProseMirror {
-  touch-action: pan-x pan-y !important;
-  -webkit-overflow-scrolling: touch !important;
+.mobile-app-active .mobile-writing-toolbar-track > button:active {
+  background-color: hsl(var(--muted));
+}
+
+/* Keep keyboard dismissal reachable even in a short landscape window.
+   A search field in the file pane must not hide either navigation header. */
+.mobile-keyboard-minimal #mobile-writing header.mobile-page-header:has(+ * [data-editor-accessory]),
+.mobile-keyboard-minimal #mobile-record-detail:has([data-editor-accessory]) > header {
+  display: none;
+}
+
+.mobile-app-active :is(.mobile-record-editor-scroll, .mobile-writing-editor-scroll) {
+  overscroll-behavior-y: contain;
+  scroll-behavior: auto;
+}
+
+.mobile-app-active .tiptap-editor :is(.ProseMirror, .cm-content) {
+  touch-action: pan-x pan-y;
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.mobile-app-active .tiptap-editor :is(.ProseMirror, .cm-content) ::selection {
+  background-color: hsl(var(--primary) / 0.3);
 }
 
 /* Leave real scroll range after the last line, even in a short document. */
 .mobile-keyboard-open :is(.mobile-record-editor-scroll, .mobile-writing-editor-scroll) :is(.ProseMirror, .cm-content) {
-  padding-block-start: var(--caret-padding-top, 24px);
-  padding-block-end: var(--caret-padding-bottom, 3.5rem);
+  padding-block-start: var(--caret-padding-top, var(--writing-inset, 24px));
+  padding-block-end: var(--caret-padding-bottom, var(--writing-inset, 3.5rem));
 }
 
 @supports (height: 1lh) {
   .mobile-keyboard-open :is(.mobile-record-editor-scroll, .mobile-writing-editor-scroll) :is(.ProseMirror, .cm-content) {
-    padding-block-end: var(--caret-padding-bottom, 2lh);
-  }
-}
-
-@media (max-width: 768px) {
-  #mobile-writing .mobile-writing-toolbar-track {
-    animation: mobile-writing-toolbar-menu-in 160ms ease-out;
-  }
-
-  #mobile-writing .tiptap-editor .ProseMirror ::selection {
-    background-color: hsl(var(--primary) / 0.34);
-  }
-
-  @keyframes mobile-writing-toolbar-menu-in {
-    from {
-      opacity: 0;
-      transform: translateX(10px);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    #mobile-writing .mobile-writing-toolbar-track {
-      animation: none;
-    }
-  }
-
-  /* 移动端优化 FooterBar */
-  #mobile-writing .tiptap-editor ~ div {
-    height: auto !important;
-    min-height: 44px !important;
+    padding-block-end: var(--caret-padding-bottom, var(--writing-inset, 2lh));
   }
 }
 

@@ -26,7 +26,7 @@ export const WritingFocus = Extension.create({
   },
 })
 
-export function useWritingModes(editor: Editor | null, viewport: RefObject<HTMLDivElement | null>, enabled: boolean) {
+export function useWritingModes(editor: Editor | null, viewport: RefObject<HTMLDivElement | null>, enabled: boolean, mobile = false) {
   const focus = useSettingStore(state => state.writingFocusMode)
   const typewriter = useSettingStore(state => state.typewriterMode)
   useEffect(() => {
@@ -51,7 +51,9 @@ export function useWritingModes(editor: Editor | null, viewport: RefObject<HTMLD
         if (view.composing) return
         const { $head } = view.state.selection
         scroller.toggleAttribute('data-dim-blocks', focus && $head.depth > 0)
-        if (!typewriter) return
+        // Mobile has one scroll owner for the IME, typewriter centering and
+        // native selection handles. This effect still owns the writing inset.
+        if (!typewriter || mobile) return
         const caret = view.coordsAtPos($head.pos)
         const bounds = scroller.getBoundingClientRect()
         const bottom = Math.min(bounds.bottom, window.visualViewport
@@ -77,5 +79,5 @@ export function useWritingModes(editor: Editor | null, viewport: RefObject<HTMLD
       editor.off('selectionUpdate', refresh)
       editor.off('blur', clear)
     }
-  }, [editor, enabled, focus, typewriter, viewport])
+  }, [editor, enabled, focus, mobile, typewriter, viewport])
 }

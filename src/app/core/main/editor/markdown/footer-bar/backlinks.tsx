@@ -15,7 +15,7 @@ import useArticleStore from '@/stores/article'
 import useSettingStore from '@/stores/setting'
 import { getLinkProtocol, normalizePathForCompare, resolveLocalLinkPath } from '../editor-file-links'
 
-export function Backlinks({ path }: { path: string }) {
+export function Backlinks({ path, showLabel }: { path: string, showLabel?: boolean }) {
   const t = useTranslations('editor.backlinks')
   const isMobile = isMobileDevice()
   const workspace = useSettingStore(state => state.workspacePath)
@@ -76,13 +76,13 @@ export function Backlinks({ path }: { path: string }) {
         <Button
           type="button"
           variant="ghost"
-          size={isMobile ? 'icon-xs' : 'xs'}
+          size={isMobile && !showLabel ? 'icon-xs' : 'xs'}
           className={isMobile ? undefined : 'px-1.5'}
           title={t('tooltip')}
           aria-label={t('title')}
         >
           <Link2 />
-          {!isMobile && <span>{t('title')}</span>}
+          {(!isMobile || showLabel) && <span>{t('title')}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72 max-w-[90vw] gap-2 p-3">

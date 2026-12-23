@@ -5,6 +5,8 @@ import { cn } from '@/lib/utils'
 import {
   CheckSquare,
   ChevronLeft,
+  Keyboard,
+  ChevronDown,
   Code2,
   Database,
   Heading1,
@@ -29,202 +31,169 @@ import {
   Table2,
   Workflow,
 } from 'lucide-react'
-import { useState, type MouseEvent, type PointerEvent } from 'react'
+import { useState, type ReactNode } from 'react'
+import { useTranslations } from 'next-intl'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 
 type MobileWritingToolbarMenu = 'root' | 'ai' | 'title' | 'list' | 'block' | 'math' | 'diagram'
 
-type MobileWritingToolbarAction =
-  | 'insert-heading-2'
-  | 'insert-task-list'
-  | 'insert-blockquote'
-  | 'insert-bullet-list'
-  | 'insert-ordered-list'
-  | 'insert-code-block'
-  | 'insert-horizontal-rule'
-  | 'insert-image'
-  | 'insert-table'
-  | 'format-paragraph'
-  | 'format-heading-1'
-  | 'format-heading-2'
-  | 'format-heading-3'
-  | 'format-bold'
-  | 'format-italic'
-  | 'format-highlight'
-  | 'ai-continue'
-  | 'ai-generate-section'
-  | 'ai-generate-summary'
-  | 'open-ai-custom'
-  | 'open-mobile-more'
-  | 'open-search-replace'
-  | 'toggle-outline'
-  | 'undo'
-  | 'redo'
-  | 'insert-inline-math'
-  | 'insert-block-math'
-  | 'insert-mermaid-flowchart'
-  | 'insert-mermaid-sequence'
-  | 'insert-mermaid-gantt'
-  | 'insert-mermaid-class'
-  | 'insert-mermaid-state'
-  | 'insert-mermaid-pie'
-  | 'insert-mermaid-er'
-  | 'insert-mermaid-journey'
-
 interface MobileWritingToolbarProps {
-  activeActions?: string[]
-  onAction: (action: MobileWritingToolbarAction) => void
-  recordHost?: boolean
+  activeActions: string[]
+  onAction: (action: string) => void
+  recordHost: boolean
+  showMenus: boolean
+  onDismiss: () => void
+  children: ReactNode
+  trailing?: ReactNode
 }
 
 type ToolbarItem =
   | {
       kind: 'menu'
       menu: Exclude<MobileWritingToolbarMenu, 'root'>
-      label: string
       icon: typeof Plus
     }
   | {
       kind: 'action'
-      action: MobileWritingToolbarAction
-      label: string
+      action: string
       icon: typeof Plus
     }
 
 const ROOT_ITEMS: ToolbarItem[] = [
-  { kind: 'menu', menu: 'ai', label: 'AI', icon: Sparkles },
-  { kind: 'menu', menu: 'title', label: '标题', icon: Heading2 },
-  { kind: 'menu', menu: 'list', label: '列表', icon: List },
-  { kind: 'menu', menu: 'block', label: '块级', icon: Quote },
-  { kind: 'menu', menu: 'math', label: '数学', icon: Sigma },
-  { kind: 'menu', menu: 'diagram', label: '图表', icon: Workflow },
-  { kind: 'action', action: 'open-mobile-more', label: '更多', icon: MoreHorizontal },
+  { kind: 'menu', menu: 'ai', icon: Sparkles },
+  { kind: 'menu', menu: 'title', icon: Heading2 },
+  { kind: 'menu', menu: 'list', icon: List },
+  { kind: 'menu', menu: 'block', icon: Plus },
+  { kind: 'menu', menu: 'math', icon: Sigma },
+  { kind: 'menu', menu: 'diagram', icon: Workflow },
+  { kind: 'action', action: 'open-mobile-more', icon: MoreHorizontal },
 ]
 
 const RECORD_ROOT_ITEMS = ROOT_ITEMS.filter(item => item.kind !== 'menu' || item.menu !== 'ai')
 
-const MENU_LABELS: Record<Exclude<MobileWritingToolbarMenu, 'root'>, string> = {
-  ai: 'AI',
-  title: '标题',
-  list: '列表',
-  block: '块级',
-  math: '数学',
-  diagram: '图表',
-}
-
 const SECONDARY_ITEMS: Record<Exclude<MobileWritingToolbarMenu, 'root'>, ToolbarItem[]> = {
   ai: [
-    { kind: 'action', action: 'ai-continue', label: '续写', icon: Sparkles },
-    { kind: 'action', action: 'ai-generate-section', label: '生成章节', icon: Sparkles },
-    { kind: 'action', action: 'ai-generate-summary', label: '总结全文', icon: Sparkles },
-    { kind: 'action', action: 'open-ai-custom', label: '自定义', icon: Sparkles },
+    { kind: 'action', action: 'ai-continue', icon: Sparkles },
+    { kind: 'action', action: 'ai-generate-section', icon: Sparkles },
+    { kind: 'action', action: 'ai-generate-summary', icon: Sparkles },
+    { kind: 'action', action: 'open-ai-custom', icon: Sparkles },
   ],
   title: [
-    { kind: 'action', action: 'format-paragraph', label: '正文', icon: Pilcrow },
-    { kind: 'action', action: 'format-heading-1', label: '一级标题', icon: Heading1 },
-    { kind: 'action', action: 'format-heading-2', label: '二级标题', icon: Heading2 },
-    { kind: 'action', action: 'format-heading-3', label: '三级标题', icon: Heading3 },
+    { kind: 'action', action: 'format-paragraph', icon: Pilcrow },
+    { kind: 'action', action: 'format-heading-1', icon: Heading1 },
+    { kind: 'action', action: 'format-heading-2', icon: Heading2 },
+    { kind: 'action', action: 'format-heading-3', icon: Heading3 },
   ],
   list: [
-    { kind: 'action', action: 'insert-bullet-list', label: '无序列表', icon: List },
-    { kind: 'action', action: 'insert-ordered-list', label: '有序列表', icon: ListOrdered },
-    { kind: 'action', action: 'insert-task-list', label: '待办列表', icon: CheckSquare },
+    { kind: 'action', action: 'insert-bullet-list', icon: List },
+    { kind: 'action', action: 'insert-ordered-list', icon: ListOrdered },
+    { kind: 'action', action: 'insert-task-list', icon: CheckSquare },
   ],
   block: [
-    { kind: 'action', action: 'insert-blockquote', label: '引用', icon: Quote },
-    { kind: 'action', action: 'insert-code-block', label: '代码块', icon: Code2 },
-    { kind: 'action', action: 'insert-horizontal-rule', label: '分割线', icon: Minus },
-    { kind: 'action', action: 'insert-image', label: '图片', icon: ImagePlus },
-    { kind: 'action', action: 'insert-table', label: '表格', icon: Table2 },
+    { kind: 'action', action: 'insert-blockquote', icon: Quote },
+    { kind: 'action', action: 'insert-code-block', icon: Code2 },
+    { kind: 'action', action: 'insert-horizontal-rule', icon: Minus },
+    { kind: 'action', action: 'insert-image', icon: ImagePlus },
+    { kind: 'action', action: 'insert-table', icon: Table2 },
   ],
   math: [
-    { kind: 'action', action: 'insert-inline-math', label: '行内公式', icon: Sigma },
-    { kind: 'action', action: 'insert-block-math', label: '块级公式', icon: Sigma },
+    { kind: 'action', action: 'insert-inline-math', icon: Sigma },
+    { kind: 'action', action: 'insert-block-math', icon: Sigma },
   ],
   diagram: [
-    { kind: 'action', action: 'insert-mermaid-flowchart', label: '流程图', icon: GitBranch },
-    { kind: 'action', action: 'insert-mermaid-sequence', label: '时序图', icon: GitCommit },
-    { kind: 'action', action: 'insert-mermaid-gantt', label: '甘特图', icon: Calendar },
-    { kind: 'action', action: 'insert-mermaid-class', label: '类图', icon: Layers },
-    { kind: 'action', action: 'insert-mermaid-state', label: '状态图', icon: Workflow },
-    { kind: 'action', action: 'insert-mermaid-pie', label: '饼图', icon: PieChart },
-    { kind: 'action', action: 'insert-mermaid-er', label: 'ER 图', icon: Database },
-    { kind: 'action', action: 'insert-mermaid-journey', label: '用户旅程', icon: Map },
+    { kind: 'action', action: 'insert-mermaid-flowchart', icon: GitBranch },
+    { kind: 'action', action: 'insert-mermaid-sequence', icon: GitCommit },
+    { kind: 'action', action: 'insert-mermaid-gantt', icon: Calendar },
+    { kind: 'action', action: 'insert-mermaid-class', icon: Layers },
+    { kind: 'action', action: 'insert-mermaid-state', icon: Workflow },
+    { kind: 'action', action: 'insert-mermaid-pie', icon: PieChart },
+    { kind: 'action', action: 'insert-mermaid-er', icon: Database },
+    { kind: 'action', action: 'insert-mermaid-journey', icon: Map },
   ],
 }
 
 export function MobileWritingToolbar({
-  activeActions = [],
+  activeActions,
   onAction,
-  recordHost = false,
+  recordHost,
+  showMenus,
+  onDismiss,
+  children,
+  trailing,
 }: MobileWritingToolbarProps) {
+  const t = useTranslations('mobile.editorTools')
   const [activeMenu, setActiveMenu] = useState<MobileWritingToolbarMenu>('root')
-  const rootItems = recordHost ? RECORD_ROOT_ITEMS : ROOT_ITEMS
-  const items = activeMenu === 'root'
-    ? rootItems
+  if (useInputsChanged([showMenus]) && activeMenu !== 'root') setActiveMenu('root')
+  const root = activeMenu === 'root'
+  const items = !showMenus ? [] : root
+    ? recordHost ? RECORD_ROOT_ITEMS : ROOT_ITEMS
     : SECONDARY_ITEMS[activeMenu]
 
-  const preventFocusSteal = (event: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault()
-  }
-
   return (
-    <div className={cn('mobile-writing-toolbar', recordHost
-      ? 'shrink-0 border-s border-border ps-1'
-      : 'border-t border-border bg-background/95 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80')}>
-      <div key={activeMenu} className={cn('mobile-writing-toolbar-track flex items-center gap-1', !recordHost && 'overflow-x-auto overflow-y-hidden px-2 scrollbar-hide')}>
-        {activeMenu !== 'root' && (
-          <Button
-            type="button"
-            aria-label="返回一级菜单"
-            title="返回一级菜单"
-            variant="default"
-            size="sm"
-            className="h-11 min-w-11 shrink-0 rounded-lg px-2.5 text-xs"
-            onPointerDown={preventFocusSteal}
-            onMouseDown={preventFocusSteal}
-            onClick={() => setActiveMenu('root')}
-          >
-            <ChevronLeft className="size-4" />
-            <span>{MENU_LABELS[activeMenu]}</span>
-          </Button>
-        )}
-
-        {items.map((item) => {
+    <div
+      role="toolbar"
+      aria-label={t('toolbar')}
+      data-editor-accessory=""
+      data-swipe-back-ignore
+      className="mobile-writing-toolbar flex min-w-0 shrink-0 items-center gap-1 border-t border-border/70 bg-background px-1"
+      onPointerDown={event => {
+        if (event.isPrimary && event.button === 0) event.preventDefault()
+      }}
+      onMouseDown={event => event.preventDefault()}
+    >
+      {!root && (
+        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0"
+          aria-label={t('back')} onClick={() => setActiveMenu('root')}>
+          <ChevronLeft aria-hidden />
+        </Button>
+      )}
+      <div
+        key={activeMenu}
+        className="mobile-writing-toolbar-track scrollbar-hide flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden"
+      >
+        {root && children}
+        {root && showMenus && <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />}
+        {items.map(item => {
           const Icon = item.icon
-          const isActive = item.kind === 'action' && activeActions.includes(item.action)
-
+          const key = item.kind === 'menu' ? item.menu : item.action
+          const selected = item.kind === 'menu'
+            ? SECONDARY_ITEMS[item.menu].some(child => child.kind === 'action' && activeActions.includes(child.action))
+            : activeActions.includes(item.action)
           return (
             <Button
-              key={item.kind === 'menu' ? item.menu : item.action}
+              key={key}
               type="button"
-              aria-pressed={item.kind === 'action' ? isActive : undefined}
-              aria-label={item.label}
-              title={item.label}
               variant="ghost"
-              size="sm"
-              className={cn(
-                'shrink-0 rounded-lg px-2.5 text-xs',
-                'h-11 min-w-11',
-                'text-muted-foreground hover:bg-muted/80 hover:text-foreground',
-                isActive && 'bg-primary/10 text-primary',
-              )}
-              onPointerDown={preventFocusSteal}
-              onMouseDown={preventFocusSteal}
+              size={root ? 'icon' : 'sm'}
+              className={cn('h-11 min-w-11 shrink-0 rounded-lg text-xs active:bg-muted',
+                selected && 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary')}
+              aria-label={t(key)}
+              title={t(key)}
+              aria-pressed={!root && (activeMenu === 'title' || activeMenu === 'list') ? selected : undefined}
               onClick={() => {
                 if (item.kind === 'menu') {
                   setActiveMenu(item.menu)
-                  return
+                } else {
+                  onAction(item.action)
+                  setActiveMenu('root')
                 }
-
-                onAction(item.action)
-                setActiveMenu('root')
               }}
             >
-              <Icon className="size-4" />
-              <span>{item.label}</span>
+              <Icon aria-hidden />
+              {!root && <span>{t(key)}</span>}
             </Button>
           )
         })}
+        {root && trailing}
+      </div>
+      <div className="shrink-0 border-s border-border/70 ps-1">
+        <Button
+          type="button" variant="ghost" size="icon" className="size-11 flex-col gap-0 rounded-lg"
+          aria-label={t('dismiss')} title={t('dismiss')} onClick={onDismiss}
+        >
+          <Keyboard aria-hidden className="size-[19px]" />
+          <ChevronDown aria-hidden className="-mt-1 size-3" />
+        </Button>
       </div>
     </div>
   )

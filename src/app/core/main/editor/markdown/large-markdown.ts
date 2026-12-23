@@ -2,8 +2,10 @@ export const LARGE_MARKDOWN_CHARACTER_THRESHOLD = 200_000
 export const LARGE_MARKDOWN_LINE_THRESHOLD = 4_000
 export const LARGE_MARKDOWN_HEAVY_NODE_THRESHOLD = 160
 
-export function isLargeMarkdownDocument(markdown: string): boolean {
-  if (markdown.length >= LARGE_MARKDOWN_CHARACTER_THRESHOLD) {
+export function isLargeMarkdownDocument(markdown: string, mobile = false): boolean {
+  // Mobile keeps less parsed content resident. The visual override remains available.
+  const budget = mobile ? 0.5 : 1
+  if (markdown.length >= LARGE_MARKDOWN_CHARACTER_THRESHOLD * budget) {
     return true
   }
 
@@ -13,7 +15,7 @@ export function isLargeMarkdownDocument(markdown: string): boolean {
     const character = markdown.charCodeAt(index)
     if (character === 10) {
       lineCount++
-      if (lineCount >= LARGE_MARKDOWN_LINE_THRESHOLD) {
+      if (lineCount >= LARGE_MARKDOWN_LINE_THRESHOLD * budget) {
         return true
       }
       continue
@@ -37,7 +39,7 @@ export function isLargeMarkdownDocument(markdown: string): boolean {
 
     if (isImage || isCodeFence || isDisplayMath || isBracketMath || isHtmlImage) {
       heavyNodeMarkerCount++
-      if (heavyNodeMarkerCount >= LARGE_MARKDOWN_HEAVY_NODE_THRESHOLD) {
+      if (heavyNodeMarkerCount >= LARGE_MARKDOWN_HEAVY_NODE_THRESHOLD * budget) {
         return true
       }
 

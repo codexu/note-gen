@@ -1,3 +1,5 @@
+import { isMobileDevice } from '@/lib/check'
+import { isLargeMarkdownDocument } from './large-markdown'
 import type { TokensList } from 'marked'
 import { MARKDOWN_LEXER_VERSION, type MarkdownLexerRequest, type MarkdownLexerResponse } from './markdown-lexer-protocol'
 
@@ -53,7 +55,8 @@ function settleJob(job: TokenJob, result: PreparedMarkdownTokens | null) {
   if (queueIndex !== -1) queue.splice(queueIndex, 1)
   if (runningJob === job) runningJob = undefined
 
-  if (result) {
+  // A manually opened large document is already retained by the visual editor.
+  if (result && !(isMobileDevice() && (document.hidden || isLargeMarkdownDocument(result.source, true)))) {
     preparedFiles.delete(job.filePath)
     preparedFiles.set(job.filePath, result)
     while (preparedFiles.size > MAX_PREPARED_FILES) {
@@ -176,11 +179,22 @@ function findOrCreateJob(filePath: string, source: string) {
 }
 
 export function warmMarkdownLexerWorker() {
-  ensureWorker()
+  if (!isMobileDevice()) ensureWorker()
+}
+
+export function releaseIdleMarkdownResources() {
+  preparedFiles.clear()
+  for (const job of [...jobs]) {
+    if (!job.consumers.size) discardJob(job)
+  }
+  if (!jobs.size) stopWorker()
+  else dispatchNextJob()
 }
 
 export function prefetchMarkdownTokens(filePath: string, markdown: string) {
   if (!markdown) return
+  if (isMobileDevice() && (document.hidden || window.location.pathname !== '/mobile/writing'
+    || isLargeMarkdownDocument(markdown, true))) return
   if (preparedFiles.get(filePath)?.source === markdown) return
   preparedFiles.delete(filePath)
   findOrCreateJob(filePath, markdown)

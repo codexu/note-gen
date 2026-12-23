@@ -1,5 +1,7 @@
 'use client'
 
+import { useIsMobileApp } from '@/hooks/use-mobile'
+import { MobileConflictActions } from './mobile-conflict-actions'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useLayoutEffect, useCallback, useState, useEffect, useRef } from 'react'
 import { Editor } from '@tiptap/react'
@@ -16,7 +18,7 @@ import { MergeEditor, SyncContentComparison } from '@/components/sync-content-co
 import { Spinner } from '@/components/ui/spinner'
 import { X } from 'lucide-react'
 import { saveNoteCopy } from '@/lib/sync/note-copy'
-import { dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
+import { syncErrorText, dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { updateMergeDraft, useMergeDraft } from '@/lib/sync/merge-draft'
 import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
 import { decodeSyncText } from '@/lib/sync/file-content'
@@ -65,6 +67,7 @@ export function ConflictDialog({
   onKeepRemote,
   onResolved,
 }: ConflictDialogProps) {
+  const mobile = useIsMobileApp()
   const t = useTranslations('syncOverview.document')
   const a = useTranslations('syncOverview.activity')
   const [revision, setRevision] = useState(0)
@@ -244,7 +247,7 @@ export function ConflictDialog({
     } catch (error) {
       if (isCurrent()) {
         updateTransfer(activeFilePath, 'push', 'conflict', error)
-        toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : syncErrorText(error), variant: 'destructive' })
       }
     } finally {
       if (started && useSettingStore.getState().workspacePath === preview.workspacePath) {
@@ -272,7 +275,7 @@ export function ConflictDialog({
       onResolved()
       onOpenChange(false)
     } catch (error) {
-      if (isCurrent()) toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : error instanceof Error ? error.message : String(error), variant: 'destructive' })
+      if (isCurrent()) toast({ title: t('failed'), description: isSyncStaleError(error) ? c('stale') : syncErrorText(error), variant: 'destructive' })
     } finally {
       operationRef.current = false
       setOperating(false)
@@ -297,13 +300,21 @@ export function ConflictDialog({
     }
   }
 
+  function dismissMissing() {
+    if (!activeFilePath || !isCurrent() || !preview?.missing) return
+    const item = useSyncActivity.getState().files.get(activeFilePath)
+    if (item?.phase === 'conflict') dismissTransfer(item)
+    onResolved()
+    onOpenChange(false)
+  }
+
   const localContent = preview?.localContent ?? ''
   const remoteContent = preview?.content ?? ''
   return (
     <Dialog open={open} onOpenChange={nextOpen => { if (!operationRef.current) onOpenChange(nextOpen) }}>
       <DialogContent
         showCloseButton={false}
-        className="flex min-h-0 min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl [&>[data-slot=drawer-scroll-area]]:overflow-hidden"
+        className="sync-conflict-dialog flex min-h-0 min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl [&>[data-slot=drawer-scroll-area]]:overflow-hidden"
         style={{ height: 'min(46rem, calc(var(--mobile-viewport-height, 100dvh) - env(safe-area-inset-top) - 1rem))', maxHeight: 'calc(var(--mobile-viewport-height, 100dvh) - env(safe-area-inset-top) - 1rem)' }}
       >
         <DialogHeader className="max-h-[40%] shrink-0 gap-2 overflow-y-auto overscroll-contain p-4 text-left">
@@ -324,16 +335,24 @@ export function ConflictDialog({
             mergeLabel={c('merged')} mergePanel={preview.writable && <MergeEditor local={localContent} remote={remoteContent}
               value={merged} onChange={edit} disabled={isLoading} />} /> : null}
         </div>
-        <DialogFooter className="m-0 grid max-h-[40%] shrink-0 grid-cols-2 gap-2 overflow-y-auto overscroll-contain border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex sm:flex-row sm:flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
+        {mobile && open && preview ? <MobileConflictActions
+          key={preview.proofKey + ':' + revision}
+          local={localContent} remote={remoteContent} merged={merged}
+          busy={isLoading} disabled={isLoading || !!loadError} changed={changed}
+          refresh={() => setRevision(v => v + 1)}
+          actions={preview.missing ? {
+            dismiss: dismissMissing,
+            recreate: preview.writable ? () => void handleKeepLocal('local') : undefined,
+          } : !preview.writable ? { copy: saveRemoteCopy, remote: handleKeepRemote } : {
+            both: () => void handleKeepLocal('both'),
+            merge: () => void handleKeepLocal('merge'),
+            local: () => void handleKeepLocal('local'),
+            remote: handleKeepRemote,
+          }}
+        /> : <DialogFooter className="m-0 grid max-h-[40%] shrink-0 grid-cols-2 gap-2 overflow-y-auto overscroll-contain border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex sm:flex-row sm:flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
           <Button variant="ghost" disabled={isLoading} onClick={() => setRevision(v => v + 1)}>{c('refresh')}</Button>
           {preview?.missing ? <>
-            <Button variant="outline" disabled={isLoading} onClick={() => {
-              if (!activeFilePath || !isCurrent()) return
-              const item = useSyncActivity.getState().files.get(activeFilePath)
-              if (item?.phase === 'conflict') dismissTransfer(item)
-              onResolved()
-              onOpenChange(false)
-            }}>{a('dismiss')}</Button>
+            <Button variant="outline" disabled={isLoading} onClick={dismissMissing}>{a('dismiss')}</Button>
             {preview.writable && <Button disabled={isLoading} onClick={() => void handleKeepLocal('local')}>{a('recreate')}</Button>}
           </> : preview && <>
             <Button variant="outline" disabled={isLoading} onClick={handleKeepRemote}>{c('keepRemote')}</Button>
@@ -345,7 +364,7 @@ export function ConflictDialog({
                 <Button disabled={isLoading} onClick={() => void handleKeepLocal('both')}>{a('both')}</Button>
               </>}
           </>}
-        </DialogFooter>
+        </DialogFooter>}
       </DialogContent>
     </Dialog>
   )

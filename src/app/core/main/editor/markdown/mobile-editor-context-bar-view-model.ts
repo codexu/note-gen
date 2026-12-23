@@ -1,4 +1,10 @@
 import {
+  ZoomIn,
+  ArrowLeft,
+  ArrowRight,
+  IndentDecrease,
+  IndentIncrease,
+  Palette,
   Sparkles,
   Quote,
   Bold,
@@ -23,6 +29,11 @@ import {
 } from 'lucide-react'
 
 const ACTION_META = {
+  'open-format-sheet': { label: '文本格式与颜色', icon: Palette },
+  cursorCharLeft: { label: '向左移动光标', icon: ArrowLeft },
+  cursorCharRight: { label: '向右移动光标', icon: ArrowRight },
+  indentLess: { label: '减少缩进', icon: IndentDecrease },
+  indentMore: { label: '增加缩进', icon: IndentIncrease },
   undo: { label: '撤销', icon: Undo2 },
   redo: { label: '重做', icon: Redo2 },
   ai: { label: 'AI', icon: Sparkles },
@@ -38,6 +49,7 @@ const ACTION_META = {
   orderedList: { label: '有序列表', icon: ListOrdered },
   taskList: { label: '任务列表', icon: CheckSquare },
   codeBlock: { label: '代码块', icon: SquareCode },
+  'image-preview': { label: '预览', icon: ZoomIn },
   'image-src': { label: '地址', icon: Link2 },
   'image-alt': { label: '说明', icon: Type },
   'delete-image': { label: '删除', icon: Trash2 },

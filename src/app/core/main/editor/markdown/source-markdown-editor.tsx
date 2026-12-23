@@ -3,10 +3,14 @@
 import { PluginError } from '@notegen/plugin-api'
 
 import {
+  cursorCharLeft,
+  cursorCharRight,
   defaultKeymap,
   history,
   historyKeymap,
   historyField,
+  indentLess,
+  indentMore,
   indentWithTab,
   invertedEffects,
   isolateHistory,
@@ -45,7 +49,8 @@ import {
   placeholder as editorPlaceholder,
   WidgetType,
 } from '@codemirror/view'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { buildTextEdits } from '@/lib/agent/text-diff'
 import { sourceMarkdownLanguage } from './source-markdown-language'
@@ -91,7 +96,14 @@ interface SourceMarkdownEditorProps {
   className?: string
 }
 
+const sourceToolbarCommands = { cursorCharLeft, cursorCharRight, indentLess, indentMore }
+
+function isSourceToolbarAction(action: string): action is keyof typeof sourceToolbarCommands {
+  return Object.hasOwn(sourceToolbarCommands, action)
+}
+
 export interface SourceMarkdownEditorController {
+  runToolbarAction: (action: string) => void
   setEditable: (editable: boolean) => void
   isComposing: () => boolean
   applyDiskSnapshot: (expected: string, value: string) => boolean
@@ -406,6 +418,7 @@ export function SourceMarkdownEditor({
   ariaLabel,
   className,
 }: SourceMarkdownEditorProps) {
+  const mobileApp = useIsMobileApp()
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
@@ -454,6 +467,7 @@ export function SourceMarkdownEditor({
     return {
       content: view.contentDOM,
       scroller: view.scrollDOM,
+      horizontal: true,
       canFollow: () => viewRef.current === view && !isApplyingExternalValueRef.current
         && !view.state.facet(EditorState.readOnly),
       isComposing: () => view.compositionStarted,
@@ -509,7 +523,9 @@ export function SourceMarkdownEditor({
     }
   }, [])
 
-  useEffect(() => {
+  // Bind the view before useMobileCaret's passive effect, even on the
+  // first visit to source mode with an already visible keyboard.
+  useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return
     const initialSnapshot = createSourceSnapshot(value)
@@ -537,7 +553,8 @@ export function SourceMarkdownEditor({
           sourceSnapshotField.init(() => initialSnapshot),
           sourceLineEndingHistory,
           historyCompartmentRef.current.of(resume ? [history(), historyField.init(() => saved.history)] : history()),
-          drawSelection(),
+          // The platform selection owns the handles and magnifier on touch devices.
+          ...(mobileApp ? [] : [drawSelection()]),
           indentOnInput(),
           bracketMatching(),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
@@ -624,6 +641,11 @@ export function SourceMarkdownEditor({
       }
     }
     onControllerChangeRef.current?.({
+      runToolbarAction: action => {
+        if (!isSourceToolbarAction(action) || !view.hasFocus || view.compositionStarted
+          || view.state.facet(EditorState.readOnly)) return
+        sourceToolbarCommands[action](view)
+      },
       setEditable: (nextEditable) => {
         view.dispatch({ effects: editableCompartmentRef.current.reconfigure([
           EditorState.readOnly.of(!nextEditable), EditorView.editable.of(nextEditable),
@@ -657,7 +679,7 @@ export function SourceMarkdownEditor({
           selection: { anchor: index, head: index + normalizedText.length },
           scrollIntoView: true,
         })
-        view.focus()
+        if (!mobileApp) view.focus()
         return true
       },
       replaceValue: (nextValue, nextSelection) => {
@@ -673,7 +695,7 @@ export function SourceMarkdownEditor({
         )
         dispatchSourceValue(nextValue, { from: selectionFrom, to: selectionTo })
       },
-      isComposing: () => view.composing,
+      isComposing: () => view.composing || (mobileApp && view.compositionStarted),
       applyDiskSnapshot: (expected, nextValue) => {
         if (viewRef.current !== view || view.compositionStarted || view.composing
           || view.state.field(sourceSnapshotField).value !== expected) return false
@@ -737,7 +759,7 @@ export function SourceMarkdownEditor({
       viewRef.current = null
       view.destroy()
     }
-  }, [applyExternalSnapshot])
+  }, [applyExternalSnapshot, mobileApp])
 
   useEffect(() => {
     const view = viewRef.current

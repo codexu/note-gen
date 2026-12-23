@@ -17,7 +17,7 @@ import { rememberMarkdown, restoreMarkdownSnapshot } from './markdown-snapshot'
 import { parseEditorMarkdown } from './schema-markdown'
 import { prepareMarkdownTokens, type PreparedMarkdownTokens } from './markdown-lexer-async'
 import { Extension, nodeInputRule, type Editor as CoreEditor } from '@tiptap/core'
-import { EditorState, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { closeHistory, isHistoryTransaction, redoDepth, undoDepth } from '@tiptap/pm/history'
 import { StepMap } from '@tiptap/pm/transform'
 import 'katex/dist/katex.min.css'
@@ -48,10 +48,12 @@ import { agentDebugLog } from '@/lib/agent/debug-log'
 import { buildEditorTextEdits, EDITOR_EDIT_SKIPPED, EditorEditSkipped } from '@/lib/agent/editor-adapter'
 import { buildAgentMarkdownEdit, buildAgentRangeEdit, buildAgentRangeMarkdown, applyAgentDocumentEdit, applyAgentSnapshotRestore, assertAgentMarkdownChangeLocal } from './agent-markdown-edit'
 import { BubbleMenu as BubbleMenuComponent } from './bubble-menu'
+import { previewEditorImage } from '@/stores/mobile-preview'
 import { ImageBubbleMenu } from './image-bubble-menu'
 import { toast } from '@/hooks/use-toast'
 import { TableContextToolbar } from './table-context-toolbar'
 import { TableScrollbar } from './table-scrollbar'
+import { useMobileEditorInput } from '@/components/mobile-viewport'
 import { useMobileCaret } from './use-mobile-caret'
 import { AgentDiffNavigation } from './agent-diff-navigation'
 import { PluginEditorInlineViews } from '@/components/plugins/plugin-embedded-views'
@@ -89,7 +91,7 @@ import useChatStore, { type PendingQuote } from '@/stores/chat'
 import { ArrowUp, Eye, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { buildMobileSelectionContext, getMobileContextPrimaryActions, isMobileSelectionContextStale } from './mobile-selection-context'
+import { buildMobileSelectionContext, getMobileActiveFormats, getMobileContextPrimaryActions, isMobileSelectionContextStale } from './mobile-selection-context'
 import { MobileEditorContextBar } from './mobile-editor-context-bar'
 import { MobileEditorMoreSheet } from './mobile-editor-more-sheet'
 import { MobileWritingToolbar } from './mobile-writing-toolbar'
@@ -286,7 +288,7 @@ function runDeferredEditorCommand(onSuccess: () => void, onError: (error: unknow
   }, 0)
 }
 
-export type MarkdownFlushRef = RefObject<(() => boolean) | null>
+export type MarkdownFlushRef = RefObject<((snapshot?: (markdown: string) => void) => boolean) | null>
 export type MarkdownChangeHandler = (content: string) => void
 
 interface TipTapEditorProps {
@@ -314,7 +316,6 @@ interface TipTapEditorProps {
   contentHeader?: ReactNode
   recordExportName?: string
   recordToolsTarget?: HTMLElement | null
-  recordMobileFormatTarget?: HTMLDivElement | null
   scrollable?: boolean
   mobileMode?: boolean
   applyLayoutPreferences?: boolean
@@ -372,6 +373,12 @@ function getMarkdownLineAtPosition(markdown: string, position: number): number {
   return line
 }
 
+// The mobile caret controller handles scrolling after a command. A second
+// scrollIntoView would also pan the window during the keyboard animation.
+function mobileChain(editor: CoreEditor) {
+  return editor.chain().focus(undefined, { scrollIntoView: false })
+}
+
 function getEditorUndoRedoState(editor: CoreEditor): { undo: boolean; redo: boolean } {
   if (!editor.isEditable) return { undo: false, redo: false }
   return {
@@ -424,7 +431,6 @@ export function TipTapEditor({
   contentHeader,
   recordExportName,
   recordToolsTarget,
-  recordMobileFormatTarget,
   scrollable = true,
   mobileMode,
   applyLayoutPreferences = false,
@@ -439,6 +445,7 @@ export function TipTapEditor({
   )
   const [editorRenderDurationMs, setEditorRenderDurationMs] = useState<number | null>(null)
   const t = useTranslations('editor')
+  const tTools = useTranslations('mobile.editorTools')
   const tOrganize = useTranslations('record.chat.note')
   const aiGenerationStatus = useArticleStore(state =>
     showOverlay && state.aiGeneratingFilePath === activeFilePath ? state.aiGenerationStatus : '')
@@ -486,7 +493,6 @@ export function TipTapEditor({
     : null
 
   const isMobile = mobileMode ?? isMobileDevice()
-  const hasMobileRecordFormat = isMobile && recordMobileFormatTarget !== undefined
   const [isRestoringMobileView, setIsRestoringMobileView] = useState(isMobile)
   const [sourceMarkdown, setSourceMarkdown] = useState(initialContent)
   const sourceMarkdownRef = useRef(initialContent)
@@ -508,7 +514,7 @@ export function TipTapEditor({
   const pendingSourceSearchRef = useRef(false)
   const [markdownParseError, setMarkdownParseError] = useState<string | null>(null)
   const [isLargeDocument, setIsLargeDocument] = useState(
-    () => enableLargeDocumentMode && isLargeMarkdownDocument(initialContent)
+    () => enableLargeDocumentMode && isLargeMarkdownDocument(initialContent, isMobile)
   )
   const isLargeDocumentRef = useRef(isLargeDocument)
   isLargeDocumentRef.current = isLargeDocument
@@ -567,13 +573,14 @@ export function TipTapEditor({
   } = useSettingStore()
   const selfHostedRuntimeReady = useSyncStore((state) => state.selfHostedRuntimeReady)
   const hasRecordTools = recordToolsTarget !== undefined && recordExportName !== undefined
-  const [recordUndoRedo, setRecordUndoRedo] = useState({ undo: false, redo: false })
+  const hasMobileRecordFormat = isMobile && hasRecordTools
+  const [toolbarHistory, setToolbarHistory] = useState({ undo: false, redo: false })
   const publishUndoRedoState = useCallback((state: ReturnType<typeof getEditorUndoRedoState>) => {
-    if (hasRecordTools) {
-      setRecordUndoRedo(current => current.undo === state.undo && current.redo === state.redo ? current : state)
+    if (hasRecordTools || isMobile) {
+      setToolbarHistory(current => current.undo === state.undo && current.redo === state.redo ? current : state)
     }
     emitter.emit('editor-undo-redo-changed', state)
-  }, [hasRecordTools])
+  }, [hasRecordTools, isMobile])
   const viewMode: EditorViewMode = hasRecordTools
     ? recordEditorMode ?? 'visual'
     : applyLayoutPreferences ? editorViewMode : 'visual'
@@ -613,6 +620,7 @@ export function TipTapEditor({
 
   // 编辑器容器 ref，用于应用字体缩放
   const editorContainerRef = useRef<HTMLDivElement>(null)
+  const mobileEditorInput = useMobileEditorInput(editorContainerRef, isMobile && isActive && editable)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const scrollContainerId = useId()
 
@@ -623,17 +631,22 @@ export function TipTapEditor({
   // Search and replace panel state
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false)
   const [searchFocusRequest, setSearchFocusRequest] = useState(0)
+  const mobileHitTimer = useRef<number | undefined>(undefined)
   const openSearchReplace = useCallback(() => {
+    // Explicit Find takes ownership of the current highlight.
+    window.clearTimeout(mobileHitTimer.current)
     setSearchReplaceOpen(true)
     setSearchFocusRequest((request) => request + 1)
   }, [])
   const [mobileContext, setMobileContext] = useState<MobileSelectionContext>(null)
   const [mobileSheetMode, setMobileSheetMode] = useState<MobileSheetMode>(null)
-  const mobileColorSelectionRef = useRef<{ from: number; to: number; doc: CoreEditor['state']['doc'] } | null>(null)
+  const [mobileWritingActiveActions, setMobileWritingActiveActions] = useState<string[]>([])
+  const mobileSheetSelection = useRef<Pick<EditorState, 'doc' | 'selection'> | null>(null)
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(isMobile && !hasMobileRecordFormat && enableOutline)
-  if (useInputsChanged([hasMobileRecordFormat, isActive, isSourceView])) {
+  if (useInputsChanged([hasMobileRecordFormat, isActive, isSourceView, activeFilePath]) && isMobile) {
+    setMobileSheetMode(null)
+    setMobileContext(null)
     if (hasMobileRecordFormat && (!isActive || isSourceView)) {
-      setMobileSheetMode(null)
       setMobileOutlineOpen(false)
       setSearchReplaceOpen(false)
     }
@@ -751,7 +764,7 @@ export function TipTapEditor({
       }
       setSourceMarkdown(initialContent)
       const nextIsLargeDocument = enableLargeDocumentMode
-        && isLargeMarkdownDocument(initialContent)
+        && isLargeMarkdownDocument(initialContent, isMobile)
       isLargeDocumentRef.current = nextIsLargeDocument
       setIsLargeDocument(nextIsLargeDocument)
       setDeferLargeFile(nextIsLargeDocument)
@@ -1050,7 +1063,7 @@ export function TipTapEditor({
   }, [editor, enableSlashCommand, placeholderText])
 
   useWritingModes(editor, scrollContainerRef, isActive && editable && !isSourceView
-    && scrollable && applyLayoutPreferences && !isInitializingVisualContent)
+    && scrollable && applyLayoutPreferences && !isInitializingVisualContent, isMobile)
 
   const editorOperationEpochRef = useRef(0)
   const editorRequestsRef = useRef(new Set<AbortController>())
@@ -1221,7 +1234,7 @@ export function TipTapEditor({
 
   const classifyCanonicalMarkdown = useCallback((value: string) => {
     const nextIsLargeDocument = enableLargeDocumentMode
-      && isLargeMarkdownDocument(value)
+      && isLargeMarkdownDocument(value, isMobile)
     if (nextIsLargeDocument === isLargeDocumentRef.current) {
       return nextIsLargeDocument
     }
@@ -1230,7 +1243,7 @@ export function TipTapEditor({
     setIsLargeDocument(nextIsLargeDocument)
     // Never change modes underneath a writer who just crossed a threshold.
     return nextIsLargeDocument
-  }, [enableLargeDocumentMode])
+  }, [enableLargeDocumentMode, isMobile])
   classifyCanonicalMarkdownRef.current = classifyCanonicalMarkdown
 
   const handleSourceMarkdownChange = useCallback((value: string) => {
@@ -1528,10 +1541,11 @@ export function TipTapEditor({
 
   useLayoutEffect(() => {
     if (!markdownFlushRef) return
-    const flush = () => {
+    const flush = (snapshot?: (markdown: string) => void) => {
       if (sourceEditorControllerRef.current?.isComposing() || (editor && !editor.isDestroyed && editor.view.composing)) return false
       try {
-        getCurrentMarkdownSnapshot()
+        const markdown = getCurrentMarkdownSnapshot()
+        snapshot?.(markdown)
         return true
       } catch (error) {
         console.error('Failed to flush Markdown:', error)
@@ -2331,6 +2345,15 @@ export function TipTapEditor({
       if (!anchor || !editor.view.dom.contains(anchor)) return
       const href = anchor.getAttribute('href')?.trim()
       if (!href) return
+      // Some touch keyboards synthesize a click at the end of a long press.
+      // A range crossing a link must retain the native copy/paste controls.
+      const selection = isMobile ? editor.view.dom.ownerDocument.getSelection() : null
+      if (selection && !selection.isCollapsed && selection.containsNode(anchor, true)
+        && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (href.startsWith(SOURCE_PREFIX)) {
         event.preventDefault()
         event.stopPropagation()
@@ -2384,40 +2407,44 @@ export function TipTapEditor({
     }
   }, [editor, isMobile])
 
-  const restoreMobileContextSelection = useCallback((context: MobileSelectionContext = mobileContext) => {
-    if (!editor || !context) {
-      return false
-    }
-
-    const docSize = editor.state.doc.content.size
-    if (isMobileSelectionContextStale(context, docSize)) {
-      setMobileContext(null)
-      setMobileSheetMode(null)
-      return false
-    }
-
-    if (context.mode === 'text') {
-      editor.chain().focus().setTextSelection({ from: context.from, to: context.to }).run()
-      return true
-    }
-
+  // Native selection handles can move backwards. Keep the original anchor,
+  // head and selection type instead of reconstructing a sorted text range.
+  const hasMobileContextSelection = useCallback((context: MobileSelectionContext = mobileContext) => {
+    if (!editor || editor.isDestroyed || !editor.isEditable || editor.view.composing || !context) return false
+    const { doc, selection } = editor.state
+    const saved = mobileSheetSelection.current
+    if (saved && (saved.doc !== doc || !saved.selection.eq(selection))) return false
+    if (isMobileSelectionContextStale(context, doc.content.size)) return false
     if (context.mode === 'image') {
-      editor.chain().focus().setNodeSelection(context.pos).run()
-      return true
+      return selection instanceof NodeSelection && selection.from === context.pos && selection.node.type.name === 'image'
     }
-
-    editor.chain().focus().setTextSelection(context.from).run()
-    return true
+    if (context.mode === 'table') return selection.from === context.from && editor.isActive('table')
+    return selection.from === context.from && selection.to === context.to
   }, [editor, mobileContext])
 
-  const updateMobileContext = useCallback(() => {
-    if (!editor || !isMobile) {
-      setMobileContext(null)
+  useLayoutEffect(() => {
+    if (!mobileSheetMode || !editor || editor.isDestroyed) {
+      mobileSheetSelection.current = null
       return
     }
+    const { doc, selection } = editor.state
+    mobileSheetSelection.current = { doc, selection }
+  }, [editor, mobileSheetMode])
 
-    const { from, to } = editor.state.selection
-    const selectedNode = editor.state.doc.nodeAt(from)
+  const updateMobileContext = useCallback(() => {
+    if (!editor || editor.isDestroyed || !isMobile || !isActive || isSourceView || editor.view.composing) return
+    const { doc, selection } = editor.state
+    const saved = mobileSheetSelection.current
+    if (saved) {
+      if (saved.doc === doc && selection.eq(saved.selection)) return
+      setMobileSheetMode(null)
+    }
+    const { from, to } = selection
+    const selectedNode = selection instanceof NodeSelection ? selection.node : null
+    const actions = getMobileActiveFormats(editor.state)
+    setMobileWritingActiveActions(previous =>
+      previous.length === actions.length && actions.every((action, index) => previous[index] === action)
+        ? previous : actions)
 
     if (selectedNode?.type.name === 'image') {
       const nextContext = buildMobileSelectionContext({
@@ -2432,7 +2459,9 @@ export function TipTapEditor({
       return
     }
 
-    const previewText = editor.state.doc.textBetween(from, to).trim()
+    // Bound the preview work while dragging across a long document.
+    const previewText = selection instanceof TextSelection && !selection.empty
+      ? doc.textBetween(from, Math.min(to, from + 128), ' ').trim() : ''
     if (from !== to && previewText) {
       const nextContext = buildMobileSelectionContext({
         mode: 'text',
@@ -2454,21 +2483,14 @@ export function TipTapEditor({
     }
 
     setMobileContext(null)
-    setMobileSheetMode(null)
-  }, [editor, isMobile])
+  }, [editor, isActive, isMobile, isSourceView])
 
   const runMobileWritingAction = useCallback((action: string) => {
-    if (!editor) return
+    if (!editor || editor.isDestroyed || !editor.isEditable || editor.view.composing || !isActiveRef.current) return
 
     const closeSheet = () => setMobileSheetMode(null)
     const openSheet = (mode: Exclude<MobileSheetMode, null>) => {
-      if (mode === 'format') {
-        const { from, to } = editor.state.selection
-        mobileColorSelectionRef.current = { from, to, doc: editor.state.doc }
-      }
-      window.setTimeout(() => {
-        setMobileSheetMode(mode)
-      }, 0)
+      setMobileSheetMode(mode)
     }
     const runCommand = (command: () => boolean) => {
       command()
@@ -2481,10 +2503,13 @@ export function TipTapEditor({
       const mark = colorAction[1] === 'text-color' ? 'textColor' : 'highlight'
       const color = normalizeTextColor(colorAction[2])
       if (colorAction[2] !== 'clear' && !color) return
-      const saved = mobileColorSelectionRef.current
-      if (!saved || saved.doc !== editor.state.doc) { closeSheet(); return }
+      const saved = mobileSheetSelection.current
+      if (!saved || saved.doc !== editor.state.doc || !saved.selection.eq(editor.state.selection)) {
+        closeSheet()
+        return
+      }
       runCommand(() => {
-        const chain = editor.chain().focus().setTextSelection({ from: saved.from, to: saved.to })
+        const chain = mobileChain(editor)
         return color ? chain.setMark(mark, { color }).run() : chain.unsetMark(mark).run()
       })
       return
@@ -2507,60 +2532,60 @@ export function TipTapEditor({
         openSheet('format')
         return
       case 'undo':
-        runCommand(() => hasMobileRecordFormat ? editor.commands.undo() : editor.chain().focus().undo().run())
+        runCommand(() => hasMobileRecordFormat ? editor.commands.undo() : mobileChain(editor).undo().run())
         return
       case 'redo':
-        runCommand(() => hasMobileRecordFormat ? editor.commands.redo() : editor.chain().focus().redo().run())
+        runCommand(() => hasMobileRecordFormat ? editor.commands.redo() : mobileChain(editor).redo().run())
         return
       case 'toggle-heading-2':
       case 'insert-heading-2':
       case 'format-heading-2':
-        runCommand(() => editor.chain().focus().toggleHeading({ level: 2 }).run())
+        runCommand(() => mobileChain(editor).toggleHeading({ level: 2 }).run())
         return
       case 'format-heading-1':
-        runCommand(() => editor.chain().focus().toggleHeading({ level: 1 }).run())
+        runCommand(() => mobileChain(editor).toggleHeading({ level: 1 }).run())
         return
       case 'format-heading-3':
-        runCommand(() => editor.chain().focus().toggleHeading({ level: 3 }).run())
+        runCommand(() => mobileChain(editor).toggleHeading({ level: 3 }).run())
         return
       case 'format-paragraph':
-        runCommand(() => editor.chain().focus().setParagraph().run())
+        runCommand(() => mobileChain(editor).setParagraph().run())
         return
       case 'toggle-task-list':
       case 'insert-task-list':
-        runCommand(() => editor.chain().focus().toggleTaskList().run())
+        runCommand(() => mobileChain(editor).toggleTaskList().run())
         return
       case 'toggle-blockquote':
       case 'insert-blockquote':
-        runCommand(() => editor.chain().focus().toggleBlockquote().run())
+        runCommand(() => mobileChain(editor).toggleBlockquote().run())
         return
       case 'insert-bullet-list':
-        runCommand(() => editor.chain().focus().toggleBulletList().run())
+        runCommand(() => mobileChain(editor).toggleBulletList().run())
         return
       case 'insert-ordered-list':
-        runCommand(() => editor.chain().focus().toggleOrderedList().run())
+        runCommand(() => mobileChain(editor).toggleOrderedList().run())
         return
       case 'insert-code-block':
-        runCommand(() => editor.chain().focus().toggleCodeBlock().run())
+        runCommand(() => mobileChain(editor).toggleCodeBlock().run())
         return
       case 'insert-horizontal-rule':
-        runCommand(() => editor.chain().focus().setHorizontalRule().run())
+        runCommand(() => mobileChain(editor).setHorizontalRule().run())
         return
       case 'insert-table':
-        runCommand(() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run())
+        runCommand(() => mobileChain(editor).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run())
         return
       case 'insert-image':
         closeSheet()
         document.dispatchEvent(new CustomEvent('tiptap-insert-image', { detail: { editor } }))
         return
       case 'format-bold':
-        runCommand(() => editor.chain().focus().toggleBold().run())
+        runCommand(() => mobileChain(editor).toggleBold().run())
         return
       case 'format-italic':
-        runCommand(() => editor.chain().focus().toggleItalic().run())
+        runCommand(() => mobileChain(editor).toggleItalic().run())
         return
       case 'format-highlight':
-        runCommand(() => editor.chain().focus().toggleHighlight().run())
+        runCommand(() => mobileChain(editor).toggleHighlight().run())
         return
       case 'ai-continue':
         closeSheet()
@@ -2641,85 +2666,37 @@ export function TipTapEditor({
     runMobileWritingAction('ai-generate-custom')
   }, [runMobileWritingAction])
 
-  const mobileWritingActiveActions = useMemo(() => {
-    if (!editor) {
-      return []
-    }
-
-    const actions: string[] = []
-    if (editor.isActive('heading', { level: 2 })) actions.push('toggle-heading-2')
-    if (editor.isActive('taskList')) actions.push('toggle-task-list')
-    if (editor.isActive('blockquote')) actions.push('toggle-blockquote')
-    if (editor.isActive('bulletList')) actions.push('insert-bullet-list')
-    if (editor.isActive('orderedList')) actions.push('insert-ordered-list')
-    if (editor.isActive('codeBlock')) actions.push('insert-code-block')
-    return actions
-  }, [editor, mobileContext, mobileSheetMode])
-
   const runMobileEditorAction = useCallback((action: string) => {
-    if (!editor) return
-    if (hasMobileRecordFormat && isSourceViewRef.current) return
-
-    if (!mobileContext) {
-      switch (action) {
-        case 'ai':
-          if (!hasMobileRecordFormat) setMobileSheetMode('ai-write')
-          return
-        case 'bold':
-          runMobileWritingAction('format-bold')
-          return
-        case 'highlight':
-          runMobileWritingAction('format-highlight')
-          return
-        case 'italic':
-          runMobileWritingAction('format-italic')
-          return
-        case 'underline':
-          editor.chain().focus().toggleUnderline().run()
-          return
-        case 'strike':
-          editor.chain().focus().toggleStrike().run()
-          return
-        case 'code':
-          editor.chain().focus().toggleCode().run()
-          return
-        case 'blockquote':
-          editor.chain().focus().toggleBlockquote().run()
-          return
-        case 'bulletList':
-          editor.chain().focus().toggleBulletList().run()
-          return
-        case 'orderedList':
-          editor.chain().focus().toggleOrderedList().run()
-          return
-        case 'taskList':
-          editor.chain().focus().toggleTaskList().run()
-          return
-        case 'codeBlock':
-          editor.chain().focus().toggleCodeBlock().run()
-          return
-        default:
-          runMobileWritingAction(action)
-      }
+    if (!editor || editor.isDestroyed || !editor.isEditable || !isActiveRef.current || isSourceViewRef.current) return
+    if (editor.view.composing) {
+      toast({ title: tTools('composition') })
+      return
+    }
+    const saved = mobileSheetSelection.current
+    if (saved && (saved.doc !== editor.state.doc || !saved.selection.eq(editor.state.selection))) {
+      setMobileSheetMode(null)
       return
     }
 
+    if (mobileContext && !hasMobileContextSelection() && action !== 'undo' && action !== 'redo') return
     switch (action) {
       case 'bold':
-        if (restoreMobileContextSelection()) {
-          editor.chain().focus().toggleBold().run()
-        }
+        mobileChain(editor).toggleBold().run()
         return
       case 'highlight':
-        if (restoreMobileContextSelection()) {
-          editor.chain().focus().toggleHighlight().run()
-        }
+        mobileChain(editor).toggleHighlight().run()
         return
       case 'ai':
-        setMobileSheetMode('ai')
+        if (!hasMobileRecordFormat) setMobileSheetMode(mobileContext ? 'ai' : 'ai-write')
         return
       case 'more':
-        setMobileSheetMode('table-more')
+        setMobileSheetMode(mobileContext?.mode === 'table' ? 'table-more' : 'mobile-more')
+        return
+      case 'image-preview':
+        if (mobileContext?.mode === 'image') {
+          const node = editor.view.nodeDOM(mobileContext.pos)
+          if (node instanceof Element) previewEditorImage(editor.view.dom, node)
+        }
         return
       case 'image-src':
         setMobileSheetMode('image-src')
@@ -2728,20 +2705,20 @@ export function TipTapEditor({
         setMobileSheetMode('image-alt')
         return
       case 'delete-image':
-        if (restoreMobileContextSelection(mobileContext) && mobileContext.mode === 'image') {
-          editor.chain().focus().deleteRange({ from: mobileContext.pos, to: mobileContext.pos + 1 }).run()
+        if (mobileContext?.mode === 'image') {
+          mobileChain(editor).deleteRange({ from: mobileContext.pos, to: mobileContext.pos + 1 }).run()
           updateMobileContext()
         }
         return
       case 'add-row':
-        if (restoreMobileContextSelection()) {
-          editor.chain().focus().addRowAfter().run()
+        if (hasMobileContextSelection()) {
+          mobileChain(editor).addRowAfter().run()
           updateMobileContext()
         }
         return
       case 'add-column':
-        if (restoreMobileContextSelection()) {
-          editor.chain().focus().addColumnAfter().run()
+        if (hasMobileContextSelection()) {
+          mobileChain(editor).addColumnAfter().run()
           updateMobileContext()
         }
         return
@@ -2749,79 +2726,79 @@ export function TipTapEditor({
         setMobileSheetMode('table-align')
         return
       case 'ai-polish':
-        if (restoreMobileContextSelection()) {
+        if (hasMobileContextSelection()) {
           setMobileSheetMode(null)
           void aiActionHandlersRef.current.polish()
         }
         return
       case 'ai-concise':
-        if (restoreMobileContextSelection()) {
+        if (hasMobileContextSelection()) {
           setMobileSheetMode(null)
           void aiActionHandlersRef.current.concise()
         }
         return
       case 'ai-expand':
-        if (restoreMobileContextSelection()) {
+        if (hasMobileContextSelection()) {
           setMobileSheetMode(null)
           void aiActionHandlersRef.current.expand()
         }
         return
       case 'italic':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleItalic().run()
+        mobileChain(editor).toggleItalic().run()
         return
       case 'underline':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleUnderline().run()
+        mobileChain(editor).toggleUnderline().run()
         return
       case 'strike':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleStrike().run()
+        mobileChain(editor).toggleStrike().run()
         return
       case 'code':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleCode().run()
+        mobileChain(editor).toggleCode().run()
         return
       case 'blockquote':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleBlockquote().run()
+        mobileChain(editor).toggleBlockquote().run()
         return
       case 'bulletList':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleBulletList().run()
+        mobileChain(editor).toggleBulletList().run()
         return
       case 'orderedList':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleOrderedList().run()
+        mobileChain(editor).toggleOrderedList().run()
         return
       case 'taskList':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleTaskList().run()
+        mobileChain(editor).toggleTaskList().run()
         return
       case 'codeBlock':
-        if (restoreMobileContextSelection()) editor.chain().focus().toggleCodeBlock().run()
+        mobileChain(editor).toggleCodeBlock().run()
         return
       case 'align-left':
-        if (restoreMobileContextSelection()) editor.chain().focus().setCellAttribute('align', 'left').run()
+        if (hasMobileContextSelection()) mobileChain(editor).setCellAttribute('align', 'left').run()
         return
       case 'align-center':
-        if (restoreMobileContextSelection()) editor.chain().focus().setCellAttribute('align', 'center').run()
+        if (hasMobileContextSelection()) mobileChain(editor).setCellAttribute('align', 'center').run()
         return
       case 'align-right':
-        if (restoreMobileContextSelection()) editor.chain().focus().setCellAttribute('align', 'right').run()
+        if (hasMobileContextSelection()) mobileChain(editor).setCellAttribute('align', 'right').run()
         return
       case 'add-row-before':
-        if (restoreMobileContextSelection()) editor.chain().focus().addRowBefore().run()
+        if (hasMobileContextSelection()) mobileChain(editor).addRowBefore().run()
         return
       case 'add-row-after':
-        if (restoreMobileContextSelection()) editor.chain().focus().addRowAfter().run()
+        if (hasMobileContextSelection()) mobileChain(editor).addRowAfter().run()
         return
       case 'add-column-before':
-        if (restoreMobileContextSelection()) editor.chain().focus().addColumnBefore().run()
+        if (hasMobileContextSelection()) mobileChain(editor).addColumnBefore().run()
         return
       case 'add-column-after':
-        if (restoreMobileContextSelection()) editor.chain().focus().addColumnAfter().run()
+        if (hasMobileContextSelection()) mobileChain(editor).addColumnAfter().run()
         return
       case 'delete-row':
-        if (restoreMobileContextSelection()) editor.chain().focus().deleteRow().run()
+        if (hasMobileContextSelection()) mobileChain(editor).deleteRow().run()
         return
       case 'delete-column':
-        if (restoreMobileContextSelection()) editor.chain().focus().deleteColumn().run()
+        if (hasMobileContextSelection()) mobileChain(editor).deleteColumn().run()
         return
       case 'delete-table':
-        if (restoreMobileContextSelection()) editor.chain().focus().deleteTable().run()
+        if (hasMobileContextSelection()) mobileChain(editor).deleteTable().run()
         return
       default:
         runMobileWritingAction(action)
@@ -2832,46 +2809,54 @@ export function TipTapEditor({
     hasMobileRecordFormat,
     mobileContext,
     runMobileWritingAction,
-    restoreMobileContextSelection,
+    tTools,
+    hasMobileContextSelection,
     updateMobileContext,
   ])
 
   const submitMobileImageSrc = useCallback(() => {
     if (!editor || !mobileContext || mobileContext.mode !== 'image') return
-    if (!restoreMobileContextSelection(mobileContext)) return
+    if (!hasMobileContextSelection(mobileContext)) return
 
-    editor.chain().focus().updateAttributes('image', {
+    mobileChain(editor).updateAttributes('image', {
       src: imageSrcDraft.trim(),
       relativeSrc: imageSrcDraft.trim(),
     }).run()
     setMobileSheetMode(null)
     updateMobileContext()
-  }, [editor, imageSrcDraft, mobileContext, restoreMobileContextSelection, updateMobileContext])
+  }, [editor, imageSrcDraft, mobileContext, hasMobileContextSelection, updateMobileContext])
 
   const submitMobileImageAlt = useCallback(() => {
     if (!editor || !mobileContext || mobileContext.mode !== 'image') return
-    if (!restoreMobileContextSelection(mobileContext)) return
+    if (!hasMobileContextSelection(mobileContext)) return
 
-    editor.chain().focus().updateAttributes('image', {
+    mobileChain(editor).updateAttributes('image', {
       alt: imageAltDraft.trim(),
     }).run()
     setMobileSheetMode(null)
     updateMobileContext()
-  }, [editor, imageAltDraft, mobileContext, restoreMobileContextSelection, updateMobileContext])
+  }, [editor, imageAltDraft, mobileContext, hasMobileContextSelection, updateMobileContext])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !isMobile) return
-
-    const frame = requestAnimationFrame(() => { if (!editor.isDestroyed) updateMobileContext() })
-    editor.on('selectionUpdate', updateMobileContext)
-    editor.on('transaction', updateMobileContext)
-
+    if (!editor || editor.isDestroyed || !isMobile || !isActive || isSourceView) return
+    const dom = editor.view.dom
+    let frame = 0
+    const refresh = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        updateMobileContext()
+      })
+    }
+    refresh()
+    editor.on('transaction', refresh)
+    dom.addEventListener('compositionend', refresh)
     return () => {
       cancelAnimationFrame(frame)
-      editor.off('selectionUpdate', updateMobileContext)
-      editor.off('transaction', updateMobileContext)
+      editor.off('transaction', refresh)
+      dom.removeEventListener('compositionend', refresh)
     }
-  }, [editor, isMobile, updateMobileContext])
+  }, [activeFilePath, editor, isActive, isMobile, isSourceView, updateMobileContext])
 
   useEffect(() => {
     if (!editor || isSourceView) return
@@ -2907,11 +2892,18 @@ export function TipTapEditor({
 
     const editorDom = editor.view.dom
     const handleMobileImageClick = (event: Event) => {
+      const selection = editorDom.ownerDocument.getSelection()
+      if (selection && !selection.isCollapsed && !(editor.state.selection instanceof NodeSelection)) return
       const target = event.target as HTMLElement | null
-      if (!target || target.tagName !== 'IMG') return
+      if (!target || target.tagName !== 'IMG' || target.closest('a')) return
+      if (!editor.isEditable || (event instanceof MouseEvent && event.detail === 2)) {
+        previewEditorImage(editorDom, target)
+        return
+      }
 
       const pos = editor.view.posAtDOM(target, 0)
-      editor.chain().focus().setNodeSelection(pos).run()
+      if (editor.view.composing || editor.state.doc.nodeAt(pos)?.type.name !== 'image') return
+      editor.commands.setNodeSelection(pos)
       updateMobileContext()
     }
 
@@ -3814,7 +3806,9 @@ export function TipTapEditor({
         setPendingSearchKeyword('')
         return
       }
-      if (!hasMobileRecordFormat) openSearchReplace()
+      // A global result is a reading destination. Opening Find on mobile
+      // would immediately cover the hit with another drawer and keyboard.
+      if (!isMobile && !hasMobileRecordFormat) openSearchReplace()
 
       focusTimer = setTimeout(() => {
         if (cancelled || editor.isDestroyed || !isCurrentSearch()) return
@@ -3837,6 +3831,24 @@ export function TipTapEditor({
         const selection = TextSelection.near(editor.state.doc.resolve(result.from))
         editor.view.dispatch(editor.state.tr.setSelection(selection))
         editor.commands.scrollIntoView()
+
+        if (isMobile) {
+          const root = scrollContainerRef.current
+          if (root && root.scrollHeight > root.clientHeight) {
+            const hit = editor.view.coordsAtPos(result.from)
+            root.scrollTop += hit.top - root.getBoundingClientRect().top - root.clientHeight / 3
+          }
+          window.clearTimeout(mobileHitTimer.current)
+          mobileHitTimer.current = window.setTimeout(() => {
+            if (editor.isDestroyed || storage.searchTerm !== pendingSearchKeyword) return
+            storage.searchTerm = ''
+            storage.results = []
+            storage.resultIndex = 0
+            editor.view.dispatch(editor.state.tr)
+          }, 3200)
+          setPendingSearchKeyword('')
+          return
+        }
 
         const documentSnapshot = editor.state.doc
         setTimeout(() => {
@@ -3864,6 +3876,7 @@ export function TipTapEditor({
     editor,
     activeFilePath,
     pendingSearchKeyword,
+    isMobile,
     setPendingSearchKeyword,
     initialContent,
     hasMobileRecordFormat,
@@ -3871,6 +3884,10 @@ export function TipTapEditor({
     isSourceView,
     openSearchReplace,
   ])
+
+  useEffect(() => () => {
+    window.clearTimeout(mobileHitTimer.current)
+  }, [editor])
 
   // Handle remote file pull updates via event (instead of initialContent change).
   // All canonical update channels share a sequence so a delayed older event
@@ -5296,34 +5313,76 @@ export function TipTapEditor({
     else editor.chain().focus()[action]().run()
   }
 
-  const showMobileFormat = editable && isMobile && !isSourceView
   const showMobileContext = mobileContext?.mode === 'image' ? showImageToolbar
     : mobileContext?.mode === 'table' ? showTableToolbar
     : mobileContext?.mode === 'text' ? showSelectionToolbar
     : true
-  const mobileContextActions = mobileContext?.actions
-    ?? (hasMobileRecordFormat ? ['bold', 'italic', 'highlight'] : getMobileContextPrimaryActions('text'))
-  const mobileHistoryActions = showEditorUndoRedo && !hasMobileRecordFormat ? ['undo', 'redo'] : []
-  const mobileActions = showMobileContext ? [...mobileHistoryActions, ...mobileContextActions] : mobileHistoryActions
-  const mobileContextToolbar = showMobileFormat && mobileActions.length > 0 ? (
-    <MobileEditorContextBar
-      mode={mobileContext?.mode ?? 'text'}
-      previewText={mobileContext?.mode === 'text' ? mobileContext.previewText : undefined}
-      activeActions={mobileActions}
-      onAction={runMobileEditorAction}
-      recordHost={hasMobileRecordFormat}
-    />
-  ) : null
-  const mobileWritingToolbar = showMobileFormat && showMobileEditorToolbar && !mobileContext ? (
+  const showInsertMenus = !isSourceView && !mobileContext
+  const historyActions = showEditorUndoRedo ? ['undo', 'redo'] : []
+  const textActions = mobileContext?.actions ?? getMobileContextPrimaryActions('text')
+  const primaryActions = isSourceView ? ['cursorCharLeft', 'cursorCharRight', 'indentLess', 'indentMore']
+    : !showMobileContext ? []
+    : mobileContext && mobileContext.mode !== 'text' ? mobileContext.actions
+    : mobileContext?.mode === 'text'
+      ? ['bold', 'italic', 'highlight', 'open-format-sheet']
+      : ['bold', 'italic', 'highlight']
+  const trailingActions: string[] = !isSourceView && showMobileContext && (!mobileContext || mobileContext.mode === 'text')
+    ? textActions.filter(action => !primaryActions.includes(action)
+      && (action !== 'ai' || (!hasMobileRecordFormat && !showInsertMenus)))
+    : []
+  if (!isSourceView && !hasMobileRecordFormat && !showInsertMenus && showMobileContext
+    && (!mobileContext || mobileContext.mode === 'text')) trailingActions.push('more')
+
+  function handleToolbarAction(action: string) {
+    if (!isActiveRef.current || readOnlyRef.current || agentReviewActiveRef.current) return
+    if (isSourceViewRef.current) {
+      const source = sourceEditorControllerRef.current
+      if (!source) return
+      if (source.isComposing()) {
+        toast({ title: tTools('composition') })
+        return
+      }
+      if (action === 'undo' || action === 'redo') source[action](false)
+      else source.runToolbarAction(action)
+      return
+    }
+    runMobileEditorAction(action)
+  }
+
+  function dismissEditorKeyboard() {
+    const field = document.activeElement
+    if (field instanceof HTMLElement && editorContainerRef.current?.contains(field)
+      && field.matches('.ProseMirror, .cm-content')) field.blur()
+  }
+
+  const mobileToolbar = mobileEditorInput && (isSourceView || showMobileEditorToolbar) ? (
     <MobileWritingToolbar
+      key={isSourceView ? 'source' : mobileContext?.mode ?? 'text'}
       activeActions={mobileWritingActiveActions}
-      onAction={runMobileWritingAction}
+      onAction={handleToolbarAction}
       recordHost={hasMobileRecordFormat}
-    />
+      showMenus={showInsertMenus}
+      onDismiss={dismissEditorKeyboard}
+      trailing={trailingActions.length > 0 ? (
+        <MobileEditorContextBar
+          actions={trailingActions}
+          pressed={mobileWritingActiveActions}
+          history={toolbarHistory}
+          onAction={handleToolbarAction}
+        />
+      ) : null}
+    >
+      <MobileEditorContextBar
+        actions={[...historyActions, ...primaryActions]}
+        pressed={mobileWritingActiveActions}
+        history={toolbarHistory}
+        onAction={handleToolbarAction}
+      />
+    </MobileWritingToolbar>
   ) : null
 
   return (
-    <PluginEditorContextMenu enabled={exposeToPluginHost} editor={effectiveViewMode === 'visual' ? editor : null}>
+    <PluginEditorContextMenu enabled={exposeToPluginHost && !isMobile} editor={!isMobile && effectiveViewMode === 'visual' ? editor : null}>
       <div
         ref={editorContainerRef}
         id="aritcle-md-editor"
@@ -5336,7 +5395,7 @@ export function TipTapEditor({
         )}
         data-editor-line-height={applyLayoutPreferences ? editorLineHeight : undefined}
         style={{
-          '--editor-font-size': `${(16 * contentTextScale) / 100}px`,
+          '--editor-font-size': `calc(var(--content-base-size, 16px) * ${contentTextScale / 100})`,
           ...(applyLayoutPreferences ? {
             '--editor-line-height': EDITOR_LINE_HEIGHT_VALUES[editorLineHeight],
           } : {}),
@@ -5380,18 +5439,6 @@ export function TipTapEditor({
           <span className="text-xs text-muted-foreground">{selfHostedCollaborators.length}</span>
         </div>
       ) : null}
-      {hasMobileRecordFormat ? (
-        recordMobileFormatTarget && isActive && (mobileContextToolbar || mobileWritingToolbar) ? createPortal(
-          <div
-            data-swipe-back-ignore
-            className="flex min-w-0 touch-pan-x items-center gap-1 overflow-x-auto overscroll-x-contain border-t bg-background px-1 scrollbar-hide"
-          >
-            {mobileContextToolbar}
-            {mobileWritingToolbar}
-          </div>,
-          recordMobileFormatTarget,
-        ) : null
-      ) : mobileContextToolbar}
 
       {showTableToolbar && !isMobile && isActive && editable && effectiveViewMode === 'visual' && (
         <TableContextToolbar editor={editor} pluginsEnabled={exposeToPluginHost} />
@@ -5681,7 +5728,7 @@ export function TipTapEditor({
           type="button"
           variant="outline"
           size="icon"
-          aria-label="返回顶部"
+          aria-label={tTools('backToTop')}
           className="mobile-scroll-top-button absolute right-4 size-11 rounded-full border-border/70 bg-background/90 text-foreground shadow-lg backdrop-blur supports-[backdrop-filter]:bg-background/75"
           onMouseDown={(event) => event.preventDefault()}
           onClick={handleMobileScrollTop}
@@ -5690,7 +5737,7 @@ export function TipTapEditor({
         </Button>
       )}
 
-      {!hasMobileRecordFormat ? mobileWritingToolbar : null}
+      {mobileToolbar}
 
       {editable && isMobile && (!hasMobileRecordFormat || isActive && !isSourceView) && (
         <MobileEditorMoreSheet
@@ -5751,8 +5798,8 @@ export function TipTapEditor({
 
       {isActive && recordToolsTarget && recordExportName !== undefined ? createPortal(
         <>
-          {editable && showEditorUndoRedo ? (
-            <RecordEditorHistory {...recordUndoRedo} onAction={runRecordHistoryAction} mobile={hasMobileRecordFormat} />
+          {editable && showEditorUndoRedo && !mobileEditorInput ? (
+            <RecordEditorHistory {...toolbarHistory} onAction={runRecordHistoryAction} mobile={hasMobileRecordFormat} />
           ) : null}
           {hasMobileRecordFormat && <ReadAloudButton source={editor} getText={getReadingText} size="icon" />}
           {hasMobileRecordFormat ? (

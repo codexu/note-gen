@@ -1,5 +1,6 @@
 'use client'
 
+import { EditorMenuSlot } from '@/contexts/editor-menu'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { ArrowUpCircle, CheckCircle, Loader2, XCircle } from 'lucide-react'
 import { useId, useLayoutEffect, useCallback, useEffect, useState, useRef } from 'react'
@@ -17,7 +18,7 @@ import { getSyncPushQueue } from '@/lib/sync/sync-push-queue'
 import { prepareActiveEditorDeactivationDurably } from '@/lib/editor-deactivation'
 import emitter, { type Events } from '@/lib/emitter'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
-import { useSyncActivity } from '@/stores/sync-activity'
+import { syncErrorText, useSyncActivity } from '@/stores/sync-activity'
 
 interface PushSyncOptions {
   getMarkdown?: () => string
@@ -198,7 +199,7 @@ export function usePushSync({ getMarkdown, prepareExternalAction }: PushSyncOpti
       }
     } catch (error) {
       if (current()) toast({ title: t('syncOverview.document.failed'),
-        description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
+        description: syncErrorText(error), variant: 'destructive' })
     } finally {
       pushInFlightRef.current = false
       if (current()) setIsLoading(false)
@@ -242,46 +243,48 @@ export function SyncButton(props: PushSyncOptions) {
   }
 
   return (
-    <div className="flex items-center gap-1.5">
-      {/* 上传中显示文字 */}
-      {isLoading && (
-        <span className="text-xs text-muted-foreground flex items-center gap-1">
-          <Loader2 size={12} className="animate-spin" />
-          {a('uploading')}
-        </span>
-      )}
+    <EditorMenuSlot name="push">
+      <div className="flex items-center gap-1.5">
+        {/* 上传中显示文字 */}
+        {isLoading && (
+          <span className="text-xs text-muted-foreground flex items-center gap-1">
+            <Loader2 size={12} className="animate-spin" />
+            {a('uploading')}
+          </span>
+        )}
 
-      {/* 成功推送状态 */}
-      {showSuccess && !isLoading && (
-        <span className="text-xs text-green-500 flex items-center gap-1 animate-pulse">
-          <CheckCircle size={12} />
-          {lastPushTime && formatTime(lastPushTime)}
-        </span>
-      )}
+        {/* 成功推送状态 */}
+        {showSuccess && !isLoading && (
+          <span className="text-xs text-green-500 flex items-center gap-1 animate-pulse">
+            <CheckCircle size={12} />
+            {lastPushTime && formatTime(lastPushTime)}
+          </span>
+        )}
 
-      {/* 失败推送状态 */}
-      {showError && !isLoading && (
-        <span className="text-xs text-red-500 flex items-center gap-1">
-          <XCircle size={12} />
-          {t('failed')}
-        </span>
-      )}
+        {/* 失败推送状态 */}
+        {showError && !isLoading && (
+          <span className="text-xs text-red-500 flex items-center gap-1">
+            <XCircle size={12} />
+            {t('failed')}
+          </span>
+        )}
 
-      {/* 同步按钮 */}
-      {!showSuccess && !showError && !isLoading && (
-        <button
-          onClick={handlePush}
-          disabled={isLoading || offline}
-          className={cn(
-            'p-0.5 rounded transition-colors flex items-center gap-1 text-muted-foreground hover:text-foreground hover:bg-muted'
-          )}
-          title={offline ? a('offline') : t('upload')}
-        >
-          <ArrowUpCircle size={14} />
-          <span className="text-xs">{a('pushLabel')}</span>
-        </button>
-      )}
-    </div>
+        {/* 同步按钮 */}
+        {!showSuccess && !showError && !isLoading && (
+          <button
+            onClick={handlePush}
+            disabled={isLoading || offline}
+            className={cn(
+              'p-0.5 rounded transition-colors flex items-center gap-1 text-muted-foreground hover:text-foreground hover:bg-muted'
+            )}
+            title={offline ? a('offline') : t('upload')}
+          >
+            <ArrowUpCircle size={14} />
+            <span className="text-xs">{a('pushLabel')}</span>
+          </button>
+        )}
+      </div>
+    </EditorMenuSlot>
   )
 }
 

@@ -2,8 +2,9 @@
 
 import { PluginEditorToolbar } from '@/components/plugins/plugin-editor-toolbar'
 import type { Editor } from '@tiptap/react'
-import { useState } from 'react'
-import { CircleAlert, Code2, Copy, Eye, Loader2, RotateCw, Save, Search } from 'lucide-react'
+import { EditorMenuSlot, EditorMenuContext } from '@/contexts/editor-menu'
+import { useContext, useState } from 'react'
+import { CircleAlert, Share, Code2, Copy, Eye, Loader2, RotateCw, Save, Search } from 'lucide-react'
 import { CopyButton } from './copy-button'
 import { ExportButton } from './export-button'
 import { SyncTools } from '../sync/sync-tools'
@@ -22,6 +23,7 @@ import { Backlinks } from './backlinks'
 import { WordCount } from './word-count'
 import { StatusBarItem } from '@/app/core/main/status-bar-order'
 import emitter from '@/lib/emitter'
+import { shareDocument } from '@/stores/mobile-transfer'
 import { useSyncActivity } from '@/stores/sync-activity'
 import useArticleStore from '@/stores/article'
 import { toast } from '@/hooks/use-toast'
@@ -119,6 +121,7 @@ export function FooterBar({
   embedded = false,
   recordExportName,
 }: FooterBarProps) {
+  const menu = useContext(EditorMenuContext)
   const isMobile = isMobileDevice()
   const isRecord = recordExportName !== undefined
   const primaryBackupMethod = useSettingStore((state) => state.primaryBackupMethod)
@@ -127,6 +130,7 @@ export function FooterBar({
     ([key, item]) => key.startsWith('top.notegen.editor-statistics:') && item.visible && Boolean(item.text || item.compactText),
   ))
   const tSourceMode = useTranslations('settings.editor.sourceMode')
+  const tTransfer = useTranslations('mobileTransfer')
   const tReading = useTranslations('editor.readingMode')
   const wordCount = showEditorStats
     ? <WordCount editor={editor} sourceMarkdown={sourceMarkdown} sourceRange={sourceRange} compact
@@ -136,27 +140,55 @@ export function FooterBar({
     ? <StatusBarItem id="editor:word-count" rank={60} className="px-1.5 empty:px-0">{wordCount}</StatusBarItem>
     : wordCount)
 
+  const buttonMode = !menu ? viewMode : viewMode === 'source' ? 'visual' : 'source'
+  const viewLabel = tSourceMode(buttonMode)
   const viewModeButton = onToggleViewMode ? (
     <Button
       type="button"
       variant="ghost"
       size="xs"
       className={isMobile ? undefined : 'px-1.5'}
-      title={tSourceMode(viewMode)}
-      aria-label={tSourceMode(viewMode)}
+      title={viewLabel}
+      aria-label={viewLabel}
+      data-editor-switch-mode={menu ? '' : undefined}
       onClick={onToggleViewMode}
     >
-      {viewMode === 'source' ? <Code2 /> : <Eye />}
-      <span>{tSourceMode(viewMode)}</span>
+      {buttonMode === 'source' ? <Code2 /> : <Eye />}
+      <span>{viewLabel}</span>
     </Button>
   ) : null
   const outlineButton = onToggleOutline
     ? <OutlineToggle editor={editor} outlineOpen={outlineOpen} onToggleOutline={onToggleOutline} />
     : null
-  const backlinks = !isRecord && documentPath ? <Backlinks path={documentPath} /> : null
+  const backlinks = !isRecord && documentPath ? <Backlinks path={documentPath} showLabel={!!menu} /> : null
   const prepareWriteAction = () => !readOnly && (prepareExternalAction?.() ?? true)
   const copyButton = <CopyButton editor={editor} markdown={sourceMarkdown} getMarkdown={getMarkdown} kind={isRecord ? 'record' : undefined} />
   const exportButton = <ExportButton editor={editor} markdown={sourceMarkdown} getMarkdown={getMarkdown} recordExportName={recordExportName} />
+  if (menu) {
+    return (
+      <>
+        <EditorMenuSlot name="document">
+          <div className="mobile-document-stats">
+            {showEditorStats && <WordCount editor={editor} sourceMarkdown={sourceMarkdown} sourceRange={sourceRange} />}
+            {!readOnly && documentPath && <SaveStatus path={documentPath} editor={editor} getMarkdown={getMarkdown} mobile />}
+          </div>
+          {viewModeButton}
+          {backlinks}
+          {readOnly && copyButton}
+        </EditorMenuSlot>
+        {!readOnly && primaryBackupMethod !== 'selfHosted' && primaryBackupMethod !== 'local' && (
+          <>
+            <EditorMenuSlot name="history">
+              <HistorySheet editor={editor} getMarkdown={getMarkdown} prepareExternalAction={prepareWriteAction} onMarkdownChange={onMarkdownChange} />
+            </EditorMenuSlot>
+            <SyncButton getMarkdown={getMarkdown} prepareExternalAction={prepareWriteAction} />
+            <PullButton editor={editor} markdown={sourceMarkdown} getMarkdown={getMarkdown}
+              prepareExternalAction={prepareWriteAction} applyDiskSnapshot={applyDiskSnapshot} />
+          </>
+        )}
+      </>
+    )
+  }
   if (isMobile) {
     return (
       <div className="mobile-editor-footer flex h-7 select-none items-center justify-between gap-3 border-t border-border bg-background px-3 text-xs text-muted-foreground">
@@ -184,7 +216,15 @@ export function FooterBar({
                 </Button>
               ) : null}
               {copyButton}
-              {isRecord ? exportButton : null}
+              {isRecord && (
+                <Button type="button" variant="ghost" size="icon-xs" aria-label={tTransfer('shareTitle')}
+                  onClick={() => shareDocument({
+                    kind: 'record', baseName: recordExportName ?? 'NoteGen',
+                    markdown: getMarkdown?.() ?? sourceMarkdown ?? editor.getMarkdown(),
+                  })}>
+                  <Share />
+                </Button>
+              )}
               {outlineButton}
             </>
           ) : null}

@@ -1032,7 +1032,7 @@ select,
   height: 1.5rem;
 }
 
-#mobile-chat .mobile-page-header [data-size="default"] {
+#mobile-chat .mobile-page-header button[data-size="default"] {
   padding-inline: 0.125rem;
   font-size: calc(var(--mobile-title) * var(--mobile-label-scale));
   font-weight: 600;

@@ -38,8 +38,9 @@ export function MobileMeProfileCard({
         <MobileUserAvatar
           src={avatarUrl}
           alt={name}
-          className={cn(
-            "size-14 border",
+          className="size-14"
+          imageClassName={cn(
+            "border",
             isGit && "border-emerald-200/80 dark:border-emerald-800/80",
             isStorage && "border-sky-200/80 dark:border-sky-800/80",
             isCloud && "border-amber-200/80 dark:border-amber-800/80"

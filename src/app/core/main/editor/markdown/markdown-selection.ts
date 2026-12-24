@@ -1,4 +1,4 @@
-import type { JSONContent } from '@tiptap/core'
+import { getMarkRange, type JSONContent } from '@tiptap/core'
 import type { MarkdownManager } from '@tiptap/markdown'
 import type { Slice } from '@tiptap/pm/model'
 import type { Selection } from '@tiptap/pm/state'
@@ -22,6 +22,20 @@ function isInlineCodeOnlySelection(slice: Slice): boolean {
   })
 
   return hasText && containsOnlyInlineCode
+}
+
+function isEmailAddressSelection({ $from, to }: Selection): boolean {
+  const link = $from.nodeAfter?.marks.find(mark => mark.type.name === 'link')
+  if (!link || typeof link.attrs.href !== 'string') return false
+
+  // Cut shares this serializer, so retain links with extra recipients or headers.
+  const address = /^mailto:([^\s@,;?]+@[^\s@,;?]+)$/i.exec(link.attrs.href)?.[1]
+  if (!address) return false
+
+  // Check the full label even when only part of the address is selected.
+  const range = getMarkRange($from, link.type)
+  if (!range || to > range.to) return false
+  return $from.doc.textBetween(range.from, range.to, '', ' ') === address
 }
 
 function isEmptyParagraph(node: JSONContent) {
@@ -59,7 +73,7 @@ function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent
 export function serializeMarkdownSelection(markdown: MarkdownManager, selection: Selection, slice: Slice): string {
   const selectionJson = slice.content.toJSON()
   if (selection.$from.parent.inlineContent && selection.$from.sameParent(selection.$to)) {
-    return isInlineCodeOnlySelection(slice)
+    return isInlineCodeOnlySelection(slice) || isEmailAddressSelection(selection)
       ? slice.content.textBetween(0, slice.content.size, '\n')
       : markdown.renderNodes(selectionJson)
   }

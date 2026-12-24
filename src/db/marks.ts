@@ -12,7 +12,7 @@ import {
 } from '@/lib/sync/record-assets'
 import { getRecordImageThumbnailPath } from '@/lib/record-image-thumbnail'
 import { getRecordInlineImagePath, getRecordInlineImagePaths, RECORD_INLINE_IMAGE_DIRECTORY } from '@/lib/record-inline-images'
-import { recordTagIds } from '@/lib/record-tags'
+import { recordTagIds, UNTAGGED_NAME } from '@/lib/record-tags'
 
 export { getMarkLocalAssetPath }
 
@@ -47,14 +47,21 @@ export const MARK_PREVIEW_CONTENT_SQL = `case when type = 'todo' and json_valid(
 ) else substr(content, 1, 500) end`
 
 // Match the exact tag or its descendants; substr avoids LIKE wildcard surprises.
-export const RECORD_TAG_MATCH_SQL = `marks.tagId = $1 or exists (
-  select 1 from tags candidate join tags parent on parent.id = $1
-  where (candidate.id = parent.id or substr(candidate.name, 1, length(parent.name) + 1) = parent.name || '/')
-  and (candidate.id = marks.tagId or exists (
-    select 1 from record_tag_metadata metadata, json_each(metadata.tagIds) related
-    where metadata.markId = marks.id and related.value = candidate.id
-  ))
-)`
+export function recordTagMatchSql(index: number) {
+  const parameter = '$' + index
+  const membership = `select member.value from record_tag_metadata meta,
+    json_each(case when json_valid(meta.tagIds) then meta.tagIds else '[]' end) member
+    where meta.markId = marks.id`
+  const family = `select ${parameter} union select child.id from tags child join tags parent on parent.id = ${parameter}
+    where substr(child.name, 1, length(parent.name) + 1) = parent.name || '/'`
+  return `case when exists (select 1 from tags where id = ${parameter} and isLocked = 1 and name = '${UNTAGGED_NAME}')
+    then not exists (select 1 from tags where id = marks.tagId and id != ${parameter})
+      and not exists (select 1 from tags where id in (${membership}) and id != ${parameter})
+    else marks.tagId in (${family}) or exists (select 1 from (${membership}) where value in (${family}))
+    end`
+}
+
+export const RECORD_TAG_MATCH_SQL = recordTagMatchSql(1)
 
 export async function attachMarkTagIds(marks: Mark[]): Promise<Mark[]> {
   if (marks.length === 0) return marks
@@ -92,9 +99,11 @@ export async function updateRecordTags(id: number, tagIds: number[], expectedTag
   const mark = await getMarkById(id)
   if (!mark || mark.deleted) throw new Error('Record not found')
   const db = await getDb()
-  const tags = await db.select<Array<{ id: number }>>('select id from tags')
-  const valid = new Set(tags.map(tag => tag.id))
-  const next = recordTagIds({ tagId: mark.tagId, tagIds: tagIds.filter(tagId => valid.has(tagId)) })
+  const [untagged] = await db.select<Array<{ id: number }>>(
+    'select id from tags where isLocked = 1 and name = $1 order by id limit 1', [UNTAGGED_NAME],
+  )
+  if (!untagged) throw new Error('Missing record destination')
+  const next = [...new Set(tagIds.filter(tagId => tagId !== untagged.id))]
   const expected = expectedTagIds || recordTagIds(mark)
   const names = [...new Set(newNames.map(normalizeTagName))]
   const statements: RecordStatement[] = [{
@@ -104,17 +113,30 @@ export async function updateRecordTags(id: number, tagIds: number[], expectedTag
     expectedRows: 1,
   }]
   for (const name of names) statements.push({
-    sql: 'insert into tags (name) select $1 where not exists (select 1 from tags where name = $1)', values: [name],
+    sql: 'insert into tags (name) select $1 where not exists (select 1 from tags where name = $1 and id != $2)', values: [name, untagged.id],
+  })
+  // Keep the old primary when still selected. Clearing every visible label
+  // moves the record to the compatibility destination in the same transaction.
+  statements.push({
+    sql: `update marks set tagId = coalesce((
+        select id from tags where id != $4 and
+          (id in (select value from json_each($2)) or name in (select value from json_each($3)))
+        order by (id = $5) desc, id limit 1
+      ), $4) where id = $1
+      and (select count(*) from tags where id in (select value from json_each($2))) = json_array_length($2)
+      and exists (select 1 from tags where id = $4 and isLocked = 1 and name = $6)`,
+    values: [id, JSON.stringify(next), JSON.stringify(names), untagged.id, mark.tagId, UNTAGGED_NAME],
+    expectedRows: 1,
   })
   statements.push({
     sql: `insert into record_tag_metadata (markId, tagIds, updatedAt)
       select id, (select json_group_array(value) from (
         select tags.id as value from tags where tags.id in (select value from json_each($2))
-          or tags.name in (select value from json_each($3))
+          or (tags.name in (select value from json_each($3)) and tags.id != $5)
         union select marks.tagId order by value
       )), $4 from marks where id = $1
       on conflict(markId) do update set tagIds = excluded.tagIds, updatedAt = excluded.updatedAt`,
-    values: [id, JSON.stringify(next), JSON.stringify(names), Date.now()], expectedRows: 1,
+    values: [id, JSON.stringify(next), JSON.stringify(names), Date.now(), untagged.id], expectedRows: 1,
   })
   await executeRecordTransaction(statements)
   enqueueRecordsAutoSync('mark:update-tags')
@@ -161,8 +183,9 @@ async function deleteUnusedRecordInlineImages(marks: Pick<Mark, 'type' | 'conten
   }
 }
 
-function enqueueRecordsAutoSync(reason: string) {
-  enqueueAutoDataSync('records', reason)
+function enqueueRecordsAutoSync(reason: string, removed?: Mark[]) {
+  const sources = removed?.flatMap(mark => mark.sourceId ? [mark.sourceId] : [])
+  enqueueAutoDataSync('records', reason, 'auto', sources)
   emitter.emit('plugin-records-changed')
 }
 
@@ -446,7 +469,7 @@ export async function restoreMark(id: number) {
   const db = await getDb();
   const createdAt = Date.now();
   const result = await db.execute(
-    "update marks set deleted = $1, createdAt = $2 where id = $3",
+    "update marks set deleted = $1, createdAt = max(coalesce(createdAt, 0) + 1, $2) where id = $3",
     [0, createdAt, id]
   )
   enqueueRecordsAutoSync('mark:restore')
@@ -463,7 +486,7 @@ export async function delMark(id: number) {
   }
   const createdAt = Date.now();
   const result = await db.execute(
-    "update marks set deleted = $1, createdAt = $2 where id = $3",
+    "update marks set deleted = $1, createdAt = max(coalesce(createdAt, 0) + 1, $2) where id = $3",
     [1, createdAt, id]
   )
   enqueueRecordsAutoSync('mark:delete')
@@ -526,7 +549,7 @@ export async function delMarkForever(id: number) {
   await queueRecordAssetRemoteDeletions(marks)
   await deleteMarkLocalAssets(marks.flatMap(getMarkLocalAssetPaths).filter(path => !getRecordInlineImagePath(path)))
   const result = await db.execute("delete from marks where id = $1", [id])
-  enqueueRecordsAutoSync('mark:delete-forever')
+  enqueueRecordsAutoSync('mark:delete-forever', result.rowsAffected === 1 ? marks : undefined)
   await deleteUnusedRecordInlineImages(marks)
   await removeMarkKnowledgeIndex(id, marks[0]?.sourceId ?? null)
   return result
@@ -538,7 +561,7 @@ export async function clearTrash() {
   await queueRecordAssetRemoteDeletions(marks)
   await deleteMarkLocalAssets(marks.flatMap(getMarkLocalAssetPaths).filter(path => !getRecordInlineImagePath(path)))
   const result = await db.execute("delete from marks where deleted = $1", [1])
-  enqueueRecordsAutoSync('mark:clear-trash')
+  enqueueRecordsAutoSync('mark:clear-trash', result.rowsAffected === marks.length ? marks : undefined)
   await deleteUnusedRecordInlineImages(marks)
   await Promise.all(marks.map(mark => removeMarkKnowledgeIndex(mark.id, mark.sourceId ?? null)))
   return result
@@ -567,9 +590,13 @@ export async function updateMarks(marks: Mark[]) {
 export async function trashMarksWithUndo(ids: number[]) {
   const targets = [...new Set(ids)]
   const selection = JSON.stringify(targets)
-  const deletedAt = Date.now()
+  const db = await getDb()
+  const [latest] = await db.select<Array<{ stamp: number | null }>>(
+    'select max(createdAt) as stamp from marks where id in (select value from json_each($1))', [selection],
+  )
+  const deletedAt = Math.max(Date.now(), (latest?.stamp ?? 0) + 1)
   await executeRecordTransaction([{
-    sql: 'update marks set deleted = 1, createdAt = $1 where deleted = 0 and id in (select value from json_each($2))',
+    sql: 'update marks set deleted = 1, createdAt = $1 where deleted = 0 and coalesce(createdAt, 0) < $1 and id in (select value from json_each($2))',
     values: [deletedAt, selection],
     expectedRows: targets.length,
   }])
@@ -580,7 +607,7 @@ export async function trashMarksWithUndo(ids: number[]) {
     await executeRecordTransaction([{
       sql: `update marks set deleted = 0, createdAt = $1
         where deleted = 1 and createdAt = $2 and id in (select value from json_each($3))`,
-      values: [Date.now(), deletedAt, selection],
+      values: [Math.max(Date.now(), deletedAt + 1), deletedAt, selection],
       expectedRows: targets.length,
     }])
     enqueueRecordsAutoSync('mark:bulk-restore')
@@ -594,7 +621,7 @@ export async function deleteMarks(ids: number[]) {
   try {
     for (const id of ids) {
       await db.execute(
-        "update marks set deleted = $1, createdAt = $2 where id = $3",
+        "update marks set deleted = $1, createdAt = max(coalesce(createdAt, 0) + 1, $2) where id = $3",
         [1, createdAt, id]
       );
     }
@@ -612,7 +639,7 @@ export async function restoreMarks(ids: number[]) {
   try {
     for (const id of ids) {
       await db.execute(
-        "update marks set deleted = $1, createdAt = $2 where id = $3",
+        "update marks set deleted = $1, createdAt = max(coalesce(createdAt, 0) + 1, $2) where id = $3",
         [0, createdAt, id]
       );
     }

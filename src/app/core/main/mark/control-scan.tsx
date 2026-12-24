@@ -1,5 +1,6 @@
 'use client'
 
+import { isUntaggedTag } from '@/lib/record-tags'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { TooltipButton } from "@/components/tooltip-button"
 import { useTranslations } from 'next-intl'
@@ -589,7 +590,7 @@ export function ControlScan({ shortcut }: { shortcut?: string } = {}) {
                     <SelectGroup>
                       {tags.map((tag) => (
                         <SelectItem key={tag.id} value={String(tag.id)}>
-                          {tag.name}
+                          {isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name}
                         </SelectItem>
                       ))}
                     </SelectGroup>

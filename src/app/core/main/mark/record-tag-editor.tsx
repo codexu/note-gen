@@ -10,7 +10,7 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/componen
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { getMarkById, updateRecordTags, type Mark } from '@/db/marks'
-import { recordTagIds } from '@/lib/record-tags'
+import { isUntaggedTag, recordTagIds } from '@/lib/record-tags'
 import useTagStore from '@/stores/tag'
 import { isMobileDevice } from '@/lib/check'
 import useMarkStore from '@/stores/mark'
@@ -37,10 +37,10 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
   const saving = useRef(false)
   const originalTagIds = useRef<number[]>([])
   const name = search.trim().replace(/^#/, '').split('/').map(part => part.trim()).join('/')
-  const canCreate = name.length > 0 && name.split('/').every(Boolean) && !tags.some(tag => tag.name === name) && !pending.includes(name)
+  const canCreate = name.length > 0 && name.split('/').every(Boolean) && !tags.some(tag => !isUntaggedTag(tag) && tag.name === name) && !pending.includes(name)
   const query = search.toLocaleLowerCase()
   const choices = open && !loading
-    ? tags.filter(tag => tag.name.toLocaleLowerCase().includes(query)).sort((a, b) => a.name.localeCompare(b.name))
+    ? tags.filter(tag => !isUntaggedTag(tag) && tag.name.toLocaleLowerCase().includes(query)).sort((a, b) => a.name.localeCompare(b.name))
     : []
 
   if (useInputsChanged([common, fetchTags, mark.id, onOpenChange, open])) {
@@ -58,7 +58,8 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
       }
       const selectedIds = recordTagIds(fresh)
       setPrimary(fresh.tagId)
-      setSelected(selectedIds)
+      const system = useTagStore.getState().tags.find(isUntaggedTag)
+      setSelected(selectedIds.filter(tagId => tagId !== system?.id))
       originalTagIds.current = selectedIds
       setSearch('')
       setPending([])
@@ -111,12 +112,13 @@ export function RecordTagEditor({ mark, open, onOpenChange, onSaved, onCloseAuto
             <Field><FieldLabel htmlFor={`${id}-search`}>{t('search')}</FieldLabel>
               <Input id={`${id}-search`} value={search} onChange={event => setSearch(event.target.value)} />
             </Field>
+            {!selected.length && !pending.length && <p className="text-sm text-muted-foreground">{t('untagged')}</p>}
             <div className="max-h-64 overflow-y-auto">
               {choices.map(tag => (
                 <Field key={tag.id} orientation="horizontal" className="min-h-10" style={{ paddingInlineStart: Math.min(tag.name.split('/').length - 1, 6) * 12 }}>
-                  <Checkbox id={`${id}-tag-${tag.id}`} checked={selected.includes(tag.id)} disabled={isSaving || tag.id === primary}
+                  <Checkbox id={`${id}-tag-${tag.id}`} checked={selected.includes(tag.id)} disabled={isSaving}
                     onCheckedChange={checked => setSelected(ids => checked ? [...new Set([...ids, tag.id])] : ids.filter(id => id !== tag.id))} />
-                  <FieldLabel htmlFor={`${id}-tag-${tag.id}`} className="min-w-0 break-all">{tag.name}{tag.id === primary ? ` (${t('primary')})` : ''}</FieldLabel>
+                  <FieldLabel htmlFor={`${id}-tag-${tag.id}`} className="min-w-0 break-all">{tag.name}{tag.id === primary && selected.includes(tag.id) ? ` (${t('primary')})` : ''}</FieldLabel>
                 </Field>
               ))}
               {pending.map(path => (

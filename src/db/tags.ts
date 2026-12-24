@@ -1,8 +1,9 @@
 import emitter from '@/lib/emitter'
-import { getDb } from "./index"
+import { executeRecordTransaction, getDb } from "./index"
+import { nextConversationSyncTimestamp } from './conversation-sync-state'
 import { Store } from '@tauri-apps/plugin-store';
 import { enqueueAutoDataSync } from '@/lib/sync/auto-data-sync-queue'
-import { tagPathMatches, tagPaths } from '@/lib/record-tags'
+import { isProtectedTag, isUntaggedTag, tagPathMatches, tagPaths, UNTAGGED_NAME } from '@/lib/record-tags'
 import { normalizeTagBoolean, invalidateLocalTagSyncIdentity } from '@/lib/tag-sync'
 
 export interface Tag {
@@ -60,15 +61,21 @@ async function initializeTagSchema(db: TagDatabase) {
     }
   }
   
-  const existing = await db.select<Array<{ id: number }>>("select id from tags limit 1")
-  if (!existing.length) {
-    await db.execute(
-      "insert into tags (name, isLocked, isPin) select $1, $2, $3 where not exists (select 1 from tags)",
-      ['Idea', true, true]
-    )
-    const tag = (await db.select<Tag[]>("select * from tags where name = $1", ['Idea']))[0]
-    const store = await Store.load('store.json');
-    await store.set('currentTagId', tag.id)
+  // A system destination keeps old tagId references and snapshot formats valid.
+  // Leave legacy Idea rows and their records untouched until explicitly removed.
+  await db.execute(
+    `insert into tags (name, isLocked, isPin)
+      select $1, 1, 0 where not exists (select 1 from tags where name = $1 and isLocked = 1)`,
+    [UNTAGGED_NAME],
+  )
+  const store = await Store.load('store.json')
+  const current = await store.get<number>('currentTagId')
+  const [destination] = await db.select<{ id: number }[]>(
+    'select id from tags where name = $1 and isLocked = 1 and not exists (select 1 from tags where id = $2) limit 1',
+    [UNTAGGED_NAME, current ?? null],
+  )
+  if (destination) {
+    await store.set('currentTagId', destination.id)
     await store.save()
   }
 
@@ -135,7 +142,7 @@ export async function getTags(includeTotals = true) {
 
 export async function getTagPickerData() {
   const db = await getDb()
-  const tags = await db.select<Tag[]>('select id, name from tags')
+  const tags = (await getTags(false)).filter(tag => !isUntaggedTag(tag))
   const paths = tagPaths(tags)
   // A path can be a shared parent without its own tag row. Count records
   // directly for each path so siblings never double-count a shared record.
@@ -161,7 +168,9 @@ export async function getTagPickerData() {
 export async function insertTag(tag: Partial<Tag>) {
   const db = await getDb();
   const name = normalizeTagName(tag.name)
-  const existing = await db.select<Tag[]>('select id from tags where name = $1', [name])
+  const existing = await db.select<Tag[]>(
+    'select id from tags where name = $1 and not (isLocked = 1 and name = $2)', [name, UNTAGGED_NAME],
+  )
   if (existing[0]) return { rowsAffected: 0, lastInsertId: existing[0].id }
   const result = await db.execute('insert into tags (name) values ($1)', [name])
   enqueueRecordsAutoSync('tag:insert')
@@ -176,9 +185,9 @@ export async function updateTag(tag: Tag) {
   const name = tag.name === previous.name ? previous.name : normalizeTagName(tag.name)
   const affected = allTags.filter(item => tagPathMatches(item.name, previous.name))
   if (name !== previous.name) {
-    if (previous.isLocked) throw new Error('Cannot rename the default tag')
+    if (isProtectedTag(previous)) throw new Error('Cannot rename the default tag')
     const affectedIds = new Set(affected.map(item => item.id))
-    const remainingNames = new Set(allTags.filter(item => !affectedIds.has(item.id)).map(item => item.name))
+    const remainingNames = new Set(allTags.filter(item => !isUntaggedTag(item) && !affectedIds.has(item.id)).map(item => item.name))
     if (affected.some(item => remainingNames.has(name + item.name.slice(previous.name.length)))) {
       throw new Error('A tag with this path already exists')
     }
@@ -190,7 +199,7 @@ export async function updateTag(tag: Tag) {
       isPin = case when id = $5 then $3 else isPin end,
       sortOrder = case when id = $5 then $4 else sortOrder end
       where id = $5 or ($1 != $6 and substr(name, 1, length($6) + 1) = $6 || '/')`,
-    [name, previous.isLocked ?? false, tag.isPin ?? previous.isPin ?? false, tag.sortOrder ?? previous.sortOrder ?? 0, tag.id, previous.name]
+    [name, name === previous.name ? previous.isLocked ?? false : false, tag.isPin ?? previous.isPin ?? false, tag.sortOrder ?? previous.sortOrder ?? 0, tag.id, previous.name]
   )
   enqueueRecordsAutoSync('tag:update')
   void import('@/lib/knowledge-index').then(({ enqueueKnowledgeSourceIndex }) => {
@@ -212,17 +221,82 @@ export async function updateTag(tag: Tag) {
   return result
 }
 
+/** Tag management removes labels only. Other workflows deliberately trash records via delTag. */
+export async function deleteTagsKeepingRecords(targets: Tag[], fallback: Tag, options: { sync?: boolean } = {}) {
+  await initTagsDb()
+  const ids = targets.map(tag => tag.id)
+  if (!isUntaggedTag(fallback) || !ids.length || ids.includes(fallback.id) || targets.some(isProtectedTag)) {
+    throw new Error('Invalid tag selection')
+  }
+  const removed = JSON.stringify(ids)
+  const db = await getDb()
+  const [chat] = await db.select<{ id: number }[]>(
+    'select id from chats where tagId in (select value from json_each($1)) limit 1', [removed]
+  )
+  const version = chat ? await nextConversationSyncTimestamp() : Date.now()
+  // Detach all references before the legacy trash trigger runs. The primary
+  // tag move trigger updates metadata, including records without a metadata row.
+  await executeRecordTransaction([
+    {
+      sql: `update record_tag_metadata set
+        tagIds = (select json_group_array(value) from json_each(tagIds)
+          where cast(value as integer) not in (select value from json_each($1))),
+        updatedAt = $2
+        where exists (select 1 from json_each(tagIds) where cast(value as integer) in (select value from json_each($1)))`,
+      values: [removed, Date.now()],
+    },
+    {
+      sql: `update marks set tagId = coalesce((
+        select min(available.id) from record_tag_metadata metadata, json_each(metadata.tagIds) related
+        join tags available on available.id = related.value where metadata.markId = marks.id
+      ), $2) where tagId in (select value from json_each($1))`,
+      values: [removed, fallback.id],
+    },
+    {
+      sql: 'update notes set tagId = $2 where tagId in (select value from json_each($1))',
+      values: [removed, fallback.id],
+    },
+    {
+      sql: `update chats set tagId = $2, syncUpdatedAt = max(coalesce(syncUpdatedAt, 0) + 1, $3)
+        where tagId in (select value from json_each($1))`,
+      values: [removed, fallback.id, version],
+    },
+    {
+      // Only remove the exact IDs and paths shown at confirmation. A concurrent
+      // rename, lock or missing fallback rolls back the whole operation.
+      sql: `delete from tags where (coalesce(isLocked, 0) = 0 or name = 'Idea')
+        and (id, name) in (select json_extract(value, '$.id'), json_extract(value, '$.name') from json_each($1))
+        and exists (select 1 from tags where id = $2 and name = $3 and isLocked = 1)`,
+      values: [JSON.stringify(targets.map(({ id, name }) => ({ id, name }))), fallback.id, fallback.name],
+      expectedRows: ids.length,
+    },
+  ])
+  // A failure clearing cached aliases cannot undo the committed deletion.
+  await invalidateLocalTagSyncIdentity(ids).catch(error => console.warn('Tag sync alias cleanup failed:', error))
+  if (options.sync !== false) {
+    enqueueRecordsAutoSync('tag:delete')
+    if (chat) enqueueAutoDataSync('conversations', 'chat-tag-reassigned')
+  }
+  void import('@/lib/knowledge-index').then(({ reconcileStructuredKnowledgeSources }) => reconcileStructuredKnowledgeSources())
+}
+
 export async function delTag(id: number, options: { sync?: boolean } = {}) {
   await initTagsDb()
   const db = await getDb();
   const tags = await db.select<Tag[]>('select * from tags order by isLocked desc, id')
   const target = tags.find(tag => tag.id === id)
   if (!target) return { rowsAffected: 0 }
-  if (target.isLocked || tags.length < 2) throw new Error('Cannot delete the default or last tag')
-  if (tags.some(tag => tag.id !== id && tagPathMatches(tag.name, target.name))) {
+  if (isUntaggedTag(target) && options.sync === false) return { rowsAffected: 0 }
+  if (isProtectedTag(target) || tags.length < 2) throw new Error('Cannot delete the default or last tag')
+  if (options.sync !== false && tags.some(tag => tag.name.startsWith(target.name + '/'))) {
     throw new Error('Cannot delete a tag that has child tags')
   }
-  const fallback = tags.find(tag => tag.id !== id)!
+  const fallback = tags.find(isUntaggedTag)
+  if (!fallback) throw new Error('Missing record destination')
+  if (target.isLocked || options.sync === false) {
+    await deleteTagsKeepingRecords([target], fallback, options)
+    return { rowsAffected: 1 }
+  }
   await invalidateLocalTagSyncIdentity([id])
   const result = await db.execute(
     'delete from tags where id = $1 and isLocked = false and exists (select 1 from tags where id = $2)',
@@ -234,7 +308,7 @@ export async function delTag(id: number, options: { sync?: boolean } = {}) {
     await store.set('currentTagId', fallback.id)
     await store.save()
   }
-  if (options.sync !== false) enqueueRecordsAutoSync('tag:delete')
+  enqueueRecordsAutoSync('tag:delete')
   void import('@/lib/knowledge-index').then(({ reconcileStructuredKnowledgeSources }) => reconcileStructuredKnowledgeSources())
   return { rowsAffected: 1 }
 }

@@ -1,6 +1,17 @@
 import type { Mark } from '@/db/marks'
 import type { Tag } from '@/db/tags'
 
+// Older clients and sync snapshots require a positive primary tag ID.
+export const UNTAGGED_NAME = 'Untagged'
+
+export function isUntaggedTag(tag: Pick<Tag, 'isLocked' | 'name'>) {
+  return Boolean(tag.isLocked) && tag.name === UNTAGGED_NAME
+}
+
+export function isProtectedTag(tag: Tag) {
+  return Boolean(tag.isLocked) && tag.name !== 'Idea'
+}
+
 /** Missing or malformed optional metadata must never make legacy records unreadable. */
 export function recordTagIds(mark: Pick<Mark, 'tagId' | 'tagIds'>): number[] {
   const values: unknown[] = Array.isArray(mark.tagIds) ? mark.tagIds : []
@@ -16,13 +27,16 @@ export function tagPathMatches(name: string, parent: string): boolean {
 export function recordMatchesTag(mark: Pick<Mark, 'tagId' | 'tagIds'>, tagId: number, tags: Tag[]): boolean {
   const ids = recordTagIds(mark)
   const parent = tags.find(tag => tag.id === tagId)
-  return ids.includes(tagId) || Boolean(parent && tags.some(tag => ids.includes(tag.id) && tagPathMatches(tag.name, parent.name)))
+  if (parent && isUntaggedTag(parent)) return !tags.some(tag => !isUntaggedTag(tag) && ids.includes(tag.id))
+  return ids.includes(tagId) || Boolean(parent && tags.some(tag => !isUntaggedTag(tag) && ids.includes(tag.id) && tagPathMatches(tag.name, parent.name)))
 }
 
 /** Include virtual ancestors so 灵感/音乐 is filterable via 灵感 even without a parent row. */
 export function tagPaths(tags: Tag[]): string[] {
   const paths = new Set<string>()
-  for (const { name } of tags) {
+  for (const tag of tags) {
+    if (isUntaggedTag(tag)) continue
+    const { name } = tag
     const parts = name.split('/')
     for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join('/'))
   }
@@ -60,7 +74,7 @@ export function reconcileTagRules(rules: TagRules, previous: Tag[], tags: Tag[])
 
 export function matchesTagRules(mark: Mark, rules: TagRules, tags: Tag[]): boolean {
   const ids = recordTagIds(mark)
-  const names = tags.filter(tag => ids.includes(tag.id)).map(tag => tag.name)
+  const names = tags.filter(tag => !isUntaggedTag(tag) && ids.includes(tag.id)).map(tag => tag.name)
   const matches = (path: string) => names.some(name => tagPathMatches(name, path))
   return !rules.exclude.some(matches) && (rules.include.length === 0 ||
     (rules.match === 'all' ? rules.include.every(matches) : rules.include.some(matches)))

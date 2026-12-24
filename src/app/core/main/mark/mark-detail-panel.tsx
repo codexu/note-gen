@@ -67,7 +67,7 @@ import emitter from '@/lib/emitter'
 import { fetchAiDesc } from '@/lib/ai/description'
 import { type ImageRecognitionStage, recognizeImageWithFallback } from '@/lib/image-recognition'
 import { getImageRecognitionProgressText } from '@/lib/image-recognition-progress'
-import { recordTagIds } from '@/lib/record-tags'
+import { isUntaggedTag, recordTagIds } from '@/lib/record-tags'
 import { toast } from '@/hooks/use-toast'
 import useMarkStore from '@/stores/mark'
 import useTagStore from '@/stores/tag'
@@ -380,7 +380,7 @@ function RecordActions({
                       <DropdownMenuGroup>
                         {others.map((tag) => (
                           <DropdownMenuItem key={tag.id} onSelect={() => void actions.moveTag(tag.id)}>
-                            <span className="break-words">{tag.name}</span>
+                            <span className="break-words">{isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name}</span>
                           </DropdownMenuItem>
                         ))}
                       </DropdownMenuGroup>
@@ -853,7 +853,7 @@ function RecordDetailBody({
 function RecordDetailTags({ mark, tags }: { mark: Mark; tags: RecordTag[] }) {
   const t = useTranslations('record.mark.detail')
   const selectedTagIds = recordTagIds(mark)
-  const selectedTags = tags.filter((tag) => selectedTagIds.includes(tag.id))
+  const selectedTags = tags.filter((tag) => !isUntaggedTag(tag) && selectedTagIds.includes(tag.id))
 
   if (!selectedTags.length) return null
 

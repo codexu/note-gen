@@ -2,11 +2,37 @@ import type { Mark } from './marks'
 import type { Tag } from './tags'
 import { executeRecordTransaction, type RecordStatement } from './index'
 import { recordTagIds } from '@/lib/record-tags'
-import { normalizeTagSnapshot } from '@/lib/tag-sync'
+import { normalizeTagBoolean, normalizeTagSnapshot } from '@/lib/tag-sync'
+import { uniqueSnapshotRows } from '@/lib/sync/snapshot-rows'
 
 const recordTypes = new Set(['scan', 'text', 'image', 'link', 'file', 'recording', 'todo'])
 const positiveId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 const nullableText = (value: unknown) => value == null || typeof value === 'string'
+
+/** Decode legacy SQLite representations on a copy. Keep the original bytes
+ * for backups and version checks, and validate before accepting any rows. */
+export function normalizeRemoteRecordSnapshot(value: unknown): Mark[] {
+  if (!Array.isArray(value)) throw new Error('Invalid remote records')
+  const rows = uniqueSnapshotRows<unknown>(value, 'id').map(row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+    const mark = { ...row } as Record<string, unknown>
+    // An empty legacy source ID is absent, not a shared identity.
+    if (mark.sourceId === '') mark.sourceId = null
+    if (typeof mark.tagIds === 'string') {
+      const ids: unknown = JSON.parse(mark.tagIds)
+      if (!Array.isArray(ids)) throw new Error('Invalid record tags')
+      mark.tagIds = ids
+    }
+    if (mark.deleted != null) {
+      const deleted = normalizeTagBoolean(mark.deleted)
+      if (deleted === undefined) throw new Error('Invalid record deletion flag')
+      mark.deleted = deleted ? 1 : 0
+    }
+    return mark
+  })
+  validateRecordSnapshot(rows)
+  return rows
+}
 
 /** Validate the entire payload before issuing any destructive SQL. */
 export function validateRecordSnapshot(value: unknown): asserts value is Mark[] {

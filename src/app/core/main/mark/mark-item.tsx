@@ -1,7 +1,8 @@
 'use client'
+import { isUntaggedTag } from '@/lib/record-tags'
 import { useTrashRecords } from './use-trash-records'
 import React from "react"
-import { delMarkForever, Mark, restoreMark, updateMark } from "@/db/marks";
+import { delMarkForever, Mark, restoreMark, updateMark, updateMarkTag } from "@/db/marks";
 import { useTranslations } from 'next-intl';
 import {
   ContextMenu,
@@ -726,7 +727,6 @@ export const MarkItem = React.memo(({
   const t = useTranslations();
   const isMobile = useIsMobileApp()
   const {
-    marks,
     fetchMarks,
     trashState,
     fetchAllTrashMarks,
@@ -737,7 +737,7 @@ export const MarkItem = React.memo(({
     activeMarkId,
     clearActiveMark,
   } = useMarkStore()
-  const { tags, currentTagId, fetchTags, getCurrentTag } = useTagStore()
+  const { tags, fetchTags, getCurrentTag } = useTagStore()
   const card = useRef<HTMLDivElement>(null)
   const openDescriptionOnMenuClose = useRef(false)
   const [editingDescription, setEditingDescription] = useState(false)
@@ -874,19 +874,10 @@ export const MarkItem = React.memo(({
   const handleTransfer = useCallback(async (tagId: number, e?: React.MouseEvent) => {
     e?.stopPropagation()
     if (isMultiSelectMode && selectedMarkIds.size > 0) {
-      // 多选转移 - 只处理选中的记录
-      const selectedMarks = Array.from(selectedMarkIds)
-      for (const markId of selectedMarks) {
-        // 获取完整的mark对象并更新tagId
-        const existingMark = marks.find((m: Mark) => m.id === markId)
-        if (existingMark) {
-          await updateMark({ ...existingMark, tagId })
-        }
-      }
+      for (const markId of selectedMarkIds) await updateMarkTag(markId, tagId)
       clearSelection()
     } else {
-      // 单个转移
-      await updateMark({ ...mark, tagId })
+      await updateMarkTag(mark.id, tagId)
     }
     await fetchTags()
     getCurrentTag()
@@ -894,7 +885,7 @@ export const MarkItem = React.memo(({
     if (shouldClearActiveMark()) {
       clearActiveMark()
     }
-  }, [isMultiSelectMode, selectedMarkIds, clearSelection, marks, mark, fetchTags, getCurrentTag, fetchMarks, shouldClearActiveMark, clearActiveMark])
+  }, [isMultiSelectMode, selectedMarkIds, clearSelection, mark.id, fetchTags, getCurrentTag, fetchMarks, shouldClearActiveMark, clearActiveMark])
 
   const regenerateDesc = useCallback(async (e?: React.MouseEvent) => {
     e?.stopPropagation()
@@ -950,8 +941,8 @@ export const MarkItem = React.memo(({
 
   // Memoize filtered tags to prevent unnecessary re-renders
   const filteredTags = useMemo(() =>
-    tags.filter(tag => tag.id !== currentTagId),
-    [tags, currentTagId]
+    isMultiSelectMode ? tags : tags.filter(tag => tag.id !== mark.tagId),
+    [tags, mark.tagId, isMultiSelectMode]
   )
 
   const markCard = (
@@ -1002,7 +993,7 @@ export const MarkItem = React.memo(({
           <MarkMobileActions
             mark={mark}
             tags={tags}
-            currentTagId={currentTagId}
+            currentTagId={isMultiSelectMode ? null : mark.tagId}
             trashState={trashState}
             isMultiSelectMode={isMultiSelectMode}
             selectedMarkIds={selectedMarkIds}
@@ -1050,12 +1041,11 @@ export const MarkItem = React.memo(({
               {
                 filteredTags.map((tag) => (
                   <ContextMenuItem
-                    disabled={tag.id === currentTagId}
                     key={tag.id}
                     onClick={() => handleTransfer(tag.id)}
                     menuType="record"
                   >
-                    {tag.name}
+                    {isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name}
                   </ContextMenuItem>
                 ))
               }

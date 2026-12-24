@@ -10,7 +10,7 @@ import {
   updateMark,
   updateMarkIfCurrent as writeMarkIfCurrent,
 } from '@/db/marks'
-import { replaceRecordSnapshot, validateRecordSnapshot } from '@/db/record-snapshot'
+import { normalizeRemoteRecordSnapshot, replaceRecordSnapshot } from '@/db/record-snapshot'
 import { isMobileDevice } from '@/lib/check'
 import { normalizeTagRules, preserveLegacyRecordTags, reconcileTagRules, recordTagIds, type TagRules } from '@/lib/record-tags'
 import type { Tag } from '@/db/tags'
@@ -18,8 +18,8 @@ import { uploadFile as uploadGithubFile, getFiles as githubGetFiles, decodeBase6
 import { uploadFile as uploadGiteeFile, getFiles as giteeGetFiles } from '@/lib/sync/gitee';
 import { uploadFile as uploadGitlabFile, getFiles as gitlabGetFiles, getFileContent as gitlabGetFileContent } from '@/lib/sync/gitlab';
 import { uploadFile as uploadGiteaFile, getFiles as giteaGetFiles, getFileContent as giteaGetFileContent } from '@/lib/sync/gitea';
-import { s3Upload, s3Delete, s3HeadObject, s3Download } from '@/lib/sync/s3'
-import { webdavUpload, webdavDelete, webdavHeadObject, webdavDownload } from '@/lib/sync/webdav'
+import { s3Upload, s3Download } from '@/lib/sync/s3'
+import { webdavUpload, webdavDownload } from '@/lib/sync/webdav'
 import { cloudFolderDownload, cloudFolderUpload } from '@/lib/sync/cloud-folder'
 import { CloudFolderConfig, WebDAVConfig } from '@/types/sync'
 import { getDataSyncRepoName } from '@/lib/sync/repo-utils';
@@ -232,7 +232,7 @@ const useMarkStore = create<MarkState>((set, get) => ({
       return
     }
     const request = ++recordListRequest
-    const decodeRes = await fetchVisibleMarks(false)
+    const decodeRes = await fetchVisibleMarks(get().trashState)
     if (request === recordListRequest) set({ marks: decodeRes })
   },
   fetchAllTrashMarks: async () => {
@@ -470,139 +470,132 @@ const useMarkStore = create<MarkState>((set, get) => ({
   },
   uploadMarks: async (condition, marksOverride) => {
     set({ syncState: true })
-    const path = '.data'
-    const filename = 'marks.json'
-    const marks = marksOverride ?? await getAllMarks()
-    const store = await Store.load('store.json');
-    const primaryBackupMethod = await store.get<string>('primaryBackupMethod') || 'github';
-    let result = false
-    let files: any;
-    let res;
-    const fullPath = `${path}/${filename}`;
     try {
-    switch (primaryBackupMethod) {
-      case 'github':
-        const githubRepoName = await getDataSyncRepoName('github')
-        files = await githubGetFiles({ path: fullPath, repo: githubRepoName })
-        res = await uploadGithubFile({
-          file: JSON.stringify(marks),
-          repo: githubRepoName,
-          path: fullPath,
-          sha: files?.sha,
-        })
-        break;
-      case 'gitee':
-        const giteeRepoName = await getDataSyncRepoName('gitee')
-        try {
+      const path = '.data'
+      const filename = 'marks.json'
+      const marks = marksOverride ?? await getAllMarks()
+      const store = await Store.load('store.json');
+      const primaryBackupMethod = await store.get<string>('primaryBackupMethod') || 'github';
+      const content = JSON.stringify(marks)
+      const identical = (file: unknown) => !!file && typeof file === 'object' && 'content' in file
+        && typeof file.content === 'string' && decodeBase64ToString(file.content) === content
+      let files;
+      let res;
+      const fullPath = `${path}/${filename}`;
+      switch (primaryBackupMethod) {
+        case 'github':
+          const githubRepoName = await getDataSyncRepoName('github')
+          files = await githubGetFiles({ path: fullPath, repo: githubRepoName })
+          if (identical(files)) return true
+          res = await uploadGithubFile({
+            guarded: true,
+            file: content,
+            repo: githubRepoName,
+            path: fullPath,
+            sha: Array.isArray(files) ? undefined : files?.sha,
+          })
+          break;
+        case 'gitee':
+          const giteeRepoName = await getDataSyncRepoName('gitee')
           files = await giteeGetFiles({ path: fullPath, repo: giteeRepoName })
-          const sha = files?.sha
+          if (identical(files)) return true
           res = await uploadGiteeFile({
-            file: JSON.stringify(marks),
+            file: content,
             repo: giteeRepoName,
             path: fullPath,
-            sha: sha,
+            sha: Array.isArray(files) ? undefined : files?.sha,
+            guarded: true,
           })
-        } catch (err) {
-          console.error('[mark store] Gitee upload error:', err)
-        }
-        if (res) {
-          result = true
-        }
-        break;
-      case 'gitlab': {
-        const gitlabRepoName = await getDataSyncRepoName('gitlab')
-        try {
-          files = await gitlabGetFiles({ path, repo: gitlabRepoName })
-        } catch (e) {
-          console.error('[mark store] GitLab getFiles error:', e)
-        }
-
-        // 如果目录不存在（files 为 null），先创建目录标记文件
-        if (!files) {
+          break
+        case 'gitlab': {
+          const gitlabRepoName = await getDataSyncRepoName('gitlab')
           try {
-            await uploadGitlabFile({
-              file: '',
+            files = await gitlabGetFiles({ path, repo: gitlabRepoName })
+          } catch (e) {
+            if (marksOverride) throw e
+            console.error('[mark store] GitLab getFiles error:', e)
+          }
+
+          // 如果目录不存在（files 为 null），先创建目录标记文件
+          if (!files) {
+            try {
+              await uploadGitlabFile({
+                file: '',
+                repo: gitlabRepoName,
+                path,
+                filename: '.gitkeep',
+                sha: '',
+              })
+            } catch {
+              // Ignore .gitkeep creation failures; the main upload path reports errors below.
+            }
+            // 重新获取文件列表
+            files = await gitlabGetFiles({ path, repo: gitlabRepoName })
+          }
+
+          const markFile = Array.isArray(files)
+            ? files.find(file => file.name === filename)
+            : (files?.name === filename ? files : undefined)
+          try {
+            res = await uploadGitlabFile({
+              file: content,
               repo: gitlabRepoName,
               path,
-              filename: '.gitkeep',
-              sha: '',
+              filename,
+              sha: markFile?.sha || '',
             })
-          } catch {
-            // Ignore .gitkeep creation failures; the main upload path reports errors below.
+          } catch (e) {
+            if (marksOverride) throw e
+            console.error('[mark store] GitLab uploadFile error:', e)
           }
-          // 重新获取文件列表
-          files = await gitlabGetFiles({ path, repo: gitlabRepoName })
+          break;
         }
-
-        const markFile = Array.isArray(files)
-          ? files.find(file => file.name === filename)
-          : (files?.name === filename ? files : undefined)
-        try {
-          res = await uploadGitlabFile({
-            file: JSON.stringify(marks),
-            repo: gitlabRepoName,
+        case 'gitea':
+          const giteaRepoName = await getDataSyncRepoName('gitea')
+          files = await giteaGetFiles({ path, repo: giteaRepoName })
+          const giteaMarkFile = Array.isArray(files)
+            ? files.find(file => file.name === filename)
+            : (files?.name === filename ? files : undefined)
+          if (identical(giteaMarkFile)) return true
+          res = await uploadGiteaFile({
+            guarded: true,
+            file: content,
+            repo: giteaRepoName,
             path,
             filename,
-            sha: markFile?.sha || '',
+            sha: giteaMarkFile?.sha || '',
           })
-        } catch (e) {
-          console.error('[mark store] GitLab uploadFile error:', e)
-        }
-        break;
-      }
-      case 'gitea':
-        const giteaRepoName = await getDataSyncRepoName('gitea')
-        files = await giteaGetFiles({ path, repo: giteaRepoName })
-        const giteaMarkFile = Array.isArray(files)
-          ? files.find(file => file.name === filename)
-          : (files?.name === filename ? files : undefined)
-        res = await uploadGiteaFile({
-          file: JSON.stringify(marks),
-          repo: giteaRepoName,
-          path,
-          filename,
-          sha: giteaMarkFile?.sha || '',
-        })
-        break;
-      case 's3': {
-        const s3Config = await store.get<S3Config>('s3SyncConfig')
-        if (s3Config) {
-          const s3Key = `${path}/${filename}`
-          const existingFile = await s3HeadObject(s3Config, s3Key)
-          if (existingFile) {
-            await s3Delete(s3Config, s3Key)
+          break;
+        case 's3': {
+          const s3Config = await store.get<S3Config>('s3SyncConfig')
+          if (s3Config) {
+            const s3Key = `${path}/${filename}`
+            res = await s3Upload(s3Config, s3Key, content)
           }
-          res = await s3Upload(s3Config, s3Key, JSON.stringify(marks))
+          break;
         }
-        break;
-      }
-      case 'webdav': {
-        const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
-        if (webdavConfig) {
-          const webdavKey = `${path}/${filename}`
-          const existingFile = await webdavHeadObject(webdavConfig, webdavKey)
-          if (existingFile) {
-            await webdavDelete(webdavConfig, webdavKey)
+        case 'webdav': {
+          const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
+          if (webdavConfig) {
+            const webdavKey = `${path}/${filename}`
+            res = await webdavUpload(webdavConfig, webdavKey, content)
           }
-          res = await webdavUpload(webdavConfig, webdavKey, JSON.stringify(marks))
+          break;
         }
-        break;
+        case 'cloudFolder': {
+          const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+          if (config?.path) res = await cloudFolderUpload(config, fullPath, content, condition)
+          break
+        }
       }
-      case 'cloudFolder': {
-        const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-        if (config?.path) res = await cloudFolderUpload(config, fullPath, JSON.stringify(marks), condition)
-        break
-      }
-    }
+      return Boolean(res)
     } catch (error) {
-      if (error instanceof Error && /SYNC_(?:SWITCH|ONEDRIVE)_/.test(error.message)) { set({ syncState: false }); throw error }
+      if (marksOverride || (error instanceof Error && /SYNC_(?:SWITCH|ONEDRIVE)_/.test(error.message))) throw error
       console.error('[mark store] uploadMarks error:', error)
+      return false
+    } finally {
+      set({ syncState: false })
     }
-    if (res) {
-      result = true
-    }
-    set({ syncState: false })
-    return result
   },
   downloadMarks: async (options: RecordDataDownloadOptions = {}) => {
     const path = '.data'
@@ -678,7 +671,7 @@ const useMarkStore = create<MarkState>((set, get) => ({
       }
     }
     if (hasRemoteData) {
-      try { validateRecordSnapshot(result) }
+      try { result = normalizeRemoteRecordSnapshot(result) }
       catch { throw syncDataError('INVALID_SCHEMA', `${primaryBackupMethod} / ${path}/${filename}`) }
       if (options.fetchOnly) return result
       if (options.preserveLegacyTags !== false) result = preserveLegacyRecordTags(result, await getAllMarks())
@@ -693,6 +686,7 @@ const useMarkStore = create<MarkState>((set, get) => ({
       }
     }
     set({ syncState: false })
+    if (options.fetchOnly && !hasRemoteData && !options.allowMissingRemote) throw new Error('SYNC_RECORDS_MISSING')
     return options.fetchOnly && !hasRemoteData ? getAllMarks() : result
   },
 }))

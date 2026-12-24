@@ -1,5 +1,6 @@
 'use client'
 
+import { isUntaggedTag } from '@/lib/record-tags'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -80,7 +81,7 @@ export function RecordSaveTarget({
         <div className="min-w-0 flex-1">
           {mobile ? (
             <MobileSelectDrawer id={id} title={t('record.capture.saveTarget')}
-              value={String(selectedTagId)} options={tags.map(tag => ({ value: String(tag.id), label: tag.name }))}
+              value={String(selectedTagId)} options={tags.map(tag => ({ value: String(tag.id), label: isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name }))}
               onValueChange={selectTag}
               disabled={disabled || adding || tags.length === 0}
               placeholder={t('record.capture.saveTargetPlaceholder')} />
@@ -94,7 +95,7 @@ export function RecordSaveTarget({
               <SelectContent position="popper" className="max-w-[calc(100vw-2rem)]">
                 <SelectGroup>{tags.map(tag => (
                   <SelectItem key={tag.id} value={String(tag.id)}>
-                    <span className="break-all whitespace-normal">{tag.name}</span>
+                    <span className="break-all whitespace-normal">{isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name}</span>
                   </SelectItem>
                 ))}</SelectGroup>
               </SelectContent>

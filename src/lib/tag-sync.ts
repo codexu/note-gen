@@ -1,6 +1,62 @@
+import { isUntaggedTag, recordTagIds } from './record-tags'
+import { uniqueSnapshotRows } from './sync/snapshot-rows'
+import type { Mark } from '@/db/marks'
 import type { Tag } from '@/db/tags'
+import type { ConversationSyncItem } from './sync/conversation-sync'
 
 export type TagSyncIdentityBaseline = Record<string, { localId: number; localName: string; remoteName: string }>
+
+/** Resolve references in their source namespace. A deleted remote ID must
+ * never inherit an unrelated local tag with the same number. */
+export function createSyncTagResolver(tags: Tag[], remoteToLocal?: Record<string, number>) {
+  const localIds = new Set(tags.map(tag => tag.id))
+  const untagged = tags.find(isUntaggedTag)?.id
+
+  function resolve(id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
+    if (!remoteToLocal) return localIds.has(id) ? id : undefined
+    const mapped = remoteToLocal[String(id)]
+    if (mapped !== undefined && !localIds.has(mapped)) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
+    return mapped
+  }
+
+  function fallback() {
+    if (!untagged) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
+    return untagged
+  }
+
+  function record(mark: Mark): Mark {
+    const primary = resolve(mark.tagId)
+    // The absence of tagIds identifies legacy records during a merge.
+    if (!Array.isArray(mark.tagIds)) {
+      return primary === mark.tagId ? mark : { ...mark, tagId: primary ?? fallback() }
+    }
+    const retained: number[] = []
+    let changed = primary !== mark.tagId
+    for (const id of mark.tagIds) {
+      const mapped = resolve(id)
+      if (mapped !== id) changed = true
+      if (mapped !== undefined) retained.push(mapped)
+    }
+    if (!changed) return mark
+    const tagId = primary ?? retained.find(id => id !== untagged) ?? fallback()
+    return { ...mark, tagId, tagIds: recordTagIds({ tagId, tagIds: retained }) }
+  }
+
+  function conversation(item: ConversationSyncItem): ConversationSyncItem {
+    let changed = false
+    const messages = item.messages.map(message => {
+      if (message.tagId == null || message.tagId === 0) return message
+      const tagId = resolve(message.tagId) ?? fallback()
+      if (tagId === message.tagId) return message
+      changed = true
+      return { ...message, tagId }
+    })
+    return changed ? { ...item, messages } : item
+  }
+
+  return { record, conversation, untagged }
+}
 
 export function normalizeTagBoolean(value: unknown): boolean | undefined {
   if (value === true || value === 1) return true
@@ -15,9 +71,7 @@ export function normalizeTagBoolean(value: unknown): boolean | undefined {
 
 export function normalizeTagSnapshot(value: unknown): Tag[] {
   if (!Array.isArray(value)) throw new Error('Invalid remote tags')
-  const ids = new Set<number>()
-
-  return value.map((entry: unknown) => {
+  return uniqueSnapshotRows(value, 'id').map((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new Error('Invalid remote tag snapshot')
     }
@@ -25,12 +79,11 @@ export function normalizeTagSnapshot(value: unknown): Tag[] {
     const isLocked = normalizeTagBoolean(tag.isLocked)
     const isPin = normalizeTagBoolean(tag.isPin)
     if (typeof tag.id !== 'number' || !Number.isSafeInteger(tag.id) || tag.id <= 0
-      || ids.has(tag.id) || typeof tag.name !== 'string'
+      || typeof tag.name !== 'string'
       || (tag.sortOrder != null && !Number.isFinite(tag.sortOrder))
       || isLocked === undefined || isPin === undefined) {
       throw new Error('Invalid remote tag snapshot')
     }
-    ids.add(tag.id)
     return { ...tag, isLocked, isPin }
   })
 }
@@ -65,11 +118,11 @@ export function remapRemoteProtectedTags(remoteValue: Tag[], localValue: Tag[], 
     if (target) assign(source, target)
   }
   for (const source of locked.filter(tag => ids[String(tag.id)] === undefined)) {
-    const target = protectedTags.find(tag => !matched.has(tag.id) && tag.id === source.id)
+    const target = protectedTags.find(tag => !matched.has(tag.id) && isUntaggedTag(tag) === isUntaggedTag(source) && tag.id === source.id)
     if (target) assign(source, target)
   }
   for (const source of locked.filter(tag => ids[String(tag.id)] === undefined)) {
-    const target = protectedTags.find(tag => !matched.has(tag.id))
+    const target = protectedTags.find(tag => !matched.has(tag.id) && isUntaggedTag(tag) === isUntaggedTag(source))
     if (target) assign(source, target)
   }
   const needsNewId = (tag: Tag) => {

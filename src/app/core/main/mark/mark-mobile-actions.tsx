@@ -1,5 +1,6 @@
 'use client'
 
+import { isUntaggedTag } from '@/lib/record-tags'
 import { useTranslations } from 'next-intl'
 import { Volume2, VolumeX, MoreVertical, FolderOpen, File, Link2, RefreshCw, Trash2, RotateCcw, XCircle } from 'lucide-react'
 import {
@@ -85,7 +86,7 @@ export function MarkMobileActions({
                   disabled={tag.id === currentTagId}
                   onClick={(e) => onTransfer(tag.id, e)}
                 >
-                  {tag.name}
+                  {isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuSubContent>

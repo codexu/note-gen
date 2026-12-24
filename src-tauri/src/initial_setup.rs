@@ -149,7 +149,7 @@ async fn has_database_content(path: &Path) -> Result<bool, sqlx::Error> {
     }
     if tables.iter().any(|name| name == "tags") {
         return Ok(sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(SELECT 1 FROM tags WHERE name IS NOT 'Idea' OR coalesce(isLocked, 0) != 1)",
+            "SELECT EXISTS(SELECT 1 FROM tags WHERE name NOT IN ('Idea', 'Untagged') OR coalesce(isLocked, 0) != 1)",
         ).fetch_one(&mut db).await? != 0);
     }
     Ok(false)

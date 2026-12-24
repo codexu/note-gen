@@ -1,5 +1,5 @@
 import { getDb } from './index'
-import { attachMarkTagIds, MARK_PREVIEW_CONTENT_SQL, type Mark } from './marks'
+import { attachMarkTagIds, recordTagMatchSql, MARK_PREVIEW_CONTENT_SQL, type Mark } from './marks'
 import type { RecordFilters } from '@/stores/mark'
 
 export const RECORD_PAGE_SIZE = 48
@@ -16,13 +16,7 @@ export function recordQuery(filters: RecordFilters, trash: boolean, now = new Da
   }
   const where = ['deleted = ' + bind(trash ? 1 : 0)]
   if (!trash && filters.tagId !== 'all' && filters.tagId > 0) {
-    const tag = bind(filters.tagId)
-    const family = `select ${tag} union select child.id from tags child join tags parent on parent.id = ${tag}
-      where substr(child.name, 1, length(parent.name) + 1) = parent.name || '/'`
-    where.push(`(tagId in (${family}) or exists (
-      select 1 from record_tag_metadata meta, json_each(case when json_valid(meta.tagIds) then meta.tagIds else '[]' end) member
-      where meta.markId = marks.id and member.value in (${family})
-    ))`)
+    where.push(recordTagMatchSql(args.push(filters.tagId)))
   }
   if (filters.selectedTypes.length) where.push('type in (' + filters.selectedTypes.map(bind).join(',') + ')')
   if (filters.timePreset === 'today') {

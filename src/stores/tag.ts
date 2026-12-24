@@ -1,14 +1,15 @@
+import { isUntaggedTag } from '@/lib/record-tags'
 import { isMobileDevice } from '@/lib/check'
 import type { RemoteWriteCondition } from '@/lib/sync/write-condition'
-import { Tag, delTag, getTags } from '@/db/tags'
+import { Tag, delTag, getTags, initTagsDb } from '@/db/tags'
 import { tagSnapshotStatements } from '@/db/record-snapshot'
 import { executeRecordTransaction } from '@/db'
 import { uploadFile as uploadGithubFile, getFiles as githubGetFiles, decodeBase64ToString } from '@/lib/sync/github'
 import { uploadFile as uploadGiteeFile, getFiles as giteeGetFiles } from '@/lib/sync/gitee'
 import { uploadFile as uploadGitlabFile, getFiles as gitlabGetFiles, getFileContent as gitlabGetFileContent } from '@/lib/sync/gitlab'
 import { uploadFile as uploadGiteaFile, getFiles as giteaGetFiles, getFileContent as giteaGetFileContent } from '@/lib/sync/gitea'
-import { s3Upload, s3Delete, s3HeadObject, s3Download } from '@/lib/sync/s3'
-import { webdavUpload, webdavDelete, webdavHeadObject, webdavDownload } from '@/lib/sync/webdav'
+import { s3Upload, s3Download } from '@/lib/sync/s3'
+import { webdavUpload, webdavDownload } from '@/lib/sync/webdav'
 import { cloudFolderDownload, cloudFolderUpload } from '@/lib/sync/cloud-folder'
 import { getDataSyncRepoName } from '@/lib/sync/repo-utils'
 import { getRemoteFileContent, isMissingRemoteFileError, parseSyncJson, syncDataError } from '@/lib/sync/remote-file'
@@ -56,6 +57,7 @@ const useTagStore = create<TagState>((set, get) => ({
     await store.set('currentTagId', currentTagId)
   },
   initTags: async () => {
+    await initTagsDb()
     const store = await Store.load('store.json');
     const currentTagId = await store.get<number>('currentTagId')
     if (currentTagId) set({ currentTagId })
@@ -74,12 +76,13 @@ const useTagStore = create<TagState>((set, get) => ({
   tags: [],
   fetchTags: async () => {
     const refresh = tagRefresh.catch(() => {}).then(async () => {
+      await initTagsDb()
       const tags = await getTags(!isMobileDevice())
       const { default: marks } = await import('./mark')
       await marks.getState().reconcileRecordTagFilters(tags)
       set({ tags })
       if (tags.length && !tags.some(tag => tag.id === get().currentTagId)) {
-        await get().setCurrentTagId(tags.find(tag => tag.isLocked)?.id ?? tags[0].id)
+        await get().setCurrentTagId(tags.find(isUntaggedTag)?.id ?? tags[0].id)
       }
       get().getCurrentTag()
     })
@@ -90,7 +93,6 @@ const useTagStore = create<TagState>((set, get) => ({
   deleteTag: async (id: number) => {
     await delTag(id)
     await get().fetchTags()
-    await get().setCurrentTagId(get().tags[0].id)
   },
 
   // 同步
@@ -104,118 +106,112 @@ const useTagStore = create<TagState>((set, get) => ({
   },
   uploadTags: async (condition, tagsOverride) => {
     set({ syncState: true })
-    const path = '.data'
-    const filename = 'tags.json'
-    const tags = tagsOverride ?? await getTags()
-    const store = await Store.load('store.json');
-    const primaryBackupMethod = await store.get<string>('primaryBackupMethod') || 'github';
-    let result = false
-    let res;
-    let files: any;
-    const fullPath = `${path}/${filename}`;
-    switch (primaryBackupMethod) {
-      case 'github':
-        const githubRepo = await getDataSyncRepoName('github')
-        files = await githubGetFiles({ path: fullPath, repo: githubRepo })
-        res = await uploadGithubFile({
-          file: JSON.stringify(tags),
-          repo: githubRepo,
-          path: fullPath,
-          sha: files?.sha,
-        })
-        break;
-      case 'gitee':
-        const giteeRepo = await getDataSyncRepoName('gitee')
-        files = await giteeGetFiles({ path: fullPath, repo: giteeRepo })
-        res = await uploadGiteeFile({
-          file: JSON.stringify(tags),
-          repo: giteeRepo,
-          path: fullPath,
-          sha: files?.sha,
-        })
-        break;
-      case 'gitlab': {
-        const gitlabRepo = await getDataSyncRepoName('gitlab')
-        files = await gitlabGetFiles({ path, repo: gitlabRepo })
-
-        // 如果目录不存在（files 为 null），先创建目录标记文件
-        if (!files) {
-          try {
-            await uploadGitlabFile({
-              file: '',
-              repo: gitlabRepo,
-              path,
-              filename: '.gitkeep',
-              sha: '',
-            })
-          } catch {
-            // Ignore .gitkeep creation failures; the main upload path reports errors below.
-          }
-          // 重新获取文件列表
+    try {
+      const path = '.data'
+      const filename = 'tags.json'
+      const tags = tagsOverride ?? await getTags()
+      const store = await Store.load('store.json');
+      const primaryBackupMethod = await store.get<string>('primaryBackupMethod') || 'github';
+      let res;
+      let files;
+      const fullPath = `${path}/${filename}`;
+      switch (primaryBackupMethod) {
+        case 'github':
+          const githubRepo = await getDataSyncRepoName('github')
+          files = await githubGetFiles({ path: fullPath, repo: githubRepo })
+          res = await uploadGithubFile({
+            guarded: true,
+            file: JSON.stringify(tags),
+            repo: githubRepo,
+            path: fullPath,
+            sha: files?.sha,
+          })
+          break;
+        case 'gitee':
+          const giteeRepo = await getDataSyncRepoName('gitee')
+          files = await giteeGetFiles({ path: fullPath, repo: giteeRepo })
+          res = await uploadGiteeFile({
+            guarded: true,
+            file: JSON.stringify(tags),
+            repo: giteeRepo,
+            path: fullPath,
+            sha: files?.sha,
+          })
+          break;
+        case 'gitlab': {
+          const gitlabRepo = await getDataSyncRepoName('gitlab')
           files = await gitlabGetFiles({ path, repo: gitlabRepo })
-        }
 
-        const tagFile = Array.isArray(files)
-          ? files.find(file => file.name === filename)
-          : (files?.name === filename ? files : undefined)
-        res = await uploadGitlabFile({
-          file: JSON.stringify(tags),
-          repo: gitlabRepo,
-          path,
-          filename,
-          sha: tagFile?.sha || '',
-        })
-        break;
-      }
-      case 'gitea':
-        const giteaRepo = await getDataSyncRepoName('gitea')
-        files = await giteaGetFiles({ path, repo: giteaRepo })
-        const giteaTagFile = Array.isArray(files)
-          ? files.find(file => file.name === filename)
-          : (files?.name === filename ? files : undefined)
-        res = await uploadGiteaFile({
-          file: JSON.stringify(tags),
-          repo: giteaRepo,
-          path,
-          filename,
-          sha: giteaTagFile?.sha || '',
-        })
-        break;
-      case 's3': {
-        const s3Config = await store.get<S3Config>('s3SyncConfig')
-        if (s3Config) {
-          const s3Key = `${path}/${filename}`
-          const existingFile = await s3HeadObject(s3Config, s3Key)
-          if (existingFile) {
-            await s3Delete(s3Config, s3Key)
+          // 如果目录不存在（files 为 null），先创建目录标记文件
+          if (!files) {
+            try {
+              await uploadGitlabFile({
+                file: '',
+                repo: gitlabRepo,
+                path,
+                filename: '.gitkeep',
+                sha: '',
+              })
+            } catch {
+              // Ignore .gitkeep creation failures; the main upload path reports errors below.
+            }
+            // 重新获取文件列表
+            files = await gitlabGetFiles({ path, repo: gitlabRepo })
           }
-          res = await s3Upload(s3Config, s3Key, JSON.stringify(tags))
+
+          const tagFile = Array.isArray(files)
+            ? files.find(file => file.name === filename)
+            : (files?.name === filename ? files : undefined)
+          res = await uploadGitlabFile({
+            file: JSON.stringify(tags),
+            repo: gitlabRepo,
+            path,
+            filename,
+            sha: tagFile?.sha || '',
+          })
+          break;
         }
-        break;
-      }
-      case 'webdav': {
-        const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
-        if (webdavConfig) {
-          const webdavKey = `${path}/${filename}`
-          const existingFile = await webdavHeadObject(webdavConfig, webdavKey)
-          if (existingFile) {
-            await webdavDelete(webdavConfig, webdavKey)
+        case 'gitea':
+          const giteaRepo = await getDataSyncRepoName('gitea')
+          files = await giteaGetFiles({ path, repo: giteaRepo })
+          const giteaTagFile = Array.isArray(files)
+            ? files.find(file => file.name === filename)
+            : (files?.name === filename ? files : undefined)
+          res = await uploadGiteaFile({
+            guarded: true,
+            file: JSON.stringify(tags),
+            repo: giteaRepo,
+            path,
+            filename,
+            sha: giteaTagFile?.sha || '',
+          })
+          break;
+        case 's3': {
+          const s3Config = await store.get<S3Config>('s3SyncConfig')
+          if (s3Config) {
+            const s3Key = `${path}/${filename}`
+            res = await s3Upload(s3Config, s3Key, JSON.stringify(tags))
           }
-          res = await webdavUpload(webdavConfig, webdavKey, JSON.stringify(tags))
+          break;
         }
-        break;
+        case 'webdav': {
+          const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
+          if (webdavConfig) {
+            const webdavKey = `${path}/${filename}`
+            res = await webdavUpload(webdavConfig, webdavKey, JSON.stringify(tags))
+          }
+          break;
+        }
+        case 'cloudFolder': {
+          const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+          if (config?.path) res = await cloudFolderUpload(config, fullPath, JSON.stringify(tags), condition)
+          break
+        }
       }
-      case 'cloudFolder': {
-        const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-        if (config?.path) res = await cloudFolderUpload(config, fullPath, JSON.stringify(tags), condition)
-        break
-      }
+      return Boolean(res)
+    } finally {
+      set({ syncState: false })
     }
-    if (res) {
-      result = true
-    }
-    set({ syncState: false })
-    return result
   },
   downloadTags: async (options: RecordDataDownloadOptions = {}) => {
     const path = '.data'

@@ -1,4 +1,5 @@
-import { getTags, insertTag, type Tag } from '@/db/tags'
+import { isUntaggedTag } from '@/lib/record-tags'
+import { getTags, initTagsDb, insertTag, type Tag } from '@/db/tags'
 import {
   resolveRecordSaveTargetId,
   type RecordSaveTargetMode,
@@ -14,7 +15,7 @@ export function createRecordTag(name: string): Promise<Tag> {
     const trimmedName = name.trim()
     if (!trimmedName) throw new Error('Empty tag name')
     const tags = await getTags()
-    let tag = tags.find(item => item.name === trimmedName)
+    let tag = tags.find(item => !isUntaggedTag(item) && item.name === trimmedName)
     if (!tag) {
       const result = await insertTag({ name: trimmedName })
       if (!result.lastInsertId) throw new Error('Failed to create tag')
@@ -28,7 +29,8 @@ export function createRecordTag(name: string): Promise<Tag> {
 }
 
 export async function getDefaultRecordSaveTagId(): Promise<number> {
-  const tags = await getTags()
+  await initTagsDb()
+  const tags = await getTags(false)
   const currentTagId = useTagStore.getState().currentTagId
   const {
     recordSaveTargetMode,

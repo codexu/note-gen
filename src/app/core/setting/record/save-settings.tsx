@@ -1,5 +1,6 @@
 'use client'
 
+import { isUntaggedTag } from '@/lib/record-tags'
 import { FolderInput, MousePointerClick } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useEffect } from 'react'
@@ -27,6 +28,7 @@ const completionOptions: RecordCompletionBehavior[] = ['stay', 'highlight', 'ope
 
 export function SaveSettings() {
   const t = useTranslations('settings.record.save')
+  const tagging = useTranslations('record.tagging')
   const {
     recordSaveTargetMode,
     fixedRecordTagId,
@@ -110,7 +112,7 @@ export function SaveSettings() {
               placeholder={t('target.fixedPlaceholder')}
               options={tags.map(tag => ({
                 value: String(tag.id),
-                label: tag.name,
+                label: isUntaggedTag(tag) ? tagging('untagged') : tag.name,
               }))}
             />
           ) : null}

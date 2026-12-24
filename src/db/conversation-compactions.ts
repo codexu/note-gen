@@ -67,12 +67,7 @@ async function createCompactionSchema(db: ChatDatabase) {
   `)
 }
 
-export async function getLatestConversationCompaction(
-  conversationId: number
-): Promise<ConversationCompaction | null> {
-  const db = await getDb()
-  const result = await db.select<ConversationCompaction[]>(
-    `select
+const compactionSelect = `select
        id,
        conversationId,
        summary,
@@ -87,13 +82,33 @@ export async function getLatestConversationCompaction(
        coalesce(prunedToolTokenCount, 0) as prunedToolTokenCount,
        revision,
        createdAt
-     from conversation_compactions
-     where conversationId = $1
+     from conversation_compactions`
+
+export async function getLatestConversationCompaction(
+  conversationId: number
+): Promise<ConversationCompaction | null> {
+  const db = await getDb()
+  const result = await db.select<ConversationCompaction[]>(
+    `${compactionSelect} where conversationId = $1
      order by revision desc
      limit 1`,
     [conversationId]
   )
   return result[0] || null
+}
+
+/** Use the existing (conversationId, revision) index without loading older summaries. */
+export async function getLatestConversationCompactions(ids: number[]) {
+  const db = await getDb()
+  const rows = await db.select<ConversationCompaction[]>(
+    `${compactionSelect} where id in (
+       select (select c.id from conversation_compactions c
+               where c.conversationId = requested.value order by c.revision desc limit 1)
+       from json_each($1) as requested
+     )`,
+    [JSON.stringify(ids)],
+  )
+  return new Map(rows.map(row => [row.conversationId, row]))
 }
 
 export async function insertConversationCompaction(compaction: NewConversationCompaction) {

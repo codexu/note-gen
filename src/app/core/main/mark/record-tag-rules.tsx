@@ -9,7 +9,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet 
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import useTagStore from '@/stores/tag'
 import useMarkStore from '@/stores/mark'
-import { tagPaths, tagPathMatches } from '@/lib/record-tags'
+import { isUntaggedTag, tagPaths, tagPathMatches } from '@/lib/record-tags'
 
 export function RecordTagRules() {
   const t = useTranslations('record.tagging')
@@ -36,7 +36,7 @@ export function RecordTagRules() {
             <SelectTrigger id={`${id}-scope`} className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent><SelectGroup>
               <SelectItem value="all">{filter('allTags')}</SelectItem>
-              {tags.map(tag => <SelectItem key={tag.id} value={String(tag.id)}>{tag.name}</SelectItem>)}
+              {tags.map(tag => <SelectItem key={tag.id} value={String(tag.id)}>{isUntaggedTag(tag) ? t('untagged') : tag.name}</SelectItem>)}
             </SelectGroup></SelectContent>
           </Select>
         </Field>

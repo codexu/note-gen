@@ -1,5 +1,6 @@
 'use client'
 
+import { isUntaggedTag } from '@/lib/record-tags'
 import { EmitterRecordEvents } from '@/config/emitters'
 import { mobileHaptic } from '@/lib/mobile-haptics'
 import { getDefaultRecordSaveTagId } from '@/lib/record-save-target'
@@ -121,9 +122,8 @@ export function useRecordCompletion() {
       await highlightSavedRecord(markId, tagId)
     }
     
-    const tagName = tagId
-      ? useTagStore.getState().tags.find((tag) => tag.id === tagId)?.name
-      : undefined
+    const destination = useTagStore.getState().tags.find(tag => tag.id === tagId)
+    const tagName = destination && !isUntaggedTag(destination) ? destination.name : undefined
     const savedDescription = typeLabel
       ? t('record.capture.savedWithType', { type: typeLabel })
       : undefined

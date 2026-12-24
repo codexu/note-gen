@@ -32,7 +32,8 @@ import { BatchSelectionContextMenu } from "./batch-selection-context-menu";
 import { CopyPathMenu } from "./copy-path-menu";
 import { getTopLevelSelectionEntries, toFileSelectionEntry, type FileSelectionEntry } from "./file-selection";
 import { pasteIntoFolder } from "./folder-item/paste-into-folder";
-import { downloadRemoteLibraryFile, uploadLocalLibraryFile } from "@/lib/sync/remote-library";
+import { useManualFileUpload } from "./use-manual-file-upload";
+import { downloadRemoteLibraryFile } from "@/lib/sync/remote-library";
 import { useShallow } from 'zustand/react/shallow';
 import { FileTreeRenameProgress, FileTreeRow, type FileTreeItemProps } from "./file-tree-row";
 import { Badge } from '@/components/ui/badge'
@@ -135,6 +136,7 @@ export function FileItem({
   const deleteEntries = useFileDeletion()
   const pendingDeletionPaths = useFileDeletionStore(state => state.pendingPaths)
   const t = useTranslations('article.file')
+  const uploadFile = useManualFileUpload()
   const tCommon = useTranslations('common')
   const tTabs = useTranslations('tabContext')
   const isMobile = useIsMobileApp()
@@ -529,14 +531,18 @@ export function FileItem({
 
     setIsUploading(true)
     setEntryLoading(path, true)
-    setEntrySyncError(path)
     const progressToast = toast({
       title: t('context.uploadFileProgress'),
       description: item.name,
       duration: Infinity,
     })
     try {
-      const sha = await uploadLocalLibraryFile(path)
+      const sha = await uploadFile(path)
+      if (sha === null) {
+        progressToast.dismiss()
+        return
+      }
+      setEntrySyncError(path)
       useArticleStore.getState().markFileRemote(path, sha)
       progressToast.update({
         title: t('context.uploadFileSuccess'),

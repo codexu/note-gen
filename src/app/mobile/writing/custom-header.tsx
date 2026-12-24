@@ -18,10 +18,14 @@ import { mobileHaptic } from '@/lib/mobile-haptics'
 import { trackLibraryTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { exists, mkdir, writeTextFile } from '@tauri-apps/plugin-fs'
-import { platform as getRuntimePlatform } from '@tauri-apps/plugin-os'
+import { getSyncPushQueue } from '@/lib/sync/sync-push-queue'
+import { isSyncStaleError, readSyncStaleDetails } from '@/lib/sync/sync-stale-error'
+import { isRemoteConnectionError } from '@/lib/sync/remote-mutation-recovery'
+import { classifySyncFailure } from '@/lib/sync/sync-recovery'
+import { syncQuotaDelay } from '@/lib/sync/sync-http-error'
 import { useTranslations } from 'next-intl'
 import { useRouter } from 'next/navigation'
-import { Check, CheckSquare, ChevronRight, ListChecks, X, ClipboardPaste, Copy, FileInput, FilePlus, FileUp, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderUp, Pencil, Scissors, Trash2 } from 'lucide-react'
+import { Check, CheckSquare, ChevronRight, ListChecks, X, ClipboardPaste, Copy, EllipsisVertical, FileInput, FilePlus, FileUp, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderUp, Pencil, Scissors, Trash2 } from 'lucide-react'
 import { MobileMeSheet } from '@/app/mobile/components/mobile-me-sheet'
 import { MobileBackButton } from '@/components/mobile-back-button'
 import { SwipeBack, type SwipeBackHandle } from '@/components/ui/swipe-back'
@@ -44,8 +48,6 @@ import { EntryListItem } from './entry-list-item'
 import { NameInputDialog } from './name-input-dialog'
 import { BrowserEntry } from './types'
 import { getChildrenByPath, getNodeByPath, normalizePath, parentPath } from './browser-utils'
-import { Store } from '@tauri-apps/plugin-store'
-import { CloudFolderConfig } from '@/types/sync'
 import { isInvalidFolderMoveTarget } from '@/app/core/main/file/file-dnd'
 import { renameEntry } from '@/app/core/main/file/file-moves'
 import { checkDirectory, pathExists, useFileDialogs, workspaceGuard } from '@/app/core/main/file/file-targets'
@@ -57,7 +59,8 @@ import useFileDeletionStore, { isFileDeletionPending } from '@/stores/file-delet
 import { cn } from '@/lib/utils'
 import { CloudLibraryMenu } from '@/app/core/main/file/cloud-library-menu'
 import { isBM25CacheFile } from '@/config/sync-exclusions'
-import { pullRemoteLibraryFolder, uploadLocalLibraryFile, uploadLocalLibraryFolder } from '@/lib/sync/remote-library'
+import { useManualFileUpload, useManualFolderUpload } from '@/app/core/main/file/use-manual-file-upload'
+import { pullRemoteLibraryFolder } from '@/lib/sync/remote-library'
 import useClipboardStore from '@/stores/clipboard'
 import { type FileTreeSyncStatus, resolveBranchSyncStatus, getSyncConfiguration } from '@/app/core/main/file/file-tree-action-policy'
 import { useSelfHostedFileTreeStatus } from '@/hooks/use-self-hosted-file-tree-status'
@@ -71,14 +74,6 @@ function getVisibleDirectoryPath(path: string, assetsFolderName: string) {
   return assetsIndex === -1
     ? normalizedPath
     : segments.slice(0, assetsIndex).join('/')
-}
-
-async function isMobileOneDriveSyncEnabled() {
-  if (getRuntimePlatform() !== 'android' && getRuntimePlatform() !== 'ios') return false
-  const store = await Store.load('store.json')
-  if (await store.get<string>('primaryBackupMethod') !== 'cloudFolder') return false
-  const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-  return config?.provider === 'oneDrive' && Boolean(config.path)
 }
 
 function fileKey(entry: BrowserEntry) { return entry.relativePath }
@@ -108,6 +103,8 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
   const tCommon = useTranslations('common')
   const tFile = useTranslations('article.file')
   const tContext = useTranslations('article.file.context')
+  const uploadFile = useManualFileUpload()
+  const uploadFolder = useManualFolderUpload()
   const tMobile = useTranslations('article.file.mobile')
   const tSyncStatus = useTranslations('article.file.syncStatus')
   const tTransfer = useTranslations('mobileTransfer')
@@ -416,17 +413,30 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
   ) => {
     const { includeRemote = true } = options
     const request = ++refreshId.current
+    const method = useSettingStore.getState().primaryBackupMethod
+    const current = () => request === refreshId.current && workspacePath === useSettingStore.getState().workspacePath
+      && method === useSettingStore.getState().primaryBackupMethod
     setIsRefreshing(true)
     try {
+      if (includeRemote && method === 'selfHosted') {
+        try {
+          const { getSelfHostedSyncRuntime } = await import('@/lib/self-hosted-sync/runtime')
+          if (current()) await getSelfHostedSyncRuntime().wake('manual-refresh')
+        } finally {
+          if (current()) await loadFileTree({ skipRemoteSync: true, mobileDirectory: dir })
+        }
+        return
+      }
       await loadFileTree({ skipRemoteSync: true, mobileDirectory: dir })
-      if (includeRemote && request === refreshId.current) await loadRemoteSyncFiles()
+      if (includeRemote && current() && method !== 'local') await getSyncPushQueue().refreshFiles(dir)
     } finally {
       if (request === refreshId.current) setIsRefreshing(false)
     }
-  }, [loadFileTree, loadRemoteSyncFiles])
+  }, [loadFileTree, workspacePath])
 
   const refreshRemoteInBackground = useCallback(async () => {
     if (document.visibilityState !== 'visible' || remoteRefreshInFlightRef.current) return
+    if (syncQuotaDelay(useSettingStore.getState().primaryBackupMethod, true)) return
     remoteRefreshInFlightRef.current = true
     try {
       await loadRemoteSyncFiles()
@@ -587,35 +597,6 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     setSelection(null)
     setWorkspaceSearch(false)
   }, [active, assetsFolderName, currentDir, showAssetsFolders])
-
-  useEffect(() => {
-    if (!active) return
-
-    let subscribed = true
-    let timer: number | undefined
-
-    const scheduleRefresh = () => {
-      window.clearInterval(timer)
-      if (!document.hidden) timer = window.setInterval(refreshRemoteInBackground, 15_000)
-    }
-    const handleVisibilityChange = () => {
-      scheduleRefresh()
-      if (!document.hidden) void refreshRemoteInBackground()
-    }
-
-    const startOneDriveRefresh = async () => {
-      if (!await isMobileOneDriveSyncEnabled() || !subscribed) return
-      scheduleRefresh()
-      document.addEventListener('visibilitychange', handleVisibilityChange)
-    }
-
-    void startOneDriveRefresh().catch(error => console.debug('Background refresh unavailable', error))
-    return () => {
-      subscribed = false
-      if (timer !== undefined) window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
-    }
-  }, [active, refreshRemoteInBackground])
 
   const ensureLocalFolder = useCallback(async (dir: string) => {
     if (!dir) return
@@ -780,6 +761,27 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     }
   }
 
+  function transferHint(error: unknown) {
+    if (isSyncStaleError(error)) {
+      const detail = readSyncStaleDetails(error)
+      if (detail?.source === 'remote' && detail.check === 'version' && detail.path) {
+        return feedback('remoteVersion', { path: detail.path })
+      }
+      return feedback('transferChanged')
+    }
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.startsWith('Attachment unavailable')) return feedback('attachmentUnavailable')
+    if (classifySyncFailure(error) === 'rate-limit') return feedback('transferLimited')
+    const status = /\bHTTP (\d{3})\b/.exec(message)?.[1]
+    if (status === '401' || status === '403') return feedback('transferAccess')
+    if (status) return feedback('transferHttp', { status })
+    if (navigator.onLine === false) return feedback('offlineTransfer')
+    if (message.startsWith('SYNC_GITEE_CONNECTION_FAILED:') || isRemoteConnectionError(error)) {
+      return feedback('transferConnection')
+    }
+    return feedback('transferHint')
+  }
+
   const handleUploadEntry = async (entry: BrowserEntry) => {
     if (!entry.isLocale || entry.isLoading) return
     if (!await ensureSyncConfigured()) return
@@ -795,15 +797,14 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
 
     try {
       if (isFolder) {
-        const upload = uploadLocalLibraryFolder.bind(null, entry.relativePath)
-        const result = await trackLibraryTransfer('upload-files', entry.relativePath, upload, progress => {
+        const result = await uploadFolder(entry.relativePath, progress => {
           if (progress.phase === 'uploaded' && progress.path && progress.sha) {
             markFileRemote(progress.path, progress.sha)
           }
           if (progress.path) {
             progressToast.update({
               title: tContext('uploadFolderProgress'),
-              description: `${progress.current}/${progress.total} · ${progress.path}`,
+              description: `${progress.completed ?? progress.current}/${progress.total} · ${progress.path}`,
               duration: Infinity,
             })
           }
@@ -812,13 +813,18 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
           title: tContext('uploadFolderSuccess'),
           description: tContext('uploadFolderResult', {
             uploaded: result.uploaded,
+            skipped: result.skipped,
             failed: result.failed.length,
           }),
           variant: result.failed.length > 0 ? 'destructive' : 'default',
           duration: 5000,
         })
       } else {
-        const sha = await trackLibraryTransfer('upload-files', entry.relativePath, () => uploadLocalLibraryFile(entry.relativePath))
+        const sha = await uploadFile(entry.relativePath)
+        if (sha === null) {
+          progressToast.dismiss()
+          return
+        }
         markFileRemote(entry.relativePath, sha)
         progressToast.update({
           title: tContext('uploadFileSuccess'),
@@ -831,7 +837,7 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
       console.error('File transfer failed', error)
       progressToast.update({
         title: tContext(isFolder ? 'uploadFolderError' : 'uploadFileError'),
-        description: navigator.onLine === false ? feedback('offlineTransfer') : feedback('transferHint'),
+        description: transferHint(error),
         variant: 'destructive',
         duration: 5000,
       })
@@ -857,7 +863,7 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
         if (!progress.path) return
         progressToast.update({
           title: tContext('syncFolderProgress'),
-          description: `${progress.current}/${progress.total} · ${progress.path}`,
+          description: `${progress.completed ?? progress.current}/${progress.total} · ${progress.path}`,
           duration: Infinity,
         })
       })
@@ -876,7 +882,7 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
       console.error('File transfer failed', error)
       progressToast.update({
         title: tContext('syncFolderError'),
-        description: navigator.onLine === false ? feedback('offlineTransfer') : feedback('transferHint'),
+        description: transferHint(error),
         variant: 'destructive',
         duration: 5000,
       })
@@ -1255,12 +1261,16 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
       <div className="flex h-full flex-col overflow-hidden bg-background">
         <header className="mobile-page-header flex shrink-0 items-center gap-2 border-b px-2">
           <ChevronRight className="mx-3 size-5 rotate-180" />
-          <span className="mobile-page-title truncate">{parent.split('/').pop() || tMobile('root')}</span>
+          <span className="mobile-page-title min-w-0 flex-1 truncate">{parent.split('/').pop() || tMobile('root')}</span>
+          <div className="flex shrink-0 items-center">
+            <FilePlus className="mx-3 size-5 shrink-0" /><FolderPlus className="mx-3 size-5 shrink-0" />
+            <CheckSquare className="mx-3 size-5" />
+            <EllipsisVertical className="mx-3 size-5" />
+          </div>
         </header>
         <div className="mx-auto w-full max-w-3xl px-3 pt-2">
           <div className="mb-2 flex items-center gap-1">
             <MobileSearchField value="" onChange={() => {}} placeholder={tMobile('searchFiles')} />
-            <FilePlus className="mx-3 size-5 shrink-0" /><FolderPlus className="mx-3 size-5 shrink-0" />
           </div>
           {entries.slice(first, first + 24).map(entry => {
             const node = nodes.get(entry.name)
@@ -1314,6 +1324,12 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
               {currentDirLabel}
             </div>
             <div className="flex shrink-0 items-center">
+              {!searchQuery && !dragEntry && <>
+                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('file', currentDir)}
+                  aria-label={tToolbar('newArticle')}><FilePlus /></Button>
+                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('folder', currentDir)}
+                  aria-label={tToolbar('newFolder')}><FolderPlus /></Button>
+              </>}
               {!globalResults && <Button variant="ghost" size="icon" aria-label={tSelection('multiSelect')}
                 disabled={!selectable.length || busy} onClick={() => { mobileHaptic('selection'); startSelection() }}><CheckSquare /></Button>}
               <WorkspaceSwitcher renderTrigger={workspace => (
@@ -1383,14 +1399,8 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
                 disabled={!selected.length || busy} onClick={() => void handleDelete(selected)}><Trash2 /></Button>
             </div>
           ) : (
-            <div className={cn('mb-2 shrink-0 items-center gap-1', currentDir && dragEntry ? 'hidden' : 'flex')}>
+            <div className={cn('mb-2 shrink-0', currentDir && dragEntry && 'hidden')}>
               <MobileSearchField value={searchQuery} onChange={updateQuery} placeholder={tMobile('searchFiles')} />
-              {!searchQuery && <>
-                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('file', currentDir)}
-                  aria-label={tToolbar('newArticle')}><FilePlus /></Button>
-                <Button variant="ghost" size="icon" disabled={busy} onClick={() => startCreate('folder', currentDir)}
-                  aria-label={tToolbar('newFolder')}><FolderPlus /></Button>
-              </>}
             </div>
           )}
           {searchQuery.trim() && !selection && (
@@ -1438,8 +1448,8 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
           >
             <div className="flow-root">
               <MobileListGestures kind="files" list={listRef} identity={JSON.stringify([currentDir, searchQuery])}
-                enabled={active && !selection && !globalResults && !busy && !dragEntry && !folderLoading && !failure}
-                busy={isBrowserRefreshing || initialRead} refresh={() => refreshTree(currentDir)}
+                enabled={active && !selection && !globalResults && !busy && !dragEntry && !folderLoading}
+                busy={isBrowserRefreshing || initialRead} refresh={async () => { await refreshTree(currentDir); setReadFailure(undefined) }}
                 select={startSelection} />
               {!globalResults && failure && visibleEntries.length > 0 && (
                 <MobileNotice title={failureTitle} onRetry={retryRead}

@@ -10,6 +10,7 @@ import { useSyncActivity } from '@/stores/sync-activity'
 import { MobileNotice } from './mobile-feedback'
 
 const PULL = 64
+const PULL_RATIO = 0.65
 const SWIPE = 72
 const HOLD = 420
 const BACK_EDGE = 32
@@ -32,7 +33,7 @@ type Props = {
 // File holds belong to useFileDrag, which may promote the hold to a drag.
 export function MobileListGestures({ list, identity, enabled, kind, busy, refresh, select }: Props) {
   const t = useTranslations('mobileGestures')
-  const indicator = useRef<HTMLDivElement>(null)
+  const anchor = useRef<HTMLDivElement>(null)
   const [pullPhase, setPullPhase] = useState<'pull' | 'release' | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const offline = useSyncActivity(state => state.offline)
@@ -74,7 +75,8 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
       if (frame) cancelAnimationFrame(frame)
       frame = 0
       if (mode === 'pull') {
-        indicator.current?.style.removeProperty('transform')
+        anchor.current?.style.removeProperty('--pull-distance')
+        anchor.current?.style.removeProperty('--pull-opacity')
         setPullPhase(null)
       }
       row = null
@@ -87,8 +89,9 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
     // Keep movement out of React and batch DOM writes at the display rate.
     function paintGesture() {
       frame = 0
-      if (mode === 'pull' && indicator.current) {
-        indicator.current.style.transform = `translate3d(0, ${pendingOffset}px, 0)`
+      if (mode === 'pull' && anchor.current) {
+        anchor.current.style.setProperty('--pull-distance', pendingOffset + 'px')
+        anchor.current.style.setProperty('--pull-opacity', String(Math.max(0, Math.min(1, (pendingOffset - 12) / 24))))
       } else if (mode === 'swipe' && row) {
         row.style.setProperty('--row-offset', direction * pendingOffset + 'px')
         row.toggleAttribute('data-armed', armed)
@@ -176,7 +179,7 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
           return
         }
         const pulling = mode === 'pull'
-        const amount = Math.max(0, pulling ? dy * 0.5 : dx * direction)
+        const amount = Math.max(0, pulling ? dy * PULL_RATIO : dx * direction)
         const threshold = pulling ? PULL : SWIPE
         const offset = Math.min(threshold, amount) + Math.min(28, Math.max(0, amount - threshold) * 0.22)
         const next = amount >= threshold
@@ -198,7 +201,7 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
         suppressUntil = performance.now() + 420
         const dx = touch.clientX - originX
         const dy = touch.clientY - originY
-        const pull = mode === 'pull' && armed && dy >= PULL * 2 && dy > Math.abs(dx)
+        const pull = mode === 'pull' && armed && dy * PULL_RATIO >= PULL && dy > Math.abs(dx)
         const swipe = mode === 'swipe' && armed && dx * direction >= SWIPE && Math.abs(dx) > Math.abs(dy)
         const selectRow = swipe && direction > 0
         const menu = (mode === 'hold' && Math.hypot(dx, dy) <= 14) || (swipe && !selectRow)
@@ -255,9 +258,9 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
   const phase = enabled ? (refreshing ? 'refreshing' : pullPhase) : null
   return (
     <>
-      <div className="mobile-refresh-anchor">
-        <div ref={indicator} className="mobile-refresh-indicator" role="status"
-          data-moving={!!pullPhase || undefined} data-refreshing={phase === 'refreshing' || undefined}>
+      <div ref={anchor} className="mobile-refresh-anchor"
+        data-moving={!!pullPhase || undefined} data-refreshing={phase === 'refreshing' || undefined}>
+        <div className="mobile-refresh-indicator" role="status">
           {phase && <>
             {phase === 'refreshing' ? <Spinner /> : <ArrowDown className={phase === 'release' ? 'rotate-180' : ''} />}
             {t(phase)}
@@ -265,7 +268,7 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
         </div>
       </div>
       {enabled && failed && <MobileNotice title={t(`${kind}Failed`)}
-        busy={busy} offline={offline && kind !== 'canvas'}
+        busy={busy} offline={offline}
         onRetry={() => retry.current?.()} onDismiss={() => setFailed(false)} />}
     </>
   )

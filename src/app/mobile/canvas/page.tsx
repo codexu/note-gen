@@ -63,7 +63,7 @@ import {
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { MobileLoading, MobileNotice, MobileState } from '../components/mobile-feedback'
-import { isAutoDataSyncProviderConfigured } from '@/lib/sync/auto-data-sync-queue'
+import { isAutoDataSyncProviderConfigured, refreshRemoteDrawingsNow } from '@/lib/sync/auto-data-sync-queue'
 import useCanvasStore from '@/stores/canvas'
 import useChatStore from '@/stores/chat'
 import useSettingStore from '@/stores/setting'
@@ -134,6 +134,16 @@ export function MobileCanvasPage({ preview = false }: MobileCanvasPageProps = {}
     })
     return () => { cancelled = true }
   }, [attempt, loadProjects, preview, setActiveCanvasId])
+
+  async function refreshDrawings() {
+    try {
+      if (!await refreshRemoteDrawingsNow()) {
+        throw new Error('Remote drawing refresh did not complete')
+      }
+    } finally {
+      await loadProjects()
+    }
+  }
 
   function retryList() {
     setListState('loading')
@@ -314,19 +324,20 @@ export function MobileCanvasPage({ preview = false }: MobileCanvasPageProps = {}
         </div>
       </header>
 
+      <div className="shrink-0 px-3 py-2">
+        <MobileSearchField value={query} onChange={updateQuery} placeholder={t('manager.searchPlaceholder')} />
+      </div>
+
       <div
         ref={scrollContainerRef}
         data-mobile-scroll-root={preview ? undefined : ''}
-        className="mobile-under-dock-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3 pt-2"
+        className="mobile-under-dock-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3"
         onScroll={(event) => {
           if (!preview) mobileCanvasScrollTop = event.currentTarget.scrollTop
         }}
       >
         <MobileListGestures kind="canvas" list={scrollContainerRef} identity={sortMode + '/' + keyword}
-          enabled={!preview && listState === 'ready'} busy={loading} refresh={loadProjects} />
-        <div className="mb-3">
-          <MobileSearchField value={query} onChange={updateQuery} placeholder={t('manager.searchPlaceholder')} />
-        </div>
+          enabled={!preview && listState === 'ready'} busy={loading} refresh={refreshDrawings} />
         {listState === 'failed' && !!visibleProjects.length && (
           <MobileNotice title={feedback('canvas')} onRetry={retryList} />
         )}

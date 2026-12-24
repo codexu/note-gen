@@ -37,8 +37,9 @@ import { TodoItemContent } from '@/app/core/main/mark/todo-item-content'
 import useMarkStore, { RecordTimePreset } from '@/stores/mark'
 import useTagStore from '@/stores/tag'
 import { clearTrash, delMarkForever, Mark, restoreMark, restoreMarks, updateMarkTag } from '@/db/marks'
-import { insertTag, normalizeTagName } from '@/db/tags'
-import type { RecordTagNode } from '@/lib/record-tag-tree'
+import { isUntaggedTag } from '@/lib/record-tags'
+import { deleteTagsKeepingRecords, insertTag, normalizeTagName } from '@/db/tags'
+import { tagDeletionPlan, type RecordTagNode } from '@/lib/record-tag-tree'
 import { cn } from '@/lib/utils'
 import { Spinner } from '@/components/ui/spinner'
 import { getAutoDataSyncState, refreshRemoteRecordsNow } from '@/lib/sync/auto-data-sync-queue'
@@ -170,7 +171,9 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
     else if (trashState) void setTrashState(false, { deferFetch: true })
     else if (hasSearch) updateSearch('')
   }
-  const tagMap = useMemo(() => new Map(tags.map((tag) => [tag.id, tag.name])), [tags])
+  const untagged = tags.find(isUntaggedTag)
+  const viewingAll = currentTagId === untagged?.id && recordFilters.tagId === 'all'
+  const tagMap = useMemo(() => new Map(tags.map(tag => [tag.id, isUntaggedTag(tag) ? t('record.tagging.untagged') : tag.name])), [tags, t])
   const mobileRecordFilters = useMemo(() => {
     if (trashState) {
       return getTrashRecordFilters()
@@ -178,10 +181,10 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
 
     return {
       ...recordFilters,
-      tagId: currentTagId,
+      tagId: viewingAll ? 'all' as const : currentTagId,
       tagRules: { include: [], exclude: [], match: 'all' as const },
     }
-  }, [trashState, recordFilters, currentTagId])
+  }, [trashState, recordFilters, currentTagId, viewingAll])
 
   const isFilterActive = !trashState && Boolean(
     recordFilters.search.trim() ||
@@ -417,18 +420,47 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
   }
 
   const canMoveBetweenTags = tags.length >= 2
-  const currentTagLabel = tags.find((item) => item.id === currentTagId)?.name || t('record.mark.list.title')
+  const currentTagLabel = viewingAll ? t('record.tagging.allRecords') : tagMap.get(currentTagId) || t('record.mark.list.title')
 
-  async function selectTag(node: RecordTagNode) {
+  async function selectTag(node: RecordTagNode | 'all') {
     try {
-      const id = await resolveRecordTag(node)
+      const id = node === 'all' ? untagged?.id : await resolveRecordTag(node)
+      if (!id) return
       useMarkStore.getState().setRecordTagRules({ include: [], exclude: [], match: 'all' })
-      useMarkStore.getState().setRecordTagId('all')
+      useMarkStore.getState().setRecordTagId(node === 'all' ? 'all' : id)
       await setCurrentTagId(id)
       setTagDrawerOpen(false)
     } catch (error) {
       console.error('Record tag operation failed', error)
       toast({ title: t('mobileFeedback.operation'), variant: 'destructive' })
+    }
+  }
+
+  async function deleteTagBranch(node: RecordTagNode) {
+    const plan = tagDeletionPlan(node, tags)
+    if (!plan) return
+    const question = plan.childCount
+      ? t('record.tagging.deleteTagWithChildren', { name: plan.path, count: plan.childCount })
+      : t('record.tagging.deleteTagHelp', { name: plan.path })
+    try {
+      const accepted = await confirm([question, t('record.tagging.deleteTagContents')].join('\n'), {
+        title: t('record.mark.tag.delete'), kind: 'warning',
+        okLabel: t(plan.childCount ? 'record.tagging.deleteTogether' : 'record.mark.tag.delete'),
+        cancelLabel: t('common.cancel'),
+      })
+      if (!accepted) return
+      await deleteTagsKeepingRecords(plan.targets, plan.fallback)
+    } catch (error) {
+      console.error('Unable to delete tags:', error)
+      toast({ title: t('record.tagging.deleteTagFailed'), variant: 'destructive' })
+      return
+    }
+    try {
+      await fetchTags()
+      await refreshRecords()
+    } catch (error) {
+      console.error('Unable to refresh tags:', error)
+      toast({ title: t('record.tagging.savedRefreshFailed'), variant: 'destructive' })
     }
   }
 
@@ -455,7 +487,7 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
     if (!newTagName.trim()) return
     try {
       const value = normalizeTagName(newTagParent ? `${newTagParent}/${newTagName}` : newTagName)
-      if (tags.some(tag => tag.name === value)) {
+      if (tags.some(tag => !isUntaggedTag(tag) && tag.name === value)) {
         toast({ title: t('record.tagging.nameExists'), variant: 'destructive' })
         return
       }
@@ -463,6 +495,7 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
       const newTagId = Number(res.lastInsertId)
       await fetchTags()
       await setCurrentTagId(newTagId)
+      useMarkStore.getState().setRecordTagId(newTagId)
       setNewTagName('')
       setNewTagParent('')
       setTagDrawerOpen(false)
@@ -544,7 +577,9 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
                   <DrawerHeader>
                     <DrawerTitle>{t('record.mark.toolbar.filter.tag')}</DrawerTitle>
                   </DrawerHeader>
-                  <MobileRecordTagTree tags={tags} selectedId={currentTagId} onSelect={selectTag} onCreateChild={beginCreateTag} />
+                  <Button variant="ghost" className="mx-2 h-11 justify-start px-4" aria-pressed={viewingAll}
+                    disabled={!untagged} onClick={() => void selectTag('all')}>{t('record.tagging.allRecords')}</Button>
+                  <MobileRecordTagTree tags={tags} selectedId={viewingAll ? undefined : currentTagId} onSelect={selectTag} onCreateChild={beginCreateTag} onDelete={deleteTagBranch} />
                   <div className="mobile-panel-end px-4 pb-4">
                     <Button variant="outline" className="h-10 w-full justify-start gap-2" onClick={() => beginCreateTag()}>
                       <Plus className="size-4" />
@@ -624,6 +659,22 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
         </div>
       </header>
 
+      {!trashState && (
+        <div inert={multiMode} className={cn("mx-auto w-full max-w-3xl shrink-0 px-3 py-2", multiMode && "opacity-50")}>
+          <MobileSearchField
+            value={recordFilters.search}
+            onChange={updateSearch}
+            placeholder={t('record.mark.toolbar.filter.searchPlaceholder')}
+          />
+          {isFilterActive && isRecordDataReady && resultTotal !== undefined && filteredRecords.length > 0 && (
+            <div className="flex items-center justify-between pl-2 text-xs text-muted-foreground">
+              <span role="status">{t('search.results', { count: resultTotal ?? filteredRecords.length })}</span>
+              <Button variant="ghost" size="sm" onClick={handleResetFilters}>{t('record.mark.toolbar.filter.clear')}</Button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         ref={scrollContainerRef}
         data-mobile-scroll-root=""
@@ -635,21 +686,6 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
             enabled={isRecordDataReady && !preview && !multiMode && !browsingDetail}
             refresh={trashState ? refreshRecords : pullRemoteRecords}
             select={trashState ? undefined : key => selectRecord(Number(key))} />
-          {!trashState && (
-            <div inert={multiMode} className={cn("mb-2 pt-2", multiMode && "opacity-50")}>
-              <MobileSearchField
-                value={recordFilters.search}
-                onChange={updateSearch}
-                placeholder={t('record.mark.toolbar.filter.searchPlaceholder')}
-              />
-              {isFilterActive && isRecordDataReady && resultTotal !== undefined && filteredRecords.length > 0 && (
-                <div className="flex items-center justify-between pl-2 text-xs text-muted-foreground">
-                  <span role="status">{t('search.results', { count: resultTotal ?? filteredRecords.length })}</span>
-                  <Button variant="ghost" size="sm" onClick={handleResetFilters}>{t('record.mark.toolbar.filter.clear')}</Button>
-                </div>
-              )}
-            </div>
-          )}
           {!trashState && queues.length > 0 && (
             <div className="mb-3 space-y-2" role="status">
               {queues.map((queue) => (

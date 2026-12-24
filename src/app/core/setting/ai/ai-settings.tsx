@@ -53,10 +53,6 @@ function getCustomPlatformAvatarStyle(config: AiConfig) {
   }
 }
 
-function getProviderPromotion(config: AiConfig, template?: AiConfig | null) {
-  return template?.promotion || config.promotion
-}
-
 function getConfiguredModelCount(config: AiConfig) {
   if (config.models?.length) {
     return config.models.filter(model => model.model.trim()).length
@@ -73,7 +69,7 @@ function ProviderTitle({ config, template, modelCount }: { config: AiConfig; tem
     ? { duration: 0 }
     : { type: 'spring' as const, stiffness: 240, damping: 28, mass: 0.8 }
   const sponsored = template ? template.sponsored === true : config.sponsored === true
-  const promotion = getProviderPromotion(config, template)
+  const promotion = template?.promotion
   return (
     <motion.span initial="rest" whileHover="hovered" whileFocus="hovered" className="flex min-w-0 w-full items-center justify-start gap-1.5 text-left">
       <span className="min-w-0 flex-1 truncate" title={config.title}>{config.title}</span>

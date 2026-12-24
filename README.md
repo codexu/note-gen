@@ -63,10 +63,10 @@ The listings below are paid partnerships. The proceeds support NoteGen’s ongoi
 
 | Name | Description |
 | --- | --- |
-| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | Unified API access to leading AI models, with dedicated Codex and Claude Code routes. |
 | <a href="https://api.wnapi.com/register?aff=NOTE-GEN"><img src="https://files.seeusercontent.com/2026/12/23/yq9Y/pasted-image-1798023790548.webp" alt="WNAPI (涡牛API)" width="160"></a> | **WNAPI** provides direct access to Claude, GPT, Gemini, and other models for AI coding and long-running tasks. It supports Claude Code, Codex, and Gemini CLI. Switch between routes and pay only for successful requests. Standard and special VAT invoices are available. Sign up for a free trial. |
-| [Infistar.cc](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | OpenAI-compatible model services supporting NoteGen, with multimodal and knowledge base capabilities. |
 | <a href="https://go.qiuqiutoken.net/ABK"><img src="https://files.seeusercontent.com/2026/11/10/cYw5/qiuqiutoken-mobile-320x100.png" alt="球球 Token" width="160"></a> | One-stop AI API gateway (Claude / GPT / Gemini / Grok) featuring premium routing, failover clusters, and dedicated account pools. Pay-as-you-go with corporate invoicing—claim your free trial credits and starter perks today! |
+| [PackyCode](https://www.packyapi.ai/register?aff=NqBq) | Unified API access to leading AI models, with dedicated Codex and Claude Code routes. |
+| [Infistar.cc](https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link) | OpenAI-compatible model services supporting NoteGen, with multimodal and knowledge base capabilities. |
 
 Thanks to BrowserStack, [Qiniu](https://www.qiniu.com/products/ai-token-api?utm_source=NoteGen), [302.AI](https://share.302.ai/jfFrIP), [ShengSuanYun](https://www.shengsuanyun.com/?from=CH_KAFLGC9O), [Gitee AI](https://ai.gitee.com/), [Netlify](https://www.netlify.com), and [Skywork](https://skywork.ai/p/bY47ky) for their past support.
 

@@ -19,28 +19,12 @@
       "enabled": true
     },
     {
-      "key": "packycode",
-      "title": "PackyCode",
-      "baseURL": "https://www.packyapi.ai/v1",
-      "apiKeyUrl": "https://www.packyapi.ai/register?aff=NqBq",
-      "icon": "https://files.seeusercontent.com/2026/09/14/qWi0/pasted-image-1789372842907.webp",
-      "enabled": true
-    },
-    {
       "key": "nftai",
       "title": "涡牛API",
       "baseURL": "https://api.wnapi.com/v1",
       "apiKeyUrl": "https://api.wnapi.com/register?aff=NOTE-GEN",
       "icon": "https://files.seeusercontent.com/2026/12/23/tOs6/pasted-image-1798023769189.webp",
       "promotion": "注册赠¥2.88",
-      "enabled": true
-    },
-    {
-      "key": "infistar",
-      "title": "Infistar",
-      "baseURL": "https://infistar.cc/v1",
-      "apiKeyUrl": "https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link",
-      "icon": "https://infistar.cc/favicon.ico",
       "enabled": true
     },
     {
@@ -231,6 +215,22 @@
       "baseURL": "https://api.modelverse.cn/v1",
       "apiKeyUrl": "https://www.compshare.cn/coding-plan?ytag=GPU_YY_JL_git_note-gen",
       "icon": "https://files.seeusercontent.com/2026/03/26/L5pg/logo-compshare_.png",
+      "enabled": true
+    },
+    {
+      "key": "packycode",
+      "title": "PackyCode",
+      "baseURL": "https://www.packyapi.ai/v1",
+      "apiKeyUrl": "https://www.packyapi.ai/register?aff=NqBq",
+      "icon": "https://files.seeusercontent.com/2026/09/14/qWi0/pasted-image-1789372842907.webp",
+      "enabled": true
+    },
+    {
+      "key": "infistar",
+      "title": "Infistar",
+      "baseURL": "https://infistar.cc/v1",
+      "apiKeyUrl": "https://www.infistar.cc/register?aff=G55F2Z5Q&ref_source=link",
+      "icon": "https://infistar.cc/favicon.ico",
       "enabled": true
     }
   ]

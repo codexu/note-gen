@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, Connection, Row, SqliteConnection};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
 use tauri::{AppHandle, Manager};
@@ -90,6 +90,38 @@ pub async fn self_hosted_atomic_write(
     if actual_hash != expected_hash {
         return Err("File content hash does not match".to_string());
     }
+    persist_snapshot(app_handle, workspace_id, object_id, workspace_root, normalized,
+        expected_hash, target_snapshot, SnapshotBytes::Memory(bytes)).await
+}
+
+enum SnapshotBytes {
+    Memory(Vec<u8>),
+    Download(fs::File),
+}
+
+#[tauri::command]
+pub async fn install_sync_download(
+    window: tauri::WebviewWindow, webview: tauri::Webview, rid: tauri::ResourceId,
+    workspace_root: String, relative_path: String, hash: String,
+) -> Result<(), String> {
+    validate_synced_move_path(&relative_path)?;
+    local_workspace_root(&window, &workspace_root)?;
+    if relative_path.to_ascii_lowercase().ends_with(".md") || hash.len() != 64 {
+        return Err("Invalid attachment download".into());
+    }
+    let expected = URL_SAFE_NO_PAD.encode(hex::decode(hash).map_err(|_| "Invalid download digest")?);
+    let file = crate::sync_upload::take_download(&webview, rid).await?;
+    persist_snapshot(window.app_handle().clone(), "local-file-sync".into(), None, workspace_root,
+        relative_path, expected, Some(TargetSnapshot { hash: None, accept_identical: false }),
+        SnapshotBytes::Download(file)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_snapshot(
+    app_handle: AppHandle, workspace_id: String, object_id: Option<String>,
+    workspace_root: String, normalized: String, expected_hash: String,
+    target_snapshot: Option<TargetSnapshot>, bytes: SnapshotBytes,
+) -> Result<(), String> {
     let root = safe_workspace_root(&workspace_root)?;
     let target = safe_target(&root, &normalized)?;
     if let Some(snapshot) = target_snapshot.as_ref().filter(|snapshot| snapshot.accept_identical) {
@@ -131,9 +163,24 @@ pub async fn self_hosted_atomic_write(
             .write(true)
             .open(&temp)
             .map_err(|error| format!("Failed to create temporary file: {error}"))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|error| format!("Failed to persist temporary file: {error}"))?;
+        match bytes {
+            SnapshotBytes::Memory(data) => file.write_all(&data).map_err(|e| e.to_string())?,
+            SnapshotBytes::Download(mut source) => {
+                let size = source.metadata().map_err(|e| e.to_string())?.len();
+                let stage = (|| -> Result<(), String> {
+                    ensure_copy_space(parent, size)?;
+                    std::io::copy(&mut source, &mut file).map_err(|e| e.to_string())?;
+                    if file_hash(&temp)? != expected_hash { return Err("Invalid download digest".into()); }
+                    Ok(())
+                })();
+                if let Err(error) = stage {
+                    drop(file);
+                    let _ = fs::remove_file(&temp);
+                    return Err(error);
+                }
+            }
+        }
+        file.sync_all().map_err(|error| format!("Failed to persist temporary file: {error}"))?;
         drop(file);
         if let Some(snapshot) = &target_snapshot {
             if !target_matches_snapshot(&target, snapshot.hash.as_deref())? {
@@ -619,6 +666,435 @@ pub async fn move_local_workspace_entry(
     })
 }
 
+// Only visit ancestors of the entry just removed. A nonempty directory,
+// including one containing an empty child or a hidden file, stops the walk.
+fn prune_vacated_parents(root: &Path, source: &Path, limit: Option<&str>) -> Option<String> {
+    let boundary = local_entry_path(root, limit?).ok()?;
+    if boundary == root || !source.starts_with(&boundary) { return None; }
+    let mut removed = None;
+    for directory in source.ancestors().skip(1) {
+        if !directory.starts_with(&boundary) || reject_symlink_path(root, directory).is_err()
+            || fs::remove_dir(directory).is_err() { break; }
+        removed = directory.strip_prefix(root).ok().map(|path| path.to_string_lossy().replace('\\', "/"));
+    }
+    removed
+}
+
+fn validate_synced_move_path(path: &str) -> Result<(), String> {
+    if validate_relative_path(path)? != path
+        || path.split('/').any(|part| part.starts_with('.') || part.eq_ignore_ascii_case("skills"))
+        || crate::backup::is_bm25_cache_file(Path::new(path))
+    {
+        return Err("Invalid synchronized attachment path".into());
+    }
+    Ok(())
+}
+
+fn same_move_entry(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino()
+            || before.ctime() != after.ctime() || before.ctime_nsec() != after.ctime_nsec() {
+            return false;
+        }
+    }
+    !after.is_symlink() && before.file_type() == after.file_type() && before.len() == after.len()
+        && before.modified().is_ok_and(|time| after.modified().ok() == Some(time))
+}
+
+// A rename does not need a second in-memory copy. For older Git receipts,
+// verify the Git object ID and compute our plain SHA-256 in the same pass.
+fn move_file_hash(path: &Path, before: &fs::Metadata, blob: Option<&str>) -> Result<String, String> {
+    use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY, SHA256};
+    const STALE: &str = "remote_path_move_local_activity";
+    if !before.is_file() { return Err(STALE.into()); }
+    if blob.is_some_and(|id| !matches!(id.len(), 40 | 64) || !id.bytes().all(|c| c.is_ascii_hexdigit())) {
+        return Err("Invalid synchronized blob".into());
+    }
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !same_move_entry(before, &file.metadata().map_err(|e| e.to_string())?) {
+        return Err(STALE.into());
+    }
+    let mut digest = Context::new(&SHA256);
+    let mut git = blob.map(|id| {
+        let mut ctx = Context::new(if id.len() == 40 { &SHA1_FOR_LEGACY_USE_ONLY } else { &SHA256 });
+        ctx.update(format!("blob {}\0", before.len()).as_bytes());
+        ctx
+    });
+    let mut buffer = vec![0u8; 128 * 1024];
+    let mut remaining = before.len();
+    while remaining > 0 {
+        let size = remaining.min(buffer.len() as u64) as usize;
+        let chunk = &mut buffer[..size];
+        file.read_exact(chunk).map_err(|e| e.to_string())?;
+        digest.update(chunk);
+        if let Some(ctx) = &mut git { ctx.update(chunk); }
+        remaining -= size as u64;
+    }
+    if !same_move_entry(before, &file.metadata().map_err(|e| e.to_string())?)
+        || !same_move_entry(before, &fs::symlink_metadata(path).map_err(|e| e.to_string())?) {
+        return Err(STALE.into());
+    }
+    if let (Some(ctx), Some(id)) = (git, blob) {
+        if !hex::encode(ctx.finish().as_ref()).eq_ignore_ascii_case(id) {
+            return Err("git_move_blob_mismatch".into());
+        }
+    }
+    Ok(hex::encode(digest.finish().as_ref()))
+}
+
+#[tauri::command]
+pub async fn verified_git_move_hash(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    relative_path: String,
+    expected_blob: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = local_workspace_root(&window, &workspace_root)?;
+        validate_synced_move_path(&relative_path)?;
+        let path = local_entry_path(&root, &relative_path)?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        move_file_hash(&path, &meta, expected_blob.as_deref())
+    }).await.map_err(|e| e.to_string())?
+}
+
+
+pub(crate) fn ensure_copy_space(directory: &Path, bytes: u64) -> Result<(), String> {
+    #[cfg(unix)]
+    let available = {
+        let stats = rustix::fs::statvfs(directory).map_err(|e| e.to_string())?;
+        stats.f_bavail.saturating_mul(stats.f_frsize)
+    };
+    #[cfg(windows)]
+    let available = {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
+        let path = directory.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let mut free = 0u64;
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), None, None) }
+            .map_err(|e| e.to_string())?;
+        free
+    };
+    if available < bytes.saturating_add(256 * 1024 * 1024) {
+        return Err("Insufficient space for attachment recovery".into());
+    }
+    Ok(())
+}
+
+// The final name becomes visible only after the copy is flushed and read back.
+// Both backup and restore use create-only publication, even after a restart.
+#[tauri::command]
+pub async fn copy_sync_attachment(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    relative_path: String,
+    recovery_scope: String,
+    recovery_name: String,
+    restore_to: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let root = local_workspace_root(&window, &workspace_root)?;
+        validate_synced_move_path(&relative_path)?;
+        let is_digest = |s: &str| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+        let fields = recovery_name.strip_suffix(".md").unwrap_or("").split('-').collect::<Vec<_>>();
+        if !is_digest(&recovery_scope) || fields.len() != 5 || fields[0].parse::<u64>().is_err()
+            || fields[1] != "local" || !is_digest(fields[2]) || !is_digest(fields[3])
+            || relative_path.to_ascii_lowercase().ends_with(".md") {
+            return Err("Invalid attachment snapshot".into());
+        }
+        let size = fields[4].parse::<u64>().map_err(|_| "Invalid recovery size")?;
+        let app_data = window.app_handle().path().app_data_dir().map_err(|e| e.to_string())?;
+        let directory = app_data.join("sync-note-recovery/v1").join(&recovery_scope).join("attachments");
+        let label = directory.join(format!("{}.txt", fields[2]));
+        let backup = directory.join(&recovery_name);
+        reject_symlink_path(&app_data, &backup)?;
+        reject_symlink_path(&app_data, &label)?;
+        if restore_to.is_none() {
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            reject_symlink_path(&app_data, &label)?;
+            if !label.exists() {
+                let mut output = OpenOptions::new().create_new(true).write(true).open(&label).map_err(|e| e.to_string())?;
+                output.write_all(relative_path.as_bytes()).and_then(|_| output.sync_all()).map_err(|e| e.to_string())?;
+            }
+        }
+        if fs::read_to_string(&label).map_err(|e| e.to_string())? != relative_path {
+            return Err("Invalid attachment label".into());
+        }
+        let restoring = restore_to.is_some();
+        let (source, target, base) = if let Some(path) = restore_to {
+            validate_synced_move_path(&path)?;
+            if Path::new(&path).parent() != Path::new(&relative_path).parent()
+                || Path::new(&path).extension() != Path::new(&relative_path).extension() || path == relative_path {
+                return Err("Invalid attachment destination".into());
+            }
+            (backup, local_entry_path(&root, &path)?, &root)
+        } else {
+            (local_entry_path(&root, &relative_path)?, backup, &app_data)
+        };
+        let before = fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
+        if !before.is_file() || before.len() != size { return Err("Attachment changed".into()); }
+        if !restoring && target.exists() {
+            let saved = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            if saved.len() == size && move_file_hash(&target, &saved, None)? == fields[3] { return Ok(()); }
+            return Err("Invalid recovery content".into());
+        }
+        let parent = target.parent().ok_or("Invalid attachment directory")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        reject_symlink_path(base, &target)?;
+        ensure_copy_space(parent, size)?;
+        let temp = parent.join(format!(".notegen-recovery-{}.tmp", Uuid::new_v4()));
+        let mut output = OpenOptions::new().create_new(true).write(true).open(&temp).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            let input = fs::File::open(&source).map_err(|e| e.to_string())?;
+            if !same_move_entry(&before, &input.metadata().map_err(|e| e.to_string())?) {
+                return Err("Attachment changed".into());
+            }
+            let copied = std::io::copy(&mut input.take(size), &mut output).map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let saved = fs::symlink_metadata(&temp).map_err(|e| e.to_string())?;
+            if copied != size || move_file_hash(&temp, &saved, None)? != fields[3]
+                || !same_move_entry(&before, &fs::symlink_metadata(&source).map_err(|e| e.to_string())?)
+                || local_workspace_root(&window, &workspace_root)? != root {
+                return Err("Attachment changed during recovery".into());
+            }
+            reject_symlink_path(base, &target)?;
+            rename_without_overwriting(&temp, &target).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            fs::File::open(parent).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result
+    }).await.map_err(|e| e.to_string())?
+}
+
+// A tree ID proves the remote move, not the local contents. Require an exact
+// set of regular files and their accepted bytes before one exclusive rename.
+#[tauri::command]
+pub async fn move_verified_note_folder(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    source_path: String,
+    target_path: String,
+    expected: std::collections::HashMap<String, String>,
+    prune_root: Option<String>,
+) -> Result<(Option<String>, std::collections::HashMap<String, String>), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        move_verified_note_folder_blocking(window, workspace_root, source_path, target_path, expected, prune_root)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn move_verified_note_folder_blocking(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    source_path: String,
+    target_path: String,
+    expected: std::collections::HashMap<String, String>,
+    prune_root: Option<String>,
+) -> Result<(Option<String>, std::collections::HashMap<String, String>), String> {
+    let root = local_workspace_root(&window, &workspace_root)?;
+    if expected.is_empty() { return Err("Invalid synchronized folder".into()); }
+    validate_synced_move_path(&source_path)?;
+    validate_synced_move_path(&target_path)?;
+    let source = local_entry_path(&root, &source_path)?;
+    let target = local_entry_path(&root, &target_path)?;
+    if source.starts_with(&target) || target.starts_with(&source) || !source.is_dir()
+        || (target.exists() && case_only_move_state(&source, &target)? != Some(CaseOnlyMove::NeedsRename)) {
+        return Err("folder_not_movable".into());
+    }
+    let mut remaining = expected;
+    let mut pending = vec![source.clone()];
+    let mut files = Vec::new();
+    let mut observed = Vec::new();
+    while let Some(directory) = pending.pop() {
+        reject_symlink_path(&root, &directory)?;
+        let metadata = fs::symlink_metadata(&directory)
+            .map_err(|_| "folder_not_movable")?;
+        observed.push((directory.clone(), metadata));
+        let mut empty = true;
+        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            empty = false;
+            if meta.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !meta.is_file() || is_sync_credential_path(&path) {
+                return Err("folder_not_movable".into());
+            }
+            let key = path.strip_prefix(&source).ok().and_then(Path::to_str)
+                .ok_or("folder_not_movable")?.replace(std::path::MAIN_SEPARATOR, "/");
+            validate_synced_move_path(&key)?;
+            let hash = remaining.remove(&key).ok_or("folder_not_movable")?;
+            files.push((path, meta, key, hash));
+        }
+        if empty { return Err("folder_not_movable".into()); }
+    }
+    if !remaining.is_empty() { return Err("folder_not_movable".into()); }
+    // Avoid reading an entire folder if a local-only entry already rules it out.
+    let mut resolved = std::collections::HashMap::new();
+    for (path, meta, key, hash) in files {
+        reject_symlink_path(&root, &path)?;
+        let blob = hash.strip_prefix("git:");
+        let actual = move_file_hash(&path, &meta, blob).map_err(|_| "folder_not_movable")?;
+        if blob.is_some() {
+            resolved.insert(key, actual);
+        } else if actual != hash {
+            return Err("folder_not_movable".into());
+        }
+        observed.push((path, meta));
+    }
+    // Notice files added, replaced or edited during verification without a
+    // second directory walk. The final rename must also refuse collisions.
+    for (path, metadata) in observed {
+        let current = fs::symlink_metadata(path).map_err(|_| "folder_not_movable")?;
+        if !same_move_entry(&metadata, &current) {
+            return Err("folder_not_movable".into());
+        }
+    }
+    let parent = target.parent().ok_or("Invalid synchronized folder")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    reject_symlink_path(&root, &target)?;
+    reject_symlink_path(&root, &source)?;
+    if local_workspace_root(&window, &workspace_root)? != root {
+        return Err("folder_not_movable".into());
+    }
+    rename_without_overwriting(&source, &target).map_err(|error| error.to_string())?;
+    Ok((prune_vacated_parents(&root, &source, prune_root.as_deref()), resolved))
+}
+
+/// Receive a remote change without enqueueing a local rename or deleting a
+/// replacement file. Removal requires a verified recovery copy.
+#[tauri::command]
+pub async fn apply_remote_note_path_change(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    source_path: String,
+    target_path: Option<String>,
+    expected_hash: String,
+    expected_blob: Option<String>,
+    recovery_scope: String,
+    recovery_name: String,
+    prune_root: Option<String>,
+) -> Result<(Option<String>, String), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_remote_note_path_change_blocking(
+            window, workspace_root, source_path, target_path, expected_hash, expected_blob,
+            recovery_scope, recovery_name, prune_root,
+        )
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn apply_remote_note_path_change_blocking(
+    window: tauri::WebviewWindow,
+    workspace_root: String,
+    source_path: String,
+    target_path: Option<String>,
+    expected_hash: String,
+    expected_blob: Option<String>,
+    recovery_scope: String,
+    recovery_name: String,
+    prune_root: Option<String>,
+) -> Result<(Option<String>, String), String> {
+    let root = local_workspace_root(&window, &workspace_root)?;
+    let attachment = !source_path.to_ascii_lowercase().ends_with(".md");
+    if attachment {
+        // Attachment moves must be children of a disappearing directory.
+        // Renaming a folder never changes the filename or file type.
+        let folder = prune_root.as_deref().ok_or("Missing synchronized folder")?;
+        validate_synced_move_path(folder)?;
+        if !source_path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')) {
+            return Err("Invalid synchronized attachment path".into());
+        }
+    }
+    let entry = |path: &str| -> Result<PathBuf, String> {
+        validate_synced_move_path(path)?;
+        if attachment {
+            if !path.contains('/') || Path::new(path).file_name() != Path::new(&source_path).file_name() {
+                return Err("Invalid synchronized attachment path".into());
+            }
+        } else if !path.to_ascii_lowercase().ends_with(".md") {
+            return Err("Invalid synchronized note path".into());
+        }
+        local_entry_path(&root, path)
+    };
+    let source = entry(&source_path)?;
+    let target = target_path.as_deref().map(entry).transpose()?;
+    if let Some(destination) = &target {
+        let parent = destination.parent().ok_or("Invalid note directory")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        reject_symlink_path(&root, destination)?;
+        if destination.exists() {
+            match case_only_move_state(&source, destination)? {
+                Some(CaseOnlyMove::AlreadyRenamed) => return Err("remote_path_move_local_activity".into()),
+                Some(CaseOnlyMove::NeedsRename) => {}
+                None => return Err("target_occupied".into()),
+            }
+        }
+    } else {
+        // Mobile platforms have no system trash. Require a surviving copy in
+        // Note Recovery on every platform, even if pruning ran after preflight.
+        let streamed = attachment && recovery_name.starts_with("attachments/");
+        let recovery_name = if streamed { &recovery_name["attachments/".len()..] } else { recovery_name.as_str() };
+        if recovery_scope.len() != 64 || !recovery_scope.bytes().all(|c| c.is_ascii_hexdigit())
+            || !recovery_name.ends_with(".md") || !recovery_name.contains("-local-")
+            || !recovery_name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
+        {
+            return Err("Invalid note recovery reference".into());
+        }
+        let app_data = window.app_handle().path().app_data_dir().map_err(|error| error.to_string())?;
+        let mut directory = app_data.join("sync-note-recovery/v1").join(recovery_scope);
+        if streamed { directory.push("attachments"); }
+        if attachment {
+            let key = recovery_name.split('-').nth(2).ok_or("Invalid recovery key")?;
+            if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("Invalid recovery key".into());
+            }
+            let label = directory.join(format!("{key}.txt"));
+            reject_symlink_path(&app_data, &label)?;
+            if fs::read_to_string(label).map_err(|error| error.to_string())? != source_path {
+                return Err("Invalid attachment recovery path".into());
+            }
+        }
+        let backup = directory.join(recovery_name);
+        reject_symlink_path(&app_data, &backup)?;
+        let saved = fs::symlink_metadata(&backup).map_err(|error| error.to_string())?;
+        if (!streamed && saved.len() > 128 * 1024 * 1024) || move_file_hash(&backup, &saved, None)? != expected_hash {
+            return Err("Invalid note recovery copy".into());
+        }
+    }
+    reject_symlink_path(&root, &source)?;
+    let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || (!attachment && metadata.len() > 128 * 1024 * 1024) {
+        return Err("Invalid synchronized note".into());
+    }
+    let legacy = expected_hash.strip_prefix("git:");
+    if legacy.is_some() && (!attachment || target.is_none() || legacy != expected_blob.as_deref()) {
+        return Err("Invalid synchronized blob".into());
+    }
+    let actual = move_file_hash(&source, &metadata, expected_blob.as_deref())?;
+    if (legacy.is_none() && actual != expected_hash) || local_workspace_root(&window, &workspace_root)? != root {
+        return Err("remote_path_move_local_activity".into());
+    }
+    reject_symlink_path(&root, &source)?;
+    let latest = fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
+    if !same_move_entry(&metadata, &latest) {
+        return Err("remote_path_move_local_activity".into());
+    }
+    if let Some(destination) = target {
+        reject_symlink_path(&root, &destination)?;
+        rename_without_overwriting(&source, &destination).map_err(|error| error.to_string())?;
+    } else {
+        remove_synchronized_file(&source)?;
+    }
+    Ok((prune_vacated_parents(&root, &source, prune_root.as_deref()), actual))
+}
+
 /// Write the replacement next to the original. A failed write or stale
 /// editor snapshot must leave the previous file intact.
 #[tauri::command]
@@ -826,8 +1302,15 @@ fn target_matches_snapshot(path: &Path, hash: Option<&str>) -> Result<bool, Stri
 }
 
 fn file_hash(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|error| format!("Failed to hash journal file: {error}"))?;
-    Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)))
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut chunk = vec![0u8; 128 * 1024];
+    loop {
+        let size = file.read(&mut chunk).map_err(|e| e.to_string())?;
+        if size == 0 { break; }
+        digest.update(&chunk[..size]);
+    }
+    Ok(URL_SAFE_NO_PAD.encode(digest.finalize()))
 }
 
 async fn open_database(path: &Path) -> Result<SqliteConnection, String> {

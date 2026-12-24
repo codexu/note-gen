@@ -3,7 +3,7 @@ import { getPathMoveConfiguration, type PathMoveProvider } from './path-move-con
 export { getWebDAVPathMoveIdentity } from './path-move-configuration'
 
 import { normalizeRemoteVersion } from './remote-content-cache'
-import { fileSyncProofKeyForMetadata, getFileSyncProof, recordMovedFileSyncProofs, type MovedFileProof } from './file-sync-proof'
+import { fileSyncProofKeyForMetadata, readMoveProofs, recordMovedFileSyncProofs, type MovedFileProof } from './file-sync-proof'
 import { getCurrentSyncContext, syncMetadataKey as metadataKey } from './sync-context'
 import { syncStaleError } from './sync-stale-error'
 
@@ -165,6 +165,27 @@ async function assertContext(store: Store, metadata: PathMoveMetadata): Promise<
   return legacyWebDAVJournal ? { ...context, repo: current.repo } : context
 }
 
+// Both local operations have already applied their metadata. Only compose
+// fully compatible Git snapshots. Preserve the original source receipts and
+// the final target baseline in a normal v1 journal entry.
+export function combineGitMoveMetadata(first: PathMoveMetadata, second: PathMoveMetadata) {
+  validateMetadata(first)
+  validateMetadata(second)
+  if (!isGitContext(first.context) || first.target !== second.source
+    || JSON.stringify(first.context) !== JSON.stringify(second.context)) return
+  const previous = first.stores.syncedFileShas
+  const next = second.stores.syncedFileShas
+  if (Object.values(previous.target).some(Boolean) || Object.values(next.target).some(Boolean)) return
+  const versions = Object.entries(previous.source).filter(([, version]) => !!version)
+  if (!versions.length || Object.values(next.source).filter(Boolean).length !== versions.length
+    || versions.some(([path, version]) => next.source[second.source + path.slice(first.source.length)] !== version)) return
+  const merged = structuredClone(first)
+  merged.target = second.target
+  for (const name of METADATA_STORES) merged.stores[name].target = second.stores[name].target
+  validateMetadata(merged)
+  return merged
+}
+
 /** Capture before moving locally. Never accept a newly observed remote version. */
 export async function capturePathMoveMetadata(source: string, target: string): Promise<PathMoveMetadata> {
   if (!validPath(source) || !validPath(target) || includesPath(source, target) || includesPath(target, source)) {
@@ -198,10 +219,11 @@ export async function capturePathMoveMetadata(source: string, target: string): P
     // Capture before the local move invalidates the old path. A newly edited
     // local file must never become the accepted snapshot by being renamed.
     const hashes: Record<string, string> = Object.create(null)
+    const readProof = await readMoveProofs(Object.keys(metadata.stores.syncedFileShas.source).length)
     for (const [path, version] of Object.entries(metadata.stores.syncedFileShas.source)) {
-      if (!/\.md$/i.test(path) || !version) continue
+      if (!version) continue
       const key = await fileSyncProofKeyForMetadata(metadataKey(context, path), configuration.identity)
-      const proof = await getFileSyncProof(key)
+      const proof = await readProof(key)
       if (proof && proof.version === version) hashes[path] = proof.hash
     }
     if (Object.keys(hashes).length) metadata.gitProofs = hashes
@@ -252,7 +274,7 @@ export async function applyPathMoveMetadata(metadata: PathMoveMetadata): Promise
     for (const [path, hash] of Object.entries(gitProofs)) {
       const version = snapshot.source[path]
       if (!Object.hasOwn(snapshot.source, path) || typeof version !== 'string' || !version
-        || !/\.md$/i.test(path) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+        || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
         throw new Error('路径迁移元数据无效')
       }
       const target = metadata.target + path.slice(metadata.source.length)
@@ -324,9 +346,7 @@ export async function rebindPathMoveMetadata(
     changes[target] = entry.targetVersion
     // Local links may already have been rewritten. Only the verified MOVE
     // snapshot describes the remote baseline for the next guarded upload.
-    if (/\.md$/i.test(target)) {
-      proofs.push({ metadataKey: metadataKey(activeContext, target), hash: entry.targetHash, version: entry.targetVersion })
-    }
+    proofs.push({ metadataKey: metadataKey(activeContext, target), hash: entry.targetHash, version: entry.targetVersion })
   }
   if (!Object.keys(changes).length) return
   if (activeContext.identity) {

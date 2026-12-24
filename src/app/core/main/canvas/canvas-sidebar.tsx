@@ -331,8 +331,6 @@ export function CanvasSidebar() {
       void refreshSyncConfigured()
       if (!nextState.isSyncing) void refreshSyncedVersions()
     })
-    void refreshSyncedVersions()
-    void refreshSyncConfigured()
     return () => {
       active = false
       unsubscribe()
@@ -494,7 +492,7 @@ export function CanvasSidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {syncState.phase === 'downloading' && syncState.affectedDomains.includes('records') && (
+        {syncState.syncMode === 'manual' && syncState.phase === 'downloading' && syncState.affectedDomains.includes('records') && (
           <div
             role="status"
             className="border-y border-border bg-muted/35 px-3 py-2 text-foreground"

@@ -1,5 +1,6 @@
 'use client'
 
+import { trackLibraryTransfer } from '@/stores/sync-activity'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import {
   ArrowDownAZ,
@@ -157,17 +158,17 @@ export function FileMoreMenu({
     })
 
     try {
-      const result = await uploadAllFiles(progress => {
+      const result = await trackLibraryTransfer('upload-files', '', report => uploadAllFiles(report, { includeStaticAssets: syncStaticAssets }), progress => {
         if (!progress.path) return
         if (progress.phase === 'uploaded' && progress.sha) {
           markFileRemote(progress.path, progress.sha)
         }
         progressToast.update({
           title: t('operations.upload-files'),
-          description: `${progress.current}/${progress.total} · ${progress.path}`,
+          description: `${progress.completed ?? progress.current}/${progress.total} · ${progress.path}`,
           duration: Infinity,
         })
-      }, { includeStaticAssets: syncStaticAssets })
+      })
       await loadFileTree({ skipRemoteSync: true })
       await loadRemoteSyncFiles()
       progressToast.update({
@@ -198,14 +199,14 @@ export function FileMoreMenu({
     })
 
     try {
-      const result = await pullAllFiles(progress => {
+      const result = await trackLibraryTransfer('pull-files', '', report => pullAllFiles(report, { includeStaticAssets: true }), progress => {
         if (!progress.path) return
         progressToast.update({
           title: t('operations.pull-files'),
-          description: `${progress.current}/${progress.total} · ${progress.path}`,
+          description: `${progress.completed ?? progress.current}/${progress.total} · ${progress.path}`,
           duration: Infinity,
         })
-      }, { includeStaticAssets: true })
+      })
       await loadFileTree()
       progressToast.update({
         title: t('pullComplete'),

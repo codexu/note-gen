@@ -1,5 +1,28 @@
 'use client'
 
+import { useEffect, useState } from 'react'
+import { useTranslations } from 'next-intl'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { IgnoreSyncFailureButton, RestoreRemoteButton } from '@/components/record-sync-status-banner'
+import {
+  retryAutoDataSync,
+  subscribeAutoDataSyncState,
+  type AutoDataSyncState,
+} from '@/lib/sync/auto-data-sync-queue'
+import { formatSyncDataError } from '@/lib/sync/remote-file'
+import { syncErrorText, useSyncActivity } from '@/stores/sync-activity'
+import { useInitialSetupStore } from '@/stores/initial-setup'
+import { usePlatformSwitchStore } from '@/stores/sync-platform-switch'
+import useSettingStore from '@/stores/setting'
+import { toast } from '@/hooks/use-toast'
 import {
   Dialog,
   DialogContent,
@@ -31,6 +54,87 @@ import { useI18n } from '@/hooks/useI18n'
 import { useSyncConfirmStore } from '@/stores/sync-confirm'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { isMobileDevice as checkIsMobileDevice } from '@/lib/check'
+
+// Mounted once by the layout, even when no status panel is visible.
+function DataSyncIssueDialog({ fileDialogOpen }: { fileDialogOpen: boolean }) {
+  const t = useTranslations('syncOverview')
+  const settings = useTranslations('settings.sync')
+  const errors = useTranslations('settings.sync.switchPlan')
+  const [issue, setIssue] = useState<AutoDataSyncState | null>(null)
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const [retrying, setRetrying] = useState(false)
+  const offline = useSyncActivity(state => state.offline)
+  const setup = useInitialSetupStore(state => !state.hydrated || state.visible)
+  const switching = usePlatformSwitchStore(state => Boolean(state.platform && state.step !== 'completed'))
+  const method = useSettingStore(state => state.primaryBackupMethod)
+
+  useEffect(() => {
+    // A batch can report a domain failure before it starts the next download.
+    // Wait for the final status so the dialog doesn't flash between domains.
+    let pending: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = subscribeAutoDataSyncState(next => {
+      clearTimeout(pending)
+      if (next.phase === 'failed') {
+        pending = setTimeout(() => setIssue(next), 250)
+      } else {
+        setIssue(null)
+        if (next.phase === 'idle' && !next.backgroundRetryDomains.length) setDismissed(null)
+      }
+    })
+    return () => {
+      clearTimeout(pending)
+      unsubscribe()
+    }
+  }, [])
+
+  // Finishing another category can republish the same outstanding issue.
+  const issueKey = issue && JSON.stringify([method, issue.affectedDomains, issue.lastError,
+    issue.syncMode === 'manual' ? issue.lastFailedAt : null])
+  if (!issue || dismissed === issueKey || fileDialogOpen || setup || switching
+    || method === 'local' || method === 'selfHosted') return null
+
+  const domains = issue.affectedDomains.map(domain => t(domain)).join(t('typeSeparator'))
+  const reason = issue.lastError && syncErrorText(formatSyncDataError(issue.lastError, errors))
+  async function retry() {
+    setDismissed(null)
+    setRetrying(true)
+    try {
+      await retryAutoDataSync()
+    } catch (error) {
+      toast({ title: t('failed'), description: syncErrorText(error), variant: 'destructive' })
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  return (
+    <AlertDialog open onOpenChange={open => { if (!open) setDismissed(issueKey) }}>
+      <AlertDialogContent className="sync-conflict-dialog max-h-[85dvh] overflow-y-auto">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {[domains, t('failed')].filter(Boolean).join(' · ')}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="max-h-[35dvh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {reason || t('activity.other')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <details key={issueKey} className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">{settings('recoveryTools')}</summary>
+          <p className="my-2 text-xs leading-relaxed text-muted-foreground">{settings('restoreFromRemoteHint')}</p>
+          <RestoreRemoteButton disabled={retrying} onStart={() => setDismissed(issueKey)} />
+        </details>
+        {domains && <p className="text-sm text-muted-foreground">{t('ignoreHint')}</p>}
+        <AlertDialogFooter>
+          <AlertDialogCancel>{settings('autoDataSyncConflictLater')}</AlertDialogCancel>
+          {domains && <IgnoreSyncFailureButton failedAt={issue.lastFailedAt} />}
+          <Button type="button" disabled={offline || retrying} onClick={() => void retry()}>
+            {retrying ? t('syncing') : t('retry')}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
 
 // 初始化 dayjs 插件
 dayjs.extend(relativeTime)
@@ -95,6 +199,7 @@ export function SyncConfirmDialog() {
 
   return (
     <>
+      <DataSyncIssueDialog fileDialogOpen={isOpen} />
       {isMobile ? (
         <Drawer open={isOpen} onOpenChange={hideConfirmDialog}>
           <DrawerContent className="max-h-[85vh]">

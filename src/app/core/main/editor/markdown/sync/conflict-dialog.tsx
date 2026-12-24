@@ -21,10 +21,11 @@ import { saveNoteCopy } from '@/lib/sync/note-copy'
 import { syncErrorText, dismissTransfer, updateTransfer, useSyncActivity } from '@/stores/sync-activity'
 import { updateMergeDraft, useMergeDraft } from '@/lib/sync/merge-draft'
 import { getFileSyncProofKey, recordFileSyncProof } from '@/lib/sync/file-sync-proof'
-import { decodeSyncText } from '@/lib/sync/file-content'
+import type { MergePlan } from '@/lib/sync/note-merge-journal'
+import { decodeSyncText, sameFileBytes, syncContentBytes } from '@/lib/sync/file-content'
 import { isSyncStaleError, syncStaleError } from '@/lib/sync/sync-stale-error'
 import { setLocalRecordedSha } from '@/lib/sync/auto-sync'
-import { readTextFile } from '@tauri-apps/plugin-fs'
+import { readFile, readTextFile } from '@tauri-apps/plugin-fs'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { useTranslations } from 'next-intl'
 import { toast } from '@/hooks/use-toast'
@@ -51,7 +52,7 @@ interface ConflictDialogProps {
   getMarkdown?: () => string
   prepareExternalAction?: () => boolean
   isScopeCurrent: () => boolean
-  onKeepRemote: (remote: { content: string; version: string }, localSnapshot: string, backedUp?: boolean) => Promise<boolean>
+  onKeepRemote: (remote: { content: string; version: string }, localSnapshot: string, backedUp?: boolean, deferReceipt?: boolean) => Promise<boolean>
   onResolved: () => void
 }
 
@@ -83,6 +84,7 @@ export function ConflictDialog({
     proofKey: string
     metadataKey: string
     absolutePath: string
+    suggestion?: MergePlan
   } | null>(null)
   const [loadError, setLoadError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -140,7 +142,19 @@ export function ConflictDialog({
           ?? editor.getMarkdown()
         const content = remote ? decodeSyncText(activeFilePath, remote.content) : ''
         if (content === undefined) throw new Error(a('unreadable'))
+        let suggestion: MergePlan | undefined
+        if (remote?.writable && /\.md$/i.test(activeFilePath)) {
+          try {
+            const { planNoteMerge } = await import('@/lib/sync/note-merge')
+            const disk = await readFile(absolutePath)
+            if (current() && sameFileBytes(disk, syncContentBytes(local))) {
+              suggestion = await planNoteMerge(activeFilePath, platform, proofKey, disk, remote)
+            }
+          } catch { /* An unavailable base must not block manual resolution. */ }
+        }
+        if (!current()) return
         setPreview({
+          suggestion,
           content, version: remote?.version ?? '', missing: !remote,
           writable: remote ? remote.writable : platform !== 'cloudFolder',
           localContent: local, platform, workspacePath, proofKey, metadataKey, absolutePath,
@@ -156,7 +170,7 @@ export function ConflictDialog({
   }, [open, activeFilePath, editor, isCurrent, t, a, c, revision])
 
   const { text: merged, changed, edit } = useMergeDraft(
-    preview?.proofKey ?? '', preview?.localContent ?? '', preview?.content ?? '',
+    preview?.proofKey ?? '', preview?.localContent ?? '', preview?.content ?? '', preview?.suggestion?.result,
   )
 
   const handleKeepLocal = async (choice: 'local' | 'both' | 'merge') => {
@@ -167,6 +181,16 @@ export function ConflictDialog({
     setIsLoading(true)
     let installed = false
     let started = false
+    const complete = (uploadedVersion: string) => {
+      if (preview.platform === 's3') useSyncStore.getState().updateS3FileEtag(activeFilePath, uploadedVersion)
+      if (preview.platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(activeFilePath, uploadedVersion)
+      updateTransfer(activeFilePath, 'push', 'synced')
+      started = false
+      emitter.emit('sync-push-completed', { path: activeFilePath, success: true, sha: uploadedVersion })
+      updateMergeDraft(preview.proofKey)
+      onResolved()
+      onOpenChange(false)
+    }
     const assertCurrent = () => {
       if (!isCurrent() || useSettingStore.getState().workspacePath !== preview.workspacePath) {
         throw syncStaleError({ stage: 'apply', path: activeFilePath, check: 'configuration' })
@@ -187,6 +211,23 @@ export function ConflictDialog({
       }
       assertCurrent()
       if (preview.proofKey !== await getFileSyncProofKey(activeFilePath, preview.platform)) throw new Error(a('changed'))
+      if (choice === 'merge' && preview.suggestion && content === preview.suggestion.result) {
+        const { applyNoteMerge } = await import('@/lib/sync/note-merge')
+        const entry = useSyncActivity.getState().files.get(activeFilePath)
+        const valid = () => isCurrent() && useSyncActivity.getState().files.get(activeFilePath) === entry
+          && readMarkdown() === (installed ? content : preview.localContent)
+        assertCurrent()
+        started = true
+        emitter.emit('sync-push-started', { path: activeFilePath })
+        const version = await applyNoteMerge(preview.suggestion, preview.platform, valid, async (text, version) => {
+          if (!valid()) return false
+          installed = await callbacksRef.current.onKeepRemote({ content: text, version }, preview.localContent, true, true)
+          return installed
+        })
+        if (!valid()) throw new Error(c('stale'))
+        complete(version)
+        return
+      }
       const localWriteGuard = await captureWorkspaceRemoteWriteGuard(activeFilePath, preview.platform, true, preview.localContent)
       if (preview.missing) {
         if (choice !== 'local' || await getRemoteFileMetadata(activeFilePath, 'workspace', preview.platform)) {
@@ -231,19 +272,12 @@ export function ConflictDialog({
         installed = true
       } else {
         await setLocalRecordedSha(activeFilePath, uploadedVersion, preview.metadataKey)
-        await recordFileSyncProof(preview.proofKey, content, uploadedVersion, isCurrent)
+        await recordFileSyncProof(preview.proofKey, content, uploadedVersion, isCurrent, activeFilePath)
       }
       assertCurrent()
       await updateFileSyncTime(activeFilePath, preview.metadataKey)
       assertCurrent()
-      if (preview.platform === 's3') useSyncStore.getState().updateS3FileEtag(activeFilePath, uploadedVersion)
-      if (preview.platform === 'webdav') useSyncStore.getState().updateWebDAVFileEtag(activeFilePath, uploadedVersion)
-      updateTransfer(activeFilePath, 'push', 'synced')
-      started = false
-      emitter.emit('sync-push-completed', { path: activeFilePath, success: true, sha: uploadedVersion })
-      updateMergeDraft(preview.proofKey)
-      onResolved()
-      onOpenChange(false)
+      complete(uploadedVersion)
     } catch (error) {
       if (isCurrent()) {
         updateTransfer(activeFilePath, 'push', 'conflict', error)
@@ -322,12 +356,15 @@ export function ConflictDialog({
             <DialogTitle>{c('title')}</DialogTitle>
             <Button type="button" variant="ghost" size="icon-sm" disabled={operating} aria-label={c('close')} onClick={() => onOpenChange(false)}><X /></Button>
           </div>
-          <DialogDescription>{preview?.missing ? a(preview.writable ? 'remoteGone' : 'noRemote') : a(preview && !preview.writable ? 'unsupported' : 'copyHint')}</DialogDescription>
+          <DialogDescription>{preview?.missing ? a(preview.writable ? 'remoteGone' : 'noRemote') : a(preview && !preview.writable ? 'unsupported' : preview?.suggestion && merged === preview.suggestion.result ? 'mergeBackupHint' : 'copyHint')}</DialogDescription>
           <p className="line-clamp-2 break-words text-sm text-muted-foreground [overflow-wrap:anywhere]" title={activeFilePath ?? undefined}>{activeFilePath}</p>
         </DialogHeader>
         <div data-vaul-no-drag className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4">
           {isLoading && !preview ? <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground" role="status"><Spinner />{c('loading')}</div> : null}
           {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+          {preview?.suggestion && !changed && merged === preview.suggestion.result && (
+            <p className="mb-2 text-sm text-muted-foreground" role="status">{a('mergeSuggestion')}</p>
+          )}
           {changed && preview?.writable && !preview.missing && <p role="alert" className="text-sm">
             {c('draftChanged')} <Button size="sm" variant="outline" disabled={isLoading} onClick={() => edit(merged)}>{c('reviewDraft')}</Button>
           </p>}

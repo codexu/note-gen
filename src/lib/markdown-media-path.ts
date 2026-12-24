@@ -12,7 +12,9 @@ import {
 import { resolveImagePathFromMarkdown, toMarkdownImagePath } from '@/lib/markdown-image-path'
 import { getFilePathOptions } from '@/lib/workspace'
 import type { markdownLanguage } from '@codemirror/lang-markdown'
-import useArticleStore from '@/stores/article'
+import useArticleStore, { type DirTree } from '@/stores/article'
+
+export const linkPreference = 'fileManager.updateLocalLinks'
 
 export interface WorkspacePathMove {
   sourcePath: string
@@ -319,8 +321,9 @@ export function rewriteMarkdownMediaPaths(
 // whitespace, code samples, escaped labels and line endings.
 function rewriteLocalLinks(
   parser: typeof markdownLanguage.parser,
-  content: string, previous: string, current: string, moves: WorkspacePathMove[],
-  byTarget: WorkspacePathMove[], known: Set<string>, includeLinks: boolean, skip: () => void,
+  content: string, previous: string, current: string,
+  resolve: (before: string) => string | undefined, includeLinks: boolean, skip: () => void,
+  changed?: (before: string, after: string) => void,
 ) {
   if (!content.includes('[') && !content.includes('<')) return content
   const edits: Array<{ from: number; to: number; value: string }> = []
@@ -342,11 +345,12 @@ function rewriteLocalLinks(
       } else if (part && part !== '.') segments.push(part)
     }
     const before = segments.join('/')
-    const after = mapPathForward(before, moves)
+    const after = resolve(before)
+    if (after === undefined) { skip(); return source }
     if (previous === current && before === after) return source
-    if (!known.has(after) || mapPathBackward(after, byTarget) !== before) { skip(); return source }
     const relative = toMarkdownImagePath(current, after)
     if (relative === toMarkdownImagePath(previous, before)) return source
+    changed?.(before, after)
     const prefix = pathname.startsWith('./') && !relative.startsWith('.') ? './' : ''
     const value = prefix + relative.split('/').map(part =>
       (/%[\da-f]{2}/i.test(pathname) ? encodeURIComponent(part) : part.replace(/[%#?<>]/g, encodeURIComponent))
@@ -376,6 +380,18 @@ function rewriteLocalLinks(
   })
   for (const { from, to, value } of edits.reverse()) content = content.slice(0, from) + value + content.slice(to)
   return content
+}
+
+// Reuse the same parser for background repair. Only the destination
+// of a confirmed move can change, never prose or fenced code.
+export async function rewriteReceivedLinks(
+  text: string, previous: string, current: string, resolve: (before: string) => string | undefined,
+) {
+  const { markdownLanguage } = await import('@codemirror/lang-markdown')
+  const links = new Map<string, string>()
+  const content = rewriteLocalLinks(markdownLanguage.parser, text, previous, current, resolve,
+    localStorage.getItem(linkPreference) !== 'off', () => {}, (before, after) => links.set(before, after))
+  return { content, links }
 }
 
 type FileLocation = Awaited<ReturnType<typeof getFilePathOptions>>
@@ -446,12 +462,27 @@ export async function rewriteWorkspaceMarkdownMediaPaths(
     const files = await listWorkspaceMarkdownFiles(root, known, options.assertCurrent)
     const { markdownLanguage } = await import('@codemirror/lang-markdown')
     const byTarget = [...moves].sort((a, b) => b.targetPath.length - a.targetPath.length)
+    // A remote-only attachment can belong to the moved directory even
+    // if this device has never downloaded it. Use only known file entries.
+    const addRemote = (nodes: DirTree[], prefix: string) => {
+      for (const node of nodes) {
+        if (node.isSymlink || node.name.startsWith('.') || node.isEditing) continue
+        const path = prefix + node.name
+        if (node.isFile && !node.isLocale && node.sha) known.add(mapPathForward(path, moves))
+        if (node.children) addRemote(node.children, path + '/')
+      }
+    }
+    addRemote(useArticleStore.getState().fileTree, '')
     for (let i = 0; i < files.length; i += 8) {
       options.assertCurrent?.()
       const batch = await Promise.all(files.slice(i, i + 8).map(async path => {
         const previousContent = await readMarkdownFile(path)
-        const content = rewriteLocalLinks(markdownLanguage.parser, previousContent, mapPathBackward(path, byTarget), path, moves,
-          byTarget, known, options.includeLinks !== false, () => { options.skipped = (options.skipped ?? 0) + 1 })
+        const previous = mapPathBackward(path, byTarget)
+        const content = rewriteLocalLinks(markdownLanguage.parser, previousContent, previous, path, before => {
+          const after = mapPathForward(before, moves)
+          if (previous === path && before === after) return before
+          return known.has(after) && mapPathBackward(after, byTarget) === before ? after : undefined
+        }, options.includeLinks !== false, () => { options.skipped = (options.skipped ?? 0) + 1 })
         return { path, previousContent, content }
       }))
       updates.push(...batch.filter(update => update.content !== update.previousContent))

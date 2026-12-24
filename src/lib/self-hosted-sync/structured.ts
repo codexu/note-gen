@@ -1,7 +1,7 @@
 import { Store } from '@tauri-apps/plugin-store'
 import { mergeSyncData, shouldExcludeFromSync } from '@/config/sync-exclusions'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
-import { recordTagIds } from '@/lib/record-tags'
+import { recordTagIds, UNTAGGED_NAME } from '@/lib/record-tags'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
 import { conversationArchiveAssignment, conversationArchiveFields } from '@/lib/sync/conversation-archive'
 import type { SyncObjectKind } from './protocol'
@@ -181,6 +181,15 @@ export async function applyStructuredPayload(
   const existing = await mappingLocalKey(workspaceId, objectId, typedDomain)
   let localKey: string | number
   let mappingKey: string
+  if (typedDomain === 'tag' && row.name === UNTAGGED_NAME && row.isLocked === 1) {
+    const [destination] = await database.select<{ id: number }[]>(
+      'select id from tags where name = $1 and isLocked = 1 order by id limit 1', [UNTAGGED_NAME],
+    )
+    if (destination) {
+      await upsertMapping(workspaceId, objectId, kind, 'tag:' + destination.id)
+      return
+    }
+  }
   if (typedDomain === 'mark') {
     const stableKey = String(row.sourceId)
     const match = await matchingMarkId(stableKey, existing)

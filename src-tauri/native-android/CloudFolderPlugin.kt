@@ -279,7 +279,7 @@ class CloudFolderPlugin(private val activity: Activity) : Plugin(activity) {
                 val file = resolveFile(args.rootUri, args.scope, args.key) ?: return@synchronized true
                 if (!file.isFile) throw IllegalStateException("Cloud sync target is not a file")
                 val expected = args.expectedSha
-                if (expected != null && sha256(readBytes(file)) != expected) throw IllegalStateException("SYNC_SWITCH_STALE")
+                if (expected != null && sha256(file) != expected) throw IllegalStateException("SYNC_SWITCH_STALE")
                 if (!file.delete()) throw IllegalStateException("Failed to delete the cloud sync file")
                 true
             }
@@ -298,7 +298,7 @@ class CloudFolderPlugin(private val activity: Activity) : Plugin(activity) {
             if (start.isFile) {
                 val key = prefix ?: start.name.orEmpty()
                 if (args.scope != "workspace" || start.name.orEmpty().lowercase() !in bm25CacheNames) {
-                    files.add(fileMetadata(key, start, sha256(readBytes(start))))
+                    files.add(fileMetadata(key, start, sha256(start)))
                 }
             } else {
                 val initialPath = prefix?.trim('/') ?: ""
@@ -423,7 +423,7 @@ class CloudFolderPlugin(private val activity: Activity) : Plugin(activity) {
                     visit(child, if (path.isEmpty()) name else "$path/$name", visible && !name.startsWith('.'))
                 }
             } else if (current.isFile) {
-                val hash = sha256(readBytes(current))
+                val hash = sha256(current)
                 entries.add(listOf("file", path, current.uri.toString(), hash))
                 if (visible) files.add(mapOf("path" to if (path.isEmpty()) key else "$key/$path", "hash" to hash))
             } else {
@@ -623,7 +623,7 @@ class CloudFolderPlugin(private val activity: Activity) : Plugin(activity) {
             if (entry.isDirectory) {
                 collectFiles(entry, key, scope, files)
             } else if (entry.isFile && (scope != "workspace" || name.lowercase() !in bm25CacheNames)) {
-                files.add(fileMetadata(key, entry, sha256(readBytes(entry))))
+                files.add(fileMetadata(key, entry, sha256(entry)))
             }
         }
     }
@@ -635,6 +635,21 @@ class CloudFolderPlugin(private val activity: Activity) : Plugin(activity) {
             "modifiedAt" to file.lastModified(),
             "etag" to etag
         )
+    }
+
+    private fun sha256(file: DocumentFile): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val stream = resolver.openInputStream(file.uri)
+            ?: throw IllegalStateException("Failed to open cloud sync file for reading")
+        stream.use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun sha256(bytes: ByteArray): String {

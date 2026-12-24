@@ -1,14 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useSyncConnectionForm } from '@/hooks/use-sync-connection-form';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Eye, EyeOff, CheckCircle, XCircle, Loader2 } from 'lucide-react';
-import { testWebDAVConnection } from '@/lib/sync/webdav';
 import { WebDAVConfig } from '@/types/sync';
-import { Store } from '@tauri-apps/plugin-store';
 import useSyncStore from '@/stores/sync';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { InputGroup, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
@@ -16,9 +15,9 @@ import { Item, ItemActions, ItemContent, ItemTitle } from '@/components/ui/item'
 
 export function WebDAVSync() {
   const t = useTranslations();
-  const { webdavConnected, setWebDAVConnected } = useSyncStore();
+  const connected = useSyncStore(state => state.webdavConnected);
 
-  const [config, setConfig] = useState<WebDAVConfig>({
+  const { config, handleConfigChange, isConnecting, testConnection, draft, failed } = useSyncConnectionForm<WebDAVConfig>('webdav', {
     url: '',
     username: '',
     password: '',
@@ -26,67 +25,7 @@ export function WebDAVSync() {
   });
 
   const [showPassword, setShowPassword] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(false);
-
-  // 初始化配置
-  useEffect(() => {
-    const initConfig = async () => {
-      try {
-        const store = await Store.load('store.json');
-        const savedConfig = await store.get<WebDAVConfig>('webdavSyncConfig');
-        if (savedConfig) {
-          setConfig(savedConfig);
-        }
-      } finally {
-        setIsInitialized(true);
-      }
-    };
-    initConfig();
-  }, []);
-
-  // 测试连接
-  const testConnection = async (configToTest?: WebDAVConfig) => {
-    const testConfig = configToTest || config;
-    if (!testConfig.url || !testConfig.username || !testConfig.password) {
-      return;
-    }
-
-    setIsConnecting(true);
-    try {
-      const isConnected = await testWebDAVConnection(testConfig);
-      setWebDAVConnected(isConnected);
-    } catch (error) {
-      console.error('WebDAV connection test failed:', error);
-      setWebDAVConnected(false);
-    } finally {
-      setIsConnecting(false);
-    }
-  };
-
-  // 配置变更后自动保存，避免输入过程中频繁写入磁盘
-  useEffect(() => {
-    if (!isInitialized) return;
-
-    const timer = setTimeout(async () => {
-      try {
-        const store = await Store.load('store.json');
-        await store.set('webdavSyncConfig', config);
-        await store.save();
-      } catch (error) {
-        console.error('Failed to auto-save WebDAV config:', error);
-      }
-    }, 500);
-
-    return () => clearTimeout(timer);
-  }, [config, isInitialized]);
-
-  // 配置变更处理
-  const handleConfigChange = (key: keyof WebDAVConfig, value: string) => {
-    setConfig(prev => ({ ...prev, [key]: value }));
-    setWebDAVConnected(false);
-  };
-
+  const webdavConnected = connected && !draft && !failed;
   const getStatusIcon = () => {
     if (isConnecting) {
       return <Loader2 className="size-4 animate-spin text-blue-500" />;
@@ -98,6 +37,8 @@ export function WebDAVSync() {
   };
 
   const getStatusText = () => {
+    if (failed) return t('initialSetup.sync.connectionFailed');
+    if (draft && !isConnecting) return t('settings.sync.switchPlan.unsavedConnection');
     if (isConnecting) {
       return t('settings.sync.webdav.connecting');
     }
@@ -190,7 +131,7 @@ export function WebDAVSync() {
                 {t('settings.sync.webdav.testing')}
               </>
             ) : (
-              t('settings.sync.webdav.testConnection')
+              t(draft ? 'settings.sync.switchPlan.checkAndSave' : 'settings.sync.webdav.testConnection')
             )}
           </Button>
       </CardFooter>

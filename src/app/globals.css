@@ -119,6 +119,75 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+.sync-step-verified,
+.sync-step-failed {
+  display: none;
+}
+
+.sync-setup-step:has([data-sync-step-state="verified"], [data-sync-step-state="failed"]) .sync-step-default {
+  display: none;
+}
+
+.sync-setup-step:has([data-sync-step-state="verified"]) .sync-step-verified,
+.sync-setup-step:has([data-sync-step-state="failed"]) .sync-step-failed {
+  display: inline-flex;
+}
+
+.sync-setup-step:has([data-sync-step-state="failed"]) {
+  border-color: hsl(var(--destructive));
+}
+
+/* Keep the outer edge of the 2px beam aligned with the card's 1px border. */
+.sync-setup-step > .sync-step-beam {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  inset: -1px;
+  overflow: hidden;
+  padding: 2px;
+  border-radius: inherit;
+  background: linear-gradient(110deg, #0ea5e9, #8b5cf6, #fb7185);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+.sync-setup-step:has([data-sync-step-state="checking"]):not(:has([data-sync-step-state="verified"], [data-sync-step-state="failed"])) > .sync-step-beam {
+  display: block;
+}
+
+@keyframes sync-border-beam {
+  to { offset-distance: 100%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (offset-path: inset(1px round 12px)) {
+    .sync-setup-step > .sync-step-beam {
+      background: none;
+    }
+
+    .sync-step-beam::before,
+    .sync-step-beam::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: clamp(120px, 32%, 240px);
+      height: min(100%, 100px);
+      offset-path: inset(1px round calc(var(--radius-xl, var(--radius) * 1.4) - 1px));
+      offset-anchor: 65% 50%;
+      background: radial-gradient(ellipse closest-side at 65% 50%, #22d3ee, #2563eb 48%, transparent);
+      animation: sync-border-beam 3s linear infinite;
+    }
+
+    .sync-step-beam::after {
+      background: radial-gradient(ellipse closest-side at 65% 50%, #fb7185, #9333ea 48%, transparent);
+      animation-delay: -1.5s;
+    }
+  }
+}
+
 @keyframes recordSearchBreathe {
   0% {
     box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.12);

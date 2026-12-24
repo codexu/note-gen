@@ -6,7 +6,7 @@ import useSettingStore from '@/stores/setting'
 const GITHUB_CONFIG = {
   platform: 'github' as const,
   tokenKey: 'accessToken',
-  tokenLabel: 'Github Access Token',
+  tokenLabel: 'GitHub Access Token',
   tokenDesc: '',
   tokenUrl: 'https://github.com/settings/personal-access-tokens/new?name=NoteGen&description=NoteGen+sync&expires_in=none&contents=write&administration=write',
   tokenUrlText: '',

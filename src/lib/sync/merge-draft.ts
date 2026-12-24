@@ -22,11 +22,11 @@ export function readMergeDraft(key: string) {
   return drafts.get(key)
 }
 
-export function useMergeDraft(key: string, local: string, remote: string) {
+export function useMergeDraft(key: string, local: string, remote: string, suggestion?: string) {
   const draft = useSyncExternalStore(subscribe, () => readMergeDraft(key), () => undefined)
   const changed = !!draft && (draft.local !== local || draft.remote !== remote)
   return {
-    text: draft?.text ?? local,
+    text: draft?.text ?? suggestion ?? local,
     changed,
     edit: (text: string) => updateMergeDraft(key, { local, remote, text }),
   }

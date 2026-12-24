@@ -4,6 +4,7 @@ import { join } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
 import { executeRecordTransaction, getDb, type RecordStatement } from '@/db'
 import { filterSyncData, isBM25CacheFile } from '@/config/sync-exclusions'
+import { UNTAGGED_NAME } from '@/lib/record-tags'
 import { normalizeTagBoolean } from '@/lib/tag-sync'
 import { decryptPackedJson, encryptJson, loadWorkspaceKey, objectAssociatedData, structuredObjectId } from './crypto'
 import type { SyncObjectKind, WorkspaceType } from './protocol'
@@ -296,8 +297,8 @@ export async function resolveStructuredObjectId(workspaceId: string, domain: str
   if (existing[0]) return existing[0].objectId
   let identityKey = localKey
   if (domain === 'tag') {
-    const tags = await database.select<Array<{ isLocked: unknown; stableId: string | null }>>(
-      `select t.isLocked, identity.stable_id as stableId from tags t
+    const tags = await database.select<Array<{ name: string; isLocked: unknown; stableId: string | null }>>(
+      `select t.name, t.isLocked, identity.stable_id as stableId from tags t
        left join self_hosted_tag_identities identity on identity.local_tag_id = t.id
        where t.id = $1 limit 1`,
       [localKey],
@@ -308,6 +309,9 @@ export async function resolveStructuredObjectId(workspaceId: string, domain: str
     if (tags[0] && normalizeTagBoolean(tags[0].isLocked) !== true) {
       if (!tags[0].stableId) throw new Error('self_hosted_tag_identity_missing')
       identityKey = `global:${tags[0].stableId}`
+    } else if (tags[0]?.name === UNTAGGED_NAME) {
+      // An upgraded installation and a fresh one allocate different local IDs.
+      identityKey = 'system:untagged'
     }
   }
   let candidate = await structuredObjectId(workspaceId, domain, identityKey)

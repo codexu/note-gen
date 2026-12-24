@@ -59,7 +59,7 @@ const useCloudLibraryStore = create<CloudLibraryState>((set) => ({
     try {
       const result = await pullAllRemoteLibraryFiles(options, progress => {
         set({
-          progressCurrent: progress.current,
+          progressCurrent: progress.completed ?? progress.current,
           progressTotal: progress.total,
           progressPath: progress.path || '',
         })
@@ -86,7 +86,7 @@ const useCloudLibraryStore = create<CloudLibraryState>((set) => ({
     try {
       const result = await uploadAllLocalLibraryFiles(options, progress => {
         set({
-          progressCurrent: progress.current,
+          progressCurrent: progress.completed ?? progress.current,
           progressTotal: progress.total,
           progressPath: progress.path || '',
         })

@@ -4,7 +4,12 @@ import { GITLAB_INSTANCES, GitlabInstanceType } from './gitlab.types'
 import { getGiteaConnection, getGiteaEndpoint } from './gitea-connection'
 import { remoteRecord } from './directory-listing'
 import { decodeBase64ToBytes, encodeRemoteFileContent, readSyncResponseJson } from './remote-file'
-import { gitBlobVersion } from './remote-content-cache'
+import { sha1 } from '@noble/hashes/legacy'
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
+import { UploadBody } from './upload-body'
+import { noteSyncQuota, syncQuotaDelay } from './sync-http-error'
+import { mapSyncReads } from './sync-recovery'
 import { getOptionalSyncRepoName } from './repo-utils'
 import { moveGiteePath } from './gitee-path-move'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
@@ -166,18 +171,20 @@ export async function moveGitPlatformPath(
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (provider === 'gitlab') headers['PRIVATE-TOKEN'] = token
     else headers.Authorization = `token ${token}`
-    const request = async (resource: string, stage: string, method = 'GET', body?: Record<string, unknown>): Promise<unknown> => {
+    const request = async (resource: string, stage: string, method = 'GET', body?: Record<string, unknown> | UploadBody): Promise<unknown> => {
       if (provider === 'gitea') await current()
+      const wait = syncQuotaDelay(provider, true)
+      if (wait) throw new Error('HTTP 429 Retry-After: ' + Math.ceil(wait / 1000))
       const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 15_000)
+      const timeout = setTimeout(() => controller.abort(), resource.startsWith('/git/blobs/') ? 900_000 : 15_000)
       try {
         let response: Response
         try {
           const url = `${base}${resource}`
-          if (method === 'GET') {
-            response = await fetchRemoteRead(url, { headers, proxy, signal: controller.signal })
+          if (method === 'GET' || method === 'HEAD') {
+            response = await fetchRemoteRead(url, { method, headers, proxy, signal: controller.signal })
           } else {
-            response = await fetch(url, {
+            response = body instanceof UploadBody ? await body.send(url, new Headers(headers), proxy, true) : await fetch(url, {
               method, headers: new Headers(headers), proxy, signal: controller.signal, maxRedirections: 0,
               body: body === undefined ? undefined : JSON.stringify(body),
             })
@@ -187,6 +194,15 @@ export async function moveGitPlatformPath(
           if (method === 'POST' && stage === '提交远端改名'
             && (controller.signal.aborted || isRemoteConnectionError(error))) throw new RemoteMutationTransportError(message)
           throw new Error(message)
+        }
+        noteSyncQuota(response, provider)
+        if (method === 'HEAD') {
+          if ([405, 501].includes(response.status)) return null
+          if (response.ok) {
+            const blob = response.headers.get('x-gitlab-blob-id')
+            const last = response.headers.get('x-gitlab-last-commit-id')
+            return blob && last ? { blob_id: blob, last_commit_id: last } : null
+          }
         }
         if (!response.ok) {
           const message = failure(stage, `请求被拒绝（HTTP ${response.status}），迁移记录已保留`).message
@@ -203,9 +219,18 @@ export async function moveGitPlatformPath(
           }
           throw new Error(message)
         }
+        // A staged Gitea POST is acknowledged by a fresh immutable tree below.
+        if (body instanceof UploadBody) return null
         try { return await readSyncResponseJson(response, `${provider} / path move / ${stage}`) }
         catch { throw failure(stage, '响应格式无效，迁移记录已保留') }
       } finally { clearTimeout(timeout) }
+    }
+    // Ask for the same immutable file and commit IDs without its Base64 body.
+    // Older GitLab installations may only expose the IDs on GET.
+    const gitlabVersion = async (path: string, ref: string, stage: string) => {
+      const resource = '/repository/files/' + encodeURIComponent(path) + '?ref=' + ref
+      const metadata = await request(resource, stage, 'HEAD')
+      return object(metadata ?? await request(resource, stage))
     }
     const object = (value: unknown): Record<string, unknown> => {
       try { return remoteRecord(value) }
@@ -326,8 +351,14 @@ export async function moveGitPlatformPath(
     }
     const join = (root: string, relative: string) => relative ? `${root}/${relative}` : root
     const equalEntry = (a: TreeEntry, b: PathEntry) => a.sha === b.sha && a.mode === b.mode && a.type === b.type
-    const sameFiles = (actual: MoveFile[], wanted: MoveFile[]) => actual.length === wanted.length
-      && actual.every(file => wanted.some(item => item.path === file.path && item.sha === file.sha && item.mode === file.mode))
+    const sameFiles = (actual: MoveFile[], wanted: MoveFile[]) => {
+      if (actual.length !== wanted.length) return false
+      const remaining = new Map(wanted.map(item => [item.path, item] as const))
+      return remaining.size === wanted.length && actual.every(file => {
+        const item = remaining.get(file.path)
+        return item?.sha === file.sha && item.mode === file.mode && remaining.delete(file.path)
+      })
+    }
     let snapshot = expected
     for (let attempt = 0; attempt <= 2; attempt += 1) {
       let view = await reader()
@@ -344,11 +375,11 @@ export async function moveGitPlatformPath(
         const files = await view.files(source, sourceEntry)
         if (files.length === 0) throw failure('读取源目录', '源目录没有可迁移普通文件')
         if (provider === 'gitlab') {
-          for (const file of files) {
-            const data = object(await request(`/repository/files/${encodeURIComponent(join(source, file.path))}?ref=${view.head}`, '读取文件版本'))
+          await mapSyncReads(files, async file => {
+            const data = await gitlabVersion(join(source, file.path), view.head, '读取文件版本')
             if (sha(data.blob_id) !== file.sha) throw failure('读取文件版本', '文件版本与目录快照不一致')
             file.lastCommitId = sha(data.last_commit_id)
-          }
+          })
         }
         snapshot = { provider, branch, root: { sha: sourceEntry.sha, type: sourceEntry.type, mode: sourceEntry.mode }, files }
         await rememberSource(snapshot)
@@ -362,12 +393,12 @@ export async function moveGitPlatformPath(
       if (targetEntry) throw failure('校验目标路径', '远端目标已存在，原有内容已保留')
       if (!sameFiles(await view.files(source, sourceEntry), frozen.files)) throw failure('校验源目录', '源目录清单与持久快照不一致')
       if (provider === 'gitlab' && (expected !== undefined || attempt > 0)) {
-        for (const file of frozen.files) {
-          const data = object(await request(`/repository/files/${encodeURIComponent(join(source, file.path))}?ref=${view.head}`, '校验原始文件提交'))
+        await mapSyncReads(frozen.files, async file => {
+          const data = await gitlabVersion(join(source, file.path), view.head, '校验原始文件提交')
           if (sha(data.blob_id) !== file.sha || sha(data.last_commit_id) !== file.lastCommitId) {
             throw failure('校验原始文件提交', '源文件最后提交已变化，未接受新的源版本')
           }
-        }
+        })
       }
       try {
         if (provider === 'gitlab') {
@@ -381,15 +412,28 @@ export async function moveGitPlatformPath(
           }))
           sha(result.id)
         } else {
-          const files: Array<Record<string, unknown>> = []
-          for (const file of frozen.files) files.push({
-            operation: 'update', from_path: join(source, file.path), path: join(target, file.path),
-            sha: file.sha, content: await blob(file.sha),
-          })
-          // Older Gitea versions support from_path with update; the byte snapshot is
-          // fetched by immutable blob SHA and checked, never from the local editor.
-          await current()
-          await request('/contents', '提交远端改名', 'POST', { branch, message, files })
+          // Keep one atomic commit. Never submit a partly assembled folder.
+          // Only small repeated blobs may stay in memory across members.
+          const body = await UploadBody.open()
+          const encoder = new TextEncoder()
+          const append = (text: string) => body.append(encoder.encode(text))
+          const shared = new Map<string, string>()
+          try {
+            await append(JSON.stringify({ branch, message }).slice(0, -1) + ',"files":[')
+            for (const [index, file] of frozen.files.entries()) {
+              const change = { operation: 'update', from_path: join(source, file.path), path: join(target, file.path), sha: file.sha }
+              await append((index ? ',' : '') + JSON.stringify(change).slice(0, -1) + ',"content":"')
+              const content = shared.get(file.sha) ?? await blob(file.sha)
+              if (content.length <= 64 * 1024 && shared.size < 64) shared.set(file.sha, content)
+              for (let start = 0; start < content.length; start += 256 * 1024) {
+                await append(content.slice(start, start + 256 * 1024))
+              }
+              await append('"}')
+            }
+            await append(']}')
+            await current()
+            await request('/contents', '提交远端改名', 'POST', body)
+          } finally { await body.close() }
         }
       } catch (error) {
         if (error instanceof RemoteMutationTransportError) {
@@ -438,22 +482,30 @@ export async function moveGitPlatformPath(
       const data = object(await request(`/git/blobs/${version}`, '读取不可变正文'))
       if (sha(data.sha) !== version || typeof data.content !== 'string'
         || (data.encoding !== undefined && data.encoding !== 'base64')) throw failure('读取不可变正文', '远端正文格式或版本无效')
-      let bytes: Uint8Array
-      try { bytes = decodeBase64ToBytes(data.content) }
-      catch { throw failure('校验正文', 'Base64 正文无效') }
-      if (await gitBlobVersion(bytes, version.length) !== version) throw failure('校验正文', '远端正文不匹配 Git 对象版本')
-      return encodeRemoteFileContent(bytes)
+      const content = data.content.replace(/\s+/g, '')
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(content) || content.length % 4 === 1) throw failure('校验正文', 'Base64 正文无效')
+      const encoded = content.padEnd(Math.ceil(content.length / 4) * 4, '=')
+      const size = encoded.length / 4 * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0)
+      const digest = version.length === 64 ? sha256.create() : sha1.create()
+      digest.update(new TextEncoder().encode('blob ' + size + '\0'))
+      for (let offset = 0; offset < encoded.length; offset += 256 * 1024) {
+        const chunk = encoded.slice(offset, offset + 256 * 1024)
+        const bytes = decodeBase64ToBytes(chunk)
+        if (encodeRemoteFileContent(bytes) !== chunk) throw failure('校验正文', 'Base64 正文无效')
+        digest.update(bytes)
+      }
+      if (bytesToHex(digest.digest()) !== version) throw failure('校验正文', '远端正文不匹配 Git 对象版本')
+      return encoded
     }
     async function versions(latest: SnapshotReader, identity: GitPlatformPathSnapshot) {
-      const files: Array<{ path: string; version: string }> = []
-      for (const file of identity.files) {
+      const files = await mapSyncReads(identity.files, async file => {
         const path = join(target, file.path)
         if (provider === 'gitlab') {
-          const data = object(await request(`/repository/files/${encodeURIComponent(path)}?ref=${latest.head}`, '读取改名后版本'))
+          const data = await gitlabVersion(path, latest.head, '读取改名后版本')
           if (sha(data.blob_id) !== file.sha) throw failure('读取改名后版本', '目标内容发生变化')
         }
-        files.push({ path, version: file.sha })
-      }
+        return { path, version: file.sha }
+      })
       await current()
       return files
     }

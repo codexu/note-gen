@@ -55,6 +55,7 @@ import {
   DEFAULT_RECORD_SORT_MODE,
   DEFAULT_RECORD_VIEW_MODE,
   normalizeRecordSortMode,
+  normalizeRecordToolbarOrder,
   normalizeRecordViewMode,
   type RecordSortMode,
   type RecordViewMode,
@@ -1005,8 +1006,14 @@ const useSettingStore = create<SettingState>((set, get) => ({
           hydratedSettings[key] = res
         } else if (key === 'recordToolbarConfig') {
           // 确保包含所有工具，如果缺少新工具则自动添加
-          const storedConfig = res as RecordToolbarItem[]
-          const defaultConfig = value as RecordToolbarItem[]
+          let storedConfig: ReturnType<typeof normalizeRecordToolbarOrder>
+          try {
+            storedConfig = normalizeRecordToolbarOrder(res)
+          } catch {
+            // Keep unreadable preferences on disk for recovery.
+            return
+          }
+          const defaultConfig = useSettingStore.getInitialState().recordToolbarConfig
 
           // 检查是否有缺失的工具
           const missingTools = defaultConfig.filter(
@@ -1025,7 +1032,7 @@ const useSettingStore = create<SettingState>((set, get) => ({
             await store.set(key, mergedConfig)
             hydratedSettings[key] = mergedConfig
           } else {
-            hydratedSettings[key] = res as RecordToolbarItem[]
+            hydratedSettings[key] = storedConfig
           }
         } else if (key === 'customCss') {
           hydratedSettings[key] = typeof res === 'string' ? res : ''

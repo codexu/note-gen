@@ -62,10 +62,11 @@ export function ShineBorder({
   )
 }
 
-export function ActivityShineBorder() {
+export function ActivityShineBorder({ className }: { className?: string }) {
   return (
     <ShineBorder
       aria-hidden="true"
+      className={className}
       borderWidth={1}
       duration={5}
       shineColor={["#FF6B6B", "#4ECDC4", "#45B7D1", "#FFA07A"]}

@@ -1,3 +1,4 @@
+import { trackLibraryTransfer } from '@/stores/sync-activity'
 import { ContextMenuItem } from "@/components/ui/enhanced-context-menu";
 import { Download, LoaderCircle } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
@@ -53,11 +54,11 @@ export default function DownloadFolder({ item, mobile = false }: { item: DirTree
     })
 
     try {
-      const result = await pullRemoteLibraryFolder(folderPath, progress => {
+      const result = await trackLibraryTransfer('pull-files', folderPath, pullRemoteLibraryFolder.bind(null, folderPath), progress => {
         if (!progress.path) return
         progressToast.update({
           title: t('context.syncFolderProgress'),
-          description: `${progress.current}/${progress.total} · ${progress.path}`,
+          description: `${progress.completed ?? progress.current}/${progress.total} · ${progress.path}`,
           duration: Infinity,
         })
       })

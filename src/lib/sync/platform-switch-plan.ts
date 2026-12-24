@@ -1,20 +1,24 @@
+import { appDataDir } from '@tauri-apps/api/path'
+import { replaceSyncSnapshot } from './guarded-local-write'
+import { restoreFile, type RestoreFiles } from './remote-restore-files'
 import { normalizeSettingsSnapshot } from './settings-snapshot'
+import { stableSyncValue, uniqueSnapshotRows } from './snapshot-rows'
 import { getGiteaConnection, getGiteaEndpoint } from './gitea-connection'
-import { openSwitchJournal, readSwitchJournal, assertSwitchBackupPath, type SwitchJournalOperation } from './platform-switch-journal'
+import { SwitchJournalPersistenceError, openSwitchJournal, readSwitchJournal, assertSwitchBackupPath, type SwitchJournalOperation } from './platform-switch-journal'
 import { acquireActiveSwitchBackup } from './platform-switch-backup-retention'
 import type { RemoteWriteCondition } from './write-condition'
 import { openRemoteContentCache, normalizeRemoteVersion, gitBlobVersion } from './remote-content-cache'
-import { parseSyncJson, syncDataError } from './remote-file'
-import { syncStaleError, withSyncStaleContext, type SyncStaleDetails } from './sync-stale-error'
+import { sanitizeSyncErrorMessage, parseSyncJson, syncDataError } from './remote-file'
+import { isSyncStaleError, syncStaleError, withSyncStaleContext, type SyncStaleDetails } from './sync-stale-error'
 import { BaseDirectory, exists, mkdir, readFile, writeFile, remove } from '@tauri-apps/plugin-fs'
 import { Store } from '@tauri-apps/plugin-store'
 import emitter from '@/lib/emitter'
 import { markEditorPathMutation, prepareActiveEditorPathMutationDurably } from '@/lib/editor-deactivation'
 import { filterSyncData, isBM25CacheFile, shouldExcludeFromSync } from '@/config/sync-exclusions'
 import { getFilePathOptions } from '@/lib/workspace'
-import { normalizeTagSnapshot, remapRemoteProtectedTags, projectConversationTagsForRemote, invalidateLocalTagSyncIdentity } from '@/lib/tag-sync'
+import { createSyncTagResolver, normalizeTagSnapshot, remapRemoteProtectedTags, projectConversationTagsForRemote, invalidateLocalTagSyncIdentity } from '@/lib/tag-sync'
 import { recordTagIds } from '@/lib/record-tags'
-import { validateRecordSnapshot } from '@/db/record-snapshot'
+import { normalizeRemoteRecordSnapshot, validateRecordSnapshot } from '@/db/record-snapshot'
 import type { Mark } from '@/db/marks'
 import type { Tag } from '@/db/tags'
 import type { CanvasProject } from '@/types/canvas'
@@ -22,7 +26,7 @@ import type { SyncPlatform, CloudFolderConfig } from '@/types/sync'
 import { supportsCloudFolderWorkspace } from './cloud-folder'
 import {
   downloadRemoteBytes, downloadRemoteBytesWithVersion, getRemoteFileMetadata, uploadRemoteBytes, deleteRemoteFile, getRemoteContentType,
-  listLocalLibraryFiles, listRemoteLibraryFiles, saveLocalBytes,
+  createGitInventoryWalk, listLocalLibraryFiles, listRemoteLibraryFiles, saveLocalBytes, type GitTreeCache,
   type RemoteRepositoryScope, type RemoteLibraryFile,
 } from './remote-library'
 import {
@@ -38,8 +42,11 @@ import {
 import { getMarkLocalAssetPaths } from './record-assets'
 import { acceptPlatformSwitchTargetData, completePlatformSwitchData, parseAutoDataSyncMeta, parseMemorySyncData, type AutoDataSyncDomain } from './auto-data-sync-queue'
 import type { ConversationSyncTombstone } from '@/db/conversation-sync-state'
+import { syncReadLimit } from './sync-scheduling'
+import { classifySyncFailure, retrySyncRead } from './sync-recovery'
+import { dataDomainForPath, planFileTransfer, type SyncStrategy } from './sync-engine'
 
-export type SwitchStrategy = 'merge' | 'local' | 'remote'
+export type SwitchStrategy = SyncStrategy
 export type SwitchResolution = 'local' | 'remote' | 'both'
 export type SwitchModule = 'notes' | 'assets' | 'records' | 'tags' | 'canvases' | 'conversations' | 'settings' | 'memories' | 'dataAssets'
 const moduleIds: SwitchModule[] = ['notes', 'assets', 'records', 'tags', 'canvases', 'conversations', 'settings', 'memories', 'dataAssets']
@@ -88,6 +95,7 @@ export interface PlatformSwitchPlan {
   platform: SyncPlatform
   target: string
   targetLabel: string
+  restoreFiles?: RestoreFiles
   workspace: string
   local: Snapshot
   remote: Snapshot
@@ -193,8 +201,8 @@ async function mapSwitchEntries<T, R>(
   const active = new Map<number, string>()
   let next = 0, completed = 0, failed = false
   let failure: unknown
-  const worker = async () => {
-    while (!failed && next < items.length) {
+  const worker = async (slot: number) => {
+    while (!failed && next < items.length && slot < syncReadLimit(4)) {
       const index = next++
       const context = contexts[index]
       const cost = Math.min(budget, Math.max(1, context.fileSize ?? 1024 * 1024))
@@ -222,7 +230,7 @@ async function mapSwitchEntries<T, R>(
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, (_, slot) => worker(slot)))
   if (failed) throw failure
   return results
 }
@@ -247,17 +255,13 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid sync data')
   return value as Record<string, unknown>
 }
-export function stableSyncValue(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableSyncValue).join(',')}]`
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableSyncValue((value as Record<string, unknown>)[key])}`).join(',')}}`
-  return JSON.stringify(value) ?? 'null'
-}
+export { stableSyncValue }
 async function hash(bytes: Uint8Array) {
   const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
 async function downloadVersionedSnapshot(file: RemoteLibraryFile, scope: RemoteRepositoryScope, platform: SyncPlatform, stage: SyncStaleDetails['stage'] = 'scan') {
-  const downloaded = await withSwitchStaleContext(() => downloadRemoteBytesWithVersion(file.path, scope, platform), {
+  const downloaded = await withSwitchStaleContext(() => retrySyncRead(() => downloadRemoteBytesWithVersion(file.path, scope, platform)), {
     stage, source: 'remote', path: scopedStalePath(file.path, scope),
     expected: { sha: diagnosticVersion(file.sha), size: file.size, exists: true },
   })
@@ -394,13 +398,56 @@ async function targetLabel(platform: SyncPlatform) {
   if (/^https?:\/\//i.test(address)) { const url = new URL(address); address = `${url.origin}${url.pathname}` }
   return [address, config.bucket, config.pathPrefix].filter(Boolean).join(' / ')
 }
-async function collectLocal(onProgress: OnProgress, includeFiles = true, requested?: SwitchModule[], excludeSensitiveConfig = true): Promise<Snapshot> {
+function collected<T>(entry: T | undefined): entry is T {
+  return entry !== undefined
+}
+
+// An unreadable remote file must never turn into a local deletion. Exclude the
+// path from both sides, including subsequent scans before and after backup.
+function excludeIgnoredFiles(snapshot: Snapshot, files?: RestoreFiles) {
+  if (!files?.ignored.size) return
+  for (const id of ['notes', 'assets', 'dataAssets'] as const) {
+    snapshot[id] = snapshot[id].filter(entry => !files.ignored.has(entry.id))
+  }
+}
+
+// Indexed items are replaced as a collection, so omitting a failed
+// item would delete its local copy. Keep its existing identity and references.
+function keepIgnoredItems(local: Snapshot, remote: Snapshot, files?: RestoreFiles) {
+  if (!files?.ignored.size) return
+  for (const module of ['canvases', 'conversations'] as const) {
+    const ids = files.ignoredItems[module]
+    if (!ids.size) continue
+    const retained = local[module].filter(entry => ids.has(entry.id) && !entry.deleted)
+    remote[module] = [
+      ...remote[module].filter(entry => !ids.has(entry.id)),
+      ...retained.map(entry => ({ ...entry })),
+    ]
+    if (module === 'conversations') {
+      const needed = new Set(retained.flatMap(entry => (entry.value as ConversationSyncItem).messages.map(message => message.tagId)))
+      const present = new Set(remote.tags.map(entry => Number(entry.id)))
+      for (const tag of local.tags) {
+        if (needed.has(Number(tag.id)) && !present.has(Number(tag.id))) remote.tags.push({ ...tag })
+      }
+    }
+  }
+}
+
+async function collectLocal(onProgress: OnProgress, includeFiles = true, requested?: SwitchModule[], excludeSensitiveConfig = true, restoreFiles?: RestoreFiles): Promise<Snapshot> {
   const result = blank()
   const store = await Store.load('store.json')
   const files = includeFiles ? await listLocalLibraryFiles({ includeStaticAssets: true }) : []
+  const readLocal = (file: NonNullable<SnapshotEntry['file']>) =>
+    restoreFile(restoreFiles, safePath(file.path), async () => {
+      // Conversation images have content-addressed names. Defer a missing
+      // image until we can check the remote bytes against that digest.
+      if (file.localPath && (restoreFiles || file.path.startsWith('.data/assets/conversations/'))
+        && !await exists(safePath(file.localPath), { baseDir: BaseDirectory.AppData })) return
+      return fileEntry(file)
+    })
   const entries = await mapSwitchEntries(files, file => ({ source: 'local', module: /\.md$/i.test(file.path) ? 'notes' : 'assets', path: file.path }),
-    file => fileEntry({ path: file.path, scope: 'workspace', source: 'workspace' }), onProgress)
-  for (const entry of entries) result[/\.md$/i.test(entry.id) ? 'notes' : 'assets'].push(entry)
+    file => readLocal({ path: file.path, scope: 'workspace', source: 'workspace' }), onProgress)
+  for (const entry of entries.filter(collected)) result[/\.md$/i.test(entry.id) ? 'notes' : 'assets'].push(entry)
   const state = (await import('@/stores/setting')).default.getState()
   const includeRecords = requested ? requested.some(id => ['records', 'canvases'].includes(id)) : state.autoRecordSyncEnabled
   const includeTags = includeRecords || (requested ? requested.some(id => ['tags', 'conversations'].includes(id)) : state.autoConversationSyncEnabled)
@@ -412,9 +459,11 @@ async function collectLocal(onProgress: OnProgress, includeFiles = true, request
     const marks = await getAllMarks()
     result.records = await Promise.all(marks.map(markEntry))
     result.canvases = await Promise.all((await getCanvasProjects({ includeDeleted: true })).map(project => valueEntry(project.id, project.title, projectToSyncValue(project))))
-    const paths = new Set(marks.flatMap(getMarkLocalAssetPaths))
-    if (includeFiles) result.dataAssets.push(...await mapSwitchEntries([...paths], path => ({ source: 'local', module: 'dataAssets', path }),
-      path => fileEntry({ path: `.data/assets/records/${safePath(path)}`, localPath: path, scope: 'data', source: 'appData' }), onProgress))
+    if (includeFiles) {
+      const paths = new Set(marks.flatMap(getMarkLocalAssetPaths))
+      result.dataAssets.push(...(await mapSwitchEntries([...paths], path => ({ source: 'local', module: 'dataAssets', path }),
+        path => readLocal({ path: `.data/assets/records/${safePath(path)}`, localPath: path, scope: 'data', source: 'appData' }), onProgress)).filter(collected))
+    }
   }
   if (requested ? requested.some(id => ['settings', 'memories'].includes(id)) : state.autoSettingsSyncEnabled) {
     onProgress({ phase: 'scan', source: 'local', kind: 'module', module: 'settings', current: 0, total: 0 })
@@ -429,25 +478,50 @@ async function collectLocal(onProgress: OnProgress, includeFiles = true, request
     onProgress({ phase: 'scan', source: 'local', kind: 'module', module: 'conversations', current: 0, total: 0 })
     const items = await getPlatformSwitchConversationItems()
     result.conversations = await Promise.all(items.map(conversationEntry))
-    const paths = new Set(items.flatMap(item => item.messages.flatMap(getMessageImageReferences)))
-    if (includeFiles) result.dataAssets.push(...await mapSwitchEntries([...paths], path => ({ source: 'local', module: 'dataAssets', path }),
-      path => fileEntry({ path: `.data/assets/conversations/${path.split('/').pop()}`, localPath: path, scope: 'data', source: 'appData' }), onProgress))
+    if (includeFiles) {
+      const paths = new Set(items.flatMap(item => item.messages.flatMap(getMessageImageReferences)))
+      result.dataAssets.push(...(await mapSwitchEntries([...paths], path => ({ source: 'local', module: 'dataAssets', path }),
+        path => readLocal({ path: `.data/assets/conversations/${path.split('/').pop()}`, localPath: path, scope: 'data', source: 'appData' }), onProgress)).filter(collected))
+    }
   }
   return result
 }
 
-async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, scanCachePath: string, identity: string, local: Snapshot, reuse?: PlatformSwitchPlan, excludeSensitiveConfig = true) {
+async function listSwitchInventory(platform: SyncPlatform, stage: 'scan' | 'verify', onProgress: OnProgress, trees?: GitTreeCache) {
+  // Workspace and .data can share a repository. Read the same root for
+  // both scopes in this pass, even if other devices are committing changes.
+  const gitWalk = createGitInventoryWalk(trees)
+  const workspaceDirectories = new Map<string, string>()
+  const list = (scope: RemoteRepositoryScope) => withSwitchStaleContext(() => retrySyncRead(() =>
+    listRemoteLibraryFiles({
+      platform, scope, gitWalk, includeStaticAssets: scope === 'workspace',
+      onDirectoryListed: stage === 'verify' && scope === 'workspace' ? (path, version) => {
+        if (!path) workspaceDirectories.clear() // Discard a previous failed attempt.
+        workspaceDirectories.set(path, version ?? '')
+      } : undefined,
+      onListProgress: (path, current) => onProgress({
+        phase: stage === 'verify' ? 'verify' : 'list', source: 'remote', kind: 'directory', path, current, total: 0,
+      }),
+    })), { stage, source: 'remote', path: scope, check: 'inventory' })
+  const workspaceFiles = await list('workspace')
+  const dataFiles = await list('data')
+  return { workspaceFiles, dataFiles, workspaceDirectories }
+}
+
+async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, scanCachePath: string, identity: string, local: Snapshot, available: SwitchModule[], restoreFiles: RestoreFiles | undefined, reuse?: PlatformSwitchPlan, excludeSensitiveConfig = true, trees?: GitTreeCache) {
   const result = blank()
   let remoteTagIdMap: Record<string, number> = {}
-  const workspaceFiles = await withSwitchStaleContext(() => listRemoteLibraryFiles({ platform, includeStaticAssets: true, onListProgress: (path, files) => onProgress({ phase: 'list', source: 'remote', kind: 'directory', path, current: files, total: 0 }) }), { stage: 'scan', source: 'remote', path: 'workspace', check: 'inventory' })
-  const dataFiles = await withSwitchStaleContext(() => listRemoteLibraryFiles({ platform, scope: 'data', onListProgress: (path, files) => onProgress({ phase: 'list', source: 'remote', kind: 'directory', path, current: files, total: 0 }) }), { stage: 'scan', source: 'remote', path: 'data', check: 'inventory' })
-  const contentCache = await openRemoteContentCache(identity)
-  contentCache.reconcileInventory('workspace', workspaceFiles)
-  contentCache.reconcileInventory('data', dataFiles)
+  const { workspaceFiles, dataFiles } = await listSwitchInventory(platform, 'scan', onProgress, trees)
   const inventory: RemoteInventoryEntry[] = [
     ...workspaceFiles.map(file => ({ ...file, scope: 'workspace' as const })),
     ...dataFiles.map(file => ({ ...file, scope: 'data' as const })),
   ]
+  // Stop before downloading a changed snapshot. During an explicit restore,
+  // the user can still ignore files, so compare its final filtered set later.
+  if (reuse && !restoreFiles) assertSwitchInventory(reuse.remoteInventory, inventory)
+  const contentCache = await openRemoteContentCache(identity)
+  contentCache.reconcileInventory('workspace', workspaceFiles)
+  contentCache.reconcileInventory('data', dataFiles)
   let cachedFiles = 0, downloadedFiles = 0
   const report: OnProgress = value => onProgress({ ...value, cachedFiles, downloadedFiles })
   const readRemote = async (file: RemoteLibraryFile, scope: RemoteRepositoryScope) => {
@@ -456,7 +530,8 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
       stage: 'scan', source: 'remote', path: scopedStalePath(file.path, scope),
       expected: { sha: diagnosticVersion(file.sha), size: file.size, exists: true },
     })
-    if (result.reused) cachedFiles++; else downloadedFiles++
+    if (result.reused) cachedFiles++
+    else if (++downloadedFiles % 24 === 0) await contentCache.commit()
     return result
   }
   try {
@@ -476,10 +551,11 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
     const emptyRemoteFiles: string[] = []
     const unavailableModules: SwitchModule[] = []
     const jsonValues = new Map<string, unknown>()
+    const previousData = new Map(reuse?.remoteDataFiles.map(entry => [entry.id, entry] as const))
     const json = async (path: string, notify = true): Promise<unknown | null> => {
       if (!byPath.has(path)) return null
       if (jsonValues.has(path)) return jsonValues.get(path) ?? null
-      const old = reuse?.remoteDataFiles.find(entry => entry.id === path)
+      const old = previousData.get(path)
       if (reuse?.emptyRemoteFiles.includes(path) && old?.size === 0 && sameVersion(old, byPath.get(path))) {
         cachedFiles++
         rawFiles.set(path, { ...old!, backup: undefined })
@@ -523,10 +599,24 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
       jsonValues.set(path, value)
       return value
     }
+    const readItem = async <T>(module: 'canvases' | 'conversations', id: string, path: string, parse: (value: unknown) => T) => {
+      if (!safePath(path).startsWith(`.data/${module}/items/`)) throw new Error('Invalid sync item path')
+      const item = await restoreFile(restoreFiles, path, async () => {
+        jsonValues.delete(path)
+        return parse(await json(path, false))
+      })
+      if (restoreFiles?.ignored.has(path)) {
+        rawFiles.delete(path)
+        restoreFiles.ignoredItems[module].add(id)
+      }
+      return item
+    }
     const collectUnindexedItems = async (
       module: 'canvases' | 'conversations', directory: string, deleted: Set<string>,
       parse: (value: unknown, path: string, id: string) => Promise<SnapshotEntry>,
     ) => {
+      // A restore follows the remote indexes, even if an old item file still exists.
+      if (restoreFiles) return
       // An interrupted publish can leave an item without its index entry.
       // Capture every existing canonical destination before preview/backup,
       // rather than treating an unreferenced file as a create-only write.
@@ -560,10 +650,11 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
       result[module].push(...recovered.filter((entry): entry is SnapshotEntry => entry !== undefined))
     }
     const workspaceEntries = await mapSwitchEntries(workspaceFiles, file => ({ source: 'remote', module: /\.md$/i.test(file.path) ? 'notes' : 'assets', path: file.path, fileSize: file.size }),
-      file => remoteFile(file, 'workspace'), report)
-    for (const entry of workspaceEntries) result[/\.md$/i.test(entry.id) ? 'notes' : 'assets'].push(entry)
-    const state = (await import('@/stores/setting')).default.getState()
-    if (state.autoRecordSyncEnabled || state.autoConversationSyncEnabled) {
+      file => restoreFile(restoreFiles, safePath(file.path), () => remoteFile(file, 'workspace')), report)
+    for (const entry of workspaceEntries.filter(collected)) result[/\.md$/i.test(entry.id) ? 'notes' : 'assets'].push(entry)
+    const includeRecords = available.includes('records')
+    const includeConversations = available.includes('conversations')
+    if (includeRecords || includeConversations) {
       let tags: Tag[]
       try { tags = normalizeTagSnapshot(await json('.data/tags.json') || []) }
       catch (error) {
@@ -578,36 +669,34 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
       remoteTagIdMap = reconciled.ids
       // Conversation-only imports add dependencies without deleting labels used
       // by local records outside the selected synchronization scope.
-      const dependencies = state.autoRecordSyncEnabled ? reconciled.tags : [...new Map([
+      const dependencies = includeRecords ? reconciled.tags : [...new Map([
         ...reconciled.tags.map(tag => [tag.id, tag] as const), ...localTags.map(tag => [tag.id, tag] as const),
       ]).values()]
       result.tags = await Promise.all(dependencies.map(tagEntry))
     }
-    if (state.autoRecordSyncEnabled) {
-      const marks = await json('.data/marks.json') || []
-      try { validateRecordSnapshot(marks) }
+    const remoteReferences = createSyncTagResolver(result.tags.map(entry => entry.value as Tag), remoteTagIdMap)
+    if (includeRecords) {
+      const rawMarks = await json('.data/marks.json') || []
+      let marks: Mark[]
+      try { marks = normalizeRemoteRecordSnapshot(rawMarks) }
       catch { throw syncDataError('INVALID_SCHEMA', `${platform} / .data/marks.json`) }
-      if (marks.some(mark => recordTagIds(mark).some(id => remoteTagIdMap[String(id)] === undefined))) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
-      result.records = await Promise.all(marks.map(mark => markEntry({ ...mark,
-        tagId: remoteTagIdMap[String(mark.tagId)] ?? mark.tagId,
-        tagIds: mark.tagIds?.map(id => remoteTagIdMap[String(id)] ?? id),
-      })))
+      result.records = await Promise.all(marks.map(mark => markEntry(remoteReferences.record(mark))))
       const indexValue = await json(CANVAS_SYNC_PATH)
       const index = indexValue ? parseCanvasSyncIndex(JSON.stringify(indexValue)) : null
       if (indexValue && !index) throw syncDataError('INVALID_SCHEMA', `${platform} / ${CANVAS_SYNC_PATH}`)
       const legacy = index ? [] : await json(LEGACY_CANVAS_SYNC_PATH) || []
       if (!Array.isArray(legacy)) throw new Error('Invalid legacy canvases')
-      const projects: CanvasProject[] = []
-      for (const value of index ? await mapSwitchEntries(index.canvases, entry => ({ source: 'remote', module: 'canvases', path: entry.path, fileSize: byPath.get(entry.path)?.size }), async entry => {
-        if (!entry.path.startsWith('.data/canvases/items/')) throw new Error('Invalid canvas item path')
-        const data = await json(entry.path, false)
-        if (!data || record(data).id !== entry.id) throw new Error(`Missing canvas: ${entry.path}`)
-        return data
-      }, report) : legacy) {
-        const project = normalizeRemoteCanvasProject(value)
-        if (!project) throw syncDataError('INVALID_SCHEMA', `${platform} / ${CANVAS_SYNC_PATH}`)
-        projects.push(project)
-      }
+      const projects = index ? (await mapSwitchEntries(index.canvases,
+        entry => ({ source: 'remote', module: 'canvases', path: entry.path, fileSize: byPath.get(entry.path)?.size }),
+        entry => readItem('canvases', entry.id, entry.path, value => {
+          const project = normalizeRemoteCanvasProject(value)
+          if (!project || project.id !== entry.id) throw syncDataError('INVALID_SCHEMA', `${platform} / ${entry.path}`)
+          return project
+        }), report)).filter(collected) : uniqueSnapshotRows(legacy, 'id').map(value => {
+          const project = normalizeRemoteCanvasProject(value)
+          if (!project) throw syncDataError('INVALID_SCHEMA', `${platform} / ${CANVAS_SYNC_PATH}`)
+          return project
+        })
       result.canvases = await Promise.all(projects.map(project => valueEntry(project.id, project.title, projectToSyncValue(project))))
       await collectUnindexedItems('canvases', '.data/canvases/items', new Set(index?.purged.map(entry => entry.id)), async (value, path, id) => {
         const project = normalizeRemoteCanvasProject(value)
@@ -615,7 +704,7 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
         return valueEntry(project.id, project.title, projectToSyncValue(project))
       })
     }
-    if (state.autoSettingsSyncEnabled) {
+    if (available.includes('settings')) {
       result.settings = await settingsEntries(record(await json('.data/settings.json') || {}), excludeSensitiveConfig)
       const value = await json('.data/memories.json')
       const data = value ? parseMemorySyncData(JSON.stringify(value)) : null
@@ -626,16 +715,18 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
       const policy = data?.policy || await import('@/db/memory-policy').then(module => module.getMemoryPolicy())
       result.memories.push(await valueEntry('__policy__', 'policy', policy))
     }
-    const indexValue = state.autoConversationSyncEnabled ? await json(CONVERSATION_SYNC_INDEX_PATH) : null
+    const indexValue = includeConversations ? await json(CONVERSATION_SYNC_INDEX_PATH) : null
     const index = indexValue ? parseConversationSyncIndex(JSON.stringify(indexValue)) : null
     if (indexValue && !index) throw syncDataError('INVALID_SCHEMA', `${platform} / ${CONVERSATION_SYNC_INDEX_PATH}`)
-    if (state.autoConversationSyncEnabled) {
-      const items = index ? await mapSwitchEntries(index.conversations, entry => ({ source: 'remote', module: 'conversations', path: entry.path, fileSize: byPath.get(entry.path)?.size }), async entry => {
-        if (!entry.path.startsWith('.data/conversations/items/')) throw new Error('Invalid conversation item path')
-        const item = parseConversationSyncItem(JSON.stringify(await json(entry.path, false)))
-        if (!item || item.syncId !== entry.syncId) throw new Error(`Missing conversation: ${entry.path}`)
-        return item
-      }, report) : byPath.has(LEGACY_CHATS_SYNC_PATH) ? legacyChatsToItems(JSON.stringify(await json(LEGACY_CHATS_SYNC_PATH))) : []
+    if (includeConversations) {
+      const items = index ? (await mapSwitchEntries(index.conversations,
+        entry => ({ source: 'remote', module: 'conversations', path: entry.path, fileSize: byPath.get(entry.path)?.size }),
+        entry => readItem('conversations', entry.syncId, entry.path, value => {
+          const item = parseConversationSyncItem(JSON.stringify(value))
+          if (!item) throw new Error(`SYNC_CONVERSATION_MISSING: ${entry.path}`)
+          if (item.syncId !== entry.syncId) throw new Error(`SYNC_CONVERSATION_IDENTITY: ${entry.path}`)
+          return item
+        }), report)).filter(collected) : byPath.has(LEGACY_CHATS_SYNC_PATH) ? legacyChatsToItems(JSON.stringify(await json(LEGACY_CHATS_SYNC_PATH))) : []
       result.conversations = await Promise.all(items.map(conversationEntry))
       await collectUnindexedItems('conversations', '.data/conversations/items', new Set(index?.deleted.filter(entry => entry.entityType === 'conversation').map(entry => entry.syncId)), async (value, path, id) => {
         const item = parseConversationSyncItem(JSON.stringify(value))
@@ -643,22 +734,18 @@ async function collectRemote(platform: SyncPlatform, onProgress: OnProgress, sca
         return conversationEntry(item)
       })
       result.conversations = await Promise.all(result.conversations.map(async entry => {
-        const item = entry.value as ConversationSyncItem
-        if (item.messages.some(message => message.tagId != null && message.tagId !== 0
-          && remoteTagIdMap[String(message.tagId)] === undefined)) throw new Error('SYNC_SWITCH_MISSING_REFERENCE')
-        return { ...entry, ...await conversationEntry({ ...item, messages: item.messages.map(message => ({ ...message,
-          tagId: message.tagId === undefined ? undefined : remoteTagIdMap[String(message.tagId)] ?? message.tagId,
-        })) }) }
+        const item = remoteReferences.conversation(entry.value as ConversationSyncItem)
+        return { ...entry, ...await conversationEntry(item) }
       }))
-      if (!state.autoRecordSyncEnabled) {
+      if (!includeRecords) {
         const needed = new Set([...local.tags.map(entry => Number(entry.id)), ...result.conversations.flatMap(entry =>
           (entry.value as ConversationSyncItem).messages.flatMap(message => message.tagId ? [message.tagId] : []))])
         result.tags = result.tags.filter(entry => needed.has(Number(entry.id)))
       }
     }
-    const assets = dataFiles.filter(file => (state.autoRecordSyncEnabled && file.path.startsWith('.data/assets/records/')) || (state.autoConversationSyncEnabled && file.path.startsWith('.data/assets/conversations/')))
-    result.dataAssets = await mapSwitchEntries(assets, file => ({ source: 'remote', module: 'dataAssets', path: file.path, fileSize: file.size }), file => remoteFile(file, 'data'), report)
-    const canvasIndex = state.autoRecordSyncEnabled ? await json(CANVAS_SYNC_PATH) : null
+    const assets = dataFiles.filter(file => (includeRecords && file.path.startsWith('.data/assets/records/')) || (includeConversations && file.path.startsWith('.data/assets/conversations/')))
+    result.dataAssets = (await mapSwitchEntries(assets, file => ({ source: 'remote', module: 'dataAssets', path: file.path, fileSize: file.size }), file => restoreFile(restoreFiles, file.path, () => remoteFile(file, 'data')), report)).filter(collected)
+    const canvasIndex = includeRecords ? await json(CANVAS_SYNC_PATH) : null
     if (byPath.has('.data/meta.json')) await json('.data/meta.json')
     return { snapshot: result, inventory, files: workspaceFiles.length + dataFiles.length, readSummary: { cachedFiles, downloadedFiles }, rawFiles: [...rawFiles.values()], emptyRemoteFiles, unavailableModules, tombstones: index?.deleted || [], purged: canvasIndex ? parseCanvasSyncIndex(JSON.stringify(canvasIndex))?.purged || [] : [], remoteTagIdMap }
   } finally { await contentCache.commit() }
@@ -690,19 +777,47 @@ async function preview(entry: SnapshotEntry, platform: SyncPlatform) {
   }
   return `${entry.unindexedPath ? `${entry.unindexedPath}\n\n` : ''}${JSON.stringify(entry.value, null, 2)}`
 }
-export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgress: OnProgress, reuse?: PlatformSwitchPlan): Promise<PlatformSwitchPlan> {
+async function switchConfiguration(platform: SyncPlatform, restoreRemote: boolean) {
   const chat = (await import('@/stores/chat')).default.getState()
   if (chat.loading || chat.agentState.isRunning) throw new Error('SYNC_SWITCH_CHAT_BUSY')
   const store = await Store.load('store.json')
   const target = await targetIdentity(platform)
-  const label = await targetLabel(platform)
   const workspace = await store.get<string>('workspacePath') || ''
   const excludeSensitiveConfig = await store.get<boolean>('excludeSensitiveConfig') !== false
+  const state = (await import('@/stores/setting')).default.getState()
+  const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+  const workspaceSupported = platform !== 'cloudFolder' || Boolean(config && supportsCloudFolderWorkspace(config))
+  const available: SwitchModule[] = workspaceSupported ? ['notes', 'assets'] : []
+  const includeRecords = restoreRemote || state.autoRecordSyncEnabled
+  const includeConversations = restoreRemote || state.autoConversationSyncEnabled
+  if (includeRecords || includeConversations) available.push('tags')
+  if (includeRecords) available.push('records', 'canvases')
+  if (includeConversations) available.push('conversations')
+  if (includeRecords || includeConversations) available.push('dataAssets')
+  if (!restoreRemote && state.autoSettingsSyncEnabled) available.push('settings', 'memories')
+  return { target, workspace, excludeSensitiveConfig, workspaceSupported, available }
+}
+
+function assertPlanConfiguration(plan: PlatformSwitchPlan, current: Awaited<ReturnType<typeof switchConfiguration>>) {
+  if (current.target !== plan.target) throw syncStaleError({ stage: 'validate', path: 'syncTarget', check: 'configuration' })
+  if (current.workspace !== plan.workspace) throw syncStaleError({ stage: 'validate', source: 'local', path: 'workspace', check: 'configuration' })
+  if (current.available.join() !== plan.available.join()) throw syncStaleError({ stage: 'validate', path: 'availableModules', check: 'configuration' })
+  if (current.excludeSensitiveConfig !== (plan.excludeSensitiveConfig !== false)) throw syncStaleError({ stage: 'validate', path: 'excludeSensitiveConfig', check: 'configuration' })
+}
+
+export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgress: OnProgress, reuse?: PlatformSwitchPlan, restoreFiles = reuse?.restoreFiles, trees?: GitTreeCache): Promise<PlatformSwitchPlan> {
+  const restoreRemote = Boolean(restoreFiles)
+  const config = await switchConfiguration(platform, restoreRemote)
+  if (reuse) assertPlanConfiguration(reuse, config)
+  const { target, workspace, excludeSensitiveConfig, workspaceSupported, available } = config
+  const label = reuse?.targetLabel ?? await targetLabel(platform)
   const scanCachePath = reuse?.scanCachePath || `sync-platform-scans/${crypto.randomUUID()}`
   await mkdir(scanCachePath, { baseDir: BaseDirectory.AppData, recursive: true })
   try {
-    const local = await collectLocal(onProgress, true, undefined, excludeSensitiveConfig)
-    const remote = await collectRemote(platform, onProgress, scanCachePath, JSON.stringify([target, workspace]), local, reuse, excludeSensitiveConfig)
+    const local = await collectLocal(onProgress, true, available, excludeSensitiveConfig, restoreFiles)
+    const remote = await collectRemote(platform, onProgress, scanCachePath, JSON.stringify([target, workspace]), local, available, restoreFiles, reuse, excludeSensitiveConfig, trees)
+    excludeIgnoredFiles(local, restoreFiles)
+    keepIgnoredItems(local, remote.snapshot, restoreFiles)
     const localConversationTombstones = await import('@/db/conversation-sync-state').then(module => module.getConversationSyncTombstones())
     // Deletions are compared explicitly, rather than resurrecting deleted objects as "unique" content.
     for (const tombstone of remote.tombstones.filter(item => item.entityType === 'conversation')) {
@@ -714,15 +829,6 @@ export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgre
     for (const purge of remote.purged) {
       if (!remote.snapshot.canvases.some(entry => entry.id === purge.id)) remote.snapshot.canvases.push({ ...await valueEntry(purge.id, `${purge.id} (deleted)`, purge), deleted: true })
     }
-    const state = (await import('@/stores/setting')).default.getState()
-    const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-    const workspaceSupported = platform !== 'cloudFolder' || Boolean(config && supportsCloudFolderWorkspace(config))
-    const available: SwitchModule[] = workspaceSupported ? ['notes', 'assets'] : []
-    if (state.autoRecordSyncEnabled || state.autoConversationSyncEnabled) available.push('tags')
-    if (state.autoRecordSyncEnabled) available.push('records', 'canvases')
-    if (state.autoConversationSyncEnabled) available.push('conversations')
-    if (state.autoRecordSyncEnabled || state.autoConversationSyncEnabled) available.push('dataAssets')
-    if (state.autoSettingsSyncEnabled) available.push('settings', 'memories')
     if (!workspaceSupported) {
       local.notes = []; local.assets = []
     }
@@ -733,7 +839,7 @@ export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgre
     }
     onProgress({ phase: 'compare', kind: 'module', current: 0, total: moduleIds.length })
     const conflicts: SwitchConflict[] = reuse ? reuse.conflicts : []
-    for (const [moduleIndex, moduleId] of (reuse ? [] : moduleIds).entries()) {
+    for (const [moduleIndex, moduleId] of (reuse || restoreRemote ? [] : moduleIds).entries()) {
       onProgress({ phase: 'compare', kind: 'module', module: moduleId, current: moduleIndex, total: moduleIds.length })
       const right = new Map(remote.snapshot[moduleId].map(entry => [entry.id, entry]))
       for (const entry of local[moduleId]) {
@@ -741,8 +847,10 @@ export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgre
         if (other && other.hash !== entry.hash) conflicts.push({ id: `${moduleId}:${entry.id}`, module: moduleId, label: entry.label, local: await preview(entry, platform), remote: await preview(other, platform), allowBoth: !entry.deleted && !other.deleted && (moduleId === 'notes' || moduleId === 'canvases' || moduleId === 'conversations') })
       }
     }
-    return { platform, target, targetLabel: label, workspace, scanCachePath, local, remote: remote.snapshot,
-      modules: available.map(id => summary(local[id], remote.snapshot[id], id)), conflicts, available,
+    return { platform, restoreFiles, target, targetLabel: label, workspace, scanCachePath, local, remote: remote.snapshot,
+      modules: available.map(id => restoreRemote
+        ? summary(local[id].filter(entry => !entry.deleted), remote.snapshot[id].filter(entry => !entry.deleted), id)
+        : summary(local[id], remote.snapshot[id], id)), conflicts, available,
       remoteEmpty: remote.files === 0, remoteFiles: remote.files, remoteInventory: remote.inventory, readSummary: remote.readSummary, remoteDataFiles: remote.rawFiles,
       emptyRemoteFiles: remote.emptyRemoteFiles, unavailableModules: remote.unavailableModules,
       conversationTombstones: remote.tombstones, localConversationTombstones, canvasPurged: remote.purged, remoteTagIdMap: remote.remoteTagIdMap, excludeSensitiveConfig,
@@ -753,21 +861,63 @@ export async function inspectPlatformSwitchPlan(platform: SyncPlatform, onProgre
   }
 }
 
+// A successful scan is necessary but not sufficient. Only the union of
+// independent, live items can run without a decision. Never infer a mirror
+// direction from counts (an empty listing can also be a missing snapshot).
+export function canCombineSwitchPlan(plan: PlatformSwitchPlan) {
+  if (plan.restoreFiles || plan.unavailableModules.length || plan.emptyRemoteFiles.length
+    || plan.conflicts.length || plan.modules.some(row => row.conflicts)
+    || plan.conversationTombstones.length || plan.localConversationTombstones.length || plan.canvasPurged.length
+    || (plan.available.includes('settings') && !plan.excludeSensitiveConfig)) return false
+  const paths = new Map<string, string>()
+  for (const id of plan.available) {
+    for (const entry of [...plan.local[id], ...plan.remote[id]]) {
+      if (entry.deleted || entry.unindexedPath) return false
+      if (entry.value && typeof entry.value === 'object') {
+        const data = entry.value as Record<string, unknown>
+        if (data.deleted || data.deletedAt || data.isDeleted
+          || (Array.isArray(data.messageTombstones) && data.messageTombstones.length)) return false
+      }
+      if (entry.file) {
+        const canonical = entry.id.normalize('NFC').toLowerCase()
+        if (paths.has(canonical) && paths.get(canonical) !== entry.id) return false
+        paths.set(canonical, entry.id)
+      }
+    }
+  }
+  return true
+}
+
 export function platformSwitchImpact(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>) {
-  const n = plan.modules.filter(row => selected.includes(row.id)).reduce((sum, row) => ({ localOnly: sum.localOnly + row.localOnly, remoteOnly: sum.remoteOnly + row.remoteOnly, conflicts: sum.conflicts + row.conflicts }), { localOnly: 0, remoteOnly: 0, conflicts: 0 })
-  let localReplace = 0, remoteReplace = 0, both = 0
-  for (const conflict of plan.conflicts.filter(item => selected.includes(item.module))) {
-    if (resolutions[conflict.id] === 'local') remoteReplace++
-    if (resolutions[conflict.id] === 'remote') localReplace++
-    if (resolutions[conflict.id] === 'both') both++
+  const impact = { localAdd: 0, localReplace: 0, localRemove: 0, remoteAdd: 0, remoteReplace: 0, remoteRemove: 0 }
+  for (const moduleId of selected) {
+    const local = new Map(plan.local[moduleId].map(entry => [entry.id, entry]))
+    const remote = new Map(plan.remote[moduleId].map(entry => [entry.id, entry]))
+    for (const id of new Set([...local.keys(), ...remote.keys()])) {
+      const left = local.get(id)
+      const right = remote.get(id)
+      if (left?.hash === right?.hash) continue
+      const winner = strategy !== 'merge' ? strategy
+        : !left ? 'remote' : !right ? 'local' : resolutions[`${moduleId}:${id}`]
+      const hasLocal = left && !left.deleted
+      const hasRemote = right && !right.deleted
+      if (winner === 'both') {
+        // The remote version is copied to a new ID on each side.
+        impact.localAdd++
+        impact.remoteAdd++
+        impact.remoteReplace++
+      } else if (winner === 'remote') {
+        if (hasRemote && hasLocal) impact.localReplace++
+        else if (hasRemote) impact.localAdd++
+        else if (hasLocal) impact.localRemove++
+      } else if (winner === 'local') {
+        if (hasLocal && hasRemote) impact.remoteReplace++
+        else if (hasLocal) impact.remoteAdd++
+        else if (hasRemote) impact.remoteRemove++
+      }
+    }
   }
-  return {
-    localAdd: strategy === 'local' ? 0 : n.remoteOnly + (strategy === 'merge' ? both : 0),
-    remoteAdd: strategy === 'remote' ? 0 : n.localOnly + (strategy === 'merge' ? both : 0),
-    localReplace: strategy === 'remote' ? n.conflicts : strategy === 'merge' ? localReplace : 0,
-    remoteReplace: strategy === 'local' ? n.conflicts : strategy === 'merge' ? remoteReplace : 0,
-    localRemove: strategy === 'remote' ? n.localOnly : 0, remoteRemove: strategy === 'local' ? n.remoteOnly : 0,
-  }
+  return impact
 }
 
 function resolveSnapshot(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>): Snapshot {
@@ -809,23 +959,34 @@ function resolveSnapshot(plan: PlatformSwitchPlan, strategy: SwitchStrategy, sel
   return result
 }
 
-function inventoryFingerprint(files: RemoteInventoryEntry[]) {
-  return stableSyncValue(files.map(file => [file.scope, file.path, normalizeRemoteVersion(file.sha) || file.sha, file.size ?? null])
-    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))))
+function assertSwitchInventory(before: RemoteInventoryEntry[], after: RemoteInventoryEntry[]) {
+  const key = (file: RemoteInventoryEntry) => `${file.scope}:${file.path}`
+  const remaining = new Map(before.map(file => [key(file), file]))
+  const unchanged = remaining.size === before.length && before.length === after.length && after.every(file => {
+    const id = key(file)
+    const previous = remaining.get(id)
+    return previous && (previous.size ?? null) === (file.size ?? null)
+      && (normalizeRemoteVersion(previous.sha) || previous.sha) === (normalizeRemoteVersion(file.sha) || file.sha)
+      && remaining.delete(id)
+  })
+  if (!unchanged) throw syncStaleError(inventoryDifference(before, after, 'validate') || { stage: 'validate', source: 'remote', check: 'inventory' })
 }
 
 /** Recheck identities and bytes immediately before writing; stale previews never execute. */
-export async function revalidatePlatformSwitchPlan(plan: PlatformSwitchPlan, onProgress: OnProgress) {
-  const fresh = await withSwitchStaleContext(() => inspectPlatformSwitchPlan(plan.platform, value => onProgress({ ...value, phase: 'validate' }), plan), { stage: 'validate' })
+export async function revalidatePlatformSwitchPlan(plan: PlatformSwitchPlan, onProgress: OnProgress, trees?: GitTreeCache) {
+  const fresh = await withSwitchStaleContext(() => inspectPlatformSwitchPlan(plan.platform, value => onProgress({ ...value, phase: 'validate' }), plan, plan.restoreFiles, trees), { stage: 'validate' })
+  excludeIgnoredFiles(plan.local, plan.restoreFiles)
+  excludeIgnoredFiles(plan.remote, plan.restoreFiles)
+  keepIgnoredItems(plan.local, plan.remote, plan.restoreFiles)
+  plan.remoteDataFiles = plan.remoteDataFiles.filter(entry => !plan.restoreFiles?.ignored.has(entry.id))
   const fingerprint = (snapshot: Snapshot) => stableSyncValue(moduleIds.map(id => [id, snapshot[id].map(entry => [entry.id, entry.hash]).sort()]))
-  // Keep the same comparisons and order, but identify the first changed entry.
-  // Target identities can contain credentials; report only safe config names.
-  if (fresh.target !== plan.target) throw syncStaleError({ stage: 'validate', path: 'syncTarget', check: 'configuration' })
-  if (fresh.workspace !== plan.workspace) throw syncStaleError({ stage: 'validate', source: 'local', path: 'workspace', check: 'configuration' })
-  if (fresh.available.join() !== plan.available.join()) throw syncStaleError({ stage: 'validate', path: 'availableModules', check: 'configuration' })
-  if ((fresh.excludeSensitiveConfig !== false) !== (plan.excludeSensitiveConfig !== false)) throw syncStaleError({ stage: 'validate', path: 'excludeSensitiveConfig', check: 'configuration' })
-  if (inventoryFingerprint(fresh.remoteInventory) !== inventoryFingerprint(plan.remoteInventory)) {
-    throw syncStaleError(inventoryDifference(plan.remoteInventory, fresh.remoteInventory, 'validate') || { stage: 'validate', source: 'remote', check: 'inventory' })
+  if (stableSyncValue([fresh.unavailableModules, fresh.conversationTombstones, fresh.localConversationTombstones, fresh.canvasPurged])
+    !== stableSyncValue([plan.unavailableModules, plan.conversationTombstones, plan.localConversationTombstones, plan.canvasPurged])) {
+    throw syncStaleError({ stage: 'validate', path: 'syncSnapshot', check: 'content' })
+  }
+  if (plan.restoreFiles) {
+    const included = (entry: RemoteInventoryEntry) => !plan.restoreFiles?.ignored.has(entry.path)
+    assertSwitchInventory(plan.remoteInventory.filter(included), fresh.remoteInventory.filter(included))
   }
   for (const source of ['local', 'remote'] as const) {
     if (fingerprint(fresh[source]) !== fingerprint(plan[source])) {
@@ -839,9 +1000,11 @@ export async function revalidatePlatformSwitchPlan(plan: PlatformSwitchPlan, onP
   if (stableSyncValue(fresh.remoteDataFiles.map(entry => [entry.id, entry.hash]).sort()) !== stableSyncValue(plan.remoteDataFiles.map(entry => [entry.id, entry.hash]).sort())) {
     throw syncStaleError(entryDifference(plan.remoteDataFiles, fresh.remoteDataFiles, { stage: 'validate', source: 'remote' }) || { stage: 'validate', source: 'remote', path: 'data', check: 'content' })
   }
+  assertPlanConfiguration(plan, await switchConfiguration(plan.platform, Boolean(plan.restoreFiles)))
 }
 
 export async function backupPlatformSwitchPlan(plan: PlatformSwitchPlan, onProgress: OnProgress) {
+  assertPlanConfiguration(plan, await switchConfiguration(plan.platform, Boolean(plan.restoreFiles)))
   const path = `sync-platform-backups/${Date.now()}-${crypto.randomUUID()}`
   // The caller holds this lease through execution and recovery persistence,
   // including the window before the new path appears in the recovery marker.
@@ -852,20 +1015,31 @@ export async function backupPlatformSwitchPlan(plan: PlatformSwitchPlan, onProgr
     const groups = new Map<string, SnapshotEntry[]>()
     for (const entry of files) groups.set(entry.hash, [...(groups.get(entry.hash) || []), entry])
     await mapSwitchEntries([...groups.values()], entries => ({ path: entries[0].id, fileSize: entries[0].size, source: entries[0].file?.source === 'remote' ? 'remote' : 'local' }), async (entries, index) => {
-      const entry = entries[0]
-      const context: SyncStaleDetails = { stage: 'backup', source: entry.file?.source === 'remote' ? 'remote' : 'local', path: scopedStalePath(entry.id, entry.file?.scope) }
-      const bytes = await withSwitchStaleContext(() => readEntry(entry, plan.platform), context)
-      const actualHash = await hash(bytes)
-      if (actualHash !== entry.hash) throw syncStaleError({
-        ...context, check: 'content', expected: { sha: entry.hash, size: entry.size, exists: true },
-        actual: { sha: actualHash, size: bytes.length, exists: true },
-      })
-      const backup = `${path}/${index}.bin`
-      await writeFile(backup, bytes, { baseDir: BaseDirectory.AppData })
-      for (const entry of entries) { entry.backup = backup; delete entry.cachedContent }
+      // Identical files share a backup. A skipped source cannot exclude
+      // another file with the same hash, so try the next source in the group.
+      for (const entry of entries) {
+        const context: SyncStaleDetails = { stage: 'backup', source: entry.file?.source === 'remote' ? 'remote' : 'local', path: scopedStalePath(entry.id, entry.file?.scope) }
+        const canSkip = entry.file?.scope === 'workspace' || entry.id.startsWith('.data/assets/')
+        const bytes = await restoreFile(canSkip ? plan.restoreFiles : undefined, entry.id, async () => {
+          const content = await withSwitchStaleContext(() => readEntry(entry, plan.platform), context)
+          const actualHash = await hash(content)
+          if (actualHash !== entry.hash) throw syncStaleError({
+            ...context, check: 'content', expected: { sha: entry.hash, size: entry.size, exists: true },
+            actual: { sha: actualHash, size: content.length, exists: true },
+          })
+          return content
+        })
+        if (!bytes) continue
+        const backup = `${path}/${index}.bin`
+        await writeFile(backup, bytes, { baseDir: BaseDirectory.AppData })
+        for (const item of entries) { item.backup = backup; delete item.cachedContent }
+        break
+      }
     }, onProgress, 'backup')
-    const { target: _target, scanCachePath: _scanCachePath, ...manifest } = plan
-    void _target; void _scanCachePath
+    excludeIgnoredFiles(plan.local, plan.restoreFiles)
+    excludeIgnoredFiles(plan.remote, plan.restoreFiles)
+    const { target: _target, scanCachePath: _scanCachePath, restoreFiles: _session, ...manifest } = plan
+    void _target; void _scanCachePath; void _session
     await writeFile(`${path}/manifest.json`, encoder.encode(JSON.stringify({ ...manifest, backupPath: path, version: 1 })), { baseDir: BaseDirectory.AppData })
     await openSwitchJournal(path, plan.workspace)
     plan.backupPath = path
@@ -932,13 +1106,19 @@ async function applyLocalData(snapshot: Snapshot, selected: SwitchModule[], tomb
   }
 }
 
-async function wireFiles(snapshot: Snapshot, selected: SwitchModule[], plan: PlatformSwitchPlan) {
+interface WireFile {
+  hash: string
+  size: number
+  // Unchanged remote JSON retains its original bytes and needs no upload.
+  bytes?: Uint8Array
+}
+
+async function wireFiles(snapshot: Snapshot, selected: SwitchModule[], plan: PlatformSwitchPlan, originals: Map<string, SnapshotEntry>) {
   const files = new Map<string, Uint8Array>()
   const put = (path: string, value: unknown) => files.set(path, encoder.encode(JSON.stringify(value)))
-  if (selected.includes('records')) put('.data/marks.json', snapshot.records.map(entry => entry.value))
   const tagProjection = selected.includes('tags')
     ? projectConversationTagsForRemote(snapshot.tags.map(entry => entry.value) as Tag[],
-      plan.remoteDataFiles.find(entry => entry.id === '.data/tags.json')?.value as Tag[] || [], plan.remoteTagIdMap || {}, selected.includes('records')) : null
+      originals.get('.data/tags.json')?.value as Tag[] || [], plan.remoteTagIdMap || {}, selected.includes('records')) : null
   if (selected.includes('records') && tagProjection) put('.data/marks.json', (snapshot.records.map(entry => entry.value) as Mark[]).map(mark => ({
     ...mark, tagId: tagProjection.localToRemote[String(mark.tagId)],
     tagIds: mark.tagIds?.map(id => tagProjection.localToRemote[String(id)]),
@@ -963,9 +1143,13 @@ async function wireFiles(snapshot: Snapshot, selected: SwitchModule[], plan: Pla
     for (const item of items) put(`.data/conversations/items/${safePath(item.syncId)}.json`, item)
     put(CONVERSATION_SYNC_INDEX_PATH, { format: 'notegen-conversations-index', version: 1, updatedAt: Date.now(), deleted: plan.conversationTombstones.filter(entry => !items.some(item => item.syncId === entry.syncId)), conversations: items.map(conversationSyncIndexEntry) })
   }
+  const wires = new Map<string, WireFile>()
   for (const [path, bytes] of files) {
-    const old = plan.remoteDataFiles.find(entry => entry.id === path)
-    if (!old?.value) continue
+    const old = originals.get(path)
+    if (!old?.value) {
+      wires.set(path, { bytes, size: bytes.length, hash: await hash(bytes) })
+      continue
+    }
     const value = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>
     const stripIndexClock = (item: unknown) => {
       if (![CANVAS_SYNC_PATH, CONVERSATION_SYNC_INDEX_PATH].includes(path)) return item
@@ -974,10 +1158,14 @@ async function wireFiles(snapshot: Snapshot, selected: SwitchModule[], plan: Pla
       return rest
     }
     if (stableSyncValue(stripIndexClock(value)) === stableSyncValue(stripIndexClock(old.value))) {
-      files.set(path, await readEntry(old, plan.platform))
+      // The scan hashed the raw file before parsing. Keep its exact digest,
+      // including formatting, for the final independent remote check.
+      wires.set(path, { hash: old.hash, size: old.size })
+    } else {
+      wires.set(path, { bytes, size: bytes.length, hash: await hash(bytes) })
     }
   }
-  return files
+  return wires
 }
 
 function switchConversationTombstones(plan: PlatformSwitchPlan, strategy: SwitchStrategy, resolved: Snapshot) {
@@ -986,9 +1174,42 @@ function switchConversationTombstones(plan: PlatformSwitchPlan, strategy: Switch
   return chosen.filter(entry => !active.has(entry.syncId))
 }
 
+function retainRemoteConversationImages(plan: PlatformSwitchPlan, resolved: Snapshot, strategy: SwitchStrategy) {
+  const localPaths = new Set(plan.local.dataAssets.map(entry => entry.id))
+  const remoteFiles = new Map(plan.remote.dataAssets.map(entry => [entry.id, entry]))
+  const references = new Set(resolved.conversations.flatMap(entry => entry.side === 'local'
+    ? (entry.value as ConversationSyncItem).messages.flatMap(getMessageImageReferences) : []))
+  for (const reference of references) {
+    const filename = reference.split('/').pop()!
+    const path = `.data/assets/conversations/${filename}`
+    if (localPaths.has(path)) continue
+    const remote = remoteFiles.get(path)
+    if (!remote) throw new Error(`SYNC_CONVERSATION_MISSING: ${path}`)
+    if (remote.hash !== filename.split('.')[0].toLowerCase()) throw new Error('Invalid conversation image content')
+    // Merge already includes remote-only files. An upload must also retain
+    // this referenced file instead of deleting the only verified copy.
+    if (strategy === 'local') resolved.dataAssets.push(remote)
+  }
+}
+
 export async function preparePlatformSwitchDecision(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>) {
-  if (strategy === 'remote' && plan.unavailableModules.some(module => selected.includes(module))) throw new Error('SYNC_SWITCH_UNAVAILABLE_REMOTE_DATA')
+  return (await buildPlatformSwitchDecision(plan, strategy, selected, resolutions)).resolved
+}
+
+async function buildPlatformSwitchDecision(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>) {
+  if (strategy !== 'local' && plan.unavailableModules.some(module => selected.includes(module))) throw new Error('SYNC_SWITCH_UNAVAILABLE_REMOTE_DATA')
   const resolved = resolveSnapshot(plan, strategy, selected, resolutions)
+  if (strategy !== 'remote' && selected.includes('conversations') && selected.includes('dataAssets')) {
+    retainRemoteConversationImages(plan, resolved, strategy)
+  }
+  // Only adjust the desired copies. Keep the scan, backup and rollback hashes intact.
+  if (strategy !== 'remote' && selected.includes('tags')) {
+    const local = createSyncTagResolver(plan.local.tags.map(entry => entry.value as Tag))
+    resolved.records = resolved.records.map(entry => entry.side === 'local'
+      ? { ...entry, value: local.record(entry.value as Mark) } : entry)
+    resolved.conversations = resolved.conversations.map(entry => entry.side === 'local'
+      ? { ...entry, value: local.conversation(entry.value as ConversationSyncItem) } : entry)
+  }
   if (selected.includes('tags') && !selected.includes('conversations')) {
     // Replacing records must retain labels still used by local conversations
     // whose synchronization was not selected.
@@ -1067,49 +1288,64 @@ export async function preparePlatformSwitchDecision(plan: PlatformSwitchPlan, st
     const policy = resolved.memories.find(entry => entry.id === '__policy__')?.value || (await import('@/db/memories').then(module => module.getMemorySyncData())).policy
     if (!parseMemorySyncData(JSON.stringify({ schemaVersion: 1, policy, memories: resolved.memories.filter(entry => entry.id !== '__policy__').map(entry => entry.value) }))) throw new Error('Invalid memory snapshot')
   }
+  const tombstones = switchConversationTombstones(plan, strategy, resolved)
+  const originals = new Map(plan.remoteDataFiles.map(entry => [entry.id, entry]))
+  const wires = strategy === 'remote' ? new Map<string, WireFile>()
+    : await wireFiles(resolved, selected, { ...plan, conversationTombstones: tombstones }, originals)
   if (strategy !== 'remote') {
     const touched: SnapshotEntry[] = []
     let creates = false
     for (const moduleId of selected) {
+      const remaining = new Map(plan.remote[moduleId].filter(entry => entry.file).map(entry => [entry.id, entry]))
       for (const entry of resolved[moduleId].filter(entry => entry.file)) {
-        const old = plan.remote[moduleId].find(old => old.id === entry.id)
+        const old = remaining.get(entry.id)
+        remaining.delete(entry.id)
         if (old?.hash === entry.hash) continue
         if (old) touched.push(old); else creates = true
       }
-      if (strategy === 'local') touched.push(...plan.remote[moduleId].filter(entry => entry.file && !resolved[moduleId].some(item => item.id === entry.id)))
+      if (strategy === 'local') for (const entry of remaining.values()) touched.push(entry)
     }
-    for (const [path, bytes] of await wireFiles(resolved, selected, { ...plan, conversationTombstones: switchConversationTombstones(plan, strategy, resolved) })) {
-      const old = plan.remoteDataFiles.find(entry => entry.id === path)
-      const listed = plan.remoteInventory.find(file => file.scope === 'data' && file.path === path)
+    const listedData = new Map(plan.remoteInventory.filter(file => file.scope === 'data').map(file => [file.path, file]))
+    for (const [path, wire] of wires) {
+      const old = originals.get(path)
+      const listed = listedData.get(path)
       if (!old && listed) throw syncStaleError({
         stage: 'validate', source: 'remote', path: scopedStalePath(path, 'data'), check: 'inventory',
         expected: { exists: false }, actual: { sha: diagnosticVersion(listed.sha), size: listed.size, exists: true },
       })
-      if (old?.hash === await hash(bytes)) continue
+      if (old?.hash === wire.hash) continue
       if (old) touched.push(old); else creates = true
     }
     if (creates || touched.length) {
       if (plan.platform === 'cloudFolder' && (await (await Store.load('store.json')).get<CloudFolderConfig>('cloudFolderSyncConfig'))?.provider !== 'oneDrive') throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
-      const meta = plan.remoteDataFiles.find(entry => entry.id === '.data/meta.json')
+      const meta = originals.get('.data/meta.json')
       if (meta) touched.push(meta)
       if (touched.some(entry => !normalizeRemoteVersion(entry.remoteVersion))) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
     }
   }
-  return resolved
+  return { resolved, tombstones, originals, wires }
 }
 
-export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>, onProgress: OnProgress) {
+export class SwitchFileBatchError extends Error {
+  constructor(readonly failures: Array<{ path: string; reason: string }>) {
+    super('SYNC_SWITCH_FILE_BATCH_FAILED')
+  }
+}
+
+export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strategy: SwitchStrategy, selected: SwitchModule[], resolutions: Record<string, SwitchResolution>, onProgress: OnProgress, trees?: GitTreeCache) {
   const targetPlatform = plan.platform
+  const { default: useSettingStore } = await import('@/stores/setting')
+  const files = plan.restoreFiles
+  if (files && strategy !== 'remote') throw new Error('Invalid remote restore strategy')
   if (targetPlatform === 'local' || targetPlatform === 'selfHosted') throw new Error('Unsupported platform switch plan')
   if (!plan.backupPath) throw new Error('A recoverable backup is required')
   if (await targetIdentity(plan.platform) !== plan.target) throw syncStaleError({ stage: 'apply', path: 'syncTarget', check: 'configuration' })
-  const resolved = await preparePlatformSwitchDecision(plan, strategy, selected, resolutions)
+  const { resolved, tombstones, originals, wires } = await buildPlatformSwitchDecision(plan, strategy, selected, resolutions)
   const allFiles = selected.flatMap(id => resolved[id].filter(entry => entry.file))
-  const tombstones = switchConversationTombstones(plan, strategy, resolved)
-  const effectivePlan = { ...plan, conversationTombstones: tombstones }
-  const wires = await wireFiles(resolved, selected, effectivePlan)
   const expectedInventory = new Map<string, RemoteInventoryEntry>(plan.remoteInventory.map(file => [`${file.scope}:${file.path}`, file]))
   const remoteWrites = new Set<string>()
+  const uploadedBlobs = new Map<string, { version: string; hash: string; size: number }>()
+  const gitTarget = ['github', 'gitee', 'gitlab', 'gitea'].includes(targetPlatform)
   const assertRemoteAbsent = async (path: string, scope: RemoteRepositoryScope) => {
     const context: SyncStaleDetails = { stage: 'apply', source: 'remote', path: scopedStalePath(path, scope), check: 'inventory', expected: { exists: false } }
     const metadata = await withSwitchStaleContext(() => getRemoteFileMetadata(path, scope, plan.platform), context)
@@ -1122,7 +1358,7 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
   }
   const journal = await openSwitchJournal(plan.backupPath, plan.workspace, await readSwitchJournal(plan.backupPath))
   const applyMutation = async <T>(operation: Omit<SwitchJournalOperation, 'id' | 'completed'>, task: () => Promise<T>) => {
-    const report = () => onProgress({ phase: 'apply', source: operation.side, path: operation.path, current, total })
+    const report = () => reportApply(operation.path, operation.side)
     // Cancellation stops between complete journaled units, never inside a
     // database transaction, file replacement or in-flight conditional request.
     report()
@@ -1140,43 +1376,69 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
     return { version }
   }
   const writeRemote = async (path: string, bytes: Uint8Array, scope: RemoteRepositoryScope, old?: SnapshotEntry) => {
-    onProgress({ phase: 'apply', source: 'remote', kind: 'file', path, current, total })
-    await applyMutation({ side: 'remote', action: 'write', path, scope, before: old?.hash, after: await hash(bytes) },
+    reportApply(path, 'remote')
+    const digest = await hash(bytes)
+    const version = gitTarget ? await gitBlobVersion(bytes, old?.remoteVersion?.length === 64 ? 64 : 40) : undefined
+    await applyMutation({ side: 'remote', action: 'write', path, scope, before: old?.hash, after: digest },
       () => withSwitchStaleContext(() => uploadRemoteBytes(path, bytes, `Switch sync platform: ${path}`, getRemoteContentType(path), scope, conditionFor(old), targetPlatform), {
         stage: 'apply', source: 'remote', path: scopedStalePath(path, scope), check: 'version',
         expected: { sha: diagnosticVersion(old?.remoteVersion), size: old?.size, exists: Boolean(old) },
       }))
     recordRemoteWrite(path, scope)
+    if (version) uploadedBlobs.set(`${scope}:${path}`, { version, hash: digest, size: bytes.length })
+    return digest
   }
-  const total = allFiles.length + wires.size
-  let current = 0
-  // Assets are published before any documents or indexes that reference them.
-  for (const entry of [...allFiles].sort((a, b) => Number(/\.md$/i.test(a.id)) - Number(/\.md$/i.test(b.id)))) {
-    onProgress({ phase: 'apply', path: entry.id, current: current++, total })
+  const indexFiles = (snapshot: Snapshot) => new Map(selected.flatMap(id =>
+    snapshot[id].flatMap(entry => entry.file ? [[`${entry.file.scope}:${entry.id}`, entry] as const] : [])))
+  const localFiles = indexFiles(plan.local)
+  const remoteFiles = indexFiles(plan.remote)
+  const localModules = strategy === 'local' ? [] : selected.filter(id => !['notes', 'assets', 'dataAssets'].includes(id)
+    && (id !== 'tags' || !selected.includes('records')))
+    .sort((a, b) => (a === 'tags' ? 0 : a === 'records' ? 1 : 2) - (b === 'tags' ? 0 : b === 'records' ? 1 : 2))
+  const destination = strategy === 'local' ? plan.remote : plan.local
+  const keptFiles = new Set(allFiles.map(entry => `${entry.file!.scope}:${entry.id}`))
+  const removals = strategy === 'merge' ? [] : selected.flatMap(id => destination[id].filter(entry =>
+    entry.file && !keptFiles.has(`${entry.file.scope}:${entry.id}`)))
+  const total = allFiles.length + wires.size + localModules.length + removals.length
+  const plannedBytes = (entry: SnapshotEntry) => {
+    const key = `${entry.file!.scope}:${entry.id}` as const
+    const transfer = planFileTransfer(strategy, entry.hash, localFiles.get(key)?.hash, remoteFiles.get(key)?.hash)
+    return transfer.writeLocal || transfer.writeRemote ? entry.size : 0
+  }
+  const totalBytes = allFiles.reduce((sum, file) => sum + plannedBytes(file), 0)
+    + [...wires].reduce((sum, [path, wire]) => sum + (wire.bytes && originals.get(path)?.hash !== wire.hash ? wire.size : 0), 0)
+  let current = 0, processedBytes = 0
+  // Report completed units only. Journal callbacks can run several times
+  // per unit, including while the network request is still in flight.
+  const reportApply = (path: string, source?: SwitchOperationProgress['source'], module?: SwitchModule) =>
+    onProgress({ phase: 'apply', kind: 'item', source, module, path, current, total, processedBytes, totalBytes })
+  const transferFile = async (entry: SnapshotEntry) => {
     const scope = entry.file!.scope
-    const oldRemote = selected.flatMap(id => plan.remote[id]).find(old => old.id === entry.id && old.file?.scope === scope)
-    const oldLocal = selected.flatMap(id => plan.local[id]).find(old => old.id === entry.id && old.file?.scope === scope)
-    if (oldRemote?.hash === entry.hash && (strategy === 'local' || oldLocal?.hash === entry.hash)) continue
+    const key = `${scope}:${entry.id}` as const
+    const oldRemote = remoteFiles.get(key)
+    const oldLocal = localFiles.get(key)
+    const transfer = planFileTransfer(strategy, entry.hash, oldLocal?.hash, oldRemote?.hash)
+    if (!transfer.writeLocal && !transfer.writeRemote) return
     if (oldRemote && (strategy === 'remote' || oldRemote.hash === entry.hash)) await assertRemoteEntryUnchanged(oldRemote, plan.platform)
     const bytes = await withSwitchStaleContext(() => readEntry(entry, plan.platform), {
       stage: 'apply', source: entry.file!.source === 'remote' ? 'remote' : 'local', path: scopedStalePath(entry.id, scope),
     })
-    if (strategy !== 'remote' && oldRemote?.hash !== entry.hash) {
+    if (transfer.writeRemote) {
       if (!oldRemote) await assertRemoteAbsent(entry.id, scope)
       await writeRemote(entry.id, bytes, scope, oldRemote)
     }
-    if (strategy !== 'local') {
+    if (transfer.writeLocal) {
       if (scope === 'workspace') {
         const article = (await import('@/stores/article')).default.getState()
         if (!await prepareActiveEditorPathMutationDurably(article.activeFilePath, [entry.id])) throw new Error('SYNC_SWITCH_EDITOR_BUSY')
-        const original = plan.local.notes.concat(plan.local.assets).find(old => old.id === entry.id)
-        if (original) {
-          const currentBytes = await readEntry({ ...original, backup: undefined })
-          const currentHash = await hash(currentBytes)
+        const original = oldLocal
+        const previous = original ? await readEntry({ ...original, backup: undefined }) : null
+        if (original && previous) {
+          const currentHash = await hash(previous)
           if (currentHash !== original.hash) throw syncStaleError({
             stage: 'apply', source: 'local', path: scopedStalePath(entry.id, scope), check: 'content',
             expected: { sha: original.hash, size: original.size, exists: true },
-            actual: { sha: currentHash, size: currentBytes.length, exists: true },
+            actual: { sha: currentHash, size: previous.length, exists: true },
           })
         }
         if (!original) {
@@ -1186,16 +1448,20 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
           })
         }
         markEditorPathMutation(entry.id)
-        await applyMutation({ side: 'local', action: 'write', path: entry.id, scope, before: original?.hash, after: entry.hash }, () => saveLocalBytes(entry.id, bytes, { platform: targetPlatform }))
+        await applyMutation({ side: 'local', action: 'write', path: entry.id, scope, before: original?.hash, after: entry.hash }, () => saveLocalBytes(entry.id, bytes, {
+          platform: targetPlatform, previous,
+          isCurrent: () => useSettingStore.getState().workspacePath === plan.workspace,
+        }))
         markEditorPathMutation(entry.id)
         if (/\.md$/i.test(entry.id)) emitter.emit('sync-content-updated', { path: entry.id, content: decoder.decode(bytes) })
       }
       else {
         const path = entry.file!.localPath || (entry.id.startsWith('.data/assets/records/') ? entry.id.slice('.data/assets/records/'.length) : `conversation-assets/${entry.id.split('/').pop()}`)
         safePath(path)
+        const old = oldLocal
+        let currentBytes: Uint8Array | null = null
         if (await exists(path, { baseDir: BaseDirectory.AppData })) {
-          const old = plan.local.dataAssets.find(item => item.id === entry.id)
-          const currentBytes = await readFile(path, { baseDir: BaseDirectory.AppData })
+          currentBytes = await readFile(path, { baseDir: BaseDirectory.AppData })
           const currentHash = await hash(currentBytes)
           if (currentHash !== (old?.hash || entry.hash)) throw syncStaleError({
             stage: 'apply', source: 'local', path: scopedStalePath(path, scope), check: 'content',
@@ -1203,21 +1469,53 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
             actual: { sha: currentHash, size: currentBytes.length, exists: true },
           })
         }
-        await mkdir(path.split('/').slice(0, -1).join('/'), { baseDir: BaseDirectory.AppData, recursive: true })
-        const old = plan.local.dataAssets.find(item => item.id === entry.id)
-        await applyMutation({ side: 'local', action: 'write', path, scope, before: old?.hash, after: entry.hash }, () => writeFile(path, bytes, { baseDir: BaseDirectory.AppData }))
+        const parent = path.split('/').slice(0, -1).join('/')
+        if (parent) await mkdir(parent, { baseDir: BaseDirectory.AppData, recursive: true })
+        await applyMutation({ side: 'local', action: 'write', path, scope, before: old?.hash, after: entry.hash }, async () => {
+          await replaceSyncSnapshot(await appDataDir(), path, currentBytes, bytes, () => useSettingStore.getState().workspacePath === plan.workspace)
+        })
       }
     }
   }
+  const failures: SwitchFileBatchError['failures'] = []
+  // Publish assets first, then both copies of each preserved note before
+  // allowing its original remote path to be replaced. A copy failure is fatal.
+  const priority = (entry: SnapshotEntry) => !/\.md$/i.test(entry.id) ? 0
+    : entry.file?.path !== entry.id ? 1 : 2
+  for (const entry of [...allFiles].sort((a, b) => priority(a) - priority(b))) {
+    reportApply(entry.id)
+    try {
+      await restoreFile(files, entry.id, () => transferFile(entry))
+      processedBytes += plannedBytes(entry)
+      current++
+    } catch (error) {
+      // Only independent workspace documents can continue. Never advance
+      // dependent indexes, deletions, or the primary provider on partial work.
+      const message = error instanceof Error ? error.message : String(error)
+      if (files || strategy !== 'merge' || entry.file?.path !== entry.id
+        || (localFiles.has(`workspace:${entry.id}`) && remoteFiles.has(`workspace:${entry.id}`))
+        || entry.file?.scope !== 'workspace' || !/\.md$/i.test(entry.id)
+        || error instanceof SwitchJournalPersistenceError || isSyncStaleError(error)
+        || classifySyncFailure(error) !== 'unknown'
+        || /SYNC_|HTTP (401|403|429)|ENOSPC|no space|quota|cancel|unauthori[sz]ed|permission|forbidden/i.test(message)) throw error
+      failures.push({ path: entry.id, reason: sanitizeSyncErrorMessage(error) })
+    }
+  }
+  if (failures.length) {
+    await journal.status('partial')
+    throw new SwitchFileBatchError(failures)
+  }
   if (strategy !== 'local') {
-    const localModules = selected.filter(id => !['notes', 'assets', 'dataAssets'].includes(id)
-      && (id !== 'tags' || !selected.includes('records')))
-      .sort((a, b) => (a === 'tags' ? 0 : a === 'records' ? 1 : 2) - (b === 'tags' ? 0 : b === 'records' ? 1 : 2))
-    for (const [moduleIndex, moduleId] of localModules.entries()) {
+    for (const moduleId of localModules) {
       const group: SwitchModule[] = moduleId === 'records' ? ['records', 'tags'] : [moduleId]
       const snapshotHash = (snapshot: Snapshot) => stableSyncValue(group.map(id => [id, snapshot[id].filter(entry => !entry.deleted).map(entry => [entry.id, entry.hash]).sort()]))
-      if (snapshotHash(plan.local) === snapshotHash(resolved)) continue
-      onProgress({ phase: 'apply', source: 'local', kind: 'module', module: moduleId, current: moduleIndex, total: localModules.length })
+      const replaceDeletions = strategy === 'remote' && moduleId === 'conversations'
+        && stableSyncValue(plan.localConversationTombstones) !== stableSyncValue(tombstones)
+      if (!replaceDeletions && snapshotHash(plan.local) === snapshotHash(resolved)) {
+        current++
+        continue
+      }
+      reportApply(moduleId, 'local', moduleId)
       // Recheck the local domain immediately before replacing it.
       const local = await collectLocal(() => {}, false, group, plan.excludeSensitiveConfig !== false)
       if (snapshotHash(local) !== snapshotHash(plan.local)) {
@@ -1226,21 +1524,23 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
       }
       await applyMutation({ side: 'local', action: 'module', path: moduleId, before: snapshotHash(plan.local), after: snapshotHash(resolved) },
         () => applyLocalData(resolved, group, tombstones, plan.excludeSensitiveConfig !== false))
+      current++
     }
   }
-  if (strategy !== 'remote') for (const [path, bytes] of wires) {
-    onProgress({ phase: 'apply', path, current: current++, total })
-    const old = plan.remoteDataFiles.find(entry => entry.id === path)
-    if (!old || old.hash !== await hash(bytes)) {
+  if (strategy !== 'remote') for (const [path, wire] of wires) {
+    reportApply(path)
+    const old = originals.get(path)
+    if (wire.bytes && old?.hash !== wire.hash) {
       if (!old) await assertRemoteAbsent(path, 'data')
-      await writeRemote(path, bytes, 'data', old)
+      await writeRemote(path, wire.bytes, 'data', old)
+      processedBytes += wire.size
     }
+    current++
   }
   // One-sided modes mirror the selected workspace scope. Every removed byte is backed up.
   if (strategy !== 'merge') {
-    const destination = strategy === 'local' ? plan.remote : plan.local
-    for (const moduleId of selected) for (const entry of destination[moduleId]) {
-      if (!entry.file || resolved[moduleId].some(item => item.id === entry.id)) continue
+    for (const entry of removals) {
+      if (!entry.file) continue
       if (strategy === 'local') {
         await applyMutation({ side: 'remote', action: 'delete', path: entry.id, scope: entry.file.scope, before: entry.hash }, async () => {
           if (!await withSwitchStaleContext(() => deleteRemoteFile(entry.id, entry.file!.scope, conditionFor(entry), targetPlatform), {
@@ -1251,22 +1551,25 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
         expectedInventory.delete(`${entry.file.scope}:${entry.id}`)
         remoteWrites.add(`${entry.file.scope}:${entry.id}`)
       } else if (entry.file.scope === 'workspace') {
-        const article = (await import('@/stores/article')).default.getState()
-        if (!await prepareActiveEditorPathMutationDurably(article.activeFilePath, [entry.id])) throw new Error('SYNC_SWITCH_EDITOR_BUSY')
-        const currentBytes = await readEntry({ ...entry, backup: undefined })
-        const currentHash = await hash(currentBytes)
-        if (currentHash !== entry.hash) throw syncStaleError({
-          stage: 'apply', source: 'local', path: scopedStalePath(entry.id, entry.file.scope), check: 'content',
-          expected: { sha: entry.hash, size: entry.size, exists: true },
-          actual: { sha: currentHash, size: currentBytes.length, exists: true },
+        await restoreFile(files, entry.id, async () => {
+          const article = (await import('@/stores/article')).default.getState()
+          if (!await prepareActiveEditorPathMutationDurably(article.activeFilePath, [entry.id])) throw new Error('SYNC_SWITCH_EDITOR_BUSY')
+          const currentBytes = await readEntry({ ...entry, backup: undefined })
+          const currentHash = await hash(currentBytes)
+          if (currentHash !== entry.hash) throw syncStaleError({
+            stage: 'apply', source: 'local', path: scopedStalePath(entry.id, 'workspace'), check: 'content',
+            expected: { sha: entry.hash, size: entry.size, exists: true },
+            actual: { sha: currentHash, size: currentBytes.length, exists: true },
+          })
+          const options = await getFilePathOptions(entry.id)
+          markEditorPathMutation(entry.id)
+          await applyMutation({ side: 'local', action: 'delete', path: entry.id, scope: 'workspace', before: entry.hash }, async () => {
+            if (options.baseDir) await remove(options.path, { baseDir: options.baseDir }); else await remove(options.path)
+          })
+          await article.cleanTabsByDeletedFile(entry.id)
         })
-        const options = await getFilePathOptions(entry.id)
-        markEditorPathMutation(entry.id)
-        await applyMutation({ side: 'local', action: 'delete', path: entry.id, scope: 'workspace', before: entry.hash }, async () => {
-          if (options.baseDir) await remove(options.path, { baseDir: options.baseDir }); else await remove(options.path)
-        })
-        await article.cleanTabsByDeletedFile(entry.id)
       }
+      current++
       // Orphaned AppData assets are retained locally for recovery, outside the active snapshot.
     }
   }
@@ -1274,27 +1577,27 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
   if (selected.includes('records')) domains.push('records')
   if (selected.includes('settings')) domains.push('settings')
   if (selected.includes('conversations')) domains.push('conversations')
-  const changedDomains = domains.filter(domain => [...remoteWrites].some(key => {
-    if (!key.startsWith('data:')) return false
-    const path = key.slice('data:'.length)
-    if (domain === 'records') return path === '.data/marks.json' || path === '.data/tags.json' || path.startsWith('.data/canvases/') || path.startsWith('.data/assets/records/')
-    if (domain === 'settings') return path === '.data/settings.json' || path === '.data/memories.json'
-    return path.startsWith('.data/conversations/') || path.startsWith('.data/assets/conversations/')
-  }))
+  const changedDomains = domains.filter(domain => [...remoteWrites].some(key =>
+    key.startsWith('data:') && dataDomainForPath(key.slice('data:'.length)) === domain))
   if (strategy !== 'remote' && changedDomains.length) await completePlatformSwitchData(changedDomains, async content => {
     const path = '.data/meta.json'
     const bytes = encoder.encode(content)
-    await writeRemote(path, bytes, 'data', plan.remoteDataFiles.find(entry => entry.id === path))
-    wires.set(path, bytes)
+    const digest = await writeRemote(path, bytes, 'data', originals.get(path))
+    wires.set(path, { bytes, hash: digest, size: bytes.length })
   }, targetPlatform)
-  const reportInventory = (path: string, files: number) => onProgress({ phase: 'verify', source: 'remote', kind: 'directory', path, current: files, total: 0 })
   onProgress({ phase: 'verify', source: 'remote', kind: 'directory', current: 0, total: 0 })
-  const workspaceInventory = await withSwitchStaleContext(() => listRemoteLibraryFiles({ platform: plan.platform, includeStaticAssets: true, onListProgress: reportInventory }), { stage: 'verify', source: 'remote', path: 'workspace', check: 'inventory' })
-  const dataInventory = await withSwitchStaleContext(() => listRemoteLibraryFiles({ platform: plan.platform, scope: 'data', onListProgress: reportInventory }), { stage: 'verify', source: 'remote', path: 'data', check: 'inventory' })
+  const { workspaceFiles: workspaceInventory, dataFiles: dataInventory, workspaceDirectories } = await listSwitchInventory(plan.platform, 'verify', onProgress, trees)
   const currentRemote = new Map<string, RemoteLibraryFile>([
     ...workspaceInventory.map(file => [`workspace:${file.path}`, file] as const),
     ...dataInventory.map(file => [`data:${file.path}`, file] as const),
   ])
+  if (files) {
+    for (const path of files.ignored) {
+      const key = path.startsWith('.data/') ? `data:${path}` : `workspace:${path}`
+      currentRemote.delete(key)
+      expectedInventory.delete(key)
+    }
+  }
   // Compare path sets, not counts: a concurrent addition plus deletion is still
   // a change. Account for our own writes/deletes before comparing versions.
   if (currentRemote.size !== expectedInventory.size) throw syncStaleError(inventoryDifference([...expectedInventory.values()], [
@@ -1331,6 +1634,14 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
     })
     const previous = originalRemote.get(`${scope}:${path}`)
     const version = normalizeRemoteVersion(metadata.sha)
+    // A fresh tree must identify the exact bytes sent, independently of
+    // the upload response. Missing or different versions use the full read.
+    const uploaded = uploadedBlobs.get(`${scope}:${path}`)
+    if (uploaded && uploaded.version === version && uploaded.hash === expectedHash
+      && uploaded.size === expectedSize && (metadata.size === undefined || metadata.size === uploaded.size)) {
+      cachedFiles++
+      return
+    }
     if (previous?.hash === expectedHash && version && previous.remoteVersion === version
       && (metadata.size === undefined || metadata.size === previous.size)) {
       cachedFiles++
@@ -1341,7 +1652,8 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
       stage: 'verify', source: 'remote', path: scopedStalePath(path, scope),
       expected: { sha: diagnosticVersion(metadata.sha), size: metadata.size, exists: true },
     })
-    if (loaded.reused) cachedFiles++; else downloadedFiles++
+    if (loaded.reused) cachedFiles++
+    else if (++downloadedFiles % 24 === 0) await verifiedCache.commit()
     if (loaded.hash !== expectedHash) throw syncStaleError({
       stage: 'verify', source: 'remote', path: scopedStalePath(path, scope), check: 'content',
       expected: { sha: expectedHash, size: expectedSize, exists: true },
@@ -1349,7 +1661,7 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
     })
   }
   try {
-    await mapSwitchEntries(allFiles, entry => ({ source: 'remote', path: entry.id, fileSize: entry.size }), async entry => {
+    await mapSwitchEntries(allFiles, entry => ({ source: 'remote', path: entry.id, fileSize: entry.size }), entry => restoreFile(files, entry.id, async () => {
       await verifyRemote(entry.id, entry.file!.scope, entry.hash, entry.size)
       if (strategy !== 'local') {
         const localFile = { ...entry, backup: undefined, file: { ...entry.file!, path: entry.id, source: entry.file!.scope === 'workspace' ? 'workspace' as const : 'appData' as const, localPath: entry.file!.scope === 'data' ? entry.file!.localPath || (entry.id.startsWith('.data/assets/records/') ? entry.id.slice('.data/assets/records/'.length) : `conversation-assets/${entry.id.split('/').pop()}`) : undefined } }
@@ -1361,14 +1673,15 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
           actual: { sha: actualHash, size: bytes.length, exists: true },
         })
       }
-    }, verificationProgress, 'verify')
-    if (strategy !== 'remote') await mapSwitchEntries([...wires], ([path, bytes]) => ({ source: 'remote', path, fileSize: bytes.length }), async ([path, bytes]) => {
-      await verifyRemote(path, 'data', await hash(bytes), bytes.length)
+    }), verificationProgress, 'verify')
+    if (strategy !== 'remote') await mapSwitchEntries([...wires], ([path, wire]) => ({ source: 'remote', path, fileSize: wire.size }), async ([path, wire]) => {
+      await verifyRemote(path, 'data', wire.hash, wire.size)
     }, verificationProgress, 'verify')
   } finally { await verifiedCache.commit() }
   if (strategy !== 'merge') {
     const actual = strategy === 'local' ? workspaceInventory : await listLocalLibraryFiles({ includeStaticAssets: true })
     const expected = new Set(allFiles.filter(entry => entry.file!.scope === 'workspace').map(entry => entry.id))
+    if (files) for (const path of files.ignored) expected.add(path)
     if (actual.some(file => selected.includes(/\.md$/i.test(file.path) ? 'notes' : 'assets') && !expected.has(file.path))) {
       const extra = actual.find(file => selected.includes(/\.md$/i.test(file.path) ? 'notes' : 'assets') && !expected.has(file.path))!
       throw syncStaleError({
@@ -1391,9 +1704,13 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
           ? await settingsEntries(Object.fromEntries(entries.map(entry => [entry.id, entry.value])), plan.excludeSensitiveConfig !== false)
           : entries
     }
-    const expected = await normalize(strategy === 'local' ? plan.local[moduleId].filter(entry => !entry.deleted) : resolved[moduleId])
-    const actual = await normalize(actualLocal[moduleId])
     const values = (entries: SnapshotEntry[]) => stableSyncValue(entries.map(entry => [entry.id, entry.hash]).sort())
+    const planned = strategy === 'local' ? plan.local[moduleId].filter(entry => !entry.deleted) : resolved[moduleId]
+    // The freshly collected rows are already normalized. Only retry legacy
+    // normalization if the original comparison did not match.
+    if (values(planned) === values(actualLocal[moduleId])) continue
+    const expected = await normalize(planned)
+    const actual = await normalize(actualLocal[moduleId])
     if (values(expected) !== values(actual)) {
       const details = moduleId === 'settings' ? (() => {
         const expectedFields = new Map(expected.map(entry => [entry.id, entry.hash]))
@@ -1406,18 +1723,54 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
       throw new Error(`SYNC_SWITCH_LOCAL_VERIFY: ${moduleId}${details ? ` / ${details}` : ''}`)
     }
   }
-  const inventory = new Map(workspaceInventory.map(file => [file.path, file.sha]))
-  const { getSyncMetadataKey } = await import('./sync-context')
-  const { setLocalRecordedSha } = await import('./auto-sync')
-  const { updateFileSyncTime } = await import('./conflict-resolution')
-  for (const entry of allFiles.filter(item => item.file!.scope === 'workspace')) {
-    onProgress({ phase: 'verify', source: 'local', kind: 'file', path: entry.id, current, total })
-    const sha = inventory.get(entry.id)
-    const key = await getSyncMetadataKey(entry.id, targetPlatform)
-    if (sha) await setLocalRecordedSha(entry.id, sha, key)
-    await updateFileSyncTime(entry.id, key)
+  const verifiedFiles = allFiles
+    .filter(item => item.file!.scope === 'workspace' && !files?.ignored.has(item.id))
+    .map(item => ({ path: item.id, sha: currentRemote.get(`workspace:${item.id}`)?.sha, hash: item.hash }))
+  if (verifiedFiles.length) {
+    const { getCurrentSyncContext, saveVerifiedFileMetadata, syncMetadataKey } = await import('./sync-context')
+    const context = await getCurrentSyncContext(targetPlatform)
+    const assertCurrent = async () => {
+      if (await targetIdentity(targetPlatform) !== plan.target || useSettingStore.getState().workspacePath !== plan.workspace
+        || stableSyncValue(await getCurrentSyncContext(targetPlatform)) !== stableSyncValue(context)) {
+        throw syncStaleError({ stage: 'verify', path: 'syncTarget', check: 'configuration' })
+      }
+      onProgress({ phase: 'verify', source: 'local', current, total })
+    }
+    try {
+      await saveVerifiedFileMetadata(context, verifiedFiles, assertCurrent)
+    } catch (error) {
+      // Preserve per-file retry/ignore choices during an explicit restore.
+      if (!files || isSyncStaleError(error)) throw error
+      for (const file of verifiedFiles) {
+        await restoreFile(files, file.path, () => saveVerifiedFileMetadata(context, [file], assertCurrent))
+      }
+    }
+    // Preserve verified attachment bytes under the exact target identity.
+    // Object stores also need proofs for notes because an ETag is opaque.
+    const proofs = verifiedFiles.flatMap(file => (!gitTarget || !/\.md$/i.test(file.path)) && !files?.ignored.has(file.path)
+      && file.sha && normalizeRemoteVersion(file.sha)
+      ? [{ metadataKey: syncMetadataKey(context, file.path), version: file.sha, hash: file.hash }] : [])
+    if (proofs.length) {
+      try {
+        const { getPathMoveConfiguration } = await import('./path-move-configuration')
+        const { recordVerifiedFileSyncProofs } = await import('./file-sync-proof')
+        const target = await getPathMoveConfiguration(targetPlatform)
+        if (target) await recordVerifiedFileSyncProofs(target.identity, proofs, assertCurrent)
+      } catch (error) {
+        if (isSyncStaleError(error)) throw error
+        await assertCurrent()
+        // A missing receipt requires a fresh comparison, not a failed switch.
+        console.warn('Unable to cache verified file versions')
+      }
+    }
   }
-  await acceptPlatformSwitchTargetData(domains, targetPlatform)
+  if (strategy === 'remote' && selected.includes('canvases')) {
+    const store = await Store.load('store.json')
+    await store.set('canvasSyncVersions', Object.fromEntries(
+      resolved.canvases.filter(entry => !files?.ignoredItems.canvases.has(entry.id)).map(entry => [entry.id, (entry.value as CanvasProject).updatedAt])
+    ))
+    await store.save()
+  }
   if (selected.includes('tags')) {
     const remoteTags = plan.remoteDataFiles.find(entry => entry.id === '.data/tags.json')?.value as Tag[] || []
     const localTags = resolved.tags.map(entry => entry.value) as Tag[]
@@ -1425,17 +1778,52 @@ export async function executePlatformSwitchPlan(plan: PlatformSwitchPlan, strate
     await acceptPlatformSwitchConversationTagIds(strategy === 'remote' ? plan.remoteTagIdMap || {} : projection.ids,
       targetPlatform, strategy === 'remote' ? remoteTags : projection.tags, localTags)
   }
-  if (selected.includes('conversations')) await acceptPlatformSwitchConversationVersions(resolved.conversations.map(entry => entry.value) as ConversationSyncItem[], targetPlatform)
+  if (selected.includes('conversations')) await acceptPlatformSwitchConversationVersions(
+    resolved.conversations.filter(entry => !files?.ignoredItems.conversations.has(entry.id)).map(entry => entry.value as ConversationSyncItem), targetPlatform
+  )
   onProgress({ phase: 'verify', source: 'local', current: total, total })
-  await journal.status('verified')
+  // Commit a domain only after its dependent items and their versions are verified.
+  const incomplete = new Set(Array.from(files?.ignored ?? []).map(dataDomainForPath))
+  if (files?.ignoredItems.canvases.size) incomplete.add('records')
+  if (files?.ignoredItems.conversations.size) incomplete.add('conversations')
+  // Use the snapshot that passed inventory verification. A fresh download
+  // here could acknowledge a later commit whose contents we never applied.
+  const writtenMeta = wires.get('.data/meta.json')?.bytes
+  const scannedMeta = originals.get('.data/meta.json')
+  const verifiedMeta = writtenMeta ? parseAutoDataSyncMeta(decoder.decode(writtenMeta))
+    : scannedMeta ? parseAutoDataSyncMeta(JSON.stringify(scannedMeta.value)) : null
+  if ((writtenMeta || scannedMeta) && !verifiedMeta) throw syncDataError('INVALID_SCHEMA', '.data/meta.json')
+  await acceptPlatformSwitchTargetData(domains, targetPlatform, domains.filter(domain => incomplete.has(domain)), verifiedMeta)
+  if (files?.ignored.size) journal.data.ignoredFiles = [...files.ignored]
+  await journal.status(files?.ignored.size ? 'partial' : 'verified')
+  if (selected.includes('notes')) {
+    // Reuse the verified walk, including intentionally skipped remote paths.
+    // It records presence only and never grants an accepted file receipt.
+    try {
+      const { RemoteNoteWatch } = await import('./remote-note-watch')
+      const { getFileSyncProofKey } = await import('./file-sync-proof')
+      const scope = await getFileSyncProofKey('', targetPlatform)
+      if (scope && await targetIdentity(targetPlatform) === plan.target && useSettingStore.getState().workspacePath === plan.workspace) {
+        await RemoteNoteWatch.seed(scope, targetPlatform, workspaceDirectories, workspaceInventory)
+      }
+    } catch { /* Background checks can build the inventory later. */ }
+  }
   // Refresh only local views; a view failure must not invalidate verified data.
   const views = await Promise.allSettled([
     import('@/stores/article').then(module => module.default.getState().loadFileTree({ skipRemoteSync: true })),
     ...(selected.includes('tags') ? [import('@/stores/tag').then(module => module.default.getState().fetchTags())] : []),
     ...(selected.includes('records') ? [
-      import('@/stores/mark').then(async module => { await module.default.getState().fetchMarks(); await module.default.getState().fetchAllMarks() }),
-      import('@/stores/canvas').then(module => module.default.getState().loadProjects()),
+      import('@/stores/mark').then(async module => {
+        const marks = module.default.getState()
+        if (marks.trashState) await marks.fetchAllTrashMarks()
+        else await marks.fetchMarks()
+        await marks.fetchAllMarks()
+      }),
     ] : []),
+    ...(selected.includes('canvases') ? [import('@/stores/canvas').then(async module => {
+      if (plan.restoreFiles) module.default.setState({ documents: {}, selectionContext: null, pendingFocus: null })
+      await module.default.getState().loadProjects()
+    })] : []),
     ...(selected.includes('memories') ? [import('@/stores/memories').then(async module => {
       await module.default.getState().loadMemories(); await module.default.getState().loadStats(); await module.default.getState().loadPolicy()
     })] : []),

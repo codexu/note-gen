@@ -4,10 +4,9 @@ import { MobileLoading, MobileNotice, MobileState } from '@/app/mobile/component
 import { useSyncActivity } from '@/stores/sync-activity'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { supportsSelfHostedSync } from '@/lib/check'
-import { FileDown, Loader2, RefreshCcw } from 'lucide-react'
+import { Loader2, RefreshCcw } from 'lucide-react'
 import { useTranslations } from 'next-intl'
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
-import { confirm } from '@tauri-apps/plugin-dialog'
+import { useEffect, useMemo, useState } from 'react'
 import { platform } from '@tauri-apps/plugin-os'
 import { Store } from '@tauri-apps/plugin-store'
 import { GithubSync } from '@/app/core/setting/sync/github-sync'
@@ -19,22 +18,17 @@ import { WebDAVSync } from '@/app/core/setting/sync/webdav-sync'
 import { SelfHostedSync } from '@/app/core/setting/sync/self-hosted-sync'
 import { PendingSelfHostedSetup } from '@/app/core/setting/sync/components/pending-self-hosted-setup'
 import { UsePlatformButton } from '@/app/core/setting/sync/components/use-platform-button'
-import { restorePlatformSwitchRecovery, usePlatformSwitchStore, useSelfHostedSetupReturnStore } from '@/stores/sync-platform-switch'
+import { restorePlatformSwitchRecovery, showPlatformSwitchDetails, usePlatformSwitchStore, useSelfHostedSetupReturnStore } from '@/stores/sync-platform-switch'
 import { WorkspaceRepoMapping } from '@/app/core/setting/sync/components/workspace-repo-mapping'
-import { DataSyncOverview } from '@/app/core/setting/sync/components/data-sync-overview'
+import { SyncSettingsView, type SyncScreen } from '@/app/core/setting/sync/components/sync-settings-view'
 import { UnifiedSyncStatus } from '@/app/core/main/unified-sync-status'
-import { ResponsiveSelect } from '@/components/responsive-select'
 import { Button } from '@/components/ui/button'
 import { OneDriveCloudFolderSync } from '@/app/mobile/setting/pages/sync/android-cloud-folder-sync'
 import { ICloudFolderSync } from '@/app/mobile/setting/pages/sync/ios-cloud-folder-sync'
-import { RecordSyncStatusBanner } from '@/components/record-sync-status-banner'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
-import { Switch } from '@/components/ui/switch'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { useSyncProviderOptions } from '@/hooks/use-sync-provider-options'
 import { usePendingSelfHostedSetup } from '@/hooks/use-pending-self-hosted-setup'
 import { RepoNames, SyncStateEnum } from '@/lib/sync/github.types'
-import { checkSyncProviderStatus } from '@/lib/sync/provider-status'
+import { useSyncProviderCheck } from '@/hooks/use-sync-provider-check'
 import type { SyncRepoPlatform, WorkspaceSyncRepos } from '@/lib/sync/workspace-repos'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
@@ -67,18 +61,6 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
   const isAndroid = currentPlatform === 'android'
   const {
     primaryBackupMethod,
-    autoSync,
-    setAutoSync,
-    autoRecordSyncEnabled,
-    setAutoRecordSyncEnabled,
-    autoSettingsSyncEnabled,
-    setAutoSettingsSyncEnabled,
-    autoConversationSyncEnabled,
-    setAutoConversationSyncEnabled,
-    excludeSensitiveConfig,
-    setExcludeSensitiveConfig,
-    autoPullOnOpen,
-    setAutoPullOnOpen,
     workspacePath,
     workspaceHistory,
     setGithubCustomSyncRepo,
@@ -99,27 +81,25 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
     providerChecks,
   } = useSyncStore()
 
+  const [screen, setScreen] = useState<SyncScreen>('overview')
   const [settingsTab, setTab] = useState<SyncProvider>(primaryBackupMethod)
-  const requestedTab = selectedPlatform ?? settingsTab
+  const [activeCloudFolderProvider, setActiveCloudFolderProvider] = useState<'folder' | 'oneDrive' | null>(null)
+  const activeProvider = primaryBackupMethod !== 'cloudFolder' ? primaryBackupMethod
+    : isIOS && activeCloudFolderProvider !== 'oneDrive' ? 'iCloud' : 'oneDrive'
+  const requestedTab = selectedPlatform ?? (screen === 'overview' ? activeProvider : settingsTab)
   const tab = requestedTab === 'selfHosted' && !supportsSelfHostedSync() ? 'local' : requestedTab
   const [isLoading, setIsLoading] = useState(!embedded)
-  const [activeCloudFolderProvider, setActiveCloudFolderProvider] = useState<'folder' | 'oneDrive' | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [reload, setReload] = useState(0)
   const [reposFailed, setReposFailed] = useState(false)
   const [reloadRepos, setReloadRepos] = useState(0)
-  const [checkRevision, setCheckRevision] = useState(0)
-  const [checking, setChecking] = useState(false)
-  const [checkFailed, setCheckFailed] = useState(false)
-  const platformSection = useRef<HTMLElement>(null)
   const [workspaceRepos, setWorkspaceRepos] = useState<Record<string, WorkspaceSyncRepos>>({})
-  const selectedTabRef = useRef(tab)
-  useLayoutEffect(() => {
-    selectedTabRef.current = tab
-  })
 
   if (useInputsChanged([embedded, isLoading, setupReturnRequest], true)) {
-    if (supportsSelfHostedSync() && !embedded && !isLoading && setupReturnRequest) setTab('selfHosted')
+    if (supportsSelfHostedSync() && !embedded && !isLoading && setupReturnRequest) {
+      setTab('selfHosted')
+      setScreen('connection')
+    }
   }
 
   const providerOptions = useSyncProviderOptions(currentPlatform)
@@ -171,18 +151,22 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
 
   useEffect(() => {
     let cancelled = false
+    let unlisten: (() => void) | undefined
     async function loadPrimaryBackupMethod() {
       try {
         await restorePlatformSwitchRecovery()
         const store = await Store.load('store.json')
         const savedMethod = await store.get<SyncPlatform>('primaryBackupMethod')
+        // The connection form closes after activation, so keep the overview in sync independently.
+        const updateCloudService = (config?: CloudFolderConfig) => {
+          if (!cancelled) setActiveCloudFolderProvider(config?.path ? config.provider === 'oneDrive' ? 'oneDrive' : 'folder' : null)
+        }
+        const stop = await store.onKeyChange<CloudFolderConfig>('cloudFolderSyncConfig', updateCloudService)
+        if (cancelled) return stop()
+        unlisten = stop
         const cloudFolderConfig = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
         if (cancelled) return
-        setActiveCloudFolderProvider(
-          cloudFolderConfig?.path
-            ? cloudFolderConfig.provider === 'oneDrive' ? 'oneDrive' : 'folder'
-            : null,
-        )
+        updateCloudService(cloudFolderConfig)
         if (!embedded && savedMethod) {
           const selected = usePlatformSwitchStore.getState().platform || savedMethod
           const nextTab: SyncProvider = selected !== 'cloudFolder'
@@ -193,6 +177,7 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
                 ? 'oneDrive'
                 : 'github'
           setTab(nextTab)
+          setScreen(selected === savedMethod ? 'overview' : 'connection')
         }
       } catch {
         if (!cancelled) setLoadFailed(true)
@@ -202,57 +187,41 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
     }
 
     void loadPrimaryBackupMethod()
-    return () => { cancelled = true }
+    return () => { cancelled = true; unlisten?.() }
   }, [embedded, isAndroid, isIOS, reload])
 
   const selectedSyncPlatform = toSyncPlatform(tab)
+  // Cloud-folder panels verify their own provider (iCloud or OneDrive).
+  const { checking, checkFailed: probeFailed, hasToken, accountVerified, accountFailure, isRepository, recheck } = useSyncProviderCheck(
+    selectedSyncPlatform, settingsReady && !isLoading && !loadFailed && selectedSyncPlatform !== 'cloudFolder',
+  )
 
-  useEffect(() => {
-    if (!settingsReady || isLoading || loadFailed || selectedSyncPlatform === 'local') return
-    // The iCloud and OneDrive panels restore and check their own matching
-    // provider. A generic cloud-folder check could probe the other service.
-    if (selectedSyncPlatform === 'cloudFolder') return
-    let active = true
-    const isActive = () => active
-      && selectedTabRef.current === tab
-      && useSettingsHydrationStore.getState().status === 'ready'
-      && useSettingStore.getState().workspacePath === workspacePath
-    void checkSyncProviderStatus(selectedSyncPlatform, { isActive }).catch(() => {
-      // A store read can fail before the provider check even starts.
-      if (isActive()) setCheckFailed(true)
-    }).finally(() => {
-      if (isActive()) setChecking(false)
-    })
-    return () => { active = false }
-  }, [isLoading, loadFailed, selectedSyncPlatform, settingsReady, tab, workspacePath, checkRevision])
-
-  const canCheck = selectedSyncPlatform !== 'local' && selectedSyncPlatform !== 'cloudFolder'
-  if (useInputsChanged([isLoading, loadFailed, settingsReady, tab, workspacePath, checkRevision], true)) {
-    setCheckFailed(false)
-    setChecking(canCheck && settingsReady && !isLoading && !loadFailed)
-  }
-  const activeProvider = primaryBackupMethod !== 'cloudFolder' ? primaryBackupMethod
-    : isIOS && activeCloudFolderProvider !== 'oneDrive' ? 'iCloud' : 'oneDrive'
+  const needsProgress = usePlatformSwitchStore(state => Boolean(state.platform && (state.step !== 'completed' || state.skipped || state.ignoredFiles.length || state.recovered)))
+  const configurationLocked = usePlatformSwitchStore(state => Boolean(state.platform && !['completed', 'error', 'cancelled'].includes(state.step)))
+  const hasDraft = useSyncStore(state => Boolean(state.connectionDrafts[selectedSyncPlatform]))
+  const canCheck = !hasDraft && selectedSyncPlatform !== 'local' && selectedSyncPlatform !== 'cloudFolder'
   const activeLabel = providerOptions.find(option => option.value === activeProvider)?.label
-  const showPreferences = (embedded || tab === activeProvider) && tab !== 'local' && tab !== 'selfHosted'
+  const completed = usePlatformSwitchStore(state => state.step === 'completed' && !state.skipped ? state.platform : null)
+  const finishedNow = useInputsChanged([completed])
+  if ((useInputsChanged([primaryBackupMethod]) || (finishedNow && completed))
+    && !embedded && !isLoading && !configurationLocked && !setupReturnRequest) {
+    setScreen('overview')
+  }
+
+  function navigate(next: SyncScreen, provider: SyncProvider) {
+    setTab(provider)
+    setScreen(next)
+  }
 
   function showConfiguration() {
-    const target = usePlatformSwitchStore.getState().platform
-    const pending = useSelfHostedSetupReturnStore.getState().request
-    if (pending && supportsSelfHostedSync()) setTab('selfHosted')
-    else if (target === 'cloudFolder') setTab(isIOS && activeCloudFolderProvider !== 'oneDrive' ? 'iCloud' : 'oneDrive')
-    else if (target || primaryBackupMethod !== 'local') setTab(target || activeProvider)
-    platformSection.current?.scrollIntoView({ block: 'start' })
+    navigate('connection', setupReturnRequest && supportsSelfHostedSync() ? 'selfHosted' : activeProvider)
   }
 
   const currentSyncState = getCurrentSyncState(selectedSyncPlatform)
+  const checkFailed = probeFailed && (isRepository || currentSyncState !== SyncStateEnum.success)
   const waiting = checking || currentSyncState === SyncStateEnum.checking || currentSyncState === SyncStateEnum.creating
-  if (useInputsChanged([currentSyncState, providerChecks[selectedSyncPlatform]]) && currentSyncState === SyncStateEnum.success) {
-    setCheckFailed(false)
-  }
-  const isFileAutoSyncDisabled = !settingsReady || waiting || checkFailed || currentSyncState !== SyncStateEnum.success
-  const isCloudFolderTab = selectedSyncPlatform === 'cloudFolder'
-  const supportsCloudFolderFileSync = tab === 'oneDrive'
+  const isFileAutoSyncDisabled = hasDraft || !settingsReady || waiting || checkFailed
+    || currentSyncState !== SyncStateEnum.success || (isRepository && !accountVerified)
 
   function getCurrentSyncState(platform: SyncPlatform) {
     if (providerChecks[platform] === 'checking') return SyncStateEnum.checking
@@ -284,33 +253,11 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
     }
   }
 
-  function handleTabChange(value: string) {
-    const nextTab = value as SyncProvider
-    setTab(nextTab)
-  }
-
-  async function handleExcludeSensitiveConfigChange(checked: boolean) {
-    if (!checked) {
-      const accepted = await confirm(t('settings.sync.autoDataSyncPrivacyDisableConfirm'), {
-        title: t('settings.sync.autoDataSyncPrivacyTitle'),
-        kind: 'warning',
-      })
-      if (!accepted) return
-    }
-
-    await setExcludeSensitiveConfig(checked)
-  }
-
   function renderSyncContent() {
     switch (tab) {
       case 'local':
         return (
-          <Item variant="outline">
-            <ItemContent>
-              <ItemTitle>{t('settings.sync.local.title')}</ItemTitle>
-              <ItemDescription>{t('settings.sync.local.description')}</ItemDescription>
-            </ItemContent>
-          </Item>
+          <p className="text-sm leading-relaxed text-muted-foreground">{t('settings.sync.local.description')}</p>
         )
       case 'github':
         return <GithubSync />
@@ -351,53 +298,45 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
   if (isLoading) return <MobileLoading layout="files" />
 
   return (
-    <div className="flex flex-col gap-6">
-      {!embedded && <UnifiedSyncStatus mobile onConfigure={showConfiguration} mobileProviderLabel={activeLabel} />}
+    <div className="flex min-w-0 flex-col gap-4">
+      {!embedded && needsProgress && <Button type="button" variant="outline" onClick={showPlatformSwitchDetails} className="min-h-11">
+        {configurationLocked && <Loader2 className="size-4 animate-spin" />}
+        {t('settings.sync.switchPlan.viewProgress')}
+      </Button>}
       {!embedded && pendingSetupProfileId && <PendingSelfHostedSetup profileId={pendingSetupProfileId} />}
-      <section ref={platformSection} className="flex scroll-mt-3 flex-col gap-3">
-        {!embedded && <h2 className="text-sm font-semibold">{t('settings.sync.platformSettings')}</h2>}
-        <div className={embedded ? 'contents' : 'mobile-settings-panel flex flex-col gap-3'}>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!embedded && <div className="min-w-0 flex-[1_1_10rem]">
-              <ResponsiveSelect
-                title={t('settings.sync.selectPlatform')}
-                value={tab}
-                onValueChange={handleTabChange}
-                placeholder={t('settings.sync.selectPlatform')}
-                className="h-11"
-                options={[...providerOptions].sort((first, second) =>
-                  Number(second.value === activeProvider) - Number(first.value === activeProvider)).map(option => ({
-                  ...option,
-                  group: t(option.value === activeProvider ? 'syncOverview.mobile.active' : 'syncOverview.mobile.others'),
-                }))}
-              />
-            </div>}
-            {!(isCloudFolderTab && primaryBackupMethod === 'cloudFolder' && tab !== activeProvider)
-              && (!embedded || tab !== 'oneDrive') && !(tab === 'selfHosted' && pendingSetupProfileId) && <div className="min-w-0 max-w-full [&>button]:h-auto [&>button]:min-h-11 [&>button]:w-full [&>button]:whitespace-normal sm:[&>button]:w-auto">
-              <UsePlatformButton
-                platform={selectedSyncPlatform}
-                onActivate={onActivate}
-                disabled={isFileAutoSyncDisabled}
-              />
-            </div>}
-          </div>
-          {!embedded && tab !== activeProvider && activeLabel && (
-            <p className="text-sm leading-relaxed text-muted-foreground">{t('syncOverview.mobile.viewing', { name: activeLabel })}</p>
+      <SyncSettingsView
+        screen={embedded ? 'connection' : screen}
+        current={activeProvider}
+        selected={tab}
+        options={providerOptions}
+        embedded={embedded}
+        locked={configurationLocked}
+        navigate={navigate}
+        connectionForm={renderSyncContent()}
+        connectionState={!settingsReady || hasDraft || checkFailed ? SyncStateEnum.fail
+          : checking ? SyncStateEnum.checking : currentSyncState}
+        hasToken={hasToken}
+        accountVerified={accountVerified}
+        accountFailure={accountFailure}
+        recheck={recheck}
+        repositoryError={reposFailed}
+        status={<UnifiedSyncStatus mobile onConfigure={showConfiguration} mobileProviderLabel={activeLabel} />}
+        connectionStatus={canCheck && <Button type="button" variant="ghost" size="sm"
+          className="h-auto min-h-11 max-w-full whitespace-normal text-xs text-muted-foreground" disabled={waiting || !settingsReady}
+          onClick={recheck}>
+          {waiting ? <Loader2 className="animate-spin" /> : <RefreshCcw />}
+          {waiting ? t('syncOverview.checking') : offline && isFileAutoSyncDisabled ? t('mobileFeedback.offlineTransfer')
+            : !isFileAutoSyncDisabled ? t(tab === 'selfHosted' ? 'settings.sync.selfHosted.authorized' : 'settings.sync.status.verified')
+            : checkFailed || accountFailure ? t('settings.sync.status.failed')
+            : accountVerified ? t('settings.sync.services.accountVerified')
+            : t(hasToken || tab === activeProvider ? 'settings.sync.status.disconnected' : 'settings.sync.services.verify')}
+          <span className="sr-only">{checkFailed ? t('syncOverview.retry') : t('syncOverview.mobile.check')}</span>
+        </Button>}
+        start={selectedSyncPlatform !== primaryBackupMethod && (!embedded || tab !== 'oneDrive')
+          && !(tab === 'selfHosted' && pendingSetupProfileId) && (
+            <UsePlatformButton platform={selectedSyncPlatform} onActivate={onActivate} disabled={isFileAutoSyncDisabled} />
           )}
-          {canCheck && <div className="flex items-center gap-3 rounded-xl bg-muted/60 px-3 py-1">
-            <div role="status" className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-              {waiting && <Loader2 className="size-4 shrink-0 animate-spin" />}
-              {waiting ? t('syncOverview.checking') : offline && isFileAutoSyncDisabled ? t('mobileFeedback.offlineTransfer')
-                : !isFileAutoSyncDisabled
-                ? t('syncOverview.mobile.connected') : t('syncOverview.mobile.unverified')}
-            </div>
-            <Button variant="ghost" size="sm" className="min-h-11" disabled={waiting || !settingsReady}
-              onClick={() => setCheckRevision(value => value + 1)}>
-              {checkFailed ? t('syncOverview.retry') : t('syncOverview.mobile.check')}
-            </Button>
-          </div>}
-        </div>
-        {renderSyncContent()}
+      >
         {isRepoSyncPlatform(tab) && reposFailed && (
           <MobileNotice title={t('syncOverview.mobile.reposFailed')} onRetry={() => setReloadRepos(value => value + 1)} />
         )}
@@ -411,77 +350,7 @@ export function MobileSyncSettings({ selectedPlatform, onActivate, onSetupLater 
             onRepoChange={(targetWorkspacePath, repo) => handleWorkspaceRepoChange(targetWorkspacePath, tab, repo)}
           />
         ) : null}
-      </section>
-
-      {tab === 'selfHosted' && <Alert>
-        <RefreshCcw />
-        <AlertTitle>{t('settings.sync.selfHosted.automaticSyncTitle')}</AlertTitle>
-        <AlertDescription>{t('settings.sync.selfHosted.automaticSyncDescription')}</AlertDescription>
-      </Alert>}
-
-      {showPreferences ? <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">{t('settings.sync.noteSettings')}</h2>
-
-        <ItemGroup>
-          <Item variant="outline">
-            <ItemMedia variant="icon"><RefreshCcw className="size-4" /></ItemMedia>
-            <ItemContent>
-              <ItemTitle>{t('settings.sync.autoSync')}</ItemTitle>
-              <ItemDescription>{t('settings.sync.autoSyncDesc')}</ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <ResponsiveSelect
-                title={t('settings.sync.autoSync')}
-                value={autoSync}
-                onValueChange={(value) => setAutoSync(value)}
-                disabled={isFileAutoSyncDisabled || (isCloudFolderTab && !supportsCloudFolderFileSync)}
-                className="min-w-32"
-                placeholder={t('settings.sync.autoSyncOptions.placeholder')}
-                options={[
-                  { value: 'disabled', label: t('settings.sync.autoSyncOptions.disabled') },
-                  { value: '2', label: t('settings.sync.autoSyncOptions.2s') },
-                  { value: '3', label: t('settings.sync.autoSyncOptions.3s') },
-                  { value: '5', label: t('settings.sync.autoSyncOptions.5s') },
-                  { value: '10', label: t('settings.sync.autoSyncOptions.10s') },
-                  { value: '20', label: t('settings.sync.autoSyncOptions.20s') },
-                  { value: '30', label: t('settings.sync.autoSyncOptions.30s') },
-                  { value: '60', label: t('settings.sync.autoSyncOptions.1m') },
-                  { value: '120', label: t('settings.sync.autoSyncOptions.2m') },
-                ]}
-              />
-            </ItemActions>
-          </Item>
-
-          <Item variant="outline">
-            <ItemMedia variant="icon"><FileDown className="size-4" /></ItemMedia>
-            <ItemContent>
-              <ItemTitle>{t('settings.sync.autoPullOnOpen')}</ItemTitle>
-              <ItemDescription>{t('settings.sync.autoPullOnOpenDesc')}</ItemDescription>
-            </ItemContent>
-            <ItemActions className="mobile-setting-inline-action">
-              <Switch
-                aria-label={t('settings.sync.autoPullOnOpen')}
-                checked={autoPullOnOpen}
-                onCheckedChange={setAutoPullOnOpen}
-                disabled={isFileAutoSyncDisabled || (isCloudFolderTab && !supportsCloudFolderFileSync)}
-              />
-            </ItemActions>
-          </Item>
-        </ItemGroup>
-      </section> : null}
-
-      {showPreferences && <DataSyncOverview
-        mobile
-        autoRecordSyncEnabled={autoRecordSyncEnabled}
-        autoSettingsSyncEnabled={autoSettingsSyncEnabled}
-        autoConversationSyncEnabled={autoConversationSyncEnabled}
-        excludeSensitiveConfig={excludeSensitiveConfig}
-        onRecordSyncChange={setAutoRecordSyncEnabled}
-        onSettingsSyncChange={setAutoSettingsSyncEnabled}
-        onConversationSyncChange={setAutoConversationSyncEnabled}
-        onSensitiveConfigChange={handleExcludeSensitiveConfigChange}
-      />}
-      {showPreferences && autoRecordSyncEnabled ? <RecordSyncStatusBanner showWaitingProvider /> : null}
+      </SyncSettingsView>
     </div>
   )
 }

@@ -418,3 +418,31 @@ export async function checkSyncProviderStatus(platform: SyncPlatform, options: S
     }
   }
 }
+
+export async function verifySyncProviderConnection(platform: SyncPlatform, isActive: () => boolean) {
+  if (platform === 'local') return isActive()
+  const current = () => isActive() && !useSyncStore.getState().connectionDrafts[platform]
+  if (!current()) return false
+  const store = await Store.load('store.json')
+  const target = await getProviderStatusKey(store, platform)
+  if (!current()) return false
+  await checkSyncProviderStatus(platform, { isActive: current })
+  return current() && target === await getProviderStatusKey(store, platform)
+    && current() && isSyncProviderConnected(platform)
+}
+
+export function isSyncProviderConnected(platform: SyncPlatform, state = useSyncStore.getState()) {
+  if (state.connectionDrafts[platform]) return false
+  switch (platform) {
+    case 'github': return state.syncRepoState === SyncStateEnum.success
+    case 'gitee': return state.giteeSyncRepoState === SyncStateEnum.success
+    case 'gitlab': return state.gitlabSyncProjectState === SyncStateEnum.success
+    case 'gitea': return state.giteaSyncRepoState === SyncStateEnum.success
+    case 's3': return state.s3Connected
+    case 'webdav': return state.webdavConnected
+    case 'cloudFolder': return state.cloudFolderConnected
+    case 'selfHosted': return state.selfHostedConnected && state.selfHostedServiceAvailable !== false
+    case 'local': return true
+  }
+}
+

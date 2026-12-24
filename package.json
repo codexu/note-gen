@@ -39,6 +39,7 @@
     "@json-render/core": "0.24.0",
     "@json-render/react": "0.24.0",
     "@mozilla/readability": "^0.6.0",
+    "@noble/hashes": "1.8.0",
     "@notegen/plugin-api": "0.1.14",
     "@shadcn/react": "^0.3.1",
     "@streamdown/cjk": "^1.0.7",

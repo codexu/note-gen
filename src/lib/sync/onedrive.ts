@@ -1,3 +1,4 @@
+import { readMoveDigest } from './move-content'
 import { invoke } from '@tauri-apps/api/core'
 import { fetch } from '@tauri-apps/plugin-http'
 import { platform } from '@tauri-apps/plugin-os'
@@ -1270,14 +1271,16 @@ async function uploadOneDriveConditionally(
   }
 }
 
-export async function oneDriveDownloadBytes(
+async function readOneDriveContent<T extends { byteLength: number }>(
   config: CloudFolderConfig,
   key: string,
-): Promise<{ content: Uint8Array; etag: string; size: number; lastModified: string } | null> {
+  consume: (response: Response) => Promise<T>,
+  verifiedItem?: OneDriveDriveItem,
+): Promise<{ content: T; etag: string; size: number; lastModified: string } | null> {
   const startedAt = Date.now()
   const normalized = normalizeKey(key)
   const cached = getCachedTransferItem(config, normalized)
-  const item = await getItem(config, normalized, true)
+  const item = verifiedItem ?? await getItem(config, normalized, true)
   if (!item?.file) { clearCachedTransferItem(config, normalized); return null }
   let response: Response | undefined
   const downloadUrl = item['@microsoft.graph.downloadUrl'] || (cached && itemEtag(cached) === itemEtag(item) ? cached['@microsoft.graph.downloadUrl'] : undefined)
@@ -1290,14 +1293,25 @@ export async function oneDriveDownloadBytes(
     if (!result) throw new Error('OneDrive download URL is unavailable')
     response = result.response
   }
-  const content = new Uint8Array(await response.arrayBuffer())
+  const content = await consume(response)
   const latest = await getItem(config, normalized, true)
-  if (!latest?.file || itemEtag(latest) !== itemEtag(item) || latest.size !== content.byteLength) {
+  if (!latest?.file || latest.id !== item.id || itemEtag(latest) !== itemEtag(item) || latest.size !== content.byteLength) {
     clearCachedTransferItem(config, normalized)
     throw new Error('SYNC_SWITCH_STALE')
   }
   logOneDriveTiming('downloadFile', startedAt, { bytes: content.byteLength })
   return { content, etag: itemEtag(latest), size: content.byteLength, lastModified: latest.lastModifiedDateTime || new Date(0).toISOString() }
+}
+
+export async function oneDriveDownloadBytes(
+  config: CloudFolderConfig,
+  key: string,
+): Promise<{ content: Uint8Array; etag: string; size: number; lastModified: string } | null> {
+  return readOneDriveContent(config, key, async response => new Uint8Array(await response.arrayBuffer()))
+}
+
+export function oneDriveMoveDigest(config: CloudFolderConfig, key: string, sink?: (chunk: Uint8Array) => Promise<void>) {
+  return readOneDriveContent(config, key, response => readMoveDigest(response, undefined, sink))
 }
 
 interface OneDriveMoveSnapshot {
@@ -1315,11 +1329,6 @@ export interface OneDrivePathMoveOptions {
   acceptedVersions?: Record<string, string>
   rememberSource: (snapshot: string) => Promise<void>
   assertCurrent: () => Promise<boolean>
-}
-
-async function pathMoveHash(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
-  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
 
 function readMoveSnapshot(value: string): OneDriveMoveSnapshot {
@@ -1387,9 +1396,10 @@ async function moveOneDrivePathUnlocked(
         if (file.key.split('/').some(segment => segment.startsWith('.'))) continue
         const item = await getItem(config, file.key, true)
         if (options.acceptedVersions && !item?.file) continue
-        const content = await oneDriveDownloadBytes(config, file.key)
-        if (!item?.file || !content || itemEtag(item) !== content.etag) throw new Error('OneDrive rename source changed')
-        files.push({ path: file.key, id: item.id, version: content.etag, hash: await pathMoveHash(content.content) })
+        if (!item?.file) throw new Error('OneDrive rename source changed')
+        const content = await readOneDriveContent(config, file.key, readMoveDigest, item)
+        if (!content || itemEtag(item) !== content.etag) throw new Error('OneDrive rename source changed')
+        files.push({ path: file.key, id: item.id, version: content.etag, hash: content.content.hash })
       }
       // Freeze after enumeration so a replaced/modified root cannot be moved
       // under authority from the earlier lookup.
@@ -1451,9 +1461,9 @@ async function moveOneDrivePathUnlocked(
     const newPath = `${to}${file.path.slice(from.length)}`
     const item = await getItem(config, newPath, true)
     if (!item?.file || item.id !== file.id) continue
-    const content = await oneDriveDownloadBytes(config, newPath)
+    const content = await readOneDriveContent(config, newPath, readMoveDigest, item)
     if (!content || itemEtag(item) !== content.etag) continue
-    const targetHash = await pathMoveHash(content.content)
+    const targetHash = content.content.hash
     if (targetHash !== file.hash) continue
     files.push({ source: file.path, target: newPath, sourceVersion: file.version,
       targetVersion: content.etag, sourceHash: file.hash, targetHash })

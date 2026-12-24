@@ -1,3 +1,4 @@
+import { noteSyncQuota, syncHttpError } from './sync-http-error'
 import { parseSyncJson } from './remote-file'
 
 export interface RemoteDirectoryEntry {
@@ -7,6 +8,7 @@ export interface RemoteDirectoryEntry {
   sha: string
   size?: number
   modifiedAt?: string
+  special?: boolean
 }
 
 export function remoteRecord(value: unknown): Record<string, unknown> {
@@ -29,8 +31,28 @@ async function readResponseJson(response: Response): Promise<unknown> {
 }
 
 export async function readDirectoryResponse(response: Response): Promise<unknown> {
-  if (!response.ok) throw new Error(`Remote directory request failed: HTTP ${response.status} (${responseLocation(response)})`)
+  if (!response.ok) throw syncHttpError(response, 'Remote directory request failed', ` (${responseLocation(response)})`)
   return readResponseJson(response)
+}
+
+// Only a scheduling hint for default-branch inventories. An empty repository
+// or an unsupported commits endpoint must still go through the directory reader.
+export type CommitHint = { sha: string; etag?: string }
+
+export async function readLatestGitCommit(
+  provider: string, request: (conditional: Record<string, string>) => Promise<Response>, previous?: CommitHint,
+): Promise<CommitHint | null> {
+  const response = await request(previous?.etag ? { 'If-None-Match': previous.etag } : {})
+  noteSyncQuota(response, provider)
+  if (response.status === 304 && previous?.etag) return previous
+  if ([404, 405, 409, 422].includes(response.status)) return null
+  const commits = await readDirectoryResponse(response)
+  if (!Array.isArray(commits) || !commits.length) return null
+  const entry = remoteRecord(commits[0])
+  const sha = entry.sha ?? entry.id
+  if (typeof sha !== 'string' || !/^[a-f\d]{40}(?:[a-f\d]{24})?$/i.test(sha)) return null
+  const etag = response.headers.get('etag')
+  return { sha, etag: etag && etag.length <= 512 && /^(?:W\/)?"[^"\r\n]*"$/.test(etag) ? etag : undefined }
 }
 
 export function parseDirectoryEntries(data: unknown): RemoteDirectoryEntry[] {
@@ -52,6 +74,7 @@ export function parseDirectoryEntries(data: unknown): RemoteDirectoryEntry[] {
       name: entry.name,
       path: entry.path,
       type: entry.type === 'dir' || entry.type === 'tree' ? 'dir' : 'file',
+      special: !['file', 'dir', 'blob', 'tree'].includes(entry.type) || String(entry.mode) === '120000',
       sha,
       size: typeof entry.size === 'number' ? entry.size : undefined,
     }

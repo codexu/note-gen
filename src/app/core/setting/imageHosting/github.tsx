@@ -251,8 +251,8 @@ export function GithubImageHosting() {
         </Field>
 
         <Field>
-          <FieldTitle>GitHub Access Token</FieldTitle>
           <TokenInputControl
+            label="GitHub Access Token"
             value={githubImageAccessToken}
             onChange={tokenChangeHandler}
             visible={accessTokenVisible}

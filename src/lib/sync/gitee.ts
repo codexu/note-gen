@@ -1,3 +1,6 @@
+import { sha1 } from '@noble/hashes/legacy'
+import { bytesToHex } from '@noble/hashes/utils'
+import { noteSyncQuota, syncHttpError } from './sync-http-error'
 import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse } from './write-condition'
@@ -6,7 +9,7 @@ import { Store } from '@tauri-apps/plugin-store';
 import { v4 as uuid } from 'uuid';
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { buildRemoteLogicalPath, buildRepoContentPath, buildRepoContentsEndpoint, debugSyncPath, readSyncResponseJson, encodeRemoteFileContent, decodeBase64ToBytes, pickNestedFileEntry } from './remote-file'
-import { readGitTreeDirectory, remoteRecord } from './directory-listing'
+import { readGitTreeDirectory, readLatestGitCommit, type CommitHint, remoteRecord } from './directory-listing'
 import { fetchGiteeRead, isGiteeConnectionError } from './gitee-request'
 import { gitBlobVersion } from './remote-content-cache'
 import { syncStaleError, withSyncStaleContext, type SyncStaleDetails } from './sync-stale-error'
@@ -204,7 +207,13 @@ async function resolveGiteeFileContent(
   proxy?: Proxy
 ) {
   const normalized = await normalizeGiteeFileContent(entry, path)
-  if (normalized) return normalized
+  // Gitee can return only the first 10 MiB while advertising the full blob.
+  if (normalized) {
+    if (typeof entry.size !== 'number') return normalized
+    const payload = normalized.content.replace(/\s/g, '')
+    const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0
+    if (Math.floor(payload.length * 3 / 4) - padding === entry.size) return normalized
+  }
 
   // Fetch the immutable blob from the trusted API rather than forwarding a
   // credential to an arbitrary URL supplied by a directory response.
@@ -215,7 +224,7 @@ async function resolveGiteeFileContent(
     stage: 'scan', path, source: 'remote', check: 'version',
     expected: knownGiteeFileState(entry), actual: { exists: false },
   })
-  if (!response.ok) throw new Error(`Gitee blob request failed: HTTP ${response.status}`)
+  if (!response.ok) throw syncHttpError(response, `Gitee blob request failed`)
   const data = await readSyncResponseJson(response, `gitee / ${path}`) as GiteeDirectoryFileEntry
   const blob = await normalizeGiteeFileContent(data, path)
   if (!blob) throw new Error('Gitee blob response has no file content')
@@ -320,7 +329,7 @@ export async function uploadFile(
     const url = `${baseUrl}${buildRepoContentsEndpoint(finalPath)}`;
     return await withGitRepoWriteLock('https://gitee.com/api/v5', `${giteeUsername}/${repo}`, async () => {
       const repositoryResponse = await fetchGiteeRead(baseUrl, { headers: { Authorization: `Bearer ${accessToken}` }, proxy })
-      if (!repositoryResponse.ok) throw new Error(`Gitee repository request failed: HTTP ${repositoryResponse.status}`)
+      if (!repositoryResponse.ok) throw syncHttpError(repositoryResponse, `Gitee repository request failed`)
       const repository = remoteRecord(await readSyncResponseJson(repositoryResponse, `gitee / ${repo}`))
       const branch = typeof repository.default_branch === 'string' && repository.default_branch.trim()
         ? repository.default_branch.trim() : 'master'
@@ -377,7 +386,70 @@ export async function uploadFile(
   }
 }
 
-export async function getDirectoryFiles({ path, repo, cache }: { path: string; repo: string; cache?: Map<string, Promise<unknown>> }) {
+// Decode the JSON string in bounded chunks. The sink must stage bytes until
+// both the response metadata and the complete Git object ID are verified.
+export async function streamGiteeBlob(repo: string, version: string, size: number, append: (chunk: Uint8Array) => Promise<void>) {
+  if (!/^[a-f0-9]{40}$/i.test(version) || !Number.isSafeInteger(size) || size <= 0) throw new Error('SYNC_INDEX_CHANGED')
+  const read = await directoryRequest(repo)
+  const response = await read('/git/blobs/' + version)
+  noteSyncQuota(response, 'gitee')
+  if (!response.ok) throw syncHttpError(response, 'Gitee blob request failed')
+  if (!response.body) throw new Error('Missing Gitee blob')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const digest = sha1.create().update(new TextEncoder().encode('blob ' + size + '\0'))
+  let header = ''
+  let pending = ''
+  let encoded = ''
+  let complete = false
+  let length = 0
+  try {
+    while (true) {
+      // Tauri reports interrupted response bodies as opaque decoding errors.
+      // Only transport failures are retryable here, never malformed JSON.
+      const { value, done } = await reader.read().catch(error => {
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        throw new Error('SYNC_GITEE_CONNECTION_FAILED: blob')
+      })
+      pending += decoder.decode(value, { stream: !done })
+      if (!header) {
+        const start = /"content"\s*:\s*"/.exec(pending)
+        if (start) {
+          header = pending.slice(0, start.index + start[0].length)
+          pending = pending.slice(header.length)
+        }
+      }
+      if (header && !complete) {
+        const end = pending.indexOf('"')
+        if (end >= 0 || pending.length >= 256 * 1024) {
+          // Keep an incomplete JSON escape (including \uXXXX) for the next read.
+          const slash = pending.lastIndexOf('\\')
+          const cut = end >= 0 ? end : slash >= 0 && slash > pending.length - 6 ? slash : pending.length
+          encoded += JSON.parse('"' + pending.slice(0, cut) + '"').replace(/\s/g, '')
+          pending = pending.slice(cut)
+          complete = end >= 0
+          const count = complete ? encoded.length : encoded.length - encoded.length % 4
+          const bytes = decodeBase64ToBytes(encoded.slice(0, count))
+          encoded = encoded.slice(count)
+          length += bytes.length
+          if (length > size) throw new Error('SYNC_INDEX_CHANGED')
+          digest.update(bytes)
+          if (bytes.length) await append(bytes)
+        }
+      }
+      if ((!header || complete) && pending.length > 65536) throw new Error('Invalid Gitee blob metadata')
+      if (done) break
+    }
+    if (!complete || length !== size || bytesToHex(digest.digest()) !== version.toLowerCase()) throw new Error('SYNC_INDEX_CHANGED')
+    const meta = JSON.parse(header + pending)
+    if (meta.sha !== version || meta.size !== size || meta.encoding !== 'base64') throw new Error('SYNC_INDEX_CHANGED')
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+async function directoryRequest(repo: string) {
   const store = await Store.load('store.json')
   const token = await store.get<string>('giteeAccessToken')
   const username = await store.get<string>('giteeUsername')
@@ -385,10 +457,24 @@ export async function getDirectoryFiles({ path, repo, cache }: { path: string; r
   const proxyUrl = await store.get<string>('proxy')
   const proxy: Proxy | undefined = proxyUrl ? { all: proxyUrl } : undefined
   const baseUrl = `https://gitee.com/api/v5/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}`
-  return readGitTreeDirectory(path, resource => fetchGiteeRead(
+  return (resource: string, conditional: Record<string, string> = {}) => fetchGiteeRead(
     `${baseUrl}${resource}`,
-    { headers: { Authorization: `Bearer ${token}` }, proxy },
-  ), cache)
+    { headers: { ...conditional, Authorization: `Bearer ${token}` }, proxy },
+  )
+}
+
+export async function getLatestCommit(repo: string, previous?: CommitHint) {
+  const read = await directoryRequest(repo)
+  return readLatestGitCommit('gitee', conditional => read('/commits?per_page=1', conditional), previous)
+}
+
+export async function getDirectoryFiles({ path, repo, cache }: { path: string; repo: string; cache?: Map<string, Promise<unknown>> }) {
+  const read = await directoryRequest(repo)
+  return readGitTreeDirectory(path, async resource => {
+    const response = await read(resource)
+    noteSyncQuota(response, 'gitee')
+    return response
+  }, cache)
 }
 
 export async function getFiles({ path, repo, ref }: { path: string, repo: string, ref?: string }): Promise<GiteeGetFilesResult> {
@@ -425,6 +511,7 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
     
     try {
       const response = await fetchGiteeRead(url, requestOptions);
+      noteSyncQuota(response, 'gitee')
       if (response.status >= 200 && response.status < 300) {
         const data = await readSyncResponseJson(response, `gitee / ${path}`) as GiteeGetFilesResult;
         if (Array.isArray(data) && looksLikeFilePath(path)) {
@@ -463,7 +550,7 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
         return data;
       }
       if (response.status === 404) return null
-      throw new Error(`gitee / ${path}: HTTP ${response.status}`)
+      throw syncHttpError(response, `gitee / ${path}`)
     } catch (error) {
       throw error
     }
@@ -503,7 +590,7 @@ export async function deleteFile({ path, sha, repo, guarded = false, beforeWrite
       if (!/^[a-f0-9]{40}$/i.test(sha)) throw new Error('SYNC_SWITCH_CONDITIONAL_UNSUPPORTED')
       const readOptions = { headers: { Authorization: `Bearer ${accessToken}` }, proxy }
       const repositoryResponse = await fetchGiteeRead(baseUrl, readOptions)
-      if (!repositoryResponse.ok) throw new Error(`Gitee repository request failed: HTTP ${repositoryResponse.status}`)
+      if (!repositoryResponse.ok) throw syncHttpError(repositoryResponse, `Gitee repository request failed`)
       const repository = remoteRecord(await readSyncResponseJson(repositoryResponse, `gitee / ${repo}`))
       const branch = typeof repository.default_branch === 'string' ? repository.default_branch.trim() : ''
       if (!branch) throw new Error('Remote repository has no default branch')
@@ -616,7 +703,7 @@ export async function getUserInfo() {
     const url = 'https://gitee.com/api/v5/user';
     
     const response = await fetchGiteeRead(url, requestOptions);
-    if (!response.ok) throw new Error(`Gitee user request failed: HTTP ${response.status}`)
+    if (!response.ok) throw syncHttpError(response, `Gitee user request failed`)
     const data = await response.json();
     if (typeof data?.login !== 'string' || !data.login) throw new Error('Invalid Gitee user response')
     

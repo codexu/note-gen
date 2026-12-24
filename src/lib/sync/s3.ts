@@ -1,3 +1,7 @@
+import { UploadBody } from './upload-body'
+import { mapSyncReads } from './sync-recovery'
+import { readMoveDigest } from './move-content'
+import { noteSyncQuota, syncHttpError } from './sync-http-error'
 import { requireConditionalSupport, conditionalHeaders, assertConditionalResponse, verifyRemoteWriteCondition, type RemoteWriteCondition } from './write-condition'
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { S3Config } from '@/types/sync'
@@ -68,7 +72,7 @@ async function generateSignature(
   method: string,
   url: string,
   headers: Record<string, string>,
-  payload: BufferSource,
+  payload: BufferSource | UploadBody,
   config: S3Config
 ) {
   const algorithm = 'AWS4-HMAC-SHA256'
@@ -101,10 +105,9 @@ async function generateSignature(
   const signedHeaders = headerNames.join(';')
 
   // 使用 Web Crypto API 计算 SHA256
-  const payloadHash = await crypto.subtle.digest('SHA-256', payload)
-  const payloadHashHex = Array.from(new Uint8Array(payloadHash))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
+  const payloadHashHex = payload instanceof UploadBody ? payload.hash
+    : Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', payload)))
+      .map(b => b.toString(16).padStart(2, '0')).join('')
 
   const canonicalRequest = [
     method,
@@ -434,7 +437,7 @@ async function testS3ConnectionRaw(config: S3Config, proxy?: Proxy): Promise<boo
 export async function s3Upload(
   config: S3Config,
   key: string,
-  content: string | Uint8Array,
+  content: string | Uint8Array | UploadBody,
   proxy?: Proxy,
   contentType = 'text/markdown; charset=utf-8',
   condition?: RemoteWriteCondition,
@@ -469,13 +472,13 @@ function verifyS3Condition(
 ) {
   return verifyRemoteWriteCondition(headers,
     () => s3HeadObject(config, key, proxy),
-    () => s3DownloadBytesInternal(config, key, proxy))
+    () => readS3Content(config, key, readMoveDigest, proxy))
 }
 
 async function s3UploadRaw(
   config: S3Config,
   key: string,
-  content: string | Uint8Array,
+  content: string | Uint8Array | UploadBody,
   proxy: Proxy | undefined,
   contentType: string,
   condition?: RemoteWriteCondition,
@@ -500,7 +503,7 @@ async function s3UploadRaw(
       hasPathPrefix: Boolean(config.pathPrefix),
     })
     const url = buildS3Url(config, key)
-    const contentBytes = typeof content === 'string' ? new TextEncoder().encode(content) : Uint8Array.from(content)
+    const contentBytes = content instanceof UploadBody ? content : typeof content === 'string' ? new TextEncoder().encode(content) : Uint8Array.from(content)
     logPerf('encodeContent', {
       byteLength: contentBytes.byteLength,
     })
@@ -532,11 +535,16 @@ async function s3UploadRaw(
           'Content-Type': contentType, 'X-Amz-Content-Sha256': payloadHashHex,
         })
       },
-      send: () => fetch(url, { method: 'PUT', headers: requestHeaders, body: contentBytes, proxy, maxRedirections: 0 }),
+      send: () => contentBytes instanceof UploadBody ? contentBytes.send(url, requestHeaders, proxy)
+        : fetch(url, { method: 'PUT', headers: requestHeaders, body: contentBytes, proxy, maxRedirections: 0 }),
       reconcile: async () => {
         // ETags are version validators, never hashes of the uploaded bytes.
-        const remote = await recoverRemoteRead(() => s3DownloadBytesInternal(config, key, proxy))
-        if (remote && sameS3Bytes(remote.content, contentBytes)) {
+        const remote = contentBytes instanceof UploadBody
+          ? await recoverRemoteRead(() => readS3Content(config, key, readMoveDigest, proxy))
+          : await recoverRemoteRead(() => s3DownloadBytesInternal(config, key, proxy))
+        if (remote && (contentBytes instanceof UploadBody
+          ? 'hash' in remote.content && remote.content.hash === contentBytes.hash
+          : remote.content instanceof Uint8Array && sameS3Bytes(remote.content, contentBytes))) {
           return { state: 'applied', value: new Response(null, { status: 200, headers: { ETag: remote.etag } }) }
         }
         if ((!remote && originalVersion === null)
@@ -581,11 +589,12 @@ async function s3UploadRaw(
 /**
  * 从 S3 下载文件（类似拉取）
  */
-async function s3DownloadBytesInternal(
+async function readS3Content<T extends { byteLength: number }>(
   config: S3Config,
   key: string,
+  consume: (response: Response) => Promise<T>,
   proxy?: Proxy
-): Promise<{ content: Uint8Array; etag: string; lastModified: string } | null> {
+): Promise<{ content: T; etag: string; lastModified: string } | null> {
   const startedAt = getPerfNow()
   let previousPerfAt = startedAt
   const logPerf = (step: string, payload: Record<string, unknown> = {}) => {
@@ -632,11 +641,11 @@ async function s3DownloadBytesInternal(
     })
 
     if (response.status === 200) {
-      const content = new Uint8Array(await response.arrayBuffer())
+      const content = await consume(response)
       const etag = response.headers.get('ETag') || ''
       const lastModified = response.headers.get('Last-Modified') || ''
       logPerf('readBody', {
-        contentLength: content.length,
+        contentLength: content.byteLength,
       })
 
       return { content, etag, lastModified }
@@ -655,7 +664,7 @@ async function s3DownloadBytesInternal(
         bodyLength: errorText.length,
       })
       console.error('S3 Download failed:', response.status, errorText)
-      throw new Error(`s3 / ${key}: HTTP ${response.status}`)
+      throw syncHttpError(response, `s3 / ${key}`)
     }
   } catch (error) {
     logPerf('failed', {
@@ -664,6 +673,18 @@ async function s3DownloadBytesInternal(
     console.error('S3 Download error:', error)
     throw error
   }
+}
+
+async function s3DownloadBytesInternal(
+  config: S3Config,
+  key: string,
+  proxy?: Proxy
+): Promise<{ content: Uint8Array; etag: string; lastModified: string } | null> {
+  return readS3Content(config, key, async response => new Uint8Array(await response.arrayBuffer()), proxy)
+}
+
+export function s3MoveDigest(config: S3Config, key: string, sink?: (chunk: Uint8Array) => Promise<void>) {
+  return readS3Content(config, key, response => readMoveDigest(response, undefined, sink))
 }
 
 export async function s3DownloadBytes(
@@ -924,7 +945,7 @@ export async function s3HeadObject(
         bodyLength: errorText.length,
       })
       console.error('S3 HeadObject failed:', response.status, errorText)
-      throw new Error(`S3 metadata request failed: HTTP ${response.status}`)
+      throw syncHttpError(response, `S3 metadata request failed`)
     }
   } catch (error) {
     logPerf('failed', {
@@ -1002,33 +1023,48 @@ async function s3MovePathRaw(
     if (!await assertCurrent()) throw failure('校验上下文', '同步配置或本地迁移状态已变化，待办已保留')
   }
   const strongEtag = (value: string | null) => value && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value) ? value : null
+  // The copy body is an owned response buffer. Reuse it for hashing and signing.
+  const payloadBuffer = (bytes: Uint8Array) =>
+    bytes.buffer instanceof ArrayBuffer && !bytes.byteOffset && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer : Uint8Array.from(bytes).buffer
   const hash = async (bytes: Uint8Array) => {
-    const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
+    const digest = await crypto.subtle.digest('SHA-256', payloadBuffer(bytes))
     return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
   }
   const request = async (
     key: string, method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
-    extraHeaders: Record<string, string> = {}, bytes?: Uint8Array, requestUrl?: string,
-    reconcile?: () => Promise<RemoteMutationObservation<Response>>,
-  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }> => {
+    extraHeaders: Record<string, string> = {},
+    { bytes, requestUrl, digestOnly, reconcile, stage, upload }: {
+      stage?: UploadBody
+      upload?: UploadBody
+      bytes?: Uint8Array
+      requestUrl?: string
+      digestOnly?: boolean
+      reconcile?: () => Promise<RemoteMutationObservation<Response>>
+    } = {},
+  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array; digest?: string }> => {
     const url = requestUrl || buildS3Url(config, key)
-    const payload = bytes ? Uint8Array.from(bytes).buffer : new ArrayBuffer(0)
+    const payload = bytes ? payloadBuffer(bytes) : new ArrayBuffer(0)
     let controller = new AbortController()
     let timeout: ReturnType<typeof setTimeout> | undefined
     let requestHeaders = new Headers()
+    const resetTimeout = (size = 0) => {
+      clearTimeout(timeout)
+      const transferMs = Math.min(30 * 60_000, Math.ceil(size / (256 * 1024)) * 1000)
+      timeout = setTimeout(() => controller.abort(), 15_000 + transferMs)
+    }
     const prepare = async () => {
       await current()
       const signingHeaders = { ...extraHeaders, Host: new URL(url).host }
-      const { authorization, amzDate, payloadHashHex } = await generateSignature(method, url, signingHeaders, payload, config)
+      const { authorization, amzDate, payloadHashHex } = await generateSignature(method, url, signingHeaders, upload ?? payload, config)
       requestHeaders = new Headers({
         ...extraHeaders, Authorization: authorization,
         'X-Amz-Date': amzDate, 'X-Amz-Content-Sha256': payloadHashHex,
       })
-      clearTimeout(timeout)
       controller = new AbortController()
-      timeout = setTimeout(() => controller.abort(), 15_000)
+      resetTimeout(extraHeaders['x-amz-copy-source'] ? 256 * 1024 ** 2 : payload.byteLength)
     }
-    const send = () => fetch(url, {
+    const send = () => upload ? upload.send(url, requestHeaders, proxy) : fetch(url, {
       method, headers: requestHeaders,
       body: method === 'PUT' ? payload : undefined,
       proxy, signal: controller.signal, connectTimeout: 15_000, maxRedirections: 0,
@@ -1042,12 +1078,30 @@ async function s3MovePathRaw(
       try {
         if (reconcile) response = await recoverRemoteMutation({ send, reconcile, beforeWrite: prepare })
         else { await prepare(); response = await send() }
+        noteSyncQuota(response, 's3')
+        // A 200 COPY response may contain an embedded error. Consume the
+        // result to EOF, then independently verify the bytes and marker.
+        if (extraHeaders['x-amz-copy-source'] && response.status === 200 && response.body) {
+          const xml = new DOMParser().parseFromString(await response.text(), 'application/xml')
+          if (xml.documentElement.localName !== 'CopyObjectResult') {
+            return { status: 502, headers: response.headers, bytes: new Uint8Array() }
+          }
+        }
         // Consume bodies within the timeout. Never print signed request errors.
-        const body = method === 'GET' && response.status === 200
-          ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array()
+        let body = new Uint8Array()
+        let digest: string | undefined
+        if (method === 'GET' && response.status === 200) {
+          if (digestOnly || stage) {
+            digest = (await readMoveDigest(response, resetTimeout, stage ? chunk => stage.append(chunk) : undefined)).hash
+          } else {
+            // Only listings and the single conditional PUT need a buffered body.
+            resetTimeout(Number(response.headers.get('Content-Length')) || 0)
+            body = new Uint8Array(await response.arrayBuffer())
+          }
+        }
         // A successful mutation is confirmed by its status. Its optional body
         // must not turn an acknowledged write into an ambiguous failure.
-        return { status: response.status, headers: response.headers, bytes: body }
+        return { status: response.status, headers: response.headers, bytes: body, digest }
       } catch (error) {
         if (isRemoteConnectionError(error)) {
           throw new RemoteMutationTransportError(failure('请求远端', '网络请求失败或超时，待办已保留').message)
@@ -1056,14 +1110,14 @@ async function s3MovePathRaw(
       }
     } finally { clearTimeout(timeout) }
   }
-  const read = async (key: string, etag?: string) => {
-    const response = await request(key, 'GET', etag ? { 'If-Match': etag } : {})
+  const read = async (key: string, etag?: string, forCopy = false, stage?: UploadBody) => {
+    const response = await request(key, 'GET', etag ? { 'If-Match': etag } : {}, { digestOnly: !forCopy, stage })
     if (response.status === 404) return null
     const version = strongEtag(response.headers.get('etag'))
     if (response.status !== 200 || !version || (etag && version !== etag)) {
       throw failure('读取文件快照', `文件已变化或请求被拒绝（HTTP ${response.status}）`)
     }
-    return { ...response, etag: version, digest: await hash(response.bytes) }
+    return { ...response, etag: version, digest: response.digest ?? await hash(response.bytes) }
   }
   const list = async (root: string) => {
     const configPrefix = config.pathPrefix ? config.pathPrefix.trim().replace(/\/+$/, '') : ''
@@ -1073,7 +1127,7 @@ async function s3MovePathRaw(
     let token: string | undefined
     do {
       const url = buildS3ListUrl(buildS3BaseUrl(config), `${fullPrefix}/`, token)
-      const response = await request('', 'GET', {}, undefined, url.toString())
+      const response = await request('', 'GET', {}, { requestUrl: url.toString() })
       if (response.status !== 200) throw failure('读取目录快照', `请求被拒绝（HTTP ${response.status}）`)
       const page = parseListObjectsResponse(new TextDecoder().decode(response.bytes), configPrefix)
       files.push(...page.objects)
@@ -1115,6 +1169,7 @@ async function s3MovePathRaw(
     return { type: exact.status === 200 ? 'file' as const : children.length ? 'directory' as const : null, children }
   }
   const keyOf = (root: string, entry: S3PathIdentity, path: string) => entry.type === 'file' ? root : `${root}/${path}`
+  const sourceHeaders = new Map<string, Headers>()
   let identity: S3PathIdentity
   if (expected !== undefined) {
     // Progress comes from local storage: validate before constructing requests.
@@ -1138,16 +1193,16 @@ async function s3MovePathRaw(
     const to = await kind(target)
     if (to.type) throw failure('校验目标路径', '目标已存在，未覆盖任何远端内容')
     if (!from.type) return { status: 'missing' }
-    const files: S3PathIdentity['files'] = []
     const keys = from.type === 'file' ? [source] : from.children.map(file => file.key)
-    for (const key of keys) {
+    const files = await mapSyncReads(keys, async key => {
       const file = await read(key)
       if (!file) throw failure('读取源快照', '源对象已变化，待办已保留')
-      files.push({
+      sourceHeaders.set(key, file.headers)
+      return {
         path: from.type === 'file' ? '' : key.slice(source.length + 1), digest: file.digest,
         etag: file.etag, contentType: file.headers.get('content-type') || 'application/octet-stream',
-      })
-    }
+      }
+    }, 2)
     files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
     identity = {
       provider: 's3', type: from.type, operationId: crypto.randomUUID(), files,
@@ -1160,11 +1215,21 @@ async function s3MovePathRaw(
     await rememberSource(structuredClone(identity))
   }
   const marker = 'x-amz-meta-notegen-path-move'
-  const verifyTarget = async (file: S3PathIdentity['files'][number]) => {
-    const remote = await read(keyOf(target, identity, file.path), file.targetEtag)
+  // Reuse only a full comparison from this run. Revalidate ownership and
+  // the strong version, and always read the bytes again before destruction.
+  const compared = new Map<string, string>()
+  const verifyTarget = async (file: S3PathIdentity['files'][number], beforeDelete = false) => {
+    const path = keyOf(target, identity, file.path)
+    if (!beforeDelete && file.targetEtag && compared.get(path) === file.targetEtag) {
+      const head = await request(path, 'HEAD', { 'If-Match': file.targetEtag })
+      if (head.status === 200 && strongEtag(head.headers.get('etag')) === file.targetEtag
+        && head.headers.get(marker) === identity.operationId) return { etag: file.targetEtag }
+    }
+    const remote = await read(path, file.targetEtag)
     if (!remote || remote.digest !== file.digest || remote.headers.get(marker) !== identity.operationId) {
       throw failure('确认目标内容', '目标对象已变化或不属于本次迁移，源对象已保留')
     }
+    compared.set(path, remote.etag)
     return remote
   }
   // Check exact objects, directory members and unexpected additions before
@@ -1191,19 +1256,62 @@ async function s3MovePathRaw(
   }
   // Some compatible services silently ignore conditional headers. Probe only
   // our own random object; never test a destructive condition on user data.
+  const copyHeaders = (key: string, etag: string) => {
+    const prefix = config.pathPrefix?.trim().replace(/\/+$/, '')
+    const full = prefix ? prefix + '/' + key : key
+    return {
+      'If-None-Match': '*',
+      'x-amz-copy-source': '/' + encodeS3Component(config.bucket.trim()) + '/' + full.split('/').map(encodeS3Component).join('/'),
+      'x-amz-copy-source-if-match': etag,
+      'x-amz-metadata-directive': 'REPLACE',
+    }
+  }
+  let serverCopy = false
+  // PUT conditions do not prove COPY conditions. Test creation, source
+  // version and destination exclusion on disposable objects in this bucket.
   const probeKey = `.notegen-path-move-probes/${crypto.randomUUID()}`
   let probeCreated = false
   let probeVersion: string | null = null
   try {
     const probe = new TextEncoder().encode(crypto.randomUUID())
-    const created = await request(probeKey, 'PUT', { 'If-None-Match': '*', 'Content-Type': 'application/octet-stream' }, probe)
+    const created = await request(probeKey, 'PUT', { 'If-None-Match': '*', 'Content-Type': 'application/octet-stream' }, { bytes: probe })
     if (created.status !== 200 && created.status !== 204) throw failure('校验条件写入', `探针创建失败（HTTP ${created.status}）`)
     probeCreated = true
     probeVersion = strongEtag(created.headers.get('etag'))
-    const overwrite = await request(probeKey, 'PUT', { 'If-None-Match': '*', 'Content-Type': 'application/octet-stream' }, probe)
+    const overwrite = await request(probeKey, 'PUT', { 'If-None-Match': '*', 'Content-Type': 'application/octet-stream' }, { bytes: probe })
     if (overwrite.status !== 412) throw failure('校验条件写入', '服务端不支持创建时的条件保护，未迁移用户对象')
     const remove = await request(probeKey, 'DELETE', { 'If-Match': `"notegen-mismatch-${crypto.randomUUID()}"` })
     if (remove.status !== 412) throw failure('校验条件删除', '服务端不支持删除时的版本保护，未迁移用户对象')
+    if (probeVersion && (expected || identity.files.length >= 4 || [...sourceHeaders.values()].some(headers =>
+      Number(headers.get('content-length')) >= 1024 * 1024))) {
+      const other = probeKey + '-copy'
+      let cleanup: string | null = null
+      try {
+        const wrong = await request(other, 'PUT', {
+          ...copyHeaders(probeKey, '"notegen-mismatch"'), [marker]: identity.operationId,
+        })
+        if (wrong.status === 412) {
+          const copy = { ...copyHeaders(probeKey, probeVersion), [marker]: identity.operationId }
+          const created = await request(other, 'PUT', copy)
+          if (created.status === 200) {
+            const saved = await read(other)
+            if (saved?.headers.get(marker) === identity.operationId && saved.digest === await hash(probe)) {
+              cleanup = saved.etag
+              serverCopy = (await request(other, 'PUT', copy)).status === 412
+            }
+          }
+        } else if (wrong.status === 200) {
+          const saved = await read(other)
+          if (saved && saved.digest === await hash(probe)) cleanup = saved.etag
+        }
+      } finally {
+        if (!cleanup) {
+          const leftover = await request(other, 'HEAD').catch(() => null)
+          if (leftover?.headers.get(marker) === identity.operationId) cleanup = strongEtag(leftover.headers.get('etag'))
+        }
+        if (cleanup) await request(other, 'DELETE', { 'If-Match': cleanup }).catch(() => undefined)
+      }
+    }
   } finally {
     if (probeCreated && probeVersion) {
       try { await request(probeKey, 'DELETE', { 'If-Match': probeVersion }) } catch { /* An orphan probe contains no user data. */ }
@@ -1211,46 +1319,59 @@ async function s3MovePathRaw(
   }
   for (const file of identity.files) {
     const targetKey = keyOf(target, identity, file.path)
-    const existing = await read(targetKey)
-    if (existing) {
+    const existing = await request(targetKey, 'HEAD')
+    if (existing.status !== 404) {
+      if (existing.status !== 200) throw failure('校验目标路径', '无法确认目标状态，已保留源对象')
       if (!file.copyStarted) throw failure('校验目标路径', '目标已存在，未覆盖任何远端内容')
       const verified = await verifyTarget(file)
       if (!file.targetEtag) { file.targetEtag = verified.etag; await persist() }
       continue
     }
     if (file.targetEtag || file.deleted) throw failure('校验迁移结果', '已复制的目标对象不存在，源对象已保留')
-    const remote = await read(keyOf(source, identity, file.path), file.etag)
-    if (!remote || remote.digest !== file.digest) throw failure('校验源版本', '源对象已变化，未使用本地内容覆盖')
-    file.copyStarted = true
-    await persist()
-    const headers: Record<string, string> = {
-      'If-None-Match': '*', 'Content-Type': file.contentType, [marker]: identity.operationId,
-    }
-    // Keep remote object metadata and presentation headers when copying bytes.
-    remote.headers.forEach((value, name) => {
-      if ((name.startsWith('x-amz-meta-') && name !== marker)
-        || ['cache-control', 'content-disposition', 'content-encoding', 'content-language', 'expires'].includes(name)) {
-        headers[name] = value
+    const sourceKey = keyOf(source, identity, file.path)
+    const sourceInfo = sourceHeaders.get(sourceKey)
+    const size = Number(sourceInfo?.get('content-length') ?? NaN)
+    const copy = serverCopy && (!Number.isFinite(size) || size <= 5 * 1024 ** 3)
+    const stage = !copy && (!Number.isFinite(size) || size >= 8 * 1024 ** 2)
+      && (!proxy || (typeof proxy.all === 'string' && !proxy.http && !proxy.https))
+      ? await UploadBody.open(size > 0 ? size : 0) : undefined
+    try {
+      const remote = copy && sourceInfo ? { digest: file.digest, headers: sourceInfo, bytes: undefined }
+        : await read(sourceKey, file.etag, !copy, stage)
+      if (stage && stage.hash !== file.digest) throw failure('读取源快照', '源对象已变化')
+      if (!remote || remote.digest !== file.digest) throw failure('校验源版本', '源对象已变化，未使用本地内容覆盖')
+      file.copyStarted = true
+      await persist()
+      const headers: Record<string, string> = {
+        'If-None-Match': '*', 'Content-Type': file.contentType, [marker]: identity.operationId,
       }
-    })
-    const copied = await request(targetKey, 'PUT', headers, remote.bytes, undefined, async () => {
-      const destination = await recoverRemoteRead(() => read(targetKey))
-      if (destination) {
-        if (destination.digest !== file.digest || destination.headers.get(marker) !== identity.operationId) {
-          throw failure('核对复制结果', '目标对象不属于本次迁移，源对象已保留')
+      // Keep remote object metadata and presentation headers when copying bytes.
+      remote.headers.forEach((value, name) => {
+        if ((name.startsWith('x-amz-meta-') && name !== marker)
+          || ['cache-control', 'content-disposition', 'content-encoding', 'content-language', 'expires'].includes(name)) {
+          headers[name] = value
         }
-        return { state: 'applied', value: new Response(null, { status: 200, headers: destination.headers }) }
+      })
+      if (copy) Object.assign(headers, copyHeaders(sourceKey, file.etag))
+      const copied = await request(targetKey, 'PUT', headers, { upload: stage, bytes: copy || stage ? undefined : remote.bytes, reconcile: async () => {
+        const destination = await recoverRemoteRead(() => read(targetKey))
+        if (destination) {
+          if (destination.digest !== file.digest || destination.headers.get(marker) !== identity.operationId) {
+            throw failure('核对复制结果', '目标对象不属于本次迁移，源对象已保留')
+          }
+          return { state: 'applied', value: new Response(null, { status: 200, headers: destination.headers }) }
+        }
+        const unchanged = await recoverRemoteRead(() => read(keyOf(source, identity, file.path), file.etag))
+        if (!unchanged || unchanged.digest !== file.digest) throw failure('核对源版本', '源对象已变化，待办已保留')
+        return { state: 'unchanged' }
+      } })
+      if (copied.status !== 200 && copied.status !== 204) {
+        throw failure('创建目标对象', `请求被拒绝（HTTP ${copied.status}），源对象已保留`)
       }
-      const unchanged = await recoverRemoteRead(() => read(keyOf(source, identity, file.path), file.etag))
-      if (!unchanged || unchanged.digest !== file.digest) throw failure('核对源版本', '源对象已变化，待办已保留')
-      return { state: 'unchanged' }
-    })
-    if (copied.status !== 200 && copied.status !== 204) {
-      throw failure('创建目标对象', `请求被拒绝（HTTP ${copied.status}），源对象已保留`)
-    }
-    const verified = await verifyTarget(file)
-    file.targetEtag = verified.etag
-    await persist()
+      const verified = await verifyTarget(file)
+      file.targetEtag = verified.etag
+      await persist()
+    } finally { await stage?.close() }
   }
   await verifyMembers()
   for (const file of identity.files) await verifyTarget(file)
@@ -1266,15 +1387,15 @@ async function s3MovePathRaw(
       continue
     }
     if (file.deleted || remote.digest !== file.digest) throw failure('校验源版本', '源对象被重新创建，未删除新内容')
-    await verifyTarget(file)
+    await verifyTarget(file, true)
     await current()
-    const deleted = await request(sourceKey, 'DELETE', { 'If-Match': file.etag }, undefined, undefined, async () => {
+    const deleted = await request(sourceKey, 'DELETE', { 'If-Match': file.etag }, { reconcile: async () => {
       const remaining = await recoverRemoteRead(() => read(sourceKey, file.etag))
       await recoverRemoteRead(() => verifyTarget(file))
       if (!remaining) return { state: 'applied', value: new Response(null, { status: 204 }) }
       if (remaining.digest !== file.digest) throw failure('核对源版本', '源对象已变化，待办已保留')
       return { state: 'unchanged' }
-    })
+    } })
     if (deleted.status !== 200 && deleted.status !== 204 && deleted.status !== 404) {
       throw failure('删除旧对象', `版本已变化或请求被拒绝（HTTP ${deleted.status}），待办已保留`)
     }

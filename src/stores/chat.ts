@@ -578,7 +578,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ syncState: true })
     try {
       const { uploadConversations } = await import('@/lib/sync/conversation-sync')
-      return await uploadConversations()
+      const { runIndexedDataSyncWrite } = await import('@/lib/sync/auto-data-sync-queue')
+      return await runIndexedDataSyncWrite('conversations', uploadConversations)
     } finally {
       set({ syncState: false })
     }
@@ -610,7 +611,8 @@ const useChatStore = create<ChatState>((set, get) => ({
     set({ syncState: true })
     try {
       const { downloadConversations } = await import('@/lib/sync/conversation-sync')
-      await downloadConversations()
+      const { runDirectDataSync } = await import('@/lib/sync/auto-data-sync-queue')
+      await runDirectDataSync('conversations', downloadConversations)
       return get().chats
     } finally {
       set({ syncState: false })

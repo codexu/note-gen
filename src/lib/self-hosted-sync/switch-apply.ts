@@ -1,3 +1,4 @@
+import { UNTAGGED_NAME } from '@/lib/record-tags'
 import { invoke } from '@tauri-apps/api/core'
 import { join } from '@tauri-apps/api/path'
 import { exists, readDir, readFile } from '@tauri-apps/plugin-fs'
@@ -370,7 +371,8 @@ async function replacePersonal(input: ReplacementInput, workspace: SelfHostedRep
   for (const entry of live.filter(entry => entry.payload.domain === 'tag' && normalizeTagBoolean(record(entry.payload.value).isLocked) === true)) {
     const previous = previousTagMappings.find(mapping => mapping.objectId === entry.object.objectId)
     const previousId = previous?.localIdentity.startsWith('tag:') ? Number(previous.localIdentity.slice(4)) : undefined
-    const available = defaults.filter(tag => !claimedDefaults.has(tag.id))
+    const untagged = record(entry.payload.value).name === UNTAGGED_NAME
+    const available = defaults.filter(tag => !claimedDefaults.has(tag.id) && (tag.name === UNTAGGED_NAME) === untagged)
     const target = available.find(tag => tag.id === previousId)
       ?? available.find(tag => tag.name === record(entry.payload.value).name) ?? available[0]
     if (!target) continue

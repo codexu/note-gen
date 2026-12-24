@@ -101,6 +101,10 @@ const mountedEditors = new Map<string, number>()
 const projectSaves = new Map<string, Promise<void>>()
 const projectReads = new Map<string, Promise<CanvasProject | null>>()
 
+export function hasPendingCanvasEdits() {
+  return saveTimers.size > 0 || projectSaves.size > 0 || historySaveChains.size > 0
+}
+
 async function queueDocumentWrite(id: string, write: () => Promise<void>) {
   const previous = projectSaves.get(id)
   const pending = previous ? previous.catch(() => undefined).then(write) : write()

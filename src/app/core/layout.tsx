@@ -42,6 +42,7 @@ import { initAutoDataSyncRuntime } from "@/lib/sync/auto-data-sync-queue"
 import { initManagedBackupRuntime } from "@/lib/backup/managed-backup"
 import { useSidebarStore } from "@/stores/sidebar"
 import { useTranslations } from "next-intl"
+import { SelfHostedSyncStatusProvider } from "@/contexts/self-hosted-sync-status"
 import { SettingsDialog } from "./setting/components/settings-dialog"
 import { settingSections, type SettingSection, useSettingsDialogStore } from "@/stores/settings-dialog"
 import { MemoryAutoNotifications } from "@/components/memories/memory-auto-notifications"
@@ -582,12 +583,14 @@ export default function RootLayout({
     <TextSizeProvider>
       <TitleBar minimal={showSetup} menuReady={pluginsReady} />
       {!showSetup && <AppStatus />}
-      <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
-        <FileOperationDialogs />
-        {children}
-      </main>
-      {!showSetup && <SettingsDialog />}
-      <InitialSetupScreen ready={pluginsReady} />
+      <SelfHostedSyncStatusProvider>
+        <main inert={showSetup} aria-hidden={showSetup} className="flex flex-1 flex-col overflow-hidden w-full h-[calc(100vh_-_var(--title-bar-height))] mt-[var(--title-bar-height)]">
+          <FileOperationDialogs />
+          {children}
+        </main>
+        {!showSetup && <SettingsDialog />}
+        <InitialSetupScreen ready={pluginsReady} />
+      </SelfHostedSyncStatusProvider>
       <SyncConfirmDialog />
       <MemoryAutoNotifications />
       {pluginsReady && !showSetup && <ChatScheduleRuntime />}

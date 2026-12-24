@@ -18,10 +18,24 @@ function errorText(error: unknown): string {
   return ''
 }
 
+// The HTTP plugin reports reqwest's body errors as strings. A response can
+// break after its headers have arrived, even after the server committed.
+export function isInterruptedResponseBody(error: unknown): boolean {
+  if (error instanceof TypeError && error.message === 'terminated') return true
+  return /^(?:request or response body error|error decoding response body|error reading a body from connection)$/i.test(errorText(error))
+}
+
 /** Classify native transport failures only, never HTTP responses or file I/O. */
 export function isRemoteConnectionError(error: unknown): boolean {
   if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return false
-  if (error instanceof RemoteMutationTransportError) return true
+  if (error instanceof RemoteMutationTransportError || isInterruptedResponseBody(error)) return true
+  // Fetch may surface a socket close without the server's acknowledgement.
+  // Only a transport failure permits reconciliation, never a generic TypeError.
+  if (error instanceof TypeError && error.message === 'fetch failed') {
+    const cause = error.cause
+    return !!cause && typeof cause === 'object' && 'code' in cause
+      && /^(?:UND_ERR_SOCKET|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(String(cause.code))
+  }
   // A file name or query parameter cannot classify the transport failure.
   const message = errorText(error).replace(/https?:\/\/[^\s)"'<>]+/gi, '[url]')
   if (/capabilit|permission|not allowed|denied|forbidden|scope|invalid (?:url|uri|header)|(?:url|uri) (?:is )?invalid|unsupported (?:scheme|protocol)|certificate|\btls\b|\bssl\b|builder error|failed to parse|relative url|empty host|\baborterror\b|\brequest (?:was )?(?:cancel(?:led|ed)|aborted)\b|\boperation (?:was )?cancel(?:led|ed)\b/i.test(message)) return false

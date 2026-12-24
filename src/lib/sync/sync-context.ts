@@ -48,3 +48,45 @@ export function syncMetadataKey(context: { workspaceKey: string; provider?: stri
 export async function getSyncMetadataKey(path: string, target?: string) {
   return syncMetadataKey(await getCurrentSyncContext(target), path)
 }
+
+// Both single-file sync and platform switches update the same two maps.
+// Serialize their read/modify/write operations, including after a failed save.
+let metadataWrite: Promise<void> = Promise.resolve()
+
+export function queueFileMetadataWrite(write: () => Promise<void>) {
+  const operation = metadataWrite.then(write)
+  metadataWrite = operation.catch(() => undefined)
+  return operation
+}
+
+export function saveVerifiedFileMetadata(
+  context: Awaited<ReturnType<typeof getCurrentSyncContext>>,
+  files: readonly { path: string; sha?: string }[],
+  assertCurrent: () => Promise<void>,
+  retired?: { key: string; version: string },
+) {
+  return queueFileMetadataWrite(async () => {
+    const store = await Store.load('store.json')
+    const shas = await store.get<Record<string, string>>('syncedFileShas') || {}
+    const times = await store.get<Record<string, number>>('lastSyncTimes') || {}
+    const verifiedAt = Date.now()
+    let changedShas = false
+    if (retired && shas[retired.key] === retired.version) {
+      shas[retired.key] = ''
+      delete times[retired.key]
+      changedShas = true
+    }
+    for (const file of files) {
+      const key = syncMetadataKey(context, file.path)
+      if (file.sha && shas[key] !== file.sha) {
+        shas[key] = file.sha
+        changedShas = true
+      }
+      times[key] = verifiedAt
+    }
+    await assertCurrent()
+    if (changedShas) await store.set('syncedFileShas', shas)
+    await store.set('lastSyncTimes', times)
+    await store.save()
+  })
+}

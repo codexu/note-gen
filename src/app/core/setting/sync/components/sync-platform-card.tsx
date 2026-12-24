@@ -7,9 +7,8 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { TokenInputControl } from './token-input-control'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import type { SyncPlatform } from '@/types/sync'
+import { Field } from '@/components/ui/field'
+import { SYNC_PLATFORM_INFO, type SyncPlatform } from '@/types/sync'
 
 export interface SyncPlatformConfig {
   platform: SyncPlatform
@@ -68,37 +67,28 @@ export function SyncPlatformCard({
   }, [config.tokenKey, setAccessToken, t])
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          {config.platform.charAt(0).toUpperCase() + config.platform.slice(1)} {t('settings.sync.settings')}
-        </CardTitle>
-        <CardDescription>{t('settings.sync.platformDesc')}</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <FieldGroup>
-          <Field>
-            <FieldLabel>{config.tokenLabel}</FieldLabel>
-            <TokenInputControl
-              value={accessToken}
-              onChange={handleTokenChange}
-              visible={tokenVisible}
-              onVisibleChange={setTokenVisible}
-              tokenUrl={config.tokenUrl}
-              placeholder={t('settings.sync.enterToken')}
-              disabled={isInitializing}
-            />
-          </Field>
-        </FieldGroup>
+    <div className="flex flex-col gap-4">
+      <Field>
+        <TokenInputControl
+          label={config.tokenLabel}
+          hint={t('settings.sync.services.tokenHint', { name: SYNC_PLATFORM_INFO[config.platform].name })}
+          value={accessToken}
+          onChange={handleTokenChange}
+          visible={tokenVisible}
+          onVisibleChange={setTokenVisible}
+          tokenUrl={config.tokenUrl}
+          placeholder={t('settings.sync.enterToken')}
+          disabled={isInitializing}
+        />
+      </Field>
 
-        {error ? (
-          <Alert variant="destructive">
-            <AlertCircle />
-            <AlertTitle>{t('settings.sync.settings')}</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-      </CardContent>
-    </Card>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertTitle>{t('settings.sync.settings')}</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </div>
   )
 }

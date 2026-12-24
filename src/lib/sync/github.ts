@@ -1,3 +1,4 @@
+import { noteSyncQuota, syncHttpError } from './sync-http-error'
 import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { assertConditionalResponse } from './write-condition'
 import { withGithubRepoWriteLock } from './github-repo-write-lock'
@@ -10,7 +11,7 @@ import { v4 as uuid } from 'uuid';
 import { GithubError, GithubRepoInfo, OctokitResponse } from './github.types';
 import { fetch, Proxy } from '@tauri-apps/plugin-http'
 import { buildRepoContentPath, buildRepoContentsEndpoint, buildRemoteLogicalPath, debugSyncPath, readSyncResponseJson, syncDataError, encodeRemoteFileContent, decodeBase64ToBytes } from './remote-file'
-import { readGitTreeDirectory, readDirectoryResponse, remoteRecord } from './directory-listing'
+import { readGitTreeDirectory, readLatestGitCommit, type CommitHint, readDirectoryResponse, remoteRecord } from './directory-listing'
 export { decodeBase64ToString } from './remote-file';
 
 export function uint8ArrayToBase64(data: Uint8Array) {
@@ -180,7 +181,7 @@ export async function uploadFile(
   }
 }
 
-export async function getDirectoryFiles({ path, repo, cache }: { path: string; repo: string; cache?: Map<string, Promise<unknown>> }) {
+async function directoryRequest(repo: string) {
   const store = await Store.load('store.json')
   const token = await store.get<string>('accessToken')
   const username = await store.get<string>('githubUsername')
@@ -188,15 +189,30 @@ export async function getDirectoryFiles({ path, repo, cache }: { path: string; r
   const proxyUrl = await store.get<string>('proxy')
   const proxy: Proxy | undefined = proxyUrl ? { all: proxyUrl } : undefined
   const baseUrl = `https://api.github.com/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}`
-  return readGitTreeDirectory(path, resource => fetch(`${baseUrl}${resource}`, {
+  return (resource: string, conditional: Record<string, string> = {}) => fetch(`${baseUrl}${resource}`, {
     method: 'GET',
     headers: {
+      ...conditional,
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     },
     proxy,
-  }), cache)
+  })
+}
+
+export async function getLatestCommit(repo: string, previous?: CommitHint) {
+  const read = await directoryRequest(repo)
+  return readLatestGitCommit('github', conditional => read('/commits?per_page=1', conditional), previous)
+}
+
+export async function getDirectoryFiles({ path, repo, cache }: { path: string; repo: string; cache?: Map<string, Promise<unknown>> }) {
+  const read = await directoryRequest(repo)
+  return readGitTreeDirectory(path, async resource => {
+    const response = await read(resource)
+    noteSyncQuota(response, 'github')
+    return response
+  }, cache)
 }
 
 export async function getFiles({ path, repo, ref }: { path: string, repo: string, ref?: string }) {
@@ -238,6 +254,7 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
     
     try {
       const response = await fetch(url, requestOptions);
+      noteSyncQuota(response, 'github')
       if (response.status >= 200 && response.status < 300) {
         const data = await readSyncResponseJson(response, `github / ${path}`);
         // Contents omits inline data for large files (encoding: "none").
@@ -252,7 +269,7 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
           rawHeaders.set('Accept', 'application/vnd.github.raw+json')
           const rawUrl = `https://api.github.com/repos/${encodeURIComponent(String(githubUsername))}/${encodeURIComponent(repo)}/git/blobs/${data.sha}`
           const rawResponse = await fetch(rawUrl, { ...requestOptions, headers: rawHeaders })
-          if (!rawResponse.ok) throw new Error(`github / ${path}: HTTP ${rawResponse.status}`)
+          if (!rawResponse.ok) throw syncHttpError(rawResponse, `github / ${path}`)
           const bytes = new Uint8Array(await rawResponse.arrayBuffer())
           if (typeof data.size === 'number' && bytes.length !== data.size) {
             throw syncDataError('INVALID_SCHEMA', `github / ${path}`)
@@ -262,7 +279,7 @@ export async function getFiles({ path, repo, ref }: { path: string, repo: string
         return data;
       }
       if (response.status === 404) return null
-      throw new Error(`github / ${path}: HTTP ${response.status}`)
+      throw syncHttpError(response, `github / ${path}`)
     } catch (error) {
       throw error
     }
@@ -372,7 +389,7 @@ export async function getFileCommits({ path, repo }: { path: string, repo: strin
 }
 
 // 获取 Github 用户信息
-export async function getUserInfo(token?: string) {
+export async function getUserInfo(token?: string, { accountCheck = false } = {}) {
   const store = await Store.load('store.json');
   const accessToken = token || await store.get('accessToken')
   if (!accessToken) return;
@@ -406,8 +423,9 @@ export async function getUserInfo(token?: string) {
       return { data } as OctokitResponse<any>;
     }
     
-    throw new Error('获取用户信息失败');
-  } catch {
+    throw syncHttpError(response, 'GitHub user request failed')
+  } catch (error) {
+    if (accountCheck) throw error
     return false;
   }
 }

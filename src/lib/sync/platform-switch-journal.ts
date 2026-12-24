@@ -1,5 +1,7 @@
 import { BaseDirectory, readFile, rename, writeFile } from '@tauri-apps/plugin-fs'
 
+export class SwitchJournalPersistenceError extends Error {}
+
 export interface SwitchJournalOperation {
   id: number
   side: 'local' | 'remote'
@@ -14,7 +16,8 @@ export interface SwitchJournalData {
   version: 1
   workspace: string
   operations: SwitchJournalOperation[]
-  status: 'applying' | 'verified' | 'restoring' | 'restored'
+  ignoredFiles?: string[]
+  status: 'applying' | 'partial' | 'verified' | 'restoring' | 'restored'
   recoveryPending?: boolean
 }
 export function assertSwitchBackupPath(path: string) {
@@ -25,7 +28,8 @@ export async function readSwitchJournal(path: string): Promise<SwitchJournalData
   const raw: unknown = JSON.parse(new TextDecoder().decode(await readFile(`${path}/journal.json`, { baseDir: BaseDirectory.AppData })))
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid sync recovery journal')
   const value = raw as SwitchJournalData
-  if (value.version !== 1 || !['applying', 'verified', 'restoring', 'restored'].includes(value.status) || typeof value.workspace !== 'string' || !Array.isArray(value.operations)
+  if (value.version !== 1 || !['applying', 'partial', 'verified', 'restoring', 'restored'].includes(value.status) || typeof value.workspace !== 'string' || !Array.isArray(value.operations)
+    || (value.ignoredFiles !== undefined && (!Array.isArray(value.ignoredFiles) || value.ignoredFiles.some(file => typeof file !== 'string')))
     || (value.recoveryPending !== undefined && typeof value.recoveryPending !== 'boolean')
     || value.operations.some((op, i) => !op || typeof op !== 'object' || Array.isArray(op) || op.id !== i || !['local', 'remote'].includes(op.side)
       || !['write', 'delete', 'module'].includes(op.action) || typeof op.path !== 'string' || typeof op.completed !== 'boolean'
@@ -54,7 +58,10 @@ export async function settleSwitchBackupRecovery(path: string, requireNoOperatio
 export async function openSwitchJournal(path: string, workspace: string, existing?: SwitchJournalData) {
   assertSwitchBackupPath(path)
   const data: SwitchJournalData = existing || { version: 1, workspace, operations: [], status: 'applying', recoveryPending: true }
-  const save = () => saveSwitchJournal(path, data)
+  const save = async () => {
+    try { await saveSwitchJournal(path, data) }
+    catch (error) { throw new SwitchJournalPersistenceError(String(error)) }
+  }
   if (!existing) await save()
   return {
     data,

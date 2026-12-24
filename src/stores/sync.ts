@@ -6,6 +6,7 @@ import type { SyncPlatform } from '@/types/sync'
 import { create } from 'zustand'
 
 interface SyncState {
+  connectionDrafts: Partial<Record<SyncPlatform, symbol>>
   providerChecks: Partial<Record<SyncPlatform, 'checking' | 'settled'>>
   setProviderChecking: (platform: SyncPlatform) => void
   setProviderCheckSettled: (platform: SyncPlatform) => void
@@ -80,6 +81,7 @@ interface SyncState {
 }
 
 const useSyncStore = create<SyncState>((set) => ({
+  connectionDrafts: {},
   providerChecks: {},
   setProviderChecking: (platform) => {
     set(state => ({ providerChecks: { ...state.providerChecks, [platform]: 'checking' } }))

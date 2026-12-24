@@ -1,3 +1,4 @@
+import { noteSyncQuota, syncHttpError } from './sync-http-error'
 import { getGitUploadCommitMessage, getWikiPathCommitMessage } from './commit-message'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { assertConditionalResponse } from './write-condition'
@@ -19,7 +20,7 @@ import {
   GiteaDirectoryItem,
   GiteaFileContent
 } from './gitea.types';
-import { parseDirectoryEntries, readDirectoryResponse, readGitTreeDirectory, remoteRecord, type RemoteDirectoryEntry } from './directory-listing'
+import { readLatestGitCommit, type CommitHint, parseDirectoryEntries, readDirectoryResponse, readGitTreeDirectory, remoteRecord, type RemoteDirectoryEntry } from './directory-listing'
 
 // 获取 Gitea 实例的 API 基础 URL
 
@@ -309,6 +310,14 @@ export async function updateFileContent({
   }
 }
 
+export async function getLatestCommit(repo: string, previous?: CommitHint) {
+  const { baseUrl, username, headers, proxy } = await getGiteaRequestConfig()
+  if (!username) return null
+  const url = `${baseUrl}/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}/commits?limit=1`
+  return readLatestGitCommit('gitea', conditional =>
+    giteaFetch(baseUrl, url, { method: 'GET', headers: { ...headers, ...conditional }, proxy }), previous)
+}
+
 /**
  * 获取 Gitea 仓库文件列表
  * @param params 查询参数
@@ -318,6 +327,7 @@ export async function getDirectoryFiles({ path, repo, expectedRevision }: { path
   if (!username) throw new Error('Gitea sync is not configured')
   const url = `${baseUrl}/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}/contents/${buildRepoContentPath({ path })}`
   const response = await giteaFetch(baseUrl, url, { method: 'GET', headers, proxy })
+  noteSyncQuota(response, 'gitea')
   if (response.status === 404 && !path) {
     const repository = await readDirectoryResponse(await giteaFetch(baseUrl, `${baseUrl}/repos/${encodeURIComponent(username)}/${encodeURIComponent(repo)}`, { method: 'GET', headers, proxy }))
     if (repository && typeof repository === 'object' && 'empty' in repository && repository.empty === true) return []
@@ -355,6 +365,7 @@ export async function getFiles({ path, repo, sha }: { path: string; repo: string
       proxy
     });
 
+    noteSyncQuota(response, 'gitea')
     if (response.status >= 200 && response.status < 300) {
       const data = await readSyncResponseJson(response, `gitea / ${path}`);
 
@@ -385,7 +396,7 @@ export async function getFiles({ path, repo, sha }: { path: string; repo: string
       return null
     }
 
-    throw new Error(`gitea / ${path}: HTTP ${response.status}`)
+    throw syncHttpError(response, `gitea / ${path}`)
 
   } catch (error) {
     throw error
@@ -601,6 +612,7 @@ export async function getFileContent({ path, ref, repo, expectedRevision }: { pa
       maxRedirections: 0
     });
 
+    noteSyncQuota(response, 'gitea')
     if (response.status >= 200 && response.status < 300) {
       const data = await readSyncResponseJson(response, `gitea / ${path}`) as GiteaFileContent;
       return {
@@ -612,7 +624,7 @@ export async function getFileContent({ path, ref, repo, expectedRevision }: { pa
 
     if (response.status === 404) return null
 
-    throw new Error(`gitea / ${path}: HTTP ${response.status}`)
+    throw syncHttpError(response, `gitea / ${path}`)
 
   } catch (error) {
     throw error
@@ -623,7 +635,7 @@ export async function getFileContent({ path, ref, repo, expectedRevision }: { pa
  * 获取 Gitea 用户信息
  * @param expectedRevision 可选的连接版本
  */
-export async function getUserInfo(expectedRevision?: string): Promise<GiteaUserInfo> {
+export async function getUserInfo(expectedRevision?: string, { accountCheck = false } = {}): Promise<GiteaUserInfo> {
   try {
     const { baseUrl, headers, proxy, revision } = await getGiteaRequestConfig(expectedRevision)
     const response = await giteaFetch(baseUrl, `${baseUrl}/user`, { method: 'GET', headers, proxy })
@@ -636,6 +648,7 @@ export async function getUserInfo(expectedRevision?: string): Promise<GiteaUserI
       return userInfo;
     }
 
+    if (accountCheck) throw syncHttpError(response, 'Gitea user request failed')
     const errorData = await response.json();
     throw {
       status: response.status,
@@ -643,6 +656,7 @@ export async function getUserInfo(expectedRevision?: string): Promise<GiteaUserI
     } as GiteaError;
 
   } catch (error) {
+    if (accountCheck) throw error
     toast({
       title: '获取用户信息失败',
       description: (error as GiteaError).message || '获取用户信息时发生错误',

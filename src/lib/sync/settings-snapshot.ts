@@ -2,7 +2,7 @@ import { normalizeDictationMode, normalizeSpeechMode } from '@/lib/speech/prefer
 import { filterSyncData, type SyncExclusionOptions } from '@/config/sync-exclusions'
 import { DEFAULT_EDITOR_CONTENT_WIDTH, normalizeEditorContentWidth, normalizeEditorLineHeight, normalizeEditorViewMode } from '@/lib/editor-layout-styles'
 import { normalizeOutlinePosition } from '@/lib/outline-preferences'
-import { normalizeRecordSortMode, normalizeRecordViewMode } from '@/lib/record-display-preferences'
+import { normalizeRecordSortMode, normalizeRecordToolbarOrder, normalizeRecordViewMode } from '@/lib/record-display-preferences'
 import { normalizeRecordCompletionBehavior, normalizeRecordSaveTargetMode, normalizeRecordTagId } from '@/lib/record-save-preferences'
 import { normalizeCanvasGridGap, normalizeCanvasGridStyle, normalizeCanvasInsertBehavior, normalizeCanvasManagerSortMode, normalizeCanvasManagerViewMode, normalizeCanvasWheelBehavior, normalizeCanvasZoom } from '@/lib/canvas/preferences'
 import { isManagedAgentSystemPrompt } from '@/lib/ai/system-prompt'
@@ -32,9 +32,8 @@ export function normalizeSettingsSnapshot(value: Record<string, unknown>, defaul
   result.agentSystemPromptExtension = typeof value.agentSystemPromptExtension === 'string' ? value.agentSystemPromptExtension
     : typeof value.systemPrompt === 'string' && !isManagedAgentSystemPrompt(value.systemPrompt) ? value.systemPrompt : ''
   delete result.systemPrompt // Legacy storage alias; the extension is the persisted preference.
-  if (Array.isArray(value.recordToolbarConfig) && Array.isArray(defaults.recordToolbarConfig)) {
-    const toolbar = value.recordToolbarConfig as Array<{ id: string; order: number }>
-    if (toolbar.some(item => !item || typeof item.id !== 'string' || !Number.isFinite(item.order))) throw new Error('Invalid record toolbar settings')
+  if (value.recordToolbarConfig !== undefined && Array.isArray(defaults.recordToolbarConfig)) {
+    const toolbar = normalizeRecordToolbarOrder(value.recordToolbarConfig)
     let order = toolbar.reduce((max, item) => Math.max(max, item.order), 0)
     result.recordToolbarConfig = [...toolbar, ...(defaults.recordToolbarConfig as Array<{ id: string; order: number }>)
       .filter(item => !toolbar.some(existing => existing.id === item.id)).map(item => ({ ...item, order: ++order }))]

@@ -20,9 +20,10 @@ interface SetupStepActionsProps {
   busy?: boolean
   disableBack?: boolean
   disableNext?: boolean
+  hideNext?: boolean
 }
 
-export function SetupStepActions({ onBack, onNext, nextLabel, busy, disableBack, disableNext }: SetupStepActionsProps) {
+export function SetupStepActions({ onBack, onNext, nextLabel, busy, disableBack, disableNext, hideNext }: SetupStepActionsProps) {
   const t = useTranslations('initialSetup')
   return (
     <footer className="shrink-0">
@@ -31,9 +32,9 @@ export function SetupStepActions({ onBack, onNext, nextLabel, busy, disableBack,
         <Button type="button" variant="ghost" size="lg" className="h-11" data-mobile-dismiss disabled={disableBack} onClick={onBack}>
           <ArrowLeft data-icon="inline-start" />{t('back')}
         </Button>
-        <Button type="button" size="lg" className="h-11 px-5" disabled={busy || disableNext} onClick={onNext}>
+        {!hideNext && <Button type="button" size="lg" className="h-11 px-5" disabled={busy || disableNext} onClick={onNext}>
           {busy && <Spinner aria-hidden="true" data-icon="inline-start" />}{nextLabel}
-        </Button>
+        </Button>}
       </div>
     </footer>
   )

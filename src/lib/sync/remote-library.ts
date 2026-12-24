@@ -1,21 +1,27 @@
 import emitter from '@/lib/emitter'
-import { captureFileSyncWorkspaceGuard, fileSyncContentHash, getFileSyncProofKey, recordFileSyncProof } from './file-sync-proof'
+import { UploadBody } from './upload-body'
+import { workspaceMoveHash } from './move-content'
+import { captureFileSyncWorkspaceGuard, fileSyncContentHash, fileSyncProofInvalidated, getFileSyncProofKey, recordFileSyncProof, recordStreamedAssetProof } from './file-sync-proof'
 import { gitBlobVersion, normalizeRemoteVersion } from './remote-content-cache'
-import { decodeSyncText, isSyncTextPath } from './file-content'
+import { decodeSyncText, isSyncTextPath, sameFileBytes } from './file-content'
 import { WIKI_ROOT_FOLDER } from '@/types/wiki'
-import type { RemoteWriteCondition } from './write-condition'
+import { UploadCancelled, type ConfirmOverwrite, type RemoteWriteCondition } from './write-condition'
 import { mutateFileConditionally as mutateGitlabFileConditionally } from './gitlab'
+import { syncReadLimit, largeSyncTransfer, observeSyncTransfer } from './sync-scheduling'
+import { retrySyncRead, mapSyncReads } from './sync-recovery'
 import { replaceSyncSnapshot } from './guarded-local-write'
-import { exists, mkdir, readDir, readFile } from '@tauri-apps/plugin-fs'
+import type { RemoteDirectoryEntry } from './directory-listing'
+import { exists, mkdir, readDir, readFile, lstat } from '@tauri-apps/plugin-fs'
 import { dirname } from '@tauri-apps/api/path'
 import { Store } from '@tauri-apps/plugin-store'
 import { assertSyncableWorkspaceFile, isBM25CacheFile } from '@/config/sync-exclusions'
 import { deleteFile as deleteGithubFile, getDirectoryFiles as getGithubDirectoryFiles, getFiles as getGithubFiles, uploadFile as uploadGithubFile } from './github'
-import { deleteFile as deleteGiteeFile, getDirectoryFiles as getGiteeDirectoryFiles, getFiles as getGiteeFiles, uploadFile as uploadGiteeFile } from './gitee'
+import { deleteFile as deleteGiteeFile, getDirectoryFiles as getGiteeDirectoryFiles, getFiles as getGiteeFiles, streamGiteeBlob, uploadFile as uploadGiteeFile } from './gitee'
 import { deleteFile as deleteGitlabFile, getFileContent as getGitlabFileContent, getDirectoryFiles as getGitlabDirectoryFiles, uploadFile as uploadGitlabFile } from './gitlab'
 import { deleteFile as deleteGiteaFile, getFileContent as getGiteaFileContent, getDirectoryFiles as getGiteaDirectoryFiles, uploadFile as uploadGiteaFile } from './gitea'
-import { s3Delete, s3DownloadBytes, s3HeadObject, s3ListObjects, s3Upload } from './s3'
-import { webdavDelete, webdavDownloadBytes, webdavHeadObject, webdavListObjects, webdavUpload } from './webdav'
+import { isOneDriveConfig, oneDriveMoveDigest } from './onedrive'
+import { s3Delete, s3MoveDigest, s3DownloadBytes, s3HeadObject, s3ListObjects, s3Upload } from './s3'
+import { webdavDelete, webdavMoveDigest, webdavDownloadBytes, webdavHeadObject, webdavListObjects, webdavUpload } from './webdav'
 import {
   androidCloudFolderWorkspaceDelete,
   androidCloudFolderWorkspaceDownloadBytes,
@@ -46,23 +52,31 @@ import { withStaticAssetSyncLock } from './static-asset-sync-origin'
 const MARKDOWN_FILE_PATTERN = /\.md$/i
 const ONE_DRIVE_FILE_TRANSFER_CONCURRENCY = 3
 const pendingLocalLibraryDownloads = new Map<string, Promise<boolean>>()
-type LibraryDownloadTarget = Awaited<ReturnType<typeof captureLibraryDownload>>
+type LibraryTarget = Awaited<ReturnType<typeof captureLibraryTarget>>
 
 async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
   task: (item: T, index: number) => Promise<void>,
+  sizeOf: (item: T) => number | undefined,
 ): Promise<void> {
-  let nextIndex = 0
-  const worker = async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex
-      nextIndex += 1
-      await task(items[index], index)
+  // Admit small files concurrently, drain outstanding work before one
+  // memory-intensive transfer. Re-evaluate the device budget each wave.
+  for (let index = 0; index < items.length;) {
+    const batch: Promise<void>[] = []
+    const slots = syncReadLimit(concurrency)
+    while (index < items.length && batch.length < slots) {
+      const item = items[index]
+      const bytes = sizeOf(item)
+      const exclusive = bytes === undefined || largeSyncTransfer(bytes)
+      if (exclusive && batch.length) break
+      const start = Date.now()
+      batch.push(task(item, index++).then(() => observeSyncTransfer(bytes, start)))
+      if (exclusive) break
     }
+    const completed = await Promise.allSettled(batch)
+    for (const result of completed) if (result.status === 'rejected') throw result.reason
   }
-  const workerCount = Math.min(concurrency, items.length)
-  await Promise.all(Array.from({ length: workerCount }, () => worker()))
 }
 
 const STATIC_ASSET_CONTENT_TYPES: Record<string, string> = {
@@ -93,6 +107,8 @@ export type RemoteLibraryOptions = {
   platform?: SyncPlatform
   scope?: RemoteRepositoryScope
   onListProgress?: (path: string, files: number) => void
+  onDirectoryListed?: (path: string, treeVersion?: string) => void
+  gitWalk?: ReturnType<typeof createGitInventoryWalk>
 }
 
 export type RemoteRepositoryScope = 'workspace' | 'data'
@@ -103,6 +119,14 @@ type GitRemoteEntry = {
   type?: string
   sha?: string
   size?: number
+}
+
+// Owned by a single switch attempt. Only immutable, successfully listed
+// subtrees can survive a walk. Repository metadata and branch roots cannot.
+export type GitTreeCache = Map<string, GitRemoteEntry[]>
+
+export function createGitInventoryWalk(trees: GitTreeCache = new Map()) {
+  return { trees, requests: new Map<string, Map<string, Promise<unknown>>>() }
 }
 
 export type RemoteLibraryFile = {
@@ -121,6 +145,8 @@ export type PullAllProgress = {
   phase: 'listing' | 'downloading' | 'uploading' | 'uploaded' | 'completed'
   current: number
   completed?: number
+  processedBytes?: number
+  totalBytes?: number
   total: number
   path?: string
   sha?: string
@@ -136,6 +162,7 @@ export type PullAllResult = {
 export type UploadAllResult = {
   total: number
   uploaded: number
+  skipped: number
   failed: Array<{ path: string; message: string }>
 }
 
@@ -143,9 +170,9 @@ async function getPlatform(store: Store): Promise<SyncPlatform> {
   return await store.get<SyncPlatform>('primaryBackupMethod') || 'github'
 }
 
-async function getFileTransferConcurrency(): Promise<number> {
+async function getFileTransferConcurrency(readOnly = false): Promise<number> {
   const store = await Store.load('store.json')
-  if (await getPlatform(store) !== 'cloudFolder') return 1
+  if (await getPlatform(store) !== 'cloudFolder') return readOnly ? 2 : 1
   const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
   return config?.provider === 'oneDrive' ? ONE_DRIVE_FILE_TRANSFER_CONCURRENCY : 1
 }
@@ -175,48 +202,65 @@ export function getRemoteContentType(path: string): string {
   return STATIC_ASSET_CONTENT_TYPES[extension] || 'application/octet-stream'
 }
 
-function normalizeGitEntries(value: unknown): GitRemoteEntry[] {
-  return Array.isArray(value) ? value as GitRemoteEntry[] : []
-}
-
 async function listGitRemoteFiles(
+  store: Store,
   platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>,
   options: RemoteLibraryOptions
 ): Promise<RemoteLibraryFile[]> {
   const repo = await getGitRepository(platform, options.scope || 'workspace')
-  const directoryCache = new Map<string, Promise<unknown>>()
-  const queue = [options.folderPath?.replace(/^\/+|\/+$/g, '') || '']
+  const walk = platform === 'github' || platform === 'gitee' ? options.gitWalk : undefined
+  const owner = walk ? await store.get<string>(`${platform}Username`) : undefined
+  const repository = JSON.stringify([platform, owner, repo])
+  const directoryCache = walk?.requests.get(repository) ?? new Map<string, Promise<unknown>>()
+  walk?.requests.set(repository, directoryCache)
+  const queue: Array<{ path: string; sha?: string }> = [{ path: options.folderPath?.replace(/^\/+|\/+$/g, '') || '' }]
   const visited = new Set<string>()
   const files: RemoteLibraryFile[] = []
 
-  while (queue.length > 0) {
-    const path = queue.shift() || ''
-    if (visited.has(path)) continue
-    visited.add(path)
-    options.onListProgress?.(path, files.length)
-
-    let result: unknown
+  const readDirectory = async (path: string) => {
     switch (platform) {
       case 'github':
-        result = await getGithubDirectoryFiles({ path, repo, cache: directoryCache })
-        break
+        return getGithubDirectoryFiles({ path, repo, cache: directoryCache })
       case 'gitee':
-        result = await getGiteeDirectoryFiles({ path, repo, cache: directoryCache })
-        break
+        return getGiteeDirectoryFiles({ path, repo, cache: directoryCache })
       case 'gitlab':
-        result = await getGitlabDirectoryFiles({ path, repo })
-        break
+        return getGitlabDirectoryFiles({ path, repo })
       case 'gitea':
-        result = await getGiteaDirectoryFiles({ path, repo })
-        break
+        return getGiteaDirectoryFiles({ path, repo })
     }
+  }
 
-    for (const entry of normalizeGitEntries(result)) {
+  for (let index = 0; index < queue.length; index++) {
+    const { path, sha } = queue[index]
+    if (visited.has(path)) continue
+    visited.add(path)
+    // Each child SHA comes from its parent in the current walk, starting
+    // with a fresh default branch. Never trust a path alone or a weak ID.
+    const key = walk && path && sha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) && !/^0+$/.test(sha)
+      ? JSON.stringify([repository, path, sha]) : undefined
+    let entries = key && walk ? walk.trees.get(key) : undefined
+    if (!entries) {
+      options.onListProgress?.(path, files.length)
+      try {
+        const listed = await readDirectory(path)
+        if (!Array.isArray(listed)) throw new Error('Invalid remote directory response')
+        entries = listed
+      } catch (error) {
+        // A retry needs a new root and must not reuse a rejected promise.
+        walk?.requests.delete(repository)
+        throw error
+      }
+      if (key) walk?.trees.set(key, entries)
+    }
+    options.onDirectoryListed?.(path, sha)
+    for (const entry of entries) {
       const entryPath = entry.path || (path ? `${path}/${entry.name || ''}` : entry.name || '')
       if (!entryPath || (options.scope !== 'data' && entryPath.split('/').some(part => part.startsWith('.')))) continue
 
       if (entry.type === 'dir' || entry.type === 'tree') {
-        if (options.scope !== 'data' || entryPath === '.data' || entryPath.startsWith('.data/')) queue.push(entryPath)
+        if (options.scope !== 'data' || entryPath === '.data' || entryPath.startsWith('.data/')) {
+          queue.push({ path: entryPath, sha: entry.sha })
+        }
         continue
       }
 
@@ -242,7 +286,8 @@ async function listObjectStorageFiles(
     const config = await store.get<S3Config>('s3SyncConfig')
     if (!config) throw new Error('S3 未配置')
     const folder = options.folderPath?.replace(/^\/+|\/+$/g, '')
-    const objects = await s3ListObjects(config, options.scope === 'data' ? '.data/' : folder ? `${folder}/` : '')
+    const dataPrefix = folder?.startsWith('.data/') && !folder.split('/').includes('..') ? `${folder}/` : '.data/'
+    const objects = await s3ListObjects(config, options.scope === 'data' ? dataPrefix : folder ? `${folder}/` : '')
     return objects
       .filter(object => isLibraryPath(object.key, options))
       .map(object => ({
@@ -265,6 +310,7 @@ async function listObjectStorageFiles(
     visited.add(path)
     options.onListProgress?.(path, files.length)
     const objects = await webdavListObjects(config, path)
+    options.onDirectoryListed?.(path)
 
     for (const object of objects) {
       const relativeObjectPath = object.key.replace(/^\/+/, '')
@@ -308,7 +354,7 @@ async function listRemoteLibraryFilesRaw(options: RemoteLibraryOptions): Promise
   }
   const files = platform === 's3' || platform === 'webdav'
     ? await listObjectStorageFiles(store, platform, options)
-    : await listGitRemoteFiles(platform, options)
+    : await listGitRemoteFiles(store, platform, options)
 
   return files.sort((left, right) => left.path.localeCompare(right.path))
 }
@@ -337,7 +383,7 @@ export async function ensureLocalLibraryFile(path: string): Promise<boolean> {
   if (await isLocalLibraryFile(path)) return isCurrent()
   try {
     const checkDeletion = captureDownloadDeletionGuard(path)
-    const target = await captureLibraryDownload()
+    const target = await captureLibraryTarget()
     if (!isCurrent()) return false
     const key = await fileSyncContentHash(JSON.stringify([target.identity, target.workspaceRoot, path]))
     const pending = pendingLocalLibraryDownloads.get(key)
@@ -353,7 +399,7 @@ export async function pullAllRemoteLibraryFiles(
   options: RemoteLibraryOptions = {},
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
-  const target = await captureLibraryDownload(options.platform)
+  const target = await captureLibraryTarget(options.platform)
   await retryWorkspacePathMoves()
   const startedAt = Date.now()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
@@ -373,7 +419,7 @@ export async function pullRemoteLibraryFolder(
   folderPath: string,
   onProgress?: (progress: PullAllProgress) => void
 ): Promise<PullAllResult> {
-  const target = await captureLibraryDownload()
+  const target = await captureLibraryTarget()
   await retryWorkspacePathMoves()
   onProgress?.({ phase: 'listing', current: 0, total: 0 })
   const normalizedFolderPath = folderPath.replace(/^\/+|\/+$/g, '')
@@ -387,20 +433,23 @@ export async function pullRemoteLibraryFolder(
 
 async function pullRemoteLibraryFiles(
   files: RemoteLibraryFile[],
-  target: LibraryDownloadTarget,
+  target: LibraryTarget,
   onProgress?: (progress: PullAllProgress) => void,
   options: { overwriteExisting?: boolean } = {}
 ): Promise<PullAllResult> {
   const result: PullAllResult = { total: files.length, downloaded: 0, skipped: 0, failed: [] }
-  const guarded = files.map(file => ({ file, checkDeletion: captureDownloadDeletionGuard(file.path) }))
-  const concurrency = await getFileTransferConcurrency()
-  let started = 0
+  const ordered = [...files].sort((a, b) => Number(isSyncTextPath(b.path)) - Number(isSyncTextPath(a.path))
+    || (a.size ?? 0) - (b.size ?? 0))
+  const guarded = ordered.map(file => ({ file, checkDeletion: captureDownloadDeletionGuard(file.path) }))
+  const concurrency = await getFileTransferConcurrency(true)
+  let started = 0, processedBytes = 0
+  const totalBytes = files.every(file => file.size !== undefined) ? files.reduce((sum, file) => sum + (file.size ?? 0), 0) : undefined
 
   await runWithConcurrency(guarded, concurrency, async ({ file, checkDeletion }) => {
     started += 1
     onProgress?.({
       phase: 'downloading', current: started, total: files.length, path: file.path,
-      completed: result.downloaded + result.skipped + result.failed.length,
+      completed: result.downloaded + result.skipped + result.failed.length, processedBytes, totalBytes,
     })
 
     try {
@@ -411,7 +460,7 @@ async function pullRemoteLibraryFiles(
         }
 
         const written = await downloadLibraryFileToDisk(file.path, target, {
-          checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha,
+          checkDeletion, onlyIfMissing: !options.overwriteExisting, listedVersion: file.sha, size: file.size,
         })
         if (written) result.downloaded += 1
         else result.skipped += 1
@@ -422,7 +471,10 @@ async function pullRemoteLibraryFiles(
         message: error instanceof Error ? error.message : String(error),
       })
     }
-  })
+    processedBytes += file.size ?? 0
+    onProgress?.({ phase: 'downloading', current: started, total: files.length, path: file.path,
+      completed: result.downloaded + result.skipped + result.failed.length, processedBytes, totalBytes })
+  }, item => item.file.size)
 
   await target.assertCurrent()
   // Existing files skipped by a bulk download can predate the local Wiki catalog.
@@ -433,10 +485,28 @@ async function pullRemoteLibraryFiles(
   return result
 }
 
+// A repair never writes over a local asset, even if a watcher or another
+// process creates it between the metadata request and the native write.
+export async function recoverMissingImage(path: string, current: () => boolean) {
+  assertSyncableWorkspaceFile(path)
+  const checkDeletion = captureDownloadDeletionGuard(path)
+  const target = await captureLibraryTarget()
+  const version = await getRemoteFileMetadata(path, 'workspace', target.platform)
+  if (!version || !normalizeRemoteVersion(version.version) || version.size === 0 || !current()) return false
+  const guard = () => {
+    checkDeletion()
+    if (!current()) throw new Error('SYNC_LOCAL_BUSY')
+  }
+  guard()
+  return withStaticAssetSyncLock(path, async () => downloadLibraryFileToDisk(path, target, {
+    checkDeletion: guard, onlyIfMissing: true, listedVersion: version.version, repair: version,
+  }))
+}
+
 export async function downloadRemoteLibraryFile(path: string): Promise<void> {
   const checkDeletion = captureDownloadDeletionGuard(path)
   checkDeletion()
-  return downloadLibraryFile(path, await captureLibraryDownload(), checkDeletion, false)
+  return downloadLibraryFile(path, await captureLibraryTarget(), checkDeletion, false)
 }
 
 function captureDownloadDeletionGuard(path: string) {
@@ -450,16 +520,16 @@ function captureDownloadDeletionGuard(path: string) {
 }
 
 async function downloadLibraryFile(
-  path: string, target: LibraryDownloadTarget, checkDeletion: () => void, onlyIfMissing: boolean,
+  path: string, target: LibraryTarget, checkDeletion: () => void, onlyIfMissing: boolean,
 ): Promise<void> {
-  await retryWorkspacePathMoves()
+  await retryWorkspacePathMoves(path)
   await withStaticAssetSyncLock(path, async () => {
     await downloadLibraryFileToDisk(path, target, { checkDeletion, onlyIfMissing })
   })
   await target.assertCurrent()
 }
 
-async function captureLibraryDownload(requestedPlatform?: SyncPlatform) {
+async function captureLibraryTarget(requestedPlatform?: SyncPlatform) {
   const isCurrent = captureFileSyncWorkspaceGuard()
   const store = await Store.load('store.json')
   const platform = await getPlatform(store)
@@ -476,8 +546,8 @@ async function captureLibraryDownload(requestedPlatform?: SyncPlatform) {
 }
 
 async function downloadLibraryFileToDisk(
-  path: string, target: LibraryDownloadTarget,
-  options: { checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string },
+  path: string, target: LibraryTarget,
+  options: { checkDeletion: () => void; onlyIfMissing: boolean; listedVersion?: string; size?: number; repair?: { version: string; size?: number } },
 ) {
   options.checkDeletion()
   await target.assertCurrent()
@@ -485,12 +555,81 @@ async function downloadLibraryFileToDisk(
   if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
   const previous = !options.onlyIfMissing && await exists(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir })
     ? await readFile(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir }) : null
-  // A user can edit a freshly downloaded note before the next sync-on-open
-  // comparison. Capture the baseline here, including for folder downloads.
-  const metadataKey = isSyncTextPath(path) ? await getSyncMetadataKey(path, target.platform) : null
-  const previousVersion = metadataKey ? await getLocalRecordedSha(path, metadataKey) : null
+  // Capture the accepted version for binary files as well. Flat inventories
+  // use scoped paths to find attachment-only folders after a restart.
+  const metadataKey = await getSyncMetadataKey(path, target.platform)
+  const previousVersion = await getLocalRecordedSha(path, metadataKey)
   const proofKey = await getFileSyncProofKey(path, target.platform).catch(() => null)
-  const file = await downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
+  const expectedSize = options.repair?.size ?? options.size
+  const canStage = !previous && proofKey && !MARKDOWN_FILE_PATTERN.test(path)
+    && (expectedSize === undefined || expectedSize >= 8 * 1024 ** 2)
+  const gitee = canStage && target.platform === 'gitee'
+    ? await getRemoteFileMetadata(path, 'workspace', target.platform) : null
+  const size = expectedSize ?? gitee?.size
+  if (canStage && proofKey
+    && ((gitee && size !== undefined && size >= 8 * 1024 ** 2) || target.platform === 's3' || target.platform === 'webdav' || (target.platform === 'cloudFolder'
+      && (await (await Store.load('store.json')).get<CloudFolderConfig>('cloudFolderSyncConfig'))?.provider === 'oneDrive'))) {
+    // Exclusive create only. An existing destination must still go through
+    // the normal snapshot comparison and overwrite policy.
+    const body = await retrySyncRead(async () => {
+      const staged = await UploadBody.open(size ?? 0)
+      try {
+        options.checkDeletion()
+        await target.assertCurrent()
+        if (gitee && size !== undefined) {
+          if ((options.repair && options.repair.version !== gitee.version)
+            || (gitee.size !== undefined && gitee.size !== size)) throw new Error('SYNC_INDEX_CHANGED')
+          await streamGiteeBlob(await getSyncRepoName('gitee'), gitee.version, size, chunk => {
+            options.checkDeletion()
+            if (!target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+            return staged.append(chunk)
+          })
+          return { staged, version: gitee.version }
+        }
+        const file = await remoteAttachmentDigest(path, target.platform, chunk => staged.append(chunk))
+        if (!file || file.content.hash !== staged.hash || file.content.byteLength !== staged.byteLength
+          || (options.repair && (!staged.byteLength || normalizeRemoteVersion(file.etag) !== normalizeRemoteVersion(options.repair.version)
+            || (size !== undefined && size !== staged.byteLength)))) throw new Error('SYNC_INDEX_CHANGED')
+        await target.assertCurrent()
+        options.checkDeletion()
+        return { staged, version: file.etag }
+      } catch (error) {
+        await staged.close()
+        throw error
+      }
+    })
+    try {
+      return await runEditorPathWriteTransaction(path, async ({ hasQueuedSave }) => {
+        if (await exists(resolvedPathOptions.path, { baseDir: resolvedPathOptions.baseDir })) {
+          if (options.onlyIfMissing) return false
+          throw new Error('SYNC_SWITCH_STALE')
+        }
+        if ((options.repair || gitee) && (await getRemoteFileMetadata(path, 'workspace', target.platform))?.version !== (options.repair?.version ?? body.version)) {
+          throw new Error('SYNC_INDEX_CHANGED')
+        }
+        await target.assertCurrent()
+        options.checkDeletion()
+        if (await fileSyncProofInvalidated(proofKey) || hasQueuedSave() || !target.isCurrent()) throw new Error('SYNC_SWITCH_STALE')
+        await body.staged.install(target.workspaceRoot, path)
+        if (await workspaceMoveHash(target.workspaceRoot, path) !== body.staged.hash) throw new Error('SYNC_SWITCH_STALE')
+        await target.assertCurrent()
+        options.checkDeletion()
+        if (hasQueuedSave() || proofKey !== await getFileSyncProofKey(path, target.platform)) throw new Error('SYNC_SWITCH_STALE')
+        if (normalizeRemoteVersion(body.version)) {
+          await setLocalRecordedSha(path, body.version, metadataKey, previousVersion)
+          if (await getLocalRecordedSha(path, metadataKey) === body.version) {
+            await recordStreamedAssetProof(proofKey, body.staged.hash, body.version, target.isCurrent)
+          }
+        }
+        return true
+      }, target.workspaceRoot)
+    } finally { await body.staged.close() }
+  }
+  const file = await retrySyncRead(async () => {
+    options.checkDeletion()
+    await target.assertCurrent()
+    return downloadRemoteBytesWithVersion(path, 'workspace', target.platform)
+  }, target.isCurrent)
   const markdown = MARKDOWN_FILE_PATTERN.test(path)
   let version = file.version
   if (proofKey && ['github', 'gitee', 'gitlab', 'gitea'].includes(target.platform)) {
@@ -506,6 +645,17 @@ async function downloadLibraryFileToDisk(
       version = undefined
     }
   }
+  if (options.repair) {
+    if (!proofKey || !file.content.length || normalizeRemoteVersion(version) !== normalizeRemoteVersion(options.repair.version)
+      || (options.repair.size !== undefined && options.repair.size !== file.content.length)) throw new Error('SYNC_INDEX_CHANGED')
+    const latest = await getRemoteFileMetadata(path, 'workspace', target.platform)
+    if (!latest || latest.version !== options.repair.version) throw new Error('SYNC_INDEX_CHANGED')
+  }
+  if (markdown && previous && !sameFileBytes(previous, file.content)) {
+    if (!proofKey) throw new Error('SYNC_SWITCH_STALE')
+    const { keepNoteSnapshot } = await import('./note-recovery')
+    await keepNoteSnapshot(path, proofKey, previous, 'local', target.isCurrent)
+  }
   const written = await saveLocalBytes(path, file.content, {
     workspaceRoot: target.workspaceRoot,
     resolvedPathOptions, previous, onlyIfMissing: options.onlyIfMissing,
@@ -513,18 +663,22 @@ async function downloadLibraryFileToDisk(
       await target.assertCurrent()
       options.checkDeletion()
     },
+    isCurrent: () => {
+      try { options.checkDeletion(); return target.isCurrent() }
+      catch { return false }
+    },
     afterWrite: proofKey ? async () => {
       try {
         await target.assertCurrent()
         if (proofKey !== await getFileSyncProofKey(path, target.platform)) return
         options.checkDeletion()
-        if (metadataKey) {
+        if (isSyncTextPath(path) || normalizeRemoteVersion(version)) {
           // Never replace a newer acknowledgement or infer a version from a later listing.
           const accepted = normalizeRemoteVersion(version) ? version : undefined
           await setLocalRecordedSha(path, accepted ?? '', metadataKey, previousVersion)
           if (await getLocalRecordedSha(path, metadataKey) !== (accepted ?? null)) return
         }
-        await recordFileSyncProof(proofKey, file.content, version, target.isCurrent)
+        await recordFileSyncProof(proofKey, file.content, version, target.isCurrent, path)
       } catch (error) { console.warn('Unable to record downloaded file:', error) }
     } : undefined,
   })
@@ -550,56 +704,106 @@ export async function uploadAllLocalLibraryFiles(
   return result
 }
 
-export async function uploadLocalLibraryFolder(
-  folderPath: string,
-  onProgress?: (progress: PullAllProgress) => void
-): Promise<UploadAllResult> {
-  onProgress?.({ phase: 'listing', current: 0, total: 0 })
-  const files = await collectLocalLibraryFiles(folderPath, { includeStaticAssets: true })
-  return await uploadLocalLibraryFiles(files, onProgress)
+type FolderUpload = {
+  target: LibraryTarget
+  confirm: (path: string) => Promise<boolean>
+  assets: Map<string, 'handled' | 'failed'>
 }
 
-export async function uploadLocalLibraryFile(path: string): Promise<string> {
-  return await withStaticAssetSyncLock(path, async () => {
+export async function uploadLocalLibraryFolder(
+  folderPath: string,
+  onProgress?: (progress: PullAllProgress) => void,
+  chooseOverwrite?: (path: string) => Promise<boolean>,
+): Promise<UploadAllResult> {
+  onProgress?.({ phase: 'listing', current: 0, total: 0 })
+  const target = await captureLibraryTarget()
+  const files = await collectLocalLibraryFiles(folderPath, { includeStaticAssets: true })
+  await target.assertCurrent()
+  // Share the pending dialog too, so concurrent conflicts cannot prompt twice.
+  let decision: Promise<boolean> | undefined
+  const batch: FolderUpload | undefined = chooseOverwrite ? {
+    target,
+    assets: new Map(),
+    confirm: async path => {
+      await target.assertCurrent()
+      const accepted = await (decision ??= chooseOverwrite(path))
+      await target.assertCurrent()
+      return accepted
+    },
+  } : undefined
+  return uploadLocalLibraryFiles(files, onProgress, batch)
+}
+
+export async function uploadLocalLibraryFile(path: string, confirmOverwrite?: ConfirmOverwrite): Promise<string> {
+  return uploadLibraryFile(path, confirmOverwrite)
+}
+
+async function uploadLibraryFile(path: string, confirmOverwrite?: ConfirmOverwrite, batch?: FolderUpload): Promise<string> {
+  return withStaticAssetSyncLock(path, async () => {
+    await batch?.target.assertCurrent()
     await prepareWorkspacePathUpload(path)
+    const platform = await getPlatform(await Store.load('store.json'))
+    const { streamLargeAsset, uploadWorkspaceAsset } = await import('./guarded-workspace-upload')
+    await batch?.target.assertCurrent()
+    const streamed = await streamLargeAsset(path, platform, batch?.target.isCurrent, confirmOverwrite)
+    if (streamed) return streamed
     const pathOptions = await getFilePathOptions(path)
     const content = pathOptions.baseDir
       ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
       : await readFile(pathOptions.path)
 
-    const platform = await getPlatform(await Store.load('store.json'))
-    if (MARKDOWN_FILE_PATTERN.test(path)) {
-      const { syncReferencedAssets } = await import('./static-asset-sync-queue')
-      await syncReferencedAssets(path, decodeSyncText(path, content))
-    }
-    const { uploadWorkspaceAsset } = await import('./guarded-workspace-upload')
-    return uploadWorkspaceAsset(path, content, platform)
+    return uploadWorkspaceAsset(path, content, platform, batch?.target.isCurrent, {
+      confirmOverwrite,
+      syncReferences: MARKDOWN_FILE_PATTERN.test(path) ? async () => {
+        const { syncReferencedAssets } = await import('./static-asset-sync-queue')
+        await syncReferencedAssets(path, decodeSyncText(path, content), false, batch?.assets)
+      } : undefined,
+    })
   })
 }
 
 async function uploadLocalLibraryFiles(
   files: Array<{ path: string; name: string }>,
-  onProgress?: (progress: PullAllProgress) => void
+  onProgress?: (progress: PullAllProgress) => void,
+  batch?: FolderUpload,
 ): Promise<UploadAllResult> {
-  const result: UploadAllResult = { total: files.length, uploaded: 0, failed: [] }
+  const result: UploadAllResult = { total: files.length, uploaded: 0, skipped: 0, failed: [] }
   const concurrency = await getFileTransferConcurrency()
   let started = 0
   let completed = 0
 
-  await runWithConcurrency(files, concurrency, async file => {
+  const ordered = await mapSyncReads(files, async file => {
+    let size: number | undefined
+    try {
+      const options = await getFilePathOptions(file.path)
+      size = (await lstat(options.path, { baseDir: options.baseDir })).size
+    } catch { /* Recheck and report this file individually at transfer time. */ }
+    return { ...file, size }
+  })
+  ordered.sort((a, b) => Number(isSyncTextPath(b.path)) - Number(isSyncTextPath(a.path))
+    || (a.size ?? Infinity) - (b.size ?? Infinity))
+  const transfer = async (file: typeof ordered[number]) => {
     started += 1
     onProgress?.({ phase: 'uploading', current: started, completed, total: files.length, path: file.path })
 
     let sha = ''
     try {
-      sha = await uploadLocalLibraryFile(file.path)
+      sha = await uploadLibraryFile(file.path, batch ? () => batch.confirm(file.path) : undefined, batch)
       result.uploaded += 1
     } catch (error) {
+      if (batch && error instanceof UploadCancelled) {
+        result.skipped += 1
+        return
+      }
+      if (batch && !MARKDOWN_FILE_PATTERN.test(file.path)) batch.assets.set(file.path, 'failed')
       result.failed.push({
         path: file.path,
         message: error instanceof Error ? error.message : String(error),
       })
     } finally {
+      if (batch && !MARKDOWN_FILE_PATTERN.test(file.path) && !batch.assets.has(file.path)) {
+        batch.assets.set(file.path, 'handled')
+      }
       completed += 1
       if (sha) {
         onProgress?.({
@@ -611,7 +815,14 @@ async function uploadLocalLibraryFiles(
         })
       }
     }
-  })
+  }
+  // Finish attachments first. A note must not re-enqueue a skipped image.
+  const groups = batch
+    ? [ordered.filter(file => !MARKDOWN_FILE_PATTERN.test(file.path)), ordered.filter(file => MARKDOWN_FILE_PATTERN.test(file.path))]
+    : [ordered]
+  for (const group of groups) {
+    await runWithConcurrency(group, concurrency, transfer, file => file.size)
+  }
 
   onProgress?.({ phase: 'completed', current: files.length, total: files.length })
   return result
@@ -660,6 +871,7 @@ export async function saveLocalBytes(
     previous?: Uint8Array | null
     beforeWrite?: () => void | Promise<void>
     afterWrite?: () => Promise<void>
+    isCurrent?: () => boolean
   } = {},
 ): Promise<boolean> {
   const workspaceRoot = options.workspaceRoot ?? await getCurrentEditorWorkspaceRoot()
@@ -684,8 +896,12 @@ export async function saveLocalBytes(
     const previous = options.previous !== undefined ? options.previous
       : !options.onlyIfMissing && await exists(pathOptions.path, { baseDir: pathOptions.baseDir })
         ? await readFile(pathOptions.path, { baseDir: pathOptions.baseDir }) : null
-    await replaceSyncSnapshot(workspaceRoot, path, previous, content, () => !isFileDeletionPending(path) && !hasQueuedSave())
-    await options.afterWrite?.()
+    await replaceSyncSnapshot(workspaceRoot, path, previous, content, () => !isFileDeletionPending(path) && !hasQueuedSave() && (options.isCurrent?.() ?? true))
+    if (options.afterWrite) {
+      const installed = await readFile(pathOptions.path, { baseDir: pathOptions.baseDir })
+      if (hasQueuedSave() || !sameFileBytes(installed, content)) throw new Error('SYNC_SWITCH_STALE')
+      await options.afterWrite()
+    }
     return true
   }, workspaceRoot)
 }
@@ -754,6 +970,31 @@ async function downloadRemoteBytesRaw(
   return decodeBase64ToBytes(getRemoteFileContent(file, path))
 }
 
+/** Check content at the new path without materializing a second attachment. */
+export async function remoteAttachmentDigest(path: string, platform: SyncPlatform, sink?: (chunk: Uint8Array) => Promise<void>) {
+  assertSyncableWorkspaceFile(path)
+  const store = await Store.load('store.json')
+  if (platform === 's3') {
+    const config = await store.get<S3Config>('s3SyncConfig')
+    if (config) return s3MoveDigest(config, path, sink)
+  }
+  if (platform === 'webdav') {
+    const config = await store.get<WebDAVConfig>('webdavSyncConfig')
+    if (config) return webdavMoveDigest(config, path, sink)
+  }
+  if (platform === 'cloudFolder') {
+    const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+    if (config?.path && supportsCloudFolderWorkspace(config)) {
+      if (isOneDriveConfig(config)) return oneDriveMoveDigest(config, path, sink)
+      if (sink) throw new Error('SYNC_SWITCH_STALE')
+      // The Android Documents provider computes SHA-256 during this fresh listing.
+      const file = await androidCloudFolderWorkspaceHead(config, path)
+      return file && { etag: file.etag, content: { hash: file.etag, byteLength: file.size } }
+    }
+  }
+  throw new Error('SYNC_SWITCH_STALE')
+}
+
 export async function downloadRemoteBytes(
   path: string, scope: RemoteRepositoryScope = 'workspace', platform?: SyncPlatform,
 ): Promise<Uint8Array> {
@@ -788,20 +1029,99 @@ export async function downloadRemoteBytesWithVersion(
   }
 }
 
+// A passive comparison may share an in-flight parent read with sibling
+// notes, never a completed listing or a pre-write verification.
+const readingParents = new Map<string, Promise<RemoteDirectoryEntry[]>>()
+
 async function getGitRemoteFileMetadata(
   platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>,
   path: string, repo: string,
+  check?: { directories: Map<string, RemoteDirectoryEntry[]>; requests: Map<string, Promise<unknown>> },
+  directory = false, passiveScope?: string,
 ): Promise<{ version: string; size?: number } | null> {
   const parent = path.split('/').slice(0, -1).join('/')
-  let files: unknown
-  switch (platform) {
-    case 'github': files = await getGithubDirectoryFiles({ path: parent, repo }); break
-    case 'gitee': files = await getGiteeDirectoryFiles({ path: parent, repo }); break
-    case 'gitlab': files = await getGitlabDirectoryFiles({ path: parent, repo }); break
-    case 'gitea': files = await getGiteaDirectoryFiles({ path: parent, repo }); break
+  let files = check?.directories.get(parent)
+  if (!files) {
+    const list = async () => {
+      switch (platform) {
+        case 'github': return getGithubDirectoryFiles({ path: parent, repo, cache: check?.requests })
+        case 'gitee': return getGiteeDirectoryFiles({ path: parent, repo, cache: check?.requests })
+        case 'gitlab': return getGitlabDirectoryFiles({ path: parent, repo })
+        case 'gitea': return getGiteaDirectoryFiles({ path: parent, repo })
+      }
+    }
+    if (passiveScope && !check) {
+      const key = JSON.stringify([passiveScope, platform, repo, parent])
+      const pending = readingParents.get(key) ?? list().finally(() => readingParents.delete(key))
+      readingParents.set(key, pending)
+      files = await pending
+    } else files = await list()
+    if (!Array.isArray(files) || (check && files.some(entry =>
+      !entry.name || entry.name.includes('/') || entry.path !== (parent ? parent + '/' : '') + entry.name))) {
+      throw new Error('Invalid remote directory response')
+    }
+    check?.directories.set(parent, files)
   }
-  const entry = normalizeGitEntries(files).find(file => file.path === path && file.type !== 'dir')
-  return entry ? { version: entry.sha || '', size: entry.size } : null
+  const entry = files.find(file => file.path === path)
+  if (directory) {
+    if (entry && (entry.type !== 'dir' || entry.special)) throw new Error('Remote path is not a directory')
+    return entry ? { version: entry.sha } : null
+  }
+  if (check && entry && (entry.type === 'dir' || entry.special)) throw new Error('Remote path is not a regular file')
+  return entry && entry.type !== 'dir' ? { version: entry.sha || '', size: entry.size } : null
+}
+
+// One fresh walk per candidate, independent of the discovery listing.
+// Both names of a rename in the same directory share the same response.
+export async function workspacePathCheck(
+  platform: Exclude<SyncPlatform, 'local' | 'selfHosted'>, scope: RemoteRepositoryScope = 'workspace',
+): Promise<(path: string, directory?: boolean, renamedTo?: string) => Promise<{ version: string; size?: number } | null>> {
+  if (platform === 's3' || platform === 'webdav' || platform === 'cloudFolder') {
+    // A HEAD on a prefix cannot tell whether the folder has children.
+    // Share fresh listings only within this short verification batch.
+    const directories = new Map<string, Promise<string[]>>()
+    const list = async (parent: string) => {
+      const store = await Store.load('store.json')
+      if (platform === 's3') {
+        const config = await store.get<S3Config>('s3SyncConfig')
+        if (!config) throw new Error('SYNC_SWITCH_STALE')
+        return (await s3ListObjects(config, parent)).map(file => file.key)
+      }
+      if (platform === 'webdav') {
+        const config = await store.get<WebDAVConfig>('webdavSyncConfig')
+        if (!config) throw new Error('SYNC_SWITCH_STALE')
+        return (await webdavListObjects(config, parent)).map(file => parent ? parent + '/' + file.key : file.key)
+      }
+      const config = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+      if (!config?.path || !supportsCloudFolderWorkspace(config)) throw new Error('SYNC_SWITCH_STALE')
+      return (await androidCloudFolderWorkspaceList(config, parent)).map(file => file.key.replaceAll('\\', '/'))
+    }
+    return async (path: string, directory = false, renamedTo?: string) => {
+      if (!directory) return getRemoteFileMetadata(path, scope, platform)
+      const parent = platform === 'webdav' || renamedTo ? path.substring(0, path.lastIndexOf('/')) : path
+      const listing = directories.get(parent) ?? list(parent)
+      directories.set(parent, listing)
+      const folder = path.normalize('NFC').toLowerCase()
+      if (renamedTo) {
+        // On case-insensitive servers a HEAD on the old name also finds the
+        // new one. Only the exact, sole spelling in the parent proves a rename.
+        const aliases = new Set<string>()
+        for (const key of await listing) {
+          const name = key.split('/').slice(0, path.split('/').length).join('/')
+          if (name.normalize('NFC').toLowerCase() === folder) aliases.add(name)
+        }
+        return aliases.size === 1 && aliases.has(renamedTo) ? null : { version: '' }
+      }
+      const present = (await listing).some(key => {
+        const name = key.normalize('NFC').toLowerCase()
+        return name === folder || name.startsWith(folder + '/')
+      })
+      return present ? { version: '' } : null
+    }
+  }
+  const repo = await getGitRepository(platform, scope)
+  const check = { directories: new Map<string, RemoteDirectoryEntry[]>(), requests: new Map<string, Promise<unknown>>() }
+  return (path: string, directory = false) => getGitRemoteFileMetadata(platform, path, repo, check, directory)
 }
 
 async function getExistingRemoteSha(platform: Exclude<SyncPlatform, 'local' | 's3' | 'webdav' | 'cloudFolder' | 'selfHosted'>, path: string, repo: string) {
@@ -1015,7 +1335,7 @@ export async function remoteFileExists(
 
 /** Read current version information without requesting the file's body. */
 export async function getRemoteFileMetadata(
-  path: string, scope: RemoteRepositoryScope = 'workspace', target?: SyncPlatform,
+  path: string, scope: RemoteRepositoryScope = 'workspace', target?: SyncPlatform, passiveScope?: string,
 ): Promise<{ version: string; size?: number } | null> {
   const store = await Store.load('store.json')
   const platform = target ?? await getPlatform(store)
@@ -1041,7 +1361,7 @@ export async function getRemoteFileMetadata(
   }
   if (platform === 'local' || platform === 'selfHosted') return null
   const repo = await getGitRepository(platform, scope)
-  return getGitRemoteFileMetadata(platform, path, repo)
+  return getGitRemoteFileMetadata(platform, path, repo, undefined, false, passiveScope)
 }
 
 export async function deleteRemoteFile(

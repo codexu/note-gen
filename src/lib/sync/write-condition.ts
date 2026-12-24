@@ -1,5 +1,9 @@
+import { syncHttpError } from './sync-http-error'
 /** null means create-only; a version means replace/delete exactly that version. */
 export interface RemoteWriteCondition { version: string | null }
+
+export class UploadCancelled extends Error {}
+export type ConfirmOverwrite = () => Promise<boolean>
 
 export function conditionalHeaders(condition?: RemoteWriteCondition): Record<string, string> {
   if (!condition) return {}
@@ -36,7 +40,7 @@ export function assertConditionalResponse(response: Response, condition?: Remote
   if (!condition || response.ok) return
   if ([404, 409, 412, 422].includes(response.status)) throw new Error('SYNC_SWITCH_STALE')
   // Never retry a rejected conditional mutation without its condition.
-  throw new Error(`Conditional remote write failed: HTTP ${response.status}`)
+  throw syncHttpError(response, `Conditional remote write failed`)
 }
 
 type Mutation = 'create' | 'replace' | 'delete'

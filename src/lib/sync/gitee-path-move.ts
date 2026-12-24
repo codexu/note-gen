@@ -3,7 +3,8 @@ import { remoteRecord } from './directory-listing'
 import { readSyncResponseJson } from './remote-file'
 import { withGitRepoWriteLock } from './git-repo-write-lock'
 import { isSyncStaleError } from './sync-stale-error'
-import { fetchRemoteRead, isRemoteConnectionError, RemoteMutationTransportError } from './remote-mutation-recovery'
+import { fetchRemoteRead, isRemoteConnectionError, isInterruptedResponseBody, RemoteMutationTransportError } from './remote-mutation-recovery'
+import { noteSyncQuota, syncHttpError, syncQuotaDelay } from './sync-http-error'
 import {
   assertReceivePackStatus, createGitObject, encodeGitPack, encodeGitTree,
   encodeReceivePackRequest, parseReceivePackAdvertisement, type GitObject, type GitTreeEntry,
@@ -48,7 +49,22 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
   const resourceBase = `/repos/${repositoryPath}`
   const gitBase = `https://gitee.com/${repositoryPath}.git`
   const authorization = `Basic ${Buffer.from(`${username}:${token}`, 'utf-8').toString('base64')}`
-  const readApiValue = async (resource: string): Promise<unknown> => {
+  // fetchRemoteRead already retries transport failures before headers. If
+  // the body breaks later, only reissue the affected GET, never a Git POST.
+  const readComplete = async <T>(read: () => Promise<T>): Promise<T> => {
+    for (let attempt = 0; ; attempt++) {
+      const wait = syncQuotaDelay('gitee', true)
+      if (wait) throw new Error('HTTP 429 Retry-After: ' + Math.ceil(wait / 1000))
+      try { return await read() }
+      catch (error) {
+        if (!isInterruptedResponseBody(error)) throw error
+        if (attempt >= 2) throw failure('读取远端快照', '网络连接中断，迁移记录已保留')
+        await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+        await current()
+      }
+    }
+  }
+  const readApiValue = (resource: string): Promise<unknown> => readComplete(async () => {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 15_000)
     try {
@@ -58,11 +74,15 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
           headers: { Authorization: `Bearer ${token}` }, proxy, signal: controller.signal, maxRedirections: 0,
         })
       } catch { throw failure('读取远端快照', '网络请求失败或超时，迁移记录已保留') }
-      if (!response.ok) throw failure('读取远端快照', `请求被拒绝（HTTP ${response.status}），记录已保留`)
+      noteSyncQuota(response, 'gitee')
+      if (!response.ok) throw syncHttpError(response, 'Gitee 读取远端快照失败，迁移记录已保留')
       try { return await readSyncResponseJson(response, `gitee / ${source} / path move`) }
-      catch { throw failure('读取远端快照', '响应格式无效，记录已保留') }
+      catch (error) {
+        if (isInterruptedResponseBody(error)) throw error
+        throw failure('读取远端快照', '响应格式无效，记录已保留')
+      }
     } finally { clearTimeout(timeout) }
-  }
+  })
   const readApi = async (resource: string) => remoteRecord(await readApiValue(resource))
   const bytes = async (response: Response): Promise<Uint8Array> => {
     const limit = 32 * 1024 * 1024
@@ -109,7 +129,9 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
         if (body && (controller.signal.aborted || isRemoteConnectionError(error))) throw new RemoteMutationTransportError(message)
         throw new Error(message)
       }
-      if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== type) {
+      noteSyncQuota(response, 'gitee')
+      if (!response.ok) throw syncHttpError(response, 'Gitee Git 请求失败，迁移记录已保留')
+      if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== type) {
         throw failure('读取 Git 响应', `服务端拒绝 Git 协议请求（HTTP ${response.status}），记录已保留`)
       }
       try { return await bytes(response) }
@@ -126,8 +148,10 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
     return value
   }
   const repository = await readApi(resourceBase)
+  const readRefs = () => readComplete(() => gitRequest('/info/refs?service=git-receive-pack'))
+  const advertised = await readRefs()
   let advertisement
-  try { advertisement = parseReceivePackAdvertisement(await gitRequest('/info/refs?service=git-receive-pack')) }
+  try { advertisement = parseReceivePackAdvertisement(advertised) }
   catch { throw failure('读取 Git 分支', 'Git 分支响应无效或读取失败，记录已保留') }
   if (typeof repository.default_branch !== 'string' || !repository.default_branch) {
     if (!expected && advertisement.refs.size === 0) {
@@ -287,7 +311,7 @@ async function performGiteePathMove(options: Options, attempt = 0, verifyOnly = 
     let headChanged = false
     if (canCheckHead && attempt < 2) {
       try {
-        const latest = parseReceivePackAdvertisement(await gitRequest('/info/refs?service=git-receive-pack'))
+        const latest = parseReceivePackAdvertisement(await readRefs())
         headChanged = latest.refs.has(ref) && latest.refs.get(ref) !== head
       } catch { /* Preserve the original rejection if discovery fails. */ }
     }

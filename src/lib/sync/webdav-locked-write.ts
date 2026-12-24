@@ -1,3 +1,5 @@
+import { UploadBody } from './upload-body'
+import { readMoveDigest } from './move-content'
 import { fetch, type Proxy } from '@tauri-apps/plugin-http'
 
 type DavRequest = (url: string, method: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) => Promise<Response>
@@ -73,7 +75,7 @@ async function verifyLocks(url: string, request: DavRequest) {
 
 export async function lockedWebDAVMutation(
   url: string, authorization: string, proxy: Proxy | undefined,
-  verify: () => Promise<void>, create: boolean, bytes?: Uint8Array<ArrayBuffer>, contentType?: string,
+  verify: () => Promise<void>, create: boolean, bytes?: Uint8Array<ArrayBuffer> | UploadBody, contentType?: string,
 ) {
   const request: DavRequest = (path, method, headers, body) => fetch(path, {
     method, proxy, maxRedirections: 0, connectTimeout: 15_000,
@@ -96,12 +98,22 @@ export async function lockedWebDAVMutation(
   // An interrupted upload can only damage our private staging resource.
   const temp = sibling(url)
   try {
-    const put = await request(temp, 'PUT', { 'Content-Type': contentType || 'application/octet-stream' }, bytes)
+    const type = contentType || 'application/octet-stream'
+    const put = bytes instanceof UploadBody
+      ? await bytes.send(temp, new Headers({ Authorization: authorization, 'If-None-Match': '*', 'Content-Type': type }), proxy)
+      : await request(temp, 'PUT', { 'Content-Type': type }, bytes)
     if (!put.ok) throw new Error('WebDAV staging failed HTTP ' + put.status)
     const read = await request(temp, 'GET')
     if (!read.ok) throw new Error('WebDAV staging verification failed')
-    const stored = new Uint8Array(await read.arrayBuffer())
-    if (stored.length !== bytes.length || !stored.every((b, i) => b === bytes[i])) throw new Error('SYNC_SWITCH_STALE')
+    const verifyBody = async (response: Response) => {
+      if (bytes instanceof UploadBody) {
+        if ((await readMoveDigest(response)).hash !== bytes.hash) throw new Error('SYNC_SWITCH_STALE')
+      } else {
+        const stored = new Uint8Array(await response.arrayBuffer())
+        if (stored.length !== bytes.length || !stored.every((b, i) => b === bytes[i])) throw new Error('SYNC_SWITCH_STALE')
+      }
+    }
+    await verifyBody(read)
     const install = async (token?: string) => {
       await verify()
       const response = await request(temp, 'MOVE', {
@@ -113,8 +125,7 @@ export async function lockedWebDAVMutation(
       // the installed bytes while the exclusive lock is still held.
       const installed = await request(url, 'GET')
       if (!installed.ok) throw new Error('WebDAV destination verification failed')
-      const current = new Uint8Array(await installed.arrayBuffer())
-      if (current.length !== bytes.length || !current.every((b, i) => b === bytes[i])) throw new Error('SYNC_SWITCH_STALE')
+      await verifyBody(installed)
       return new Response(null, { status: 204, headers: { ETag: installed.headers.get('ETag') || '' } })
     }
     return create ? await install() : await underLock(url, request, install)

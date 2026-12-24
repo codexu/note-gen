@@ -67,6 +67,7 @@ interface Events {
     resolveFallbackTabId?: (tabId: string) => void
     markHandled?: () => void
   };
+  'article-opened': { path: string };
   'article-saved': {
     path: string
     content: string
@@ -117,6 +118,7 @@ interface Events {
   'sync-push-started': { path: string };
   'sync-push-completed': { path: string; success: boolean; sha?: string; superseded?: boolean; error?: string; conflict?: boolean };
   'sync-pulled': { path: string };
+  'sync-remote-data-changed': void;
   'sync-directory-completed': { path: string; workspacePath: string; provider: string; success: boolean; error?: string };
   'sync-engine-completed': { provider: 'selfHosted'; errors: string[] };
   'self-hosted-library-activity': { localRoot: string };

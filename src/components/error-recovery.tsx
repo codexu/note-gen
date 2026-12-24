@@ -28,7 +28,6 @@ import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -137,6 +136,7 @@ export function ErrorRecovery({
   const [activeAction, setActiveAction] = useState<RecoveryAction | null>(null)
   const [actionError, setActionError] = useState('')
   const [actionMessage, setActionMessage] = useState('')
+  const [showTools, setShowTools] = useState(false)
   const [copied, setCopied] = useState(false)
   const [canvasContext, setCanvasContext] = useState<CanvasRecoveryContext | null>(null)
   const [diagnosticContext, setDiagnosticContext] = useState<DiagnosticContext>({})
@@ -391,28 +391,32 @@ export function ErrorRecovery({
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-      <Card className="w-full max-w-2xl">
+    <main className="flex h-dvh flex-col overflow-y-auto bg-muted/30 p-4">
+      <Card className="mx-auto my-auto w-full max-w-2xl shrink-0">
         <CardHeader>
           <div className="flex items-start gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
               <CircleAlertIcon />
             </div>
             <div className="flex min-w-0 flex-col gap-1">
-              <Badge variant="secondary" className="self-start">恢复模式</Badge>
-              <CardTitle>当前页面无法正常打开</CardTitle>
+              <CardTitle>页面暂时无法打开</CardTitle>
+              <p className="text-sm text-muted-foreground">请先重新加载页面。重新加载不会清除已保存的内容。</p>
             </div>
           </div>
         </CardHeader>
 
         <CardContent className="flex flex-col gap-4">
-          <Alert variant="destructive">
-            <CircleAlertIcon />
-            <AlertTitle>错误详情</AlertTitle>
-            <AlertDescription className="max-h-24 overflow-auto break-words font-mono text-xs">
-              {error.message || '未知错误'}
-            </AlertDescription>
-          </Alert>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={reset} disabled={busy}>
+              <RefreshCwIcon data-icon="inline-start" />
+              重新加载
+            </Button>
+            <Button variant="outline" onClick={exitErrorPage} disabled={busy}>
+              {activeAction === 'exit' ? <Spinner data-icon="inline-start" /> : <ArrowLeftIcon data-icon="inline-start" />}
+              返回应用首页
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">返回首页会关闭上次打开的标签并重置编辑器布局，已保存的笔记会保留。</p>
 
           {actionError ? (
             <Alert variant="destructive">
@@ -430,59 +434,35 @@ export function ErrorRecovery({
             </Alert>
           ) : null}
 
-          <Card size="sm">
-            <CardHeader>
-              <CardTitle>按顺序尝试恢复</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Accordion
-                type="single"
-                collapsible
-                defaultValue="level-1"
-                className="rounded-lg border px-3"
-              >
-                <AccordionItem value="level-1">
-                  <AccordionTrigger>
-                    <span className="flex items-center gap-2">
-                      <Badge variant="secondary">第 1 级</Badge>
-                      重新进入应用
-                      <Badge variant="outline">基本无损</Badge>
-                    </span>
-                  </AccordionTrigger>
-                  <AccordionContent className="flex flex-col gap-3">
-                    <Alert>
-                      <InfoIcon />
-                      <AlertTitle>本级会清理什么</AlertTitle>
-                      <AlertDescription>
-                        “重新加载”不会清理任何内容；“退出异常页面”只清除上次打开的页面、活动标签和文件定位状态。
-                      </AlertDescription>
-                    </Alert>
-                    <Alert>
-                      <InfoIcon />
-                      <AlertTitle>本级不会清理什么</AlertTitle>
-                      <AlertDescription>
-                        不会删除笔记、记录、画布、聊天、数据库、附件或应用设置。
-                      </AlertDescription>
-                    </Alert>
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant="outline" onClick={reset} disabled={busy}>
-                        <RefreshCwIcon data-icon="inline-start" />
-                        重新加载当前页面
-                      </Button>
-                      <Button onClick={exitErrorPage} disabled={busy}>
-                        {activeAction === 'exit'
-                          ? <Spinner data-icon="inline-start" />
-                          : <ArrowLeftIcon data-icon="inline-start" />}
-                        退出异常页面
-                      </Button>
-                    </div>
-                  </AccordionContent>
-                </AccordionItem>
+          <details className="border-t pt-3 text-sm">
+            <summary className="cursor-pointer text-muted-foreground">错误详情与反馈</summary>
+            <pre className="mt-3 max-h-36 select-text overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs [overflow-wrap:anywhere]">
+              {error.message || '未知错误'}
+            </pre>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button variant="ghost" size="sm" onClick={() => void copyErrorDetails()}>
+                <ClipboardIcon data-icon="inline-start" />
+                {copied ? '已复制' : '复制错误信息'}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={reportGitHubIssue} disabled={busy}>
+                {activeAction === 'report-issue' ? <Spinner data-icon="inline-start" /> : <BugIcon data-icon="inline-start" />}
+                在 GitHub 反馈
+              </Button>
+            </div>
+          </details>
 
-                <AccordionItem value="level-2">
+          <div className="border-t pt-2">
+            <Button variant="link" size="sm" className="px-0 text-muted-foreground"
+              aria-expanded={showTools} aria-controls="advanced-recovery" disabled={busy}
+              onClick={() => setShowTools(value => !value)}>
+              {showTools ? '收起高级恢复工具' : '高级恢复工具'}
+            </Button>
+            <section id="advanced-recovery" hidden={!showTools} className="space-y-3 pt-2">
+              <p className="text-sm text-muted-foreground">仅在反复无法进入应用时使用。重置前请先备份数据。</p>
+              <Accordion type="single" collapsible className="rounded-lg border px-3">
+                <AccordionItem value="cache">
                   <AccordionTrigger>
                     <span className="flex items-center gap-2">
-                      <Badge variant="secondary">第 2 级</Badge>
                       清理缓存与布局
                       <Badge variant="outline">低风险</Badge>
                     </span>
@@ -490,14 +470,14 @@ export function ErrorRecovery({
                   <AccordionContent className="flex flex-col gap-3">
                     <Alert>
                       <BrushCleaningIcon />
-                      <AlertTitle>本级会清理什么</AlertTitle>
+                      <AlertTitle>将清理</AlertTitle>
                       <AlertDescription>
                         清除画布缩略图、临时截图，以及左右侧栏、面板宽度和画布列表视图等界面布局缓存。这些内容可以重新生成。
                       </AlertDescription>
                     </Alert>
                     <Alert>
                       <InfoIcon />
-                      <AlertTitle>本级不会清理什么</AlertTitle>
+                      <AlertTitle>将保留</AlertTitle>
                       <AlertDescription>
                         不会删除笔记正文、记录、画布项目、聊天、模型配置、同步配置或数据库。
                       </AlertDescription>
@@ -521,10 +501,9 @@ export function ErrorRecovery({
                   </AccordionContent>
                 </AccordionItem>
 
-                <AccordionItem value="level-3">
+                <AccordionItem value="reset">
                   <AccordionTrigger>
                     <span className="flex items-center gap-2">
-                      <Badge variant="secondary">第 3 级</Badge>
                       重置指定数据
                       <Badge variant="outline">需要确认</Badge>
                     </span>
@@ -637,10 +616,9 @@ export function ErrorRecovery({
                 </AccordionItem>
 
                 {!mobile ? (
-                  <AccordionItem value="level-4">
+                  <AccordionItem value="database">
                     <AccordionTrigger>
                       <span className="flex items-center gap-2">
-                        <Badge variant="destructive">第 4 级</Badge>
                         删除本地数据库
                         <Badge variant="destructive">不可撤销</Badge>
                       </span>
@@ -648,14 +626,14 @@ export function ErrorRecovery({
                     <AccordionContent className="flex flex-col gap-3">
                       <Alert variant="destructive">
                         <CircleAlertIcon />
-                        <AlertTitle>本级会永久清理什么</AlertTitle>
+                        <AlertTitle>将永久删除</AlertTitle>
                         <AlertDescription>
                           删除画布、聊天、记录索引、标签、向量数据、记忆和活动记录等本地数据库内容，并重启 NoteGen。
                         </AlertDescription>
                       </Alert>
                       <Alert>
                         <InfoIcon />
-                        <AlertTitle>本级不会清理什么</AlertTitle>
+                        <AlertTitle>将保留</AlertTitle>
                         <AlertDescription>
                           不会删除 Markdown 文件、附件目录和录音文件目录。
                         </AlertDescription>
@@ -736,24 +714,9 @@ export function ErrorRecovery({
                   </AccordionItem>
                 ) : null}
               </Accordion>
-            </CardContent>
-          </Card>
-        </CardContent>
-
-        <CardFooter className="flex flex-wrap justify-between gap-2">
-          <div className="flex flex-wrap gap-2">
-            <Button variant="ghost" size="sm" onClick={() => void copyErrorDetails()}>
-              <ClipboardIcon data-icon="inline-start" />
-              {copied ? '已复制' : '复制错误信息'}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={reportGitHubIssue} disabled={busy}>
-              {activeAction === 'report-issue'
-                ? <Spinner data-icon="inline-start" />
-                : <BugIcon data-icon="inline-start" />}
-              反馈 GitHub Issue
-            </Button>
+            </section>
           </div>
-        </CardFooter>
+        </CardContent>
       </Card>
     </main>
   )

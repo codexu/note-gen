@@ -43,6 +43,7 @@ fuzzy-matcher = "0.3.7"
 rayon = "1.12.0"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = "0.7.20"
+tempfile = "3.27.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "stream", "native-tls", "socks", "query", "form", "http2", "charset", "system-proxy"] }
 reqwest-websocket = "0.6.0"
 futures-util = "0.3"
@@ -82,7 +83,6 @@ getrandom = "0.4"
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tempfile = "3.27.0"
 portable-pty = "0.9.0"
 axum = "0.8"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

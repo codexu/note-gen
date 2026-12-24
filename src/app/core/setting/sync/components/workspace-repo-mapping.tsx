@@ -1,25 +1,28 @@
 'use client'
 
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
+import { useIsMobileApp } from '@/hooks/use-mobile'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import { openPath } from '@tauri-apps/plugin-opener'
 import {
-  ArrowDown,
-  ArrowRight,
+  ArrowLeftRight,
+  ChevronDown,
   CheckCircle2,
   ChevronsUpDown,
   CircleAlert,
-  FolderCheck,
   FolderOpen,
   GitBranch,
-  Loader2,
+  Link2,
   PencilLine,
+  Plus,
   RefreshCw,
 } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
-import { Badge } from '@/components/ui/badge'
+import { SyncHint } from './sync-hint'
+import { RepositoryLink } from './repository-link'
+import { WorkspaceSwitcher } from '@/app/core/setting/file/setting-workspace'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,13 +33,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -99,6 +95,7 @@ export function WorkspaceRepoMapping({
   onRepoChange,
 }: WorkspaceRepoMappingProps) {
   const t = useTranslations()
+  const isMobileApp = useIsMobileApp()
   const getWorkspaceDisplayName = useWorkspaceDisplayName()
   const defaultWorkspaceName = t('settings.file.workspace.defaultPath')
   const isActivePlatform = useSettingStore(state => state.primaryBackupMethod === platform)
@@ -120,6 +117,7 @@ export function WorkspaceRepoMapping({
   const [draftRepos, setDraftRepos] = useState<Record<string, string>>({})
   const [operations, setOperations] = useState<Record<string, RepositoryOperation | undefined>>({})
   const [results, setResults] = useState<Record<string, RepositoryActionResult>>({})
+  const [showOtherWorkspaces, setShowOtherWorkspaces] = useState(false)
   const [repositoryNames, setRepositoryNames] = useState<string[]>([])
   const [repositoryListStatus, setRepositoryListStatus] = useState<RepositoryListStatus>('idle')
   const [repositoryPickerWorkspace, setRepositoryPickerWorkspace] = useState<string | null>(null)
@@ -288,7 +286,7 @@ export function WorkspaceRepoMapping({
     focusedWorkspaceRef.current = null
     if (composingWorkspacesRef.current.has(workspacePath)) return
     const operation = operationsRef.current[workspacePath]
-    if ((operation && operation !== 'checking') || mutationsRef.current.has(getMutationKey(workspacePath))) return
+    if (operation || mutationsRef.current.has(getMutationKey(workspacePath))) return
     if (!repo.trim()) {
       if (!workspacePath) restoreDraftRepository(workspacePath)
       return
@@ -569,32 +567,20 @@ export function WorkspaceRepoMapping({
   ].filter(group => group.workspaces.length > 0)
 
   return (
-    <Card>
-      <CardHeader className="border-b pb-4">
-        <CardTitle className="flex items-center gap-2">
-          <GitBranch className="size-4 text-primary" aria-hidden="true" />
-          {t('settings.sync.workspaceRepoMapping')}
-        </CardTitle>
-        <CardDescription className="leading-relaxed">
-          {t('settings.sync.workspaceRepoMappingDesc')}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-6">
+    <>
+      <div className="flex flex-col gap-3">
         {workspaceGroups.map(group => (
-          <section
-            key={group.key}
-            className="flex flex-col gap-3"
-            aria-labelledby={`workspace-group-${platform}-${group.key}`}
-          >
-            <h3
-              id={`workspace-group-${platform}-${group.key}`}
-              className="flex items-center gap-2 text-xs font-medium text-muted-foreground"
-            >
-              {group.title}
-              <Separator className="flex-1" />
-              <span className="tabular-nums">{group.workspaces.length}</span>
-            </h3>
-            <div className="flex flex-col gap-3">
+          <section key={group.key} aria-label={group.title}>
+            {group.key === 'other' && (
+              <button type="button" className="flex min-h-10 w-full items-center gap-2 text-left text-sm text-muted-foreground hover:text-foreground"
+                aria-expanded={showOtherWorkspaces} aria-controls={`workspace-group-${platform}-other`}
+                onClick={() => setShowOtherWorkspaces(value => !value)}>
+                <ChevronDown aria-hidden className={cn('size-4', !showOtherWorkspaces && '-rotate-90')} />
+                {group.title} <span className="text-xs tabular-nums">{group.workspaces.length}</span>
+              </button>
+            )}
+            <div id={`workspace-group-${platform}-${group.key}`}
+              className={group.key === 'other' && !showOtherWorkspaces ? 'hidden' : 'flex min-w-0 flex-col gap-3'}>
               {group.workspaces.map((workspacePath) => {
                 const workspaceName = getWorkspaceDisplayName(workspacePath, defaultWorkspaceName)
                 const configuredRepo = getConfiguredRepo(workspacePath)
@@ -602,6 +588,7 @@ export function WorkspaceRepoMapping({
                 const resolvedDraftRepo = draftRepo.trim()
                 const isCurrentWorkspace = workspacePath === currentWorkspacePath
                 const hasBinding = Boolean(configuredRepo)
+                const folderPath = workspacePath || defaultWorkspacePath || defaultWorkspaceName
                 const hasPendingChanges = resolvedDraftRepo !== configuredRepo
                 const result = results[workspacePath]
                 const operation = mutations.get(getMutationKey(workspacePath)) || operations[workspacePath]
@@ -609,12 +596,26 @@ export function WorkspaceRepoMapping({
                 const isLocked = isBusy && operation !== 'checking'
                 const hasConnectionError = Boolean(result && result !== 'success')
                 const waitingForValidation = hasPendingChanges && Boolean(resolvedDraftRepo) && !result && !isBusy
+                const showBindAction = waitingForValidation
+                  || (!isBusy && Boolean(resolvedDraftRepo) && (result === 'not-found' || result === 'create-error'))
+                const allowInlineAction = showBindAction && !isMobileApp
+                // When the row owns the focus ring, underline the focused button for keyboard users.
+                const buttonFocus = allowInlineAction
+                  ? '@lg/repository:focus-visible:ring-0 @lg/repository:focus-visible:underline @lg/repository:focus-visible:underline-offset-4'
+                  : undefined
+                const knownRepository = waitingForValidation && repositoryNames.some(
+                  repo => repo.toLocaleLowerCase() === resolvedDraftRepo.toLocaleLowerCase()
+                )
                 const canClear = Boolean(workspacePath && configuredRepo && !resolvedDraftRepo)
                 const normalizedRepositorySearch = repositorySearch.trim()
                 const hasExactRepository = repositoryNames.some(
                   repo => repo.toLocaleLowerCase() === normalizedRepositorySearch.toLocaleLowerCase()
                 )
                 const repositoryPickerOpen = repositoryPickerWorkspace === workspacePath
+                const stepState = !isCurrentWorkspace || operation === 'confirming' ? undefined
+                  : isBusy || !workspaceRepos[workspacePath] || (repositoryPickerOpen && repositoryListStatus === 'loading') ? 'checking'
+                  : hasConnectionError ? 'failed'
+                  : hasBinding && !hasPendingChanges && result === 'success' ? 'verified' : undefined
                 const inputId = `workspace-repository-${platform}-${encodeURIComponent(workspacePath || '__default__')}`
                 const resultId = `${inputId}-result`
                 const warningId = `${inputId}-warning`
@@ -634,19 +635,15 @@ export function WorkspaceRepoMapping({
                               ? t(hasPendingChanges
                                 ? 'settings.sync.workspaceConnection.failed'
                                 : 'settings.sync.workspaceConnection.connectionFailed')
-                              : waitingForValidation
-                                ? t('settings.sync.workspaceConnection.pending')
-                                : hasBinding && !result
-                                  ? t('settings.sync.workspaceConnection.notChecked')
-                                  : t(hasBinding
-                                    ? 'settings.sync.workspaceConnection.connected'
-                                    : 'settings.sync.workspaceConnection.unbound')
-                const describedBy = [!hasBinding && warningId, hasConnectionError && resultId].filter(Boolean).join(' ') || undefined
+                              : hasBinding && !result
+                                ? t('settings.sync.workspaceConnection.notChecked')
+                                : t(hasBinding
+                                  ? 'settings.sync.workspaceConnection.connected'
+                                  : 'settings.sync.workspaceConnection.unbound')
+                const describedBy = [warningId, hasConnectionError && resultId].filter(Boolean).join(' ')
                 const statusDescription = hasConnectionError && result
                   ? t(`settings.sync.repositoryCheck.${result}`)
-                  : waitingForValidation || operation === 'confirming'
-                    ? t('settings.sync.workspaceConnection.blurHint')
-                    : configuredRepo || t('settings.sync.workspaceConnection.blurHint')
+                  : configuredRepo
                 const scopeDescription = !hasBinding
                   ? t(isActivePlatform
                     ? 'settings.sync.workspaceConnection.unboundDescription'
@@ -655,73 +652,43 @@ export function WorkspaceRepoMapping({
                     ? 'settings.sync.workspaceConnection.filesScope'
                     : 'settings.sync.workspaceConnection.defaultScope')
 
+                const repositoryHint = waitingForValidation
+                  ? t('settings.sync.workspaceConnection.blurHint')
+                  : !hasBinding || result === 'not-found'
+                    ? [t('settings.sync.workspaceRepoMappingDesc'), scopeDescription].join(' ')
+                    : scopeDescription
+
                 return (
-                  <div
-                    key={workspacePath || '__default__'}
-                    className={cn(
-                      'overflow-hidden rounded-xl border bg-card',
-                      isCurrentWorkspace
-                        ? 'border-primary/35 bg-gradient-to-br from-primary/5 to-card shadow-sm'
-                        : 'border-border'
-                    )}
-                  >
-                    <div className="grid min-w-0 grid-cols-1 gap-4 p-4 md:grid-cols-[minmax(0,0.85fr)_auto_minmax(0,1.15fr)] md:gap-5 md:p-5">
-                      <div className="flex min-w-0 flex-col gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-medium text-muted-foreground">
-                            {t('settings.sync.workspaceConnection.workspaceLabel')}
+                  <div key={workspacePath || '__default__'} data-sync-step-state={stepState}
+                    className="min-w-0 space-y-3 rounded-lg border bg-muted/20 p-3 sm:p-4">
+                    <div className="@container/repository flex min-w-0 flex-col gap-3">
+                      <div className="@container flex min-w-0 items-center justify-between gap-2">
+                        <button type="button" onClick={() => void handleOpenWorkspace(workspacePath)}
+                          title={folderPath} aria-label={t('settings.sync.openWorkspace', { workspace: workspaceName })}
+                          className="group/workspace flex min-w-0 items-center gap-2 text-start text-sm">
+                          <FolderOpen aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                          <span className="flex min-w-0 flex-col gap-x-2 @md:flex-row @md:items-center">
+                            <span className="shrink-0 text-muted-foreground">
+                              {t(isCurrentWorkspace ? 'settings.sync.currentWorkspaceGroup' : 'settings.sync.workspaceConnection.workspaceLabel')}
+                            </span>
+                            <span className="min-w-0 truncate font-medium underline-offset-4 group-hover/workspace:underline">{workspaceName}</span>
                           </span>
-                          {isCurrentWorkspace && (
-                            <Badge variant="default">
-                              {t('settings.sync.workspaceConnection.current')}
-                            </Badge>
-                          )}
-                        </div>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              className="group/workspace flex w-full min-w-0 items-start gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card"
-                              onClick={() => void handleOpenWorkspace(workspacePath)}
-                              aria-label={t('settings.sync.openWorkspace', { workspace: workspaceName })}
-                            >
-                              <span className={cn(
-                                'flex size-10 shrink-0 items-center justify-center rounded-xl border transition-colors group-hover/workspace:bg-muted',
-                                isCurrentWorkspace
-                                  ? 'border-primary/15 bg-primary/10 text-primary'
-                                  : 'border-border bg-muted/50 text-muted-foreground'
-                              )}>
-                                {isCurrentWorkspace ? (
-                                  <FolderCheck className="size-5" aria-hidden="true" />
-                                ) : (
-                                  <FolderOpen className="size-5" aria-hidden="true" />
-                                )}
-                              </span>
-                              <span className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5">
-                                <span className="block truncate font-medium leading-snug group-hover/workspace:text-primary">
-                                  {workspaceName}
-                                </span>
-                                <span className="block truncate font-mono text-xs leading-relaxed text-muted-foreground">
-                                  {workspacePath || defaultWorkspacePath || defaultWorkspaceName}
-                                </span>
-                              </span>
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="max-w-[min(28rem,calc(100vw-2rem))] break-all">
-                            {workspacePath || defaultWorkspacePath || defaultWorkspaceName}
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                      <div className="flex items-center justify-center md:self-start md:pt-9" aria-hidden="true">
-                        <span className={cn(
-                          'flex size-7 items-center justify-center rounded-full border bg-background',
-                          hasBinding
-                            ? 'border-primary/20 text-primary'
-                            : 'border-dashed border-warning/50 text-warning-foreground'
-                        )}>
-                          <ArrowDown className="size-3.5 md:hidden" />
-                          <ArrowRight className="hidden size-3.5 md:block" />
-                        </span>
+                        </button>
+                        {isCurrentWorkspace && (
+                          <WorkspaceSwitcher
+                            selectionOnly
+                            description={t('settings.sync.workspaceConnection.switchHint')}
+                            renderTrigger={({ disabled }) => (
+                              <ResponsivePopoverTrigger asChild>
+                                <Button type="button" variant="outline" size="sm" className="shrink-0 max-sm:min-h-10"
+                                  disabled={disabled || mutations.size > 0 || Object.values(operations).some(Boolean) || confirmationOpen}>
+                                  {disabled ? <Spinner /> : <ArrowLeftRight aria-hidden />}
+                                  {t('settings.sync.workspaceConnection.switchWorkspace')}
+                                </Button>
+                              </ResponsivePopoverTrigger>
+                            )}
+                          />
+                        )}
                       </div>
                       <Field
                         className="min-w-0 gap-3"
@@ -733,221 +700,215 @@ export function WorkspaceRepoMapping({
                           handleRepositoryBlur(workspacePath, draftRepo)
                         }}
                       >
-                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                          <FieldLabel htmlFor={inputId} className="text-xs text-muted-foreground">
-                            {t('settings.sync.workspaceConnection.repositoryLabel')}
-                          </FieldLabel>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Badge
-                                asChild
-                                variant={hasBinding && result === 'success' && !isBusy && !waitingForValidation ? 'success' : 'outline'}
-                                className={cn(
-                                  'cursor-pointer disabled:cursor-default disabled:opacity-70',
-                                  isBusy || waitingForValidation
-                                    ? 'border-warning/40 bg-warning/10 text-warning-foreground'
-                                    : hasConnectionError
-                                      ? 'border-destructive/25 bg-destructive/5 text-destructive'
-                                      : !hasBinding
-                                        ? 'border-warning/40 bg-warning/10 text-warning-foreground'
-                                        : undefined
-                                )}
-                              >
-                                <button
-                                  id={`${inputId}-status`}
-                                  type="button"
-                                  disabled={isBusy || (!resolvedDraftRepo && !configuredRepo)}
-                                  aria-busy={isBusy}
-                                  aria-live="polite"
-                                  aria-label={`${connectionLabel} · ${t('settings.sync.workspaceConnection.refresh')}`}
-                                  onClick={() => {
-                                    const repo = resolvedDraftRepo || configuredRepo
-                                    if (!isBusy && repo) void handleCheckRepository(workspacePath, repo, repo !== configuredRepo)
-                                  }}
-                                >
-                                  {operation === 'confirming' ? (
-                                    <PencilLine aria-hidden="true" />
-                                  ) : isBusy ? (
-                                    <Loader2 className="animate-spin" aria-hidden="true" />
-                                  ) : waitingForValidation ? (
-                                    <PencilLine aria-hidden="true" />
-                                  ) : !hasBinding || hasConnectionError ? (
-                                    <CircleAlert aria-hidden="true" />
-                                  ) : hasBinding && !result ? (
-                                    <RefreshCw aria-hidden="true" />
-                                  ) : (
-                                    <CheckCircle2 aria-hidden="true" />
-                                  )}
-                                  {connectionLabel}
-                                </button>
-                              </Badge>
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="flex max-w-80 flex-col items-start break-all">
-                              <p>{statusDescription}</p>
-                              <p>{t('settings.sync.workspaceConnection.refreshHint')}</p>
-                            </TooltipContent>
-                          </Tooltip>
-                        </div>
-                        <InputGroup className="h-10 bg-background/80">
-                          <InputGroupAddon>
-                            <GitBranch className="size-4" aria-hidden="true" />
-                          </InputGroupAddon>
-                          <InputGroupInput
-                            id={inputId}
-                            value={draftRepo}
-                            disabled={isLocked}
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            aria-label={t('settings.sync.repositoryForWorkspace', { workspace: workspaceName })}
-                            aria-describedby={describedBy}
-                            aria-invalid={result && result !== 'success' ? true : undefined}
-                            placeholder={t('settings.sync.repositoryNamePlaceholder')}
-                            onChange={(event) => {
-                              updateDraftRepository(workspacePath, event.target.value)
-                            }}
-                            onFocus={() => { focusedWorkspaceRef.current = workspacePath }}
-                            onCompositionStart={() => {
-                              composingWorkspacesRef.current.add(workspacePath)
-                              invalidateRequest(workspacePath)
-                            }}
-                            onCompositionEnd={(event) => {
-                              composingWorkspacesRef.current.delete(workspacePath)
-                              updateDraftRepository(workspacePath, event.currentTarget.value)
-                              if (focusedWorkspaceRef.current !== workspacePath) {
-                                handleRepositoryBlur(workspacePath, event.currentTarget.value)
-                              }
-                            }}
-                          />
-                          <InputGroupAddon align="inline-end">
-                            {canClear && (
-                              <InputGroupButton
-                                variant="destructive"
-                                disabled={isBusy}
-                                onClick={() => void handleClearRepository(workspacePath, configuredRepo)}
-                              >
-                                {t('settings.sync.workspaceConnection.unlink')}
-                              </InputGroupButton>
+                        <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-between gap-2 max-sm:min-h-10">
+                          <div className="flex min-w-24 flex-1 flex-wrap items-center gap-x-2">
+                            <div className="flex items-center gap-1">
+                              <FieldLabel htmlFor={inputId} className="text-sm font-medium">
+                                {t('settings.sync.workspaceConnection.repositoryLabel')}
+                              </FieldLabel>
+                              <SyncHint text={repositoryHint} />
+                            </div>
+                            {hasBinding && !hasPendingChanges && result === 'success' && (
+                              <RepositoryLink platform={platform} repo={configuredRepo} />
                             )}
-                            <ResponsivePopover
-                              open={repositoryPickerOpen}
-                              onOpenChange={(open) => handleRepositoryPickerChange(workspacePath, open)}
-                              mobileTitle={t('settings.sync.selectRepository')}
-                            >
-                              <ResponsivePopoverTrigger asChild>
+                          </div>
+                          <div id={`${inputId}-status`} tabIndex={-1} aria-live="polite" aria-busy={isBusy}
+                            className="ms-auto flex max-w-full flex-wrap items-center gap-1.5">
+                            {!waitingForValidation && stepState !== 'verified' && stepState !== 'failed' && (
+                              <span className={cn('inline-flex items-center gap-1 text-xs font-medium text-muted-foreground',
+                                !isBusy && hasConnectionError && 'text-destructive',
+                                !isBusy && hasBinding && result === 'success' && 'text-foreground')}>
+                                {operation === 'confirming' ? <PencilLine aria-hidden className="size-3.5" />
+                                  : isBusy ? <Spinner />
+                                  : hasConnectionError || !hasBinding ? <CircleAlert aria-hidden className="size-3.5" />
+                                  : result === 'success' ? <CheckCircle2 aria-hidden className="size-3.5" /> : null}
+                                {connectionLabel}
+                              </span>
+                            )}
+                            {!isBusy && resolvedDraftRepo && !(showBindAction && hasPendingChanges) && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground max-sm:size-10"
+                                    aria-label={t('settings.sync.workspaceConnection.refresh')}
+                                    onClick={() => void handleCheckRepository(workspacePath, resolvedDraftRepo, hasPendingChanges)}>
+                                    <RefreshCw aria-hidden />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent side="top" className="flex max-w-80 flex-col items-start break-all">
+                                  <p>{statusDescription}</p>
+                                  <p>{t('settings.sync.workspaceConnection.refreshHint')}</p>
+                                </TooltipContent>
+                              </Tooltip>
+                            )}
+                          </div>
+                        </div>
+                        <div className={cn('grid min-w-0 grid-cols-1 gap-3', allowInlineAction && [
+                          '@lg/repository:grid-cols-[minmax(0,1fr)_auto] @lg/repository:gap-0 @lg/repository:rounded-lg',
+                          '@lg/repository:ring-ring/50 @lg/repository:focus-within:ring-3',
+                          repositoryPickerOpen && '@lg/repository:ring-3',
+                        ])}>
+                          <InputGroup className={cn('h-10 bg-background/80',
+                            allowInlineAction && '@lg/repository:rounded-e-none @lg/repository:border-e-0 @lg/repository:ring-0!')}
+                            aria-invalid={hasConnectionError || undefined}>
+                            <InputGroupAddon>
+                              <GitBranch className="size-4" aria-hidden="true" />
+                            </InputGroupAddon>
+                            <InputGroupInput
+                              id={inputId}
+                              value={draftRepo}
+                              disabled={isLocked}
+                              autoCapitalize="none"
+                              autoCorrect="off"
+                              spellCheck={false}
+                              aria-label={t('settings.sync.repositoryForWorkspace', { workspace: workspaceName })}
+                              aria-describedby={describedBy}
+                              placeholder={t('settings.sync.repositoryNamePlaceholder')}
+                              onChange={(event) => {
+                                updateDraftRepository(workspacePath, event.target.value)
+                              }}
+                              onFocus={() => { focusedWorkspaceRef.current = workspacePath }}
+                              onCompositionStart={() => {
+                                composingWorkspacesRef.current.add(workspacePath)
+                                invalidateRequest(workspacePath)
+                              }}
+                              onCompositionEnd={(event) => {
+                                composingWorkspacesRef.current.delete(workspacePath)
+                                updateDraftRepository(workspacePath, event.currentTarget.value)
+                                if (focusedWorkspaceRef.current !== workspacePath) {
+                                  handleRepositoryBlur(workspacePath, event.currentTarget.value)
+                                }
+                              }}
+                            />
+                            <InputGroupAddon align="inline-end">
+                              {canClear && (
                                 <InputGroupButton
-                                  size="icon-xs"
-                                  disabled={isLocked}
-                                  aria-label={t('settings.sync.selectRepository')}
+                                  variant="destructive"
+                                  disabled={isBusy}
+                                  onClick={() => void handleClearRepository(workspacePath, configuredRepo)}
                                 >
-                                  {repositoryListStatus === 'loading' && repositoryPickerOpen ? (
-                                    <Spinner data-icon="inline-start" />
-                                  ) : (
-                                    <ChevronsUpDown data-icon="inline-start" />
-                                  )}
+                                  {t('settings.sync.workspaceConnection.unlink')}
                                 </InputGroupButton>
-                              </ResponsivePopoverTrigger>
-                              <ResponsivePopoverContent align="end" className="w-80 p-0" data-workspace-repository-picker={inputId}>
-                                <Command>
-                                  <CommandInput
-                                    value={repositorySearch}
-                                    onValueChange={setRepositorySearch}
-                                    placeholder={t('settings.sync.searchRepositories')}
-                                  />
-                                  <CommandList>
-                                    {repositoryListStatus === 'loading' ? (
-                                      <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-                                        <Spinner />
-                                        {t('settings.sync.loadingRepositories')}
-                                      </div>
+                              )}
+                              <ResponsivePopover
+                                open={repositoryPickerOpen}
+                                onOpenChange={(open) => handleRepositoryPickerChange(workspacePath, open)}
+                                mobileTitle={t('settings.sync.selectRepository')}
+                              >
+                                <ResponsivePopoverTrigger asChild>
+                                  <InputGroupButton
+                                    size="sm"
+                                    className={buttonFocus}
+                                    disabled={isLocked}
+                                    aria-label={t('settings.sync.selectRepository')}
+                                  >
+                                    {repositoryListStatus === 'loading' && repositoryPickerOpen ? (
+                                      <Spinner data-icon="inline-start" />
                                     ) : (
-                                      <>
-                                        <CommandEmpty>
-                                          {repositoryListStatus === 'missing-token'
-                                            ? t('settings.sync.repositoryCheck.missing-token')
-                                            : repositoryListStatus === 'error'
-                                              ? t('settings.sync.repositoryListError')
-                                              : t('settings.sync.noRepositories')}
-                                        </CommandEmpty>
-                                        {normalizedRepositorySearch && !hasExactRepository ? (
-                                          <CommandGroup heading={t('settings.sync.customRepository')}>
-                                            <CommandItem
-                                              value={normalizedRepositorySearch}
-                                              onSelect={() => handleSelectRepository(workspacePath, normalizedRepositorySearch)}
-                                            >
-                                              <PencilLine />
-                                              <span className="truncate">
-                                                {t('settings.sync.useRepositoryName', { repo: normalizedRepositorySearch })}
-                                              </span>
-                                            </CommandItem>
-                                          </CommandGroup>
-                                        ) : null}
-                                        {repositoryNames.length ? (
-                                          <CommandGroup heading={t('settings.sync.repositoryList')}>
-                                            {repositoryNames.map(repo => (
-                                              <CommandItem
-                                                key={repo}
-                                                value={repo}
-                                                data-checked={resolvedDraftRepo === repo}
-                                                onSelect={() => handleSelectRepository(workspacePath, repo)}
-                                              >
-                                                <GitBranch />
-                                                <span className="truncate">{repo}</span>
-                                              </CommandItem>
-                                            ))}
-                                          </CommandGroup>
-                                        ) : null}
-                                      </>
+                                      <ChevronsUpDown data-icon="inline-start" />
                                     )}
-                                  </CommandList>
-                                  {repositoryListStatus !== 'loading' ? (
-                                    <>
-                                      <Separator />
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        className="justify-start"
-                                        onClick={() => void loadRepositoryNames()}
-                                      >
-                                        <RefreshCw data-icon="inline-start" />
-                                        {t('settings.sync.refreshRepositories')}
-                                      </Button>
-                                    </>
-                                  ) : null}
-                                </Command>
-                              </ResponsivePopoverContent>
-                            </ResponsivePopover>
-                          </InputGroupAddon>
-                        </InputGroup>
+                                    <span className={canClear ? 'sr-only' : undefined}>{t('settings.sync.selectRepository')}</span>
+                                  </InputGroupButton>
+                                </ResponsivePopoverTrigger>
+                                <ResponsivePopoverContent align="end" className="w-80 p-0" data-workspace-repository-picker={inputId}>
+                                  <Command>
+                                    <CommandInput
+                                      value={repositorySearch}
+                                      onValueChange={setRepositorySearch}
+                                      placeholder={t('settings.sync.searchRepositories')}
+                                    />
+                                    <CommandList>
+                                      {repositoryListStatus === 'loading' ? (
+                                        <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+                                          <Spinner />
+                                          {t('settings.sync.loadingRepositories')}
+                                        </div>
+                                      ) : (
+                                        <>
+                                          <CommandEmpty>
+                                            {repositoryListStatus === 'missing-token'
+                                              ? t('settings.sync.repositoryCheck.missing-token')
+                                              : repositoryListStatus === 'error'
+                                                ? t('settings.sync.repositoryListError')
+                                                : t('settings.sync.noRepositories')}
+                                          </CommandEmpty>
+                                          {normalizedRepositorySearch && !hasExactRepository ? (
+                                            <CommandGroup heading={t('settings.sync.customRepository')}>
+                                              <CommandItem
+                                                value={normalizedRepositorySearch}
+                                                onSelect={() => handleSelectRepository(workspacePath, normalizedRepositorySearch)}
+                                              >
+                                                <PencilLine />
+                                                <span className="truncate">
+                                                  {t('settings.sync.useRepositoryName', { repo: normalizedRepositorySearch })}
+                                                </span>
+                                              </CommandItem>
+                                            </CommandGroup>
+                                          ) : null}
+                                          {repositoryNames.length ? (
+                                            <CommandGroup heading={t('settings.sync.repositoryList')}>
+                                              {repositoryNames.map(repo => (
+                                                <CommandItem
+                                                  key={repo}
+                                                  value={repo}
+                                                  data-checked={resolvedDraftRepo === repo}
+                                                  onSelect={() => handleSelectRepository(workspacePath, repo)}
+                                                >
+                                                  <GitBranch />
+                                                  <span className="truncate">{repo}</span>
+                                                </CommandItem>
+                                              ))}
+                                            </CommandGroup>
+                                          ) : null}
+                                        </>
+                                      )}
+                                    </CommandList>
+                                    {repositoryListStatus !== 'loading' ? (
+                                      <>
+                                        <Separator />
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="sm"
+                                          className="justify-start"
+                                          onClick={() => void loadRepositoryNames()}
+                                        >
+                                          <RefreshCw data-icon="inline-start" />
+                                          {t('settings.sync.refreshRepositories')}
+                                        </Button>
+                                      </>
+                                    ) : null}
+                                  </Command>
+                                </ResponsivePopoverContent>
+                              </ResponsivePopover>
+                            </InputGroupAddon>
+                          </InputGroup>
+                          {showBindAction && (
+                            <Button type="button"
+                              className={cn('w-full gap-1.5 px-3', buttonFocus, isMobileApp ? 'h-11' :
+                                'h-10 @lg/repository:rounded-s-none @lg/repository:border-0 @lg/repository:active:translate-y-0!')}
+                              onClick={() => void handleCheckRepository(workspacePath, resolvedDraftRepo, true)}>
+                              {knownRepository ? <Link2 aria-hidden /> : <Plus aria-hidden />}
+                              {t(knownRepository
+                                ? 'settings.sync.workspaceConnection.bindConfirmTitle'
+                                : 'settings.sync.workspaceConnection.createConfirmAction')}
+                            </Button>
+                          )}
+                        </div>
                         {result && result !== 'success' && (
-                          <span id={resultId} role="status" className="sr-only">
+                          <div id={resultId} role="status" className="text-xs text-destructive">
                             {t(`settings.sync.repositoryCheck.${result}`)}
-                          </span>
+                          </div>
                         )}
                       </Field>
                     </div>
-                    <div className={cn(
-                      'flex min-w-0 items-center gap-2 border-t px-4 py-2.5 text-xs md:px-5',
-                      hasBinding ? 'border-border/60 bg-muted/25 text-muted-foreground' : 'border-warning/20 bg-warning/5 text-warning-foreground'
-                    )}>
-                      {!hasBinding && <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />}
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span id={!hasBinding ? warningId : undefined} tabIndex={0} className="min-w-0 truncate">{scopeDescription}</span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="max-w-80">
-                          {scopeDescription}
-                        </TooltipContent>
-                      </Tooltip>
-                    </div>
+                    <span id={warningId} className="sr-only">{repositoryHint}</span>
                   </div>
                 )
               })}
             </div>
           </section>
         ))}
-      </CardContent>
+      </div>
       <AlertDialog open={confirmationOpen} onOpenChange={open => { if (!open) resolveRepositoryConfirmation(false) }}>
         <AlertDialogContent onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -979,6 +940,6 @@ export function WorkspaceRepoMapping({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </>
   )
 }

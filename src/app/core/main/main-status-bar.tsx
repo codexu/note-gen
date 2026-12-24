@@ -7,7 +7,6 @@ import { ChatFooter } from './chat/chat-footer'
 import { FileFooter } from './file/file-footer'
 import { PluginStatusBarCenter } from '@/components/plugins/plugin-status-bar-center'
 import { UnifiedSyncStatus } from './unified-sync-status'
-import { SelfHostedSyncStatusProvider } from '@/contexts/self-hosted-sync-status'
 import { StatusBarItem, StatusBarSpacer, useStatusBarOrder } from './status-bar-order'
 
 const EDITOR_STATUS_SLOT_ID = 'main-editor-status-slot'
@@ -21,9 +20,7 @@ export function MainStatusBar() {
     <footer className="scrollbar-hide flex h-7 min-h-7 shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden border-t border-border bg-background px-2 text-xs text-muted-foreground">
       {settingsReady && primaryBackupMethod !== 'local' && (
         <StatusBarItem id="system:sync" rank={0}>
-          <SelfHostedSyncStatusProvider>
-            <UnifiedSyncStatus />
-          </SelfHostedSyncStatusProvider>
+          <UnifiedSyncStatus />
         </StatusBarItem>
       )}
       <StatusBarItem id="system:workspace" rank={10}>

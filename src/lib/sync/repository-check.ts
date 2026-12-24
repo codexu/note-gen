@@ -7,6 +7,7 @@ import { GitlabInstanceType, type GitlabProjectInfo, type GitlabUserInfo } from 
 import type { GiteaRepositoryInfo, GiteaUserInfo } from './gitea.types'
 import { getGiteaConnection } from './gitea-connection'
 import { getOptionalSyncRepoName } from './repo-utils'
+import { classifySyncFailure } from './sync-recovery'
 import { SYNC_REPO_PLATFORMS, type SyncRepoPlatform } from './workspace-repos'
 
 export type RepositoryCheckResult = 'success' | 'not-found' | 'missing-token' | 'error'
@@ -16,7 +17,10 @@ export type RepositoryListResult = {
   repositories: string[]
 }
 
+export type AccountFailure = 'rejected' | 'denied' | 'rateLimited' | 'unavailable'
+
 export interface RepositoryCheckSnapshot {
+  accountFailure?: AccountFailure
   result: RepositoryCheckResult
   github?: { userInfo?: UserInfo; repoInfo?: GithubRepoInfo }
   gitee?: { userInfo?: Record<string, unknown>; repoInfo?: GiteeRepoInfo }
@@ -138,7 +142,7 @@ async function inspectAccount(context: CheckContext, isActive: () => boolean): P
       case 'github': {
         const { getUserInfo } = await import('./github')
         assertCheckActive(isActive)
-        const response = await getUserInfo(context.token)
+        const response = await getUserInfo(context.token, { accountCheck: true })
         return response
           ? { result: 'success', github: { userInfo: response.data as UserInfo } }
           : { result: 'error' }
@@ -154,12 +158,12 @@ async function inspectAccount(context: CheckContext, isActive: () => boolean): P
       case 'gitlab': {
         const { getUserInfo } = await import('./gitlab')
         assertCheckActive(isActive)
-        return { result: 'success', gitlab: { userInfo: await getUserInfo(context.token) } }
+        return { result: 'success', gitlab: { userInfo: await getUserInfo(context.token, { accountCheck: true }) } }
       }
       case 'gitea': {
         const { getUserInfo } = await import('./gitea')
         assertCheckActive(isActive)
-        const userInfo = await getUserInfo(context.revision)
+        const userInfo = await getUserInfo(context.revision, { accountCheck: true })
         await import('@/stores/setting').then(module => module.default.getState().refreshGiteaConnection())
         if ((await getGiteaConnection()).revision !== context.revision) {
           throw new RepositoryCheckCancelled('Gitea connection changed')
@@ -170,8 +174,13 @@ async function inspectAccount(context: CheckContext, isActive: () => boolean): P
   } catch (error) {
     if (error instanceof RepositoryCheckCancelled) throw error
     assertCheckActive(isActive)
-    console.error(`Failed to check ${context.platform} account:`, error)
-    return { result: 'error' }
+    // Only account requests can reject a token. A repo may be inaccessible to a valid account.
+    if (classifySyncFailure(error) === 'rate-limit') return { result: 'error', accountFailure: 'rateLimited' }
+    const message = error instanceof Error ? error.message : ''
+    const accountFailure = /\bHTTP 401\b/.test(message) ? 'rejected'
+      : /\bHTTP 403\b/.test(message) ? 'denied'
+        : 'unavailable'
+    return { result: 'error', accountFailure }
   }
 }
 
@@ -331,6 +340,18 @@ export async function getCachedRepositoryCheck(platform: SyncRepoPlatform, repo:
   return (await getCachedRepositoryCheckSnapshot(platform, repo))?.result
 }
 
+export function getVerifiedRepository(
+  platform: SyncRepoPlatform,
+  settings: ReturnType<typeof useSettingStore.getState>,
+  repo?: string,
+) {
+  const target = getSettingsProviderTarget(platform, settings)
+  const name = repo ?? target.repo
+  if (!name || !target.context.token) return
+  const snapshot = repositoryChecks.get(getRepositoryKey(target.context, name))?.snapshot
+  if (snapshot?.result === 'success') return snapshot[platform]?.repoInfo
+}
+
 export async function checkRepository(
   platform: SyncRepoPlatform,
   repo: string,
@@ -373,8 +394,14 @@ async function applySnapshot(
   }
 }
 
+interface ProviderCheckOptions {
+  force?: boolean
+  check?: boolean
+  isActive?: () => boolean
+}
+
 /** Background restores are restricted to the selected platform; force is an explicit settings check. */
-export async function restoreGitSyncProviderStatus(platform: SyncRepoPlatform, options: { force?: boolean; check?: boolean; isActive?: () => boolean } = {}): Promise<void> {
+async function checkGitSyncProvider(platform: SyncRepoPlatform, options: ProviderCheckOptions) {
   if (options.isActive && !options.isActive()) return
   const [{ default: useSettingStore }, { default: useSyncStore }] = await Promise.all([
     import('@/stores/setting'),
@@ -399,11 +426,14 @@ export async function restoreGitSyncProviderStatus(platform: SyncRepoPlatform, o
       ? options.force || options.check
         ? await requestRepositoryCheck(context, repo, options.force, isCurrent)
         : await getCachedRepositoryCheckSnapshot(platform, repo)
-      : await checkAccount(context, false, isCurrent)
+      : await checkAccount(context, options.force, isCurrent)
     if (!isCurrent()) return
     const [currentRepo, currentContext] = await Promise.all([getOptionalSyncRepoName(platform), getCheckContext(platform)])
     if (!isCurrent() || currentRepo !== repo || currentContext.key !== context.key) return
     await applySnapshot(platform, repo ? snapshot : snapshot && { ...snapshot, result: 'not-found' }, target, isCurrent)
+    // A valid account can still need its first repository.
+    if (!isCurrent()) return
+    return { verified: Boolean(snapshot?.[platform]?.userInfo), accountFailure: snapshot?.accountFailure }
   } catch (error) {
     if (error instanceof RepositoryCheckCancelled) return
     if (isCurrent()) await applySnapshot(platform, { result: 'error' }, target, isCurrent)
@@ -411,8 +441,12 @@ export async function restoreGitSyncProviderStatus(platform: SyncRepoPlatform, o
   }
 }
 
-export async function refreshGitSyncProviderStatus(platform: SyncRepoPlatform, options: { isActive?: () => boolean } = {}): Promise<void> {
-  await restoreGitSyncProviderStatus(platform, { ...options, force: true })
+export async function restoreGitSyncProviderStatus(platform: SyncRepoPlatform, options: ProviderCheckOptions = {}) {
+  return (await checkGitSyncProvider(platform, options))?.verified
+}
+
+export function refreshGitSyncProviderStatus(platform: SyncRepoPlatform, options: { isActive?: () => boolean } = {}) {
+  return checkGitSyncProvider(platform, { ...options, force: true })
 }
 
 export async function createRepository(platform: SyncRepoPlatform, repo: string): Promise<RepositoryCreateResult> {

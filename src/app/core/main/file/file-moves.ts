@@ -1,7 +1,7 @@
 import { lstat, readDir, readTextFile } from '@tauri-apps/plugin-fs'
 import { toast, UNDO_TOAST_DURATION } from '@/hooks/use-toast'
 import { prepareActiveEditorPathMutationDurably } from '@/lib/editor-deactivation'
-import { LinkRollbackError, type LinkRewriteOptions, type PendingMediaPathUpdate, type WorkspacePathMove } from '@/lib/markdown-media-path'
+import { linkPreference, LinkRollbackError, type LinkRewriteOptions, type PendingMediaPathUpdate, type WorkspacePathMove } from '@/lib/markdown-media-path'
 import { getCurrentFolder } from '@/lib/path'
 import { getWorkspacePathMoveContext } from '@/lib/sync/workspace-path-moves'
 import { getFilePathOptions } from '@/lib/workspace'
@@ -12,7 +12,7 @@ import { useSyncActivity } from '@/stores/sync-activity'
 import { isInvalidFolderMoveTarget, moveFileManagerPaths, MoveRollbackError, TargetOccupiedError } from './file-dnd'
 import { checkDirectory, fileMessages, pathExists, planDestinations, useFileDialogs, validRelativePath, workspaceGuard } from './file-targets'
 
-export const linkPreference = 'fileManager.updateLocalLinks'
+export { linkPreference }
 interface UndoRecord {
   moves: WorkspacePathMove[]
   updates: PendingMediaPathUpdate[]

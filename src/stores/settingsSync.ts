@@ -7,6 +7,7 @@ import { uploadFile as uploadGiteeFile, getFiles as giteeGetFiles } from '@/lib/
 import { uploadFile as uploadGitlabFile, getFiles as gitlabGetFiles, getFileContent as gitlabGetFileContent } from '@/lib/sync/gitlab'
 import { uploadFile as uploadGiteaFile, getFiles as giteaGetFiles, getFileContent as giteaGetFileContent } from '@/lib/sync/gitea'
 import { getRemoteFileContent, isMissingRemoteFileError, parseSyncJson } from '@/lib/sync/remote-file'
+import { normalizeRecordToolbarOrder } from '@/lib/record-display-preferences'
 import { getDataSyncRepoName } from '@/lib/sync/repo-utils'
 import { s3Download, s3Upload } from '@/lib/sync/s3'
 import { webdavDownload, webdavUpload } from '@/lib/sync/webdav'
@@ -24,6 +25,7 @@ type RemoteFileEntry = {
 }
 interface SettingsDownloadOptions {
   allowMissingRemote?: boolean
+  current?: () => boolean
 }
 function debugSettingsSync(message: string, details?: Record<string, unknown>) {
   void message
@@ -343,19 +345,24 @@ const useSettingsSyncStore = create<SettingsSyncState>((set) => ({
       
       // 合并配置：使用远程配置，但保留本地的排除字段
       const mergedSettings = mergeSyncData(localSettings, remoteSettings, { excludeSensitiveConfig })
+      if (Object.hasOwn(remoteSettings, 'recordToolbarConfig') && !shouldExcludeFromSync('recordToolbarConfig', { excludeSensitiveConfig })) {
+        mergedSettings.recordToolbarConfig = normalizeRecordToolbarOrder(remoteSettings.recordToolbarConfig)
+      }
       debugSettingsSync('settings merged from remote', {
         localKeys: Object.keys(localSettings).length,
         remoteKeys: Object.keys(remoteSettings).length,
         mergedKeys: Object.keys(mergedSettings).length,
       })
       
+      // Do not restore a stale settings snapshot over edits made during the request.
+      if (options.current?.() === false) throw new Error('SYNC_SWITCH_STALE')
       // 保存合并后的配置到本地
       setAutoDataSyncApplyingRemote(true)
       try {
         for (const [key, value] of Object.entries(mergedSettings)) {
           // Device/session fields may have changed since this download began.
           // Preserve the live value rather than rewriting our stale local copy.
-          if (shouldExcludeFromSync(key, { excludeSensitiveConfig })) continue
+          if (!Object.hasOwn(remoteSettings, key) || shouldExcludeFromSync(key, { excludeSensitiveConfig })) continue
           await store.set(key, value)
         }
         await store.save()

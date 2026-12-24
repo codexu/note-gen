@@ -13,9 +13,14 @@ import {
   UploadCloud,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { toast } from '@/hooks/use-toast'
+import { formatSyncDataError } from '@/lib/sync/remote-file'
 import { cn } from '@/lib/utils'
+import { restoreCurrentRemoteContent, usePlatformSwitchStore } from '@/stores/sync-platform-switch'
+import { useSyncActivity, syncErrorText } from '@/stores/sync-activity'
 import {
   getAutoDataSyncState,
+  ignoreAutoDataSyncFailure,
   retryAutoDataSync,
   subscribeAutoDataSyncState,
   type AutoDataSyncPhase,
@@ -34,6 +39,56 @@ type BannerTone = 'neutral' | 'success' | 'warning' | 'danger'
 
 const SUCCESS_VISIBLE_DURATION = 2_000
 
+export function RestoreRemoteButton({ disabled, onStart, className }: {
+  disabled?: boolean
+  onStart?: () => void
+  className?: string
+}) {
+  const t = useTranslations('settings.sync.switchPlan')
+  const offline = useSyncActivity(state => state.offline)
+  const switching = usePlatformSwitchStore(state => Boolean(state.platform))
+  const [starting, setStarting] = useState(false)
+  async function restore() {
+    setStarting(true)
+    try {
+      onStart?.()
+      await restoreCurrentRemoteContent()
+    } catch (error) {
+      toast({ title: t('restoreFailed'), description: syncErrorText(error), variant: 'destructive' })
+    } finally {
+      setStarting(false)
+    }
+  }
+  return (
+    <Button type="button" size="sm" variant="outline" className={className}
+      disabled={disabled || offline || switching || starting} onClick={() => void restore()}>
+      <DownloadCloud data-icon="inline-start" aria-hidden="true" />
+      {t('restoreRemote')}
+    </Button>
+  )
+}
+
+export function IgnoreSyncFailureButton({ failedAt }: { failedAt: number | null }) {
+  const t = useTranslations('syncOverview')
+  const [busy, setBusy] = useState(false)
+  async function ignore() {
+    setBusy(true)
+    try {
+      await ignoreAutoDataSyncFailure(failedAt)
+    } catch {
+      toast({ title: t('failed'), variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button type="button" variant="outline" disabled={busy} aria-busy={busy}
+      title={t('ignoreHint')} onClick={() => void ignore()}>
+      {t('ignoreFailure')}
+    </Button>
+  )
+}
+
 function getToneClassName(tone: BannerTone) {
   switch (tone) {
     case 'success':
@@ -41,7 +96,7 @@ function getToneClassName(tone: BannerTone) {
     case 'warning':
       return 'border-border bg-muted/50 text-foreground'
     case 'danger':
-      return 'border-destructive/30 bg-destructive/10 text-destructive'
+      return 'border-destructive/30 bg-destructive/10 text-danger-text'
     case 'neutral':
     default:
       return 'border-border bg-muted/35 text-foreground'
@@ -87,18 +142,6 @@ function getTone(phase: AutoDataSyncPhase, showSuccess: boolean): BannerTone {
   return 'neutral'
 }
 
-function isRecordTransferState(syncState: AutoDataSyncState) {
-  if (syncState.phase === 'downloading') {
-    return syncState.affectedDomains.includes('records')
-  }
-
-  if (syncState.phase !== 'uploading') {
-    return false
-  }
-
-  return syncState.currentDomain === 'records'
-}
-
 function getBannerTitle(
   phase: AutoDataSyncPhase,
   showSuccess: boolean,
@@ -127,38 +170,29 @@ export function RecordSyncStatusBanner({
   className,
 }: RecordSyncStatusBannerProps) {
   const t = useTranslations('record.syncStatus')
+  const tSyncError = useTranslations('settings.sync.switchPlan')
   const router = useRouter()
   const [syncState, setSyncState] = useState<AutoDataSyncState>(getAutoDataSyncState())
   const [showSuccess, setShowSuccess] = useState(false)
   const lastCompletedAtRef = useRef<number | null>(syncState.lastCompletedAt)
-  const observedTransferRef = useRef(isRecordTransferState(syncState))
 
   useEffect(() => subscribeAutoDataSyncState(setSyncState), [])
 
   useEffect(() => {
-    if (isRecordTransferState(syncState)) {
-      observedTransferRef.current = true
-    }
-  }, [syncState.phase, syncState.currentDomain])
-
-  useEffect(() => {
-    if (!syncState.lastCompletedAt || syncState.lastCompletedAt === lastCompletedAtRef.current) {
-      return
-    }
-
+    if (syncState.lastCompletedAt === lastCompletedAtRef.current) return
     lastCompletedAtRef.current = syncState.lastCompletedAt
-    if (!observedTransferRef.current) {
-      return
-    }
-
-    observedTransferRef.current = false
-    setShowSuccess(true)
+    const manualSuccess = syncState.lastCompletedDomain === 'records' && syncState.lastCompletedMode === 'manual'
+    setShowSuccess(manualSuccess)
+    if (!manualSuccess) return
     const timer = window.setTimeout(() => setShowSuccess(false), SUCCESS_VISIBLE_DURATION)
     return () => window.clearTimeout(timer)
-  }, [syncState.lastCompletedAt])
+  }, [syncState.lastCompletedAt, syncState.lastCompletedDomain, syncState.lastCompletedMode])
 
   const phase = syncState.phase
   const shouldShow = useMemo(() => {
+    if (phase === 'idle') return showSuccess
+    // Automatic activity stays in the sync panel without moving the record list.
+    if (syncState.syncMode !== 'manual' && !['failed', 'conflict', 'waiting_provider'].includes(phase)) return false
     if (!syncState.affectedDomains.includes('records') && phase !== 'waiting_provider') {
       return false
     }
@@ -171,21 +205,17 @@ export function RecordSyncStatusBanner({
       return false
     }
 
-    if (phase === 'idle') {
-      return showSuccess
-    }
-
     return true
-  }, [phase, showSuccess, showWaitingProvider, syncState.affectedDomains, syncState.currentDomain])
+  }, [phase, showSuccess, showWaitingProvider, syncState.affectedDomains, syncState.currentDomain, syncState.syncMode])
 
   if (!shouldShow) {
     return null
   }
 
-  const tone = getTone(phase, showSuccess)
+  const tone = getTone(phase, phase === 'idle' && showSuccess)
   const isBusy = phase === 'uploading' || phase === 'downloading'
-  const title = getBannerTitle(phase, showSuccess, t)
-  const description = syncState.lastError
+  const title = getBannerTitle(phase, phase === 'idle' && showSuccess, t)
+  const description = syncState.lastError && formatSyncDataError(syncState.lastError, tSyncError)
 
   return (
     <div
@@ -197,7 +227,7 @@ export function RecordSyncStatusBanner({
       )}
     >
       <div className={cn('flex min-w-0 items-center gap-2', compact ? 'text-xs' : 'text-sm')}>
-        {getIcon(phase, showSuccess)}
+        {getIcon(phase, phase === 'idle' && showSuccess)}
         <div className="min-w-0 flex-1">
           <div className="truncate font-medium">{title}</div>
           {description && !compact ? (

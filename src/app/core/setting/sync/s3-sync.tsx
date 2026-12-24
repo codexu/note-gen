@@ -1,14 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useSyncConnectionForm } from '@/hooks/use-sync-connection-form';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Eye, EyeOff, CheckCircle, XCircle, Loader2 } from 'lucide-react';
-import { testS3Connection } from '@/lib/sync/s3';
 import { S3Config } from '@/types/sync';
-import { Store } from '@tauri-apps/plugin-store';
 import useSyncStore from '@/stores/sync';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { InputGroup, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
@@ -16,9 +15,9 @@ import { Item, ItemActions, ItemContent, ItemTitle } from '@/components/ui/item'
 
 export function S3Sync() {
   const t = useTranslations();
-  const { s3Connected, setS3Connected } = useSyncStore();
+  const connected = useSyncStore(state => state.s3Connected);
 
-  const [config, setConfig] = useState<S3Config>({
+  const { config, handleConfigChange, isConnecting, testConnection, draft, failed } = useSyncConnectionForm<S3Config>('s3', {
     accessKeyId: '',
     secretAccessKey: '',
     region: 'us-east-1',
@@ -29,67 +28,7 @@ export function S3Sync() {
   });
 
   const [showSecretKey, setShowSecretKey] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(false);
-
-  // 初始化配置
-  useEffect(() => {
-    const initConfig = async () => {
-      try {
-        const store = await Store.load('store.json');
-        const savedConfig = await store.get<S3Config>('s3SyncConfig');
-        if (savedConfig) {
-          setConfig(savedConfig);
-        }
-      } finally {
-        setIsInitialized(true);
-      }
-    };
-    initConfig();
-  }, []);
-
-  // 测试连接
-  const testConnection = async (configToTest?: S3Config) => {
-    const testConfig = configToTest || config;
-    if (!testConfig.accessKeyId || !testConfig.secretAccessKey || !testConfig.region || !testConfig.bucket) {
-      return;
-    }
-
-    setIsConnecting(true);
-    try {
-      const isConnected = await testS3Connection(testConfig);
-      setS3Connected(isConnected);
-    } catch (error) {
-      console.error('S3 connection test failed:', error);
-      setS3Connected(false);
-    } finally {
-      setIsConnecting(false);
-    }
-  };
-
-  // 配置变更后自动保存，避免输入过程中频繁写入磁盘
-  useEffect(() => {
-    if (!isInitialized) return;
-
-    const timer = setTimeout(async () => {
-      try {
-        const store = await Store.load('store.json');
-        await store.set('s3SyncConfig', config);
-        await store.save();
-      } catch (error) {
-        console.error('Failed to auto-save S3 config:', error);
-      }
-    }, 500);
-
-    return () => clearTimeout(timer);
-  }, [config, isInitialized]);
-
-  // 配置变更处理
-  const handleConfigChange = (key: keyof S3Config, value: string) => {
-    setConfig(prev => ({ ...prev, [key]: value }));
-    setS3Connected(false);
-  };
-
+  const s3Connected = connected && !draft && !failed;
   const getStatusIcon = () => {
     if (isConnecting) {
       return <Loader2 className="size-4 animate-spin text-blue-500" />;
@@ -101,6 +40,8 @@ export function S3Sync() {
   };
 
   const getStatusText = () => {
+    if (failed) return t('initialSetup.sync.connectionFailed');
+    if (draft && !isConnecting) return t('settings.sync.switchPlan.unsavedConnection');
     if (isConnecting) {
       return t('settings.sync.s3.connecting');
     }
@@ -190,7 +131,7 @@ export function S3Sync() {
               {t('settings.sync.s3.testing')}
             </>
           ) : (
-            t('settings.sync.s3.testConnection')
+            t(draft ? 'settings.sync.switchPlan.checkAndSave' : 'settings.sync.s3.testConnection')
           )}
         </Button>
       </CardFooter>

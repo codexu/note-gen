@@ -128,12 +128,18 @@ export async function openRemoteContentCache(identity: string) {
     },
     async commit() {
       if (!changed.size && !invalid.size) return
+      const removed = [...invalid]
+      const additions = [...changed]
+      const newHashes = [...writtenHashes]
+      invalid.clear()
+      changed.clear()
+      writtenHashes.clear()
       const save = commits.then(async () => {
         const store = await Store.load('sync_remote_content_cache.json')
         const current = readIndex(await store.get('entries'))
         const oldHashes = new Set(Object.values(current).map(entry => entry.hash))
-        for (const key of invalid) delete current[key]
-        for (const [key, value] of changed) current[key] = value
+        for (const key of removed) delete current[key]
+        for (const [key, value] of additions) current[key] = value
         let bytes = 0
         const kept = Object.entries(current).sort((a, b) => b[1].usedAt - a[1].usedAt)
           .filter(([, entry], index) => {
@@ -144,7 +150,7 @@ export async function openRemoteContentCache(identity: string) {
         await store.set('entries', Object.fromEntries(kept))
         await store.save()
         const live = new Set(kept.map(([, entry]) => entry.hash))
-        for (const hash of new Set([...oldHashes, ...writtenHashes])) {
+        for (const hash of new Set([...oldHashes, ...newHashes])) {
           if (!live.has(hash)) {
             try { await remove(`${CACHE_ROOT}/${hash}.bin`, { baseDir: BaseDirectory.AppData }) }
             catch { /* Cache eviction does not affect sync or durable backups. */ }

@@ -1,18 +1,23 @@
 import { directoryPages, MOBILE_DIRECTORY_BATCH, readMobileMetadata } from '@/lib/mobile-directory'
 import { isMobileDevice } from '@/lib/check'
 import type { RemoteDirectoryEntry } from '@/lib/sync/directory-listing'
-import { getDirectoryFiles as getGithubFiles } from '@/lib/sync/github'
-import { getDirectoryFiles as getGiteeFiles } from '@/lib/sync/gitee'
-import { getDirectoryFiles as getGiteaFiles } from '@/lib/sync/gitea'
+import type { RemoteNoteWatch } from '@/lib/sync/remote-note-watch'
+import { getDirectoryFiles as getGithubFiles, getLatestCommit as getGithubHead } from '@/lib/sync/github'
+import { getDirectoryFiles as getGiteeFiles, getLatestCommit as getGiteeHead } from '@/lib/sync/gitee'
+import { getDirectoryFiles as getGiteaFiles, getLatestCommit as getGiteaHead } from '@/lib/sync/gitea'
 import { getGiteaConnection } from '@/lib/sync/gitea-connection'
-import { getDirectoryFiles as getGitlabFiles } from '@/lib/sync/gitlab'
+import { getDirectoryFiles as getGitlabFiles, getLatestCommit as getGitlabHead } from '@/lib/sync/gitlab'
 import { getSyncRepoName } from '@/lib/sync/repo-utils'
 import { s3ListObjects } from '@/lib/sync/s3'
 import { webdavListObjects } from '@/lib/sync/webdav'
 import { androidCloudFolderWorkspaceList, supportsCloudFolderWorkspace, type CloudFolderObject } from '@/lib/sync/cloud-folder'
 import { CloudFolderConfig, S3Config, WebDAVConfig } from '@/types/sync'
 import { updateTransfer, useSyncActivity } from './sync-activity'
-import { calculateFileSha, getLocalFileMetadata, getLocalRecordedSha, hasNetworkConnection, ensureDirectoryExists } from '@/lib/sync/auto-sync'
+import { calculateFileSha, getLocalFileMetadata, getLocalRecordedSha, ensureDirectoryExists } from '@/lib/sync/auto-sync'
+import useSettingStore from './setting'
+import { canResumeTransfer, classifySyncFailure } from '@/lib/sync/sync-recovery'
+import { syncQuotaDelay } from '@/lib/sync/sync-http-error'
+import { isSyncHidden, rememberInventory, syncInteractionDelay } from '@/lib/sync/sync-scheduling'
 import { getSyncManager, isSyncConfigured, syncOnOpen } from '@/lib/sync/sync-manager'
 import { isSyncTextPath } from '@/lib/sync/file-content'
 import { sanitizeFilePath, hasInvalidFileNameChars } from '@/lib/sync/filename-utils'
@@ -40,7 +45,7 @@ import { buildRemotePathsToLoad } from './article-remote-sync'
 import { debugSyncPath } from '@/lib/sync/remote-file'
 import type { Mark } from '@/db/marks'
 import { getRecordTabName } from '@/app/core/main/mark/mark-record-tab'
-import { getCurrentSyncContext, getSyncMetadataKey } from '@/lib/sync/sync-context'
+import { getCurrentSyncContext, getSyncMetadataKey, syncMetadataKey } from '@/lib/sync/sync-context'
 import { getPathMoveConfiguration } from '@/lib/sync/path-move-configuration'
 import { captureFileSyncWorkspaceGuard, fileSyncProofKeyForMetadata, getFileSyncProof, getFileSyncProofKey } from '@/lib/sync/file-sync-proof'
 import {
@@ -162,6 +167,16 @@ const remoteFolderLoadPromises = new Map<string, Promise<void>>()
 const REMOTE_FOLDER_TIMEOUT_MS = 20_000
 const cloudFolderRemoteLoadPromises = new Map<string, Promise<CloudFolderObject[]>>()
 let fileTreeWorkspaceKey: string | null = null
+const directoryReads = new Map<string, Promise<unknown>>()
+
+function readDirectoryOnce(scope: string | null, read: () => Promise<unknown>) {
+  if (!scope) return read()
+  const pending = directoryReads.get(scope)
+  if (pending) return pending
+  const request = read().finally(() => directoryReads.delete(scope))
+  directoryReads.set(scope, request)
+  return request
+}
 let fileTreeLoadGeneration = 0
 let articleReadGeneration = 0
 const pendingArticleReads = new Map<string, {
@@ -399,7 +414,8 @@ function mergeRemoteDirectoryEntries(
   remoteEntries: RemoteDirectoryEntry[],
   entries: DirTree[],
   parent?: DirTree,
-) {
+): boolean {
+  let changed = false
   const remoteByKey = new Map(remoteEntries
     .filter(entry => entry.name && !entry.name.startsWith('.'))
     .map(entry => [`${entry.type === 'dir' ? 'directory' : 'file'}:${entry.name}`, entry]))
@@ -410,21 +426,25 @@ function mergeRemoteDirectoryEntries(
     if (remoteByKey.has(key)) continue
     if (!entry.isLocale) {
       entries.splice(index, 1)
+      changed = true
     } else {
+      if (entry.sha !== undefined) changed = true
       entry.sha = undefined
-      if (entry.children) mergeRemoteDirectoryEntries([], entry.children, entry)
+      if (entry.children && mergeRemoteDirectoryEntries([], entry.children, entry)) changed = true
     }
   }
 
+  const byKey = new Map(entries.map(entry => [`${entry.isDirectory ? 'directory' : 'file'}:${entry.name}`, entry]))
   for (const [key, remoteEntry] of remoteByKey) {
-    const existing = entries.find(entry => (
-      `${entry.isDirectory ? 'directory' : 'file'}:${entry.name}` === key
-    ))
+    const existing = byKey.get(key)
     if (existing) {
+      if (existing.sha !== remoteEntry.sha || (remoteEntry.size !== undefined && existing.size !== remoteEntry.size)
+        || (remoteEntry.modifiedAt !== undefined && existing.modifiedAt !== remoteEntry.modifiedAt)) changed = true
       existing.sha = remoteEntry.sha
       if (remoteEntry.size !== undefined) existing.size = remoteEntry.size
       if (remoteEntry.modifiedAt !== undefined) existing.modifiedAt = remoteEntry.modifiedAt
     } else {
+      changed = true
       entries.push({
         name: remoteEntry.name,
         isFile: remoteEntry.type === 'file',
@@ -439,6 +459,7 @@ function mergeRemoteDirectoryEntries(
       })
     }
   }
+  return changed
 }
 
 type RemoteObject = Awaited<ReturnType<typeof s3ListObjects>>[number]
@@ -528,6 +549,7 @@ function mergeCloudFolderRemoteEntries(
     })
   }
 
+  let changed = false
   const remoteEntryKeys = new Set(remoteEntries.keys())
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]
@@ -536,24 +558,29 @@ function mergeCloudFolderRemoteEntries(
 
     if (!entry.isLocale) {
       entries.splice(index, 1)
+      changed = true
     } else if (entry.isFile) {
+      if (entry.sha !== '') changed = true
       entry.sha = ''
     }
   }
 
+  const byKey = new Map(entries.map(entry => [`${entry.isDirectory ? 'directory' : 'file'}:${entry.name}`, entry]))
   for (const [entryKey, remoteEntry] of remoteEntries) {
-    const existing = entries.find(entry => (
-      `${entry.isDirectory ? 'directory' : 'file'}:${entry.name}` === entryKey
-    ))
+    const existing = byKey.get(entryKey)
     if (!existing) {
+      changed = true
       entries.push(remoteEntry)
       continue
     }
 
+    if (existing.sha !== remoteEntry.sha || existing.size !== remoteEntry.size
+      || existing.modifiedAt !== remoteEntry.modifiedAt) changed = true
     existing.sha = remoteEntry.sha
     existing.size = remoteEntry.size
     existing.modifiedAt = remoteEntry.modifiedAt
   }
+  return changed
 }
 
 function mergeCloudFolderSnapshotIntoTree(
@@ -1293,12 +1320,13 @@ interface NoteState {
   insertLocalEntry: (relativePath: string, isDirectory: boolean) => boolean
   removeLocalEntry: (relativePath: string) => boolean
   moveLocalEntry: (oldPath: string, newPath: string) => boolean
+  reconcileReceivedFolder: (source: string, target: string, pruned: string | null) => void
   syncOpenTabsForPathChange: (oldPath: string, newPath: string, autoSync?: boolean) => Promise<void>
   mobilePage?: { directory: string; generation: number; more: boolean }
   loadNextMobilePage: (directory: string, beforePublish?: () => void) => Promise<void>
   closeMobileDirectory: () => void
   loadFileTree: (options?: { skipRemoteSync?: boolean; reportReadErrorFor?: string; mobileDirectory?: string; completeRoot?: boolean }) => Promise<void>
-  loadRemoteSyncFiles: (context?: FileTreeRequestContext, directory?: string) => Promise<void>
+  loadRemoteSyncFiles: (context?: FileTreeRequestContext, directory?: string, watch?: RemoteNoteWatch) => Promise<void>
   loadCollapsibleFiles: (folderName: string, options?: { force?: boolean; skipRemoteSync?: boolean; reportReadError?: boolean }) => Promise<void>
   loadFolderRemoteFiles: (folderName: string) => Promise<void>
   newFolder: () => void
@@ -2510,6 +2538,38 @@ const useArticleStore = create<NoteState>((set, get) => ({
     get().setFileTree(cacheTree)
     return true
   },
+  reconcileReceivedFolder: (source, target, pruned) => {
+    const tree = cloneDeep(get().fileTree)
+    const moved = removeNodeFromTree(tree, source)
+    if (pruned) removeNodeFromTree(tree, pruned)
+    const destination = getCurrentFolder(target, tree)
+    // Discovery can already have inserted a remote-only destination. Reuse
+    // the loaded local subtree without triggering another outgoing move.
+    if (moved?.isDirectory && (!destination || destination.isDirectory)) {
+      if (destination) removeNodeFromTree(tree, target)
+      const merged = mergeRenameTreeEntry(moved, destination)
+      merged.sha = destination?.sha ?? moved.sha
+      attachNodeToTree(tree, target, merged)
+    } else if (!destination) {
+      insertNodeIntoTree(tree, target, true)
+    }
+    const parts = target.split('/')
+    while (parts.length) {
+      const entry = getCurrentFolder(parts.join('/'), tree)
+      if (entry?.isDirectory) entry.isLocale = true
+      parts.pop()
+    }
+    const remap = (paths: string[]) => uniq(paths.flatMap(path => {
+      if (path === source || path.startsWith(source + '/')) return [target + path.slice(source.length)]
+      if (pruned && (path === pruned || path.startsWith(pruned + '/'))) return []
+      return [path]
+    }))
+    set(state => ({
+      fileTree: state.sortFileTree(preservePendingFileTreeRenameRows(tree)),
+      collapsibleList: remap(state.collapsibleList),
+      selectedFilePaths: remap(state.selectedFilePaths),
+    }))
+  },
   moveLocalEntry: (oldPath: string, newPath: string) => {
     const cacheTree = cloneDeep(get().fileTree)
     const removedNode = removeNodeFromTree(cacheTree, oldPath)
@@ -2962,7 +3022,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
   }),
 
   // 加载远程同步文件（后台任务）
-  loadRemoteSyncFiles: async (context, directory) => {
+  loadRemoteSyncFiles: async (context, directory, watch) => {
     try {
       const syncContext = await getCurrentSyncContext()
       if (fileTreeWorkspaceKey === null) {
@@ -3019,79 +3079,151 @@ const useArticleStore = create<NoteState>((set, get) => ({
 
     // 为根目录和已展开的目录加载远程文件。
     // 这样即使目录只存在于云端，只要用户已展开过，也能继续加载其远程内容。
+    const target = await getPathMoveConfiguration().catch(() => null)
+    const identity = target?.provider === primaryBackupMethod ? target.identity : null
+    if (watch && (!identity || await fileSyncProofKeyForMetadata(syncMetadataKey(syncContext, ''), identity) !== watch.scope)) return
+    const paused = () => watch && (watch.scope !== useSyncActivity.getState().scope
+      || isSyncHidden() || (watch.requestedDirectory === undefined && syncInteractionDelay() > 0) || get().fileTreeLoading
+      || Object.keys(get().pendingFileTreeRenames).length > 0 || useSyncActivity.getState().offline
+      || useSettingStore.getState().autoSync === 'disabled' || !useSettingStore.getState().autoPullOnOpen)
+    const shareListing = () => {
+      if (!watch?.complete || paused()) return
+      rememberInventory(watch.scope, syncContext.provider, syncContext.repo, watch.dataRevision, watch.detectedChange, path => watch.coversNote(path))
+    }
+    if (watch && (primaryBackupMethod === 'github' || primaryBackupMethod === 'gitee'
+      || primaryBackupMethod === 'gitlab' || primaryBackupMethod === 'gitea')) {
+      if (paused()) return
+      const probe = { github: getGithubHead, gitee: getGiteeHead, gitlab: getGitlabHead, gitea: getGiteaHead }[primaryBackupMethod]
+      const skip = await watch.canSkipTree(async previous => {
+        const repo = await getSyncRepoName(primaryBackupMethod)
+        try {
+          return await withRemoteTimeout(probe(repo, previous), '')
+        } catch (error) {
+          if (classifySyncFailure(error) === 'rate-limit' || syncQuotaDelay(primaryBackupMethod, true)) throw error
+          // The commit endpoint is optional. Retain ordinary directory sync.
+          return null
+        }
+      })
+      if (paused() || !await canApplyRemoteFileTreeRequest(requestContext)) return
+      if (skip) return shareListing()
+    }
     const collapsibleList = get().collapsibleList
-    const pathsToLoad = isMobileDevice()
+    // Background checks may start before the user first opens the file browser.
+    const visible = watch && !get().fileTreeInitialized && !get().mobilePage ? [] : isMobileDevice()
       ? [directory ?? get().mobilePage?.directory ?? '']
       : buildRemotePathsToLoad(collapsibleList)
+    const flat = primaryBackupMethod === 's3' || primaryBackupMethod === 'cloudFolder'
+    const refreshExpanded = watch?.requestedDirectory !== undefined && !isMobileDevice()
+    const pathsToLoad = !watch ? visible : flat || refreshExpanded ? [...new Set(['', ...visible])] : ['']
+    const accepted = watch ? await store.get<Record<string, string>>('syncedFileShas') || {} : {}
+    const cache = watch ? new Map<string, Promise<unknown>>() : undefined
     let firstRemoteLoadError: unknown
     let cloudFolderSnapshot: CloudFolderObject[] | undefined
+    let bucketSnapshot: RemoteObject[] | undefined
     
     // 目录树会在加载过程中逐步插入父级节点，因此这里必须按层级顺序加载。
     // 如果并发请求深层路径，远端子目录可能会在父目录节点尚未写入树时被跳过。
     for (const path of pathsToLoad) {
-      if (!await canApplyRemoteFileTreeRequest(requestContext)) return
+      if (refreshExpanded && !flat && path && !watch?.hasDirectory(path)) continue
+      if (watch) {
+        const wait = syncQuotaDelay(primaryBackupMethod, true)
+        if (wait) throw new Error('HTTP 429 Retry-After: ' + Math.ceil(wait / 1000))
+      }
+      if (paused() || !await canApplyRemoteFileTreeRequest(requestContext)) return
       try {
-        let files;
-        switch (primaryBackupMethod) {
-          case 'github':
-            const githubRepo = await getSyncRepoName('github');
-            files = await withRemoteTimeout(getGithubFiles({ path, repo: githubRepo }), path);
-            break;
-          case 'gitee':
-            const giteeRepo = await getSyncRepoName('gitee');
-            files = await withRemoteTimeout(getGiteeFiles({ path, repo: giteeRepo }), path);
-            break;
-          case 'gitlab':
-            const gitlabRepo = await getSyncRepoName('gitlab');
-            files = await withRemoteTimeout(getGitlabFiles({ path, repo: gitlabRepo }), path);
-            break;
-          case 'gitea':
-            const giteaRepo = await getSyncRepoName('gitea');
-            files = await withRemoteTimeout(getGiteaFiles({ path, repo: giteaRepo }), path);
-            break;
-          case 's3': {
-            const s3Config = await store.get<S3Config>('s3SyncConfig')
-            if (s3Config) {
-              files = await withRemoteTimeout(s3ListObjects(s3Config, path), path)
-            }
-            break;
-          }
-          case 'webdav': {
-            const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
-            if (webdavConfig) {
-              files = await withRemoteTimeout(webdavListObjects(webdavConfig, path), path)
-            }
-            break;
-          }
-          case 'cloudFolder': {
-            const cloudFolderConfig = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
-            if (cloudFolderConfig) {
-              const cacheKey = getCloudFolderTreeCacheTargetKey(requestContext.syncTargetKey, cloudFolderConfig)
-              if (isMobileDevice() && cloudFolderConfig.provider === 'oneDrive') {
-                const cached = await readCloudFolderTreeCache(cacheKey)
-                if (cached && await canApplyRemoteFileTreeRequest(requestContext)) {
-                  const tree = [...get().fileTree]
-                  mergeCloudFolderSnapshotIntoTree(cached, [path], tree)
-                  set({ fileTree: preservePendingFileTreeRenameRows(tree) })
-                }
+        // A directory request started before the commit probe could still
+        // return the previous tree. Never cache that tree under the new head.
+        const scope = identity && JSON.stringify([identity, requestContext.generation, requestContext.syncTargetKey, path, watch?.probeRevision])
+        const files = bucketSnapshot ?? await readDirectoryOnce(scope, async () => {
+          let files;
+          switch (primaryBackupMethod) {
+            case 'github':
+              const githubRepo = await getSyncRepoName('github');
+              files = await withRemoteTimeout(getGithubFiles({ path, repo: githubRepo, cache }), path);
+              break;
+            case 'gitee':
+              const giteeRepo = await getSyncRepoName('gitee');
+              files = await withRemoteTimeout(getGiteeFiles({ path, repo: giteeRepo, cache }), path);
+              break;
+            case 'gitlab':
+              const gitlabRepo = await getSyncRepoName('gitlab');
+              files = await withRemoteTimeout(getGitlabFiles({ path, repo: gitlabRepo }), path);
+              break;
+            case 'gitea':
+              const giteaRepo = await getSyncRepoName('gitea');
+              files = await withRemoteTimeout(getGiteaFiles({ path, repo: giteaRepo }), path);
+              break;
+            case 's3': {
+              const s3Config = await store.get<S3Config>('s3SyncConfig')
+              if (s3Config) {
+                files = await withRemoteTimeout(s3ListObjects(s3Config, path), path)
               }
-              cloudFolderSnapshot ??= await loadCloudFolderRemoteSnapshot(cacheKey, cloudFolderConfig, true)
-              files = cloudFolderSnapshot
+              break;
             }
-            break
+            case 'webdav': {
+              const webdavConfig = await store.get<WebDAVConfig>('webdavSyncConfig')
+              if (webdavConfig) {
+                files = await withRemoteTimeout(webdavListObjects(webdavConfig, path), path)
+              }
+              break;
+            }
+            case 'cloudFolder': {
+              const cloudFolderConfig = await store.get<CloudFolderConfig>('cloudFolderSyncConfig')
+              if (cloudFolderConfig) {
+                const cacheKey = getCloudFolderTreeCacheTargetKey(requestContext.syncTargetKey, cloudFolderConfig)
+                if (!watch && isMobileDevice() && cloudFolderConfig.provider === 'oneDrive') {
+                  const cached = await readCloudFolderTreeCache(cacheKey)
+                  if (cached && await canApplyRemoteFileTreeRequest(requestContext)) {
+                    const tree = [...get().fileTree]
+                    mergeCloudFolderSnapshotIntoTree(cached, [path], tree)
+                    set({ fileTree: preservePendingFileTreeRenameRows(tree) })
+                  }
+                }
+                cloudFolderSnapshot ??= await loadCloudFolderRemoteSnapshot(cacheKey, cloudFolderConfig, true)
+                files = cloudFolderSnapshot
+              }
+              break
+            }
           }
-        }
-
-        if (!await canApplyRemoteFileTreeRequest(requestContext)) return
+          return files
+        })
+        if (paused() || (identity && (await getPathMoveConfiguration())?.identity !== identity)) return
+        if (!await canApplyRemoteFileTreeRequest(requestContext) || paused()) return
         if (files) {
+          const remoteEntries = primaryBackupMethod === 'cloudFolder' ? undefined
+            : primaryBackupMethod === 's3' || primaryBackupMethod === 'webdav'
+              ? getObjectDirectoryEntries(files as RemoteObject[], path, primaryBackupMethod)
+              : getGitDirectoryEntries(files as RemoteDirectoryEntry[], path)
+          if (watch) {
+            if (flat && !path) {
+              if (primaryBackupMethod === 's3') bucketSnapshot = files as RemoteObject[]
+              else cloudFolderSnapshot = files as CloudFolderObject[]
+              watch.observeFlatFolders((files as (RemoteObject | CloudFolderObject)[]).map(file => file.key), syncContext, accepted)
+              watch.observe('', (files as (RemoteObject | CloudFolderObject)[]).filter(file => /\.md$/i.test(file.key)).map<RemoteDirectoryEntry>(file => ({
+                path: file.key, name: file.key, type: 'file', sha: file.etag, size: file.size,
+                modifiedAt: 'lastModified' in file ? file.lastModified : String(file.modifiedAt),
+              })), syncContext, accepted)
+            } else if (!flat && remoteEntries) {
+              watch.observe(path, remoteEntries, syncContext, accepted)
+              // Follow changed subtrees in small slices, including collapsed folders.
+              const requested = watch.nextVisibleDirectory()
+              if (requested && !pathsToLoad.includes(requested)) pathsToLoad.push(requested)
+              else if (!refreshExpanded && pathsToLoad.length < (isMobileDevice() ? 3 : 5)) {
+                const next = watch.nextDirectory(syncContext, accepted)
+                if (next) pathsToLoad.push(next)
+              }
+            }
+            if (!visible.includes(path)) continue
+          }
           const dirs = get().fileTree
+          let changed = false
 
           // 按同步平台合并远程目录快照
           if (primaryBackupMethod === 'cloudFolder') {
             if (path) {
               const currentFolder = getCurrentFolder(path, dirs)
               if (currentFolder) {
-                mergeCloudFolderRemoteEntries(
+                changed = mergeCloudFolderRemoteEntries(
                   files as CloudFolderObject[],
                   path,
                   currentFolder.children ?? (currentFolder.children = []),
@@ -3099,26 +3231,28 @@ const useArticleStore = create<NoteState>((set, get) => ({
                 )
               }
             } else {
-              mergeCloudFolderRemoteEntries(files as CloudFolderObject[], path, dirs)
+              changed = mergeCloudFolderRemoteEntries(files as CloudFolderObject[], path, dirs)
             }
           } else {
             const folder = path ? getCurrentFolder(path, dirs) : undefined
             const entries = folder
               ? folder.children ?? (folder.children = [])
               : path ? undefined : dirs
-            if (entries) {
-              const remoteEntries = primaryBackupMethod === 's3' || primaryBackupMethod === 'webdav'
-                ? getObjectDirectoryEntries(files as RemoteObject[], path, primaryBackupMethod)
-                : getGitDirectoryEntries(files as RemoteDirectoryEntry[], path)
-              mergeRemoteDirectoryEntries(remoteEntries, entries, folder)
+            if (entries && remoteEntries) {
+              changed = mergeRemoteDirectoryEntries(remoteEntries, entries, folder)
             }
           }
-          if (isFileTreeRequestCurrent(requestContext)) {
+          if (changed && isFileTreeRequestCurrent(requestContext)) {
             set({ fileTree: get().sortFileTree(preservePendingFileTreeRenameRows(dirs)) })
           }
         }
       } catch (error) {
         if (!await canApplyRemoteFileTreeRequest(requestContext)) return
+        if (watch) throw error
+        if (context && canResumeTransfer(error)) {
+          firstRemoteLoadError ??= error
+          continue
+        }
         firstRemoteLoadError ??= error
         emitter.emit('sync-directory-completed', {
           path, workspacePath: syncContext.workspacePath, provider: syncContext.provider,
@@ -3131,6 +3265,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       })
     }
     if (firstRemoteLoadError) throw firstRemoteLoadError
+    shareListing()
   } catch (error) {
     throw error
   }
@@ -3815,9 +3950,9 @@ const useArticleStore = create<NoteState>((set, get) => ({
       // original bytes on open, but must never enter Markdown/text recovery,
       // empty-file creation, tokenization, or editor-content events.
       set({ currentArticle: '', loading: false, readFilePath: '', isPulling: false, justPulledFile: false })
-      if (autoSync && !isAbsoluteFsPath(actualPath) && await hasNetworkConnection() && isCurrentArticleRead()) {
+      if (autoSync && !isAbsoluteFsPath(actualPath) && !useSyncActivity.getState().offline && isCurrentArticleRead()) {
         try {
-          await syncOnOpen(actualPath, getEditorPathMutationRevision(actualPath))
+          await syncOnOpen(actualPath, getEditorPathMutationRevision(actualPath), isCurrentArticleRead)
         } catch {
           // A failed background pull must not replace the binary viewer.
         }
@@ -3998,7 +4133,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
       autoSync
       && isCurrentArticleRead()
       && !isAbsoluteFsPath(actualPath)
-      && await hasNetworkConnection()
+      && !useSyncActivity.getState().offline
     ) {
       try {
         // 在执行同步前检查路径是否仍然匹配
@@ -4009,7 +4144,7 @@ const useArticleStore = create<NoteState>((set, get) => ({
           && currentReadPath === actualPath
           && currentActivePath === actualPath
         ) {
-          const result = await syncOnOpen(actualPath, syncOpenMutationRevision)
+          const result = await syncOnOpen(actualPath, syncOpenMutationRevision, () => isCurrentArticleRead() && get().aiGeneratingFilePath !== actualPath)
           // 在设置 content 前再次确认路径没有变化
           if (result?.updated && typeof result.content === 'string' && isCurrentArticleRead()
             && syncOpenMutationRevision === getEditorPathMutationRevision(actualPath)) {

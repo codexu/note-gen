@@ -5,6 +5,7 @@ import { sanitizeSyncErrorMessage } from './remote-file'
 
 export interface PlatformSwitchRecovery {
   platform: SyncPlatform
+  restoreRemote?: boolean
   originalPlatform?: SyncPlatform
   commitPlatform?: SyncPlatform
   backupPath?: string

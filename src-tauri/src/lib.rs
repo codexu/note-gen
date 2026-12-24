@@ -38,6 +38,7 @@ mod remote_skills;
 #[cfg(not(target_os = "ios"))]
 mod self_hosted_crypto;
 mod self_hosted_files;
+mod sync_upload;
 #[cfg(not(target_os = "ios"))]
 mod self_hosted_security;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -382,6 +383,15 @@ pub fn run() {
             self_hosted_files::self_hosted_delete_directory,
             self_hosted_files::self_hosted_move_path,
             self_hosted_files::move_local_workspace_entry,
+            self_hosted_files::apply_remote_note_path_change,
+            self_hosted_files::move_verified_note_folder,
+            self_hosted_files::verified_git_move_hash,
+            self_hosted_files::copy_sync_attachment,
+            self_hosted_files::install_sync_download,
+            sync_upload::begin_sync_upload,
+            sync_upload::append_sync_upload,
+            sync_upload::send_sync_upload,
+            sync_upload::close_sync_upload,
             self_hosted_files::replace_local_note_links,
             self_hosted_files::self_hosted_pending_file_journal,
             self_hosted_files::self_hosted_flush_switch_data,

@@ -3,24 +3,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { platform as getPlatform } from '@tauri-apps/plugin-os'
 import { Store } from '@tauri-apps/plugin-store'
-import { FolderSync, HardDrive, Loader2, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, FolderSync, HardDrive, Loader2, TriangleAlert } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 
 import { SyncSettings } from '@/app/core/setting/sync/sync-settings'
 import { MobileSyncSettings } from '@/app/mobile/setting/pages/sync/mobile-sync-settings'
-import { ResponsiveSelect } from '@/components/responsive-select'
+import { SyncServicePicker } from '@/app/core/setting/sync/components/sync-service-picker'
+import { Button } from '@/components/ui/button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { ToggleGroup } from '@/components/ui/toggle-group'
 import { useSyncProviderOptions } from '@/hooks/use-sync-provider-options'
 import { usePendingSelfHostedSetup } from '@/hooks/use-pending-self-hosted-setup'
 import { normalizeManagedWorkspacePath } from '@/lib/managed-workspace'
-import { SyncStateEnum } from '@/lib/sync/github.types'
-import { checkSyncProviderStatus } from '@/lib/sync/provider-status'
+import { verifySyncProviderConnection, isSyncProviderConnected } from '@/lib/sync/provider-status'
 import { getDefaultArticleAbsolutePath } from '@/lib/workspace'
 import useSettingStore, { flushChangedSyncableSettingsPersist } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
-import { setPlatformSwitchRecoveryVisible, switchSyncPlatform, usePlatformSwitchStore } from '@/stores/sync-platform-switch'
-import type { CloudFolderConfig, SyncPlatform, SyncProvider } from '@/types/sync'
+import { showPlatformSwitchDetails, switchSyncPlatform, usePlatformSwitchStore } from '@/stores/sync-platform-switch'
+import type { CloudFolderConfig, SyncProvider } from '@/types/sync'
 import { SetupOption } from './setup-option'
 import { SetupStepActions, type SetupStepProps } from './setup-step-actions'
 
@@ -37,20 +37,6 @@ function matchesCloudWorkspace(provider: SyncProvider | '', config: CloudFolderC
   }
   const root = normalize(config.path || '')
   return Boolean(root && (path === root || path.startsWith(`${root}/`)))
-}
-
-function isConnected(platform: SyncPlatform, state = useSyncStore.getState()) {
-  switch (platform) {
-    case 'github': return state.syncRepoState === SyncStateEnum.success
-    case 'gitee': return state.giteeSyncRepoState === SyncStateEnum.success
-    case 'gitlab': return state.gitlabSyncProjectState === SyncStateEnum.success
-    case 'gitea': return state.giteaSyncRepoState === SyncStateEnum.success
-    case 's3': return state.s3Connected
-    case 'webdav': return state.webdavConnected
-    case 'cloudFolder': return state.cloudFolderConnected
-    case 'selfHosted': return state.selfHostedConnected && state.selfHostedServiceAvailable !== false
-    case 'local': return true
-  }
 }
 
 export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: SetupStepProps & { onDefer: () => void }) {
@@ -70,6 +56,7 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
   const workspacePath = useSettingStore(state => state.workspacePath)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const scrollArea = useRef<HTMLDivElement>(null)
   const mounted = useRef(true)
   const activating = useRef(false)
   let provider = providerChoice
@@ -80,7 +67,7 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
   }
   const selected = mode === 'local' ? 'local'
     : provider === 'iCloud' || provider === 'oneDrive' ? 'cloudFolder' : provider
-  const connected = useSyncStore(state => selected ? isConnected(selected, state) : false)
+  const connected = useSyncStore(state => selected ? isSyncProviderConnected(selected, state) : false)
   const pending = Boolean(switchingPlatform && (switchStep !== 'completed' || switchSkipped))
   const canResume = Boolean(switchingPlatform && switchStep === 'cancelled' && cancelledHidden)
   const locked = busy || pending
@@ -95,7 +82,6 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-
 
   useEffect(() => {
     if (!usesCloudFolder) return
@@ -141,21 +127,21 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
             return
           }
         }
-        await checkSyncProviderStatus(selected, { isActive })
+        const verified = await verifySyncProviderConnection(selected, isActive)
         if (!isActive()) return
-        if (!isConnected(selected)) {
+        if (!verified) {
           setError(t('sync.connectionFailed'))
           return
         }
       }
       if (!isActive()) return
       if (useSettingStore.getState().primaryBackupMethod !== selected || switchSkipped) {
-        await switchSyncPlatform(selected, false, undefined, false, { isActive })
+        await switchSyncPlatform(selected, false, undefined, false, { isActive, useRecommended: false })
       }
       if (!isActive()) return
       const task = usePlatformSwitchStore.getState()
       if (task.step === 'error') setError(t('sync.activationFailed'))
-      else if (finish && useSettingStore.getState().primaryBackupMethod === selected && !task.skipped) onNext()
+      else if (finish && useSettingStore.getState().primaryBackupMethod === selected && !task.skipped && !task.ignoredFiles.length && !task.recovered && (!task.platform || task.step === 'completed')) onNext()
     } catch {
       if (isActive()) setError(t('sync.connectionFailed'))
     } finally {
@@ -172,7 +158,7 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="app-panel-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 pt-2 pb-6 sm:gap-6">
+      <div ref={scrollArea} className="app-panel-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-1 pt-2 pb-6 sm:gap-6">
         {!focused && <ToggleGroup type="single" value={mode} disabled={locked}
           onValueChange={value => {
             if (value === 'local' || value === 'remote') {
@@ -186,34 +172,34 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
           <SetupOption value="remote" icon={FolderSync} label={t('sync.remoteTitle')}
             hint={t('sync.remoteDescription')} selected={mode === 'remote'} />
         </ToggleGroup>}
-        {mode === 'remote' && (
-          <ResponsiveSelect
-            title={syncText('selectPlatform')}
-            placeholder={syncText('selectPlatform')}
-            value={provider}
-            options={providerOptions}
-            disabled={locked}
-            className="w-full shrink-0 px-3 data-[size=default]:h-10"
-            onValueChange={value => {
-              const option = providerOptions.find(item => item.value === value)
-              if (locked || !option) return
-              setError('')
-              setProvider(option.value)
-            }}
-          />
-        )}
+        {mode === 'remote' && (!provider ? (
+          <SyncServicePicker options={providerOptions} disabled={locked} onChoose={value => {
+            setError('')
+            setProvider(value)
+            scrollArea.current?.scrollTo({ top: 0 })
+          }} />
+        ) : (
+          <Button type="button" variant="ghost" className="self-start" disabled={locked}
+            onClick={() => { setError(''); setProvider('') }}>
+            <ArrowLeft />{syncText('services.choose')}
+          </Button>
+        ))}
 
         {selected && selected !== 'local' && provider && (
           <fieldset key={provider} disabled={locked} className="flex min-w-0 flex-col gap-4">
-            <p className="px-1 text-sm text-muted-foreground">{t('sync.settingsSavedHint')}</p>
             {mobile
-              ? <MobileSyncSettings selectedPlatform={provider} onActivate={() => void activate()} onSetupLater={onDefer} />
-              : <SyncSettings selectedPlatform={selected} onActivate={() => void activate()} onSetupLater={onDefer} />}
+              ? <MobileSyncSettings selectedPlatform={provider} onActivate={() => void activate(true)} onSetupLater={onDefer} />
+              : <SyncSettings selectedPlatform={selected} onActivate={() => void activate(true)} onSetupLater={onDefer} />}
           </fieldset>
         )}
         {pending && <Alert>
           {canResume ? <TriangleAlert /> : <Loader2 />}
-          <AlertDescription>{canResume ? syncText('switchPlan.cancelledPartialHint') : t('sync.taskHint')}</AlertDescription>
+          <AlertDescription>
+            {canResume ? syncText('switchPlan.cancelledPartialHint') : t('sync.taskHint')}
+            {!canResume && <Button type="button" variant="outline" size="sm" onClick={showPlatformSwitchDetails}>
+              {syncText('switchPlan.viewProgress')}
+            </Button>}
+          </AlertDescription>
         </Alert>}
         {canDeferSelfHostedSetup && <Alert variant="warning" role="status">
           <TriangleAlert aria-hidden="true" />
@@ -222,7 +208,8 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
         {error && <Alert variant="destructive"><TriangleAlert /><AlertDescription>{error}</AlertDescription></Alert>}
       </div>
       <SetupStepActions onBack={onBack}
-        onNext={canResume ? () => setPlatformSwitchRecoveryVisible(true) : canDeferSelfHostedSetup ? onDefer : finish}
+        hideNext={Boolean(selected && selected !== 'local' && !current && !canResume && !canDeferSelfHostedSetup)}
+        onNext={canResume ? showPlatformSwitchDetails : canDeferSelfHostedSetup ? onDefer : finish}
         nextLabel={canResume ? syncText('switchPlan.resumeReview') : canDeferSelfHostedSetup ? syncText('selfHosted.setupLater')
           : t(selected === 'local' && primary !== 'local' ? 'sync.useLocal' : 'sync.done')}
         busy={busy && !canResume} disableNext={!canResume && !canDeferSelfHostedSetup && (locked || !selected || (selected !== 'local' && !current))} />

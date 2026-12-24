@@ -1,4 +1,7 @@
 import { Store } from '@tauri-apps/plugin-store'
+import { workspaceMoveHash } from './move-content'
+import { getCurrentEditorWorkspaceRoot } from '@/lib/editor-deactivation'
+import { UploadBody } from './upload-body'
 import { readFile } from '@tauri-apps/plugin-fs'
 import { getFilePathOptions } from '@/lib/workspace'
 import type { SyncPlatform } from '@/types/sync'
@@ -25,7 +28,7 @@ async function localDigest(path: string, baseDir?: Awaited<ReturnType<typeof get
 /** Capture before queuing a transport write, then check again inside its lock.
  * The journal read below deliberately does not acquire the journal mutex. */
 export async function captureWorkspaceRemoteWriteGuard(
-  path: string, platform: SyncPlatform, includeLocalVersion = true, content?: string | Uint8Array,
+  path: string, platform: SyncPlatform, includeLocalVersion = true, content?: string | Uint8Array | UploadBody,
 ): Promise<(() => Promise<void>) | undefined> {
   const validatedPath = includeLocalVersion ? path : path.replace(/\/+$/, '')
   if (!validatedPath || validatedPath.split('/').some(part => !part || part.startsWith('.'))) return undefined
@@ -42,7 +45,8 @@ export async function captureWorkspaceRemoteWriteGuard(
   }
   const context = await getWorkspacePathMoveContext()
   const options = await getFilePathOptions(path)
-  const expectedDigest = !includeLocalVersion ? undefined : content === undefined
+  const root = content instanceof UploadBody ? await getCurrentEditorWorkspaceRoot() : null
+  const expectedDigest = !includeLocalVersion ? undefined : content instanceof UploadBody ? content.hash : content === undefined
     ? await localDigest(options.path, options.baseDir)
     : await contentDigest(typeof content === 'string' ? new TextEncoder().encode(content) : content)
   return async () => {
@@ -56,7 +60,9 @@ export async function captureWorkspaceRemoteWriteGuard(
       || path.startsWith(`${root}/`) || root.startsWith(`${path}/`)))) {
       throw syncStaleError({ stage: 'apply', path, source: 'local', check: 'version' })
     }
-    if (expectedDigest !== undefined && await localDigest(options.path, options.baseDir) !== expectedDigest) {
+    const actual = expectedDigest === undefined ? undefined : root === null
+      ? await localDigest(options.path, options.baseDir) : await workspaceMoveHash(root, path)
+    if (expectedDigest !== undefined && actual !== expectedDigest) {
       throw syncStaleError({ stage: 'apply', path, source: 'local', check: 'content' })
     }
     ensureNotDeleting()

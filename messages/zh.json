@@ -7698,6 +7698,8 @@
       "noResults": "没有匹配的标题",
       "searchPlaceholder": "搜索标题",
       "clearSearch": "清空搜索",
+      "expandAll": "全部展开",
+      "collapseAll": "全部折叠",
       "expandHeading": "展开 {title}",
       "collapseHeading": "折叠 {title}",
       "untitledHeading": "未命名 H{level}",

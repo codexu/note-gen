@@ -5,6 +5,8 @@ import { Editor } from '@tiptap/react'
 import {
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CircleX,
   Heading1,
   Heading2,
@@ -59,9 +61,7 @@ import { Input } from '@/components/ui/input'
 import { useTranslations } from 'next-intl'
 import useSettingStore from '@/stores/setting'
 import type { EditorEvents } from '@tiptap/core'
-import { OutlineHeadingIndex, type HeadingItem } from './outline-index'
-
-const COLLAPSIBLE_HEADING_LEVELS = new Set([2, 3])
+import { buildOutlineMeta, OutlineHeadingIndex, type HeadingItem } from './outline-index'
 
 interface OutlineProps {
   editor: Editor
@@ -74,12 +74,6 @@ interface OutlineProps {
   onWidthChange?: (width: number) => void
   onWidthCommit?: (width: number) => void
   onHeadingSelect?: () => void
-}
-
-interface OutlineMeta {
-  ancestorIdsById: Map<string, string[]>
-  hasChildrenById: Map<string, boolean>
-  parentIdById: Map<string, string | null>
 }
 
 interface OutlineDragData {
@@ -176,7 +170,7 @@ function SortableOutlineItem({
   indentLevel,
   activeHeadingId,
   collapsedHeadingIds,
-  hasChildrenById,
+  collapsibleHeadingIds,
   parentId,
   normalizedSearchQuery,
   editingHeadingId,
@@ -194,7 +188,7 @@ function SortableOutlineItem({
   indentLevel: number
   activeHeadingId: string | null
   collapsedHeadingIds: Set<string>
-  hasChildrenById: Map<string, boolean>
+  collapsibleHeadingIds: Set<string>
   parentId: string | null
   normalizedSearchQuery: string
   editingHeadingId: string | null
@@ -221,8 +215,7 @@ function SortableOutlineItem({
     data: { level: heading.level, parentId } satisfies OutlineDragData,
   })
   const isActive = activeHeadingId === heading.id
-  const hasChildren = hasChildrenById.get(heading.id) || false
-  const canCollapse = COLLAPSIBLE_HEADING_LEVELS.has(heading.level) && hasChildren && !normalizedSearchQuery
+  const canCollapse = collapsibleHeadingIds.has(heading.id) && !normalizedSearchQuery
   const isCollapsed = collapsedHeadingIds.has(heading.id)
   const isSearchContext =
     Boolean(normalizedSearchQuery) &&
@@ -356,7 +349,7 @@ function OutlineItems({
   activeHeadingId,
   collapsedHeadingIds,
   ancestorIdsById,
-  hasChildrenById,
+  collapsibleHeadingIds,
   parentIdById,
   normalizedSearchQuery,
   editingHeadingId,
@@ -376,7 +369,7 @@ function OutlineItems({
   activeHeadingId: string | null
   collapsedHeadingIds: Set<string>
   ancestorIdsById: Map<string, string[]>
-  hasChildrenById: Map<string, boolean>
+  collapsibleHeadingIds: Set<string>
   parentIdById: Map<string, string | null>
   normalizedSearchQuery: string
   editingHeadingId: string | null
@@ -431,7 +424,7 @@ function OutlineItems({
               indentLevel={ancestorIdsById.get(heading.id)?.length ?? 0}
               activeHeadingId={activeHeadingId}
               collapsedHeadingIds={collapsedHeadingIds}
-              hasChildrenById={hasChildrenById}
+              collapsibleHeadingIds={collapsibleHeadingIds}
               parentId={parentIdById.get(heading.id) ?? null}
               normalizedSearchQuery={normalizedSearchQuery}
               editingHeadingId={editingHeadingId}
@@ -646,32 +639,10 @@ export function Outline({
     }
   }, [documentKey, editor, isOpen, isReady, publishHeadings, t])
 
-  const outlineMeta = useMemo<OutlineMeta>(() => {
-    const ancestorIdsById = new Map<string, string[]>()
-    const hasChildrenById = new Map<string, boolean>()
-    const parentIdById = new Map<string, string | null>()
-    const stack: HeadingItem[] = []
-
-    for (const heading of headings) {
-      while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) {
-        stack.pop()
-      }
-
-      const ancestorIds = stack.map((item) => item.id)
-      ancestorIdsById.set(heading.id, ancestorIds)
-      parentIdById.set(heading.id, ancestorIds.at(-1) ?? null)
-      hasChildrenById.set(heading.id, hasChildrenById.get(heading.id) || false)
-
-      const parent = stack[stack.length - 1]
-      if (parent) {
-        hasChildrenById.set(parent.id, true)
-      }
-
-      stack.push(heading)
-    }
-
-    return { ancestorIdsById, hasChildrenById, parentIdById }
-  }, [headings])
+  const outlineMeta = useMemo(() => buildOutlineMeta(headings), [headings])
+  const { collapsibleHeadingIds } = outlineMeta
+  const allCollapsed = collapsibleHeadingIds.size > 0 && collapsedHeadingIds.size === collapsibleHeadingIds.size
+  const toggleAllLabel = allCollapsed ? t('outline.expandAll') : t('outline.collapseAll')
 
   const normalizedSearchQuery = useMemo(() => getNormalizedSearchText(searchQuery), [searchQuery])
 
@@ -700,15 +671,13 @@ export function Outline({
     return headings.filter((heading) => visibleIds.has(heading.id))
   }, [collapsedHeadingIds, headings, normalizedSearchQuery, outlineMeta])
 
-  if (useInputsChanged([headings])) {
-    const headingIds = new Set(headings.map((heading) => heading.id))
-
+  if (useInputsChanged([collapsibleHeadingIds])) {
     setCollapsedHeadingIds((previous) => {
       let changed = false
       const next = new Set<string>()
 
       for (const id of previous) {
-        if (headingIds.has(id)) {
+        if (collapsibleHeadingIds.has(id)) {
           next.add(id)
         } else {
           changed = true
@@ -1141,8 +1110,11 @@ export function Outline({
 
   const outlineContent = (
     <>
-      <div className={drawer ? 'mobile-outline-search shrink-0 px-4 pt-1 pb-2' : 'shrink-0 bg-background p-2'}>
-        <div className={drawer ? 'mobile-search-field relative' : 'relative'}>
+      <div className={cn(
+        'flex shrink-0 items-center gap-1',
+        drawer ? 'mobile-outline-search px-4 pt-1 pb-2' : 'bg-background p-2'
+      )}>
+        <div className={cn('relative min-w-0 flex-1', drawer && 'mobile-search-field')}>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={searchQuery}
@@ -1184,6 +1156,20 @@ export function Outline({
             </Button>
           )}
         </div>
+        {collapsibleHeadingIds.size > 0 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn('text-muted-foreground', drawer && 'size-11')}
+            disabled={Boolean(normalizedSearchQuery)}
+            aria-label={toggleAllLabel}
+            title={toggleAllLabel}
+            onClick={() => setCollapsedHeadingIds(allCollapsed ? new Set() : new Set(collapsibleHeadingIds))}
+          >
+            {allCollapsed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+          </Button>
+        )}
       </div>
       <div
         ref={outlineScrollContainerRef}
@@ -1199,7 +1185,7 @@ export function Outline({
           activeHeadingId={activeHeadingId}
           collapsedHeadingIds={collapsedHeadingIds}
           ancestorIdsById={outlineMeta.ancestorIdsById}
-          hasChildrenById={outlineMeta.hasChildrenById}
+          collapsibleHeadingIds={collapsibleHeadingIds}
           parentIdById={outlineMeta.parentIdById}
           normalizedSearchQuery={normalizedSearchQuery}
           editingHeadingId={editingHeadingId}

@@ -14,6 +14,7 @@ import { moveBlock, formatCjk } from './writing-actions'
 import { mapViewSelection, scrollFraction } from './view-position'
 import { useEditorPersistence } from './use-editor-persistence'
 import { rememberMarkdown, restoreMarkdownSnapshot } from './markdown-snapshot'
+import { renderLinkedImage } from './markdown-link'
 import { parseEditorMarkdown } from './schema-markdown'
 import { prepareMarkdownTokens, type PreparedMarkdownTokens } from './markdown-lexer-async'
 import { Extension, nodeInputRule, type Editor as CoreEditor } from '@tiptap/core'
@@ -918,9 +919,9 @@ export function TipTapEditor({
           const height = parseImageDimension(attrs.height)
 
           if (!width && !height) {
-            return attrs.title
+            return renderLinkedImage(attrs.title
               ? `![${attrs.alt || ''}](${src} "${attrs.title}")`
-              : `![${attrs.alt || ''}](${src})`
+              : `![${attrs.alt || ''}](${src})`, node)
           }
 
           const htmlAttributes = [
@@ -931,7 +932,7 @@ export function TipTapEditor({
             height ? `height="${height}"` : null,
           ].filter(Boolean).join(' ')
 
-          return `<img ${htmlAttributes}>`
+          return renderLinkedImage(`<img ${htmlAttributes}>`, node)
         },
         addNodeView() {
           if (!this.options.resize || !this.options.resize.enabled || typeof document === 'undefined') {
@@ -2273,7 +2274,8 @@ export function TipTapEditor({
 
     const editLink = (anchor: HTMLAnchorElement, href: string) => {
       const label = anchor.textContent ?? ''
-      if (!label) return
+      // The range below counts text only, an image in the link would be cut out.
+      if (!label || anchor.querySelector('img')) return
 
       const from = editor.view.posAtDOM(anchor, 0)
       const to = from + label.length

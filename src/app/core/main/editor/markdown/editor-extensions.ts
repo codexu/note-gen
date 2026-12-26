@@ -4,7 +4,8 @@ import { createMarkdownTable, MarkdownTableCell, MarkdownTableHeader } from './e
 import StarterKit from '@tiptap/starter-kit'
 import { CurrentNodePlaceholder } from './current-node-placeholder'
 import { PendingEditorUploads } from './async-editor-operations'
-import Link, { isAllowedUri } from '@tiptap/extension-link'
+import { isAllowedUri } from '@tiptap/extension-link'
+import { MarkdownLink } from './markdown-link'
 import { MarkdownListItem, MarkdownTaskItem } from './markdown-list-item'
 import { MarkdownOrderedList } from './markdown-ordered-list'
 import { MarkdownTaskList } from './markdown-task-list'
@@ -60,7 +61,7 @@ export function editorExtensions(placeholderText: string | (() => string), shoul
       placeholder: placeholderText,
       showOnlyCurrent: true,
     }),
-    Link.configure({
+    MarkdownLink.configure({
       openOnClick: false,
       // Linkify already recognizes file URLs. Only extend Tiptap's URI allowlist.
       isAllowedUri: (url, { protocols }) => !!isAllowedUri(url, [...protocols, 'file']),

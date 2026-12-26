@@ -42,6 +42,7 @@ import { toast } from '@/hooks/use-toast'
 import type { CloudFolderConfig } from '@/types/sync'
 import { prepareActiveEditorDeactivationDurably, workspaceRootsReferToSameLocation } from '@/lib/editor-deactivation'
 import { switchSyncPlatform, usePlatformSwitchStore } from '@/stores/sync-platform-switch'
+import { blocksPlatformSwitchWrites, isPlatformSwitchBusy } from '@/lib/sync/platform-switch-status'
 
 type OneDrivePanelStatus =
   | 'disconnected'
@@ -86,7 +87,9 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
   const { workspacePath, primaryBackupMethod } = useSettingStore()
   const switchTarget = usePlatformSwitchStore(state => state.platform)
   const switchStep = usePlatformSwitchStore(state => state.step)
-  const switchPending = switchTarget !== null && switchStep !== 'completed'
+  const switchPending = switchTarget !== null && isPlatformSwitchBusy({ platform: switchTarget, step: switchStep })
+  const switchBlockingWrites = usePlatformSwitchStore(state => blocksPlatformSwitchWrites(state))
+  const platformSwitchBlockingWrites = () => blocksPlatformSwitchWrites(usePlatformSwitchStore.getState())
   const {
     loadWorkspaceCollapsibleList,
     loadFileTree,
@@ -242,7 +245,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
 
   async function activateWorkspace(next: CloudFolderConfig, strategy: OneDriveWorkspaceStrategy) {
     if (!isActive()) return false
-    if (usePlatformSwitchStore.getState().platform) throw new Error('SYNC_SWITCH_STALE')
+    if (platformSwitchBlockingWrites()) throw new Error('SYNC_SWITCH_STALE')
     if (!await prepareWorkspaceSwitch()) {
       throw new Error('无法在切换工作区前保存当前编辑内容')
     }
@@ -286,7 +289,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
   }
 
   async function connect() {
-    if (!isActive() || pendingAction || usePlatformSwitchStore.getState().platform) return
+    if (!isActive() || pendingAction || isPlatformSwitchBusy(usePlatformSwitchStore.getState())) return
     setPendingAction('oneDrive')
     setError('')
     setLoginCode(null)
@@ -368,7 +371,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
   }
 
   async function prepareConnectedWorkspace(strategy: OneDriveWorkspaceStrategy) {
-    if (!isActive() || pendingAction || usePlatformSwitchStore.getState().platform || config.provider !== 'oneDrive') return
+    if (!isActive() || pendingAction || platformSwitchBlockingWrites() || config.provider !== 'oneDrive') return
     setPendingAction('workspace')
     setWorkspaceStrategy(strategy)
     setError('')
@@ -403,7 +406,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
   }
 
   async function disconnect() {
-    if (pendingAction || usePlatformSwitchStore.getState().platform) return
+    if (pendingAction || platformSwitchBlockingWrites()) return
     setPendingAction('disconnect')
     setError('')
     updatePanelStatus('disconnecting')
@@ -575,7 +578,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
               <Button
                 variant="outline"
                 size="sm"
-                disabled={Boolean(pendingAction) || switchPending}
+                disabled={Boolean(pendingAction) || switchBlockingWrites}
                 onClick={() => void prepareConnectedWorkspace('resume')}
               >
                 <FolderSync data-icon="inline-start" />
@@ -586,7 +589,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Button
                   size="sm"
-                  disabled={Boolean(pendingAction) || switchPending}
+                  disabled={Boolean(pendingAction) || switchBlockingWrites}
                   onClick={() => void prepareConnectedWorkspace('remote')}
                 >
                   <CloudDownload data-icon="inline-start" />
@@ -595,7 +598,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={Boolean(pendingAction) || switchPending}
+                  disabled={Boolean(pendingAction) || switchBlockingWrites}
                   onClick={() => void prepareConnectedWorkspace('current')}
                 >
                   <Copy data-icon="inline-start" />
@@ -638,7 +641,7 @@ export function OneDriveCloudFolderSync({ onActiveProviderChange, isActive: isCa
                 {oneDriveConnected ? (
                   <Button
                     variant="outline"
-                    disabled={Boolean(pendingAction) || switchPending}
+                    disabled={Boolean(pendingAction) || switchBlockingWrites}
                     onClick={() => void disconnect()}
                   >
                     {pendingAction === 'disconnect' ? <Spinner data-icon="inline-start" /> : <LogOut data-icon="inline-start" />}

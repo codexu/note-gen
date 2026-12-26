@@ -18,6 +18,7 @@ import type {
  */
 export const PLUGIN_RPC_METHODS = [
   'documents.render', 'documents.release', 'documents.exportHtml', 'documents.copyHtml', 'clipboard.write', 'files.export', 'editor.setStyles', 'editor.clearStyles',
+  'credentials.status', 'credentials.configure', 'tasks.register', 'chat.registerContextProvider', 'chat.registerMessageAction', 'chat.readMessage',
   'ui.prompt', 'ai.generate', 'ai.cancel',
   'records.list', 'records.read', 'records.tags', 'records.create', 'records.update', 'chat.setDraft',
   'commands.executeHost',
@@ -32,6 +33,7 @@ export const PLUGIN_RPC_METHODS = [
   'attachments.create',
   'notes.openOrCreate',
   'notes.list',
+  'notes.query', 'notes.patch',
   'notes.search',
   'notes.searchRelated',
   'notes.prepareForWrite',
@@ -48,6 +50,9 @@ export const PLUGIN_RPC_METHODS = [
   'storage.get',
   'storage.set',
   'storage.delete',
+  'storage.vectors.upsert',
+  'storage.vectors.search',
+  'storage.vectors.clear',
   'ui.showNotice',
   'ui.statusBar.update',
   'ui.views.update',

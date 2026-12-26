@@ -7,7 +7,9 @@ import { cn } from "@/lib/utils";
 import { LucideIcon } from "lucide-react";
 
 interface Tab {
+  id?: string;
   title: string;
+  tooltip?: string;
   icon: LucideIcon;
   type?: never;
 }
@@ -96,7 +98,10 @@ export function ExpandableTabs({
         const Icon = tab.icon;
         return (
           <motion.button
-            key={tab.title}
+            key={tab.id ?? tab.title}
+            title={tab.tooltip ?? tab.title}
+            aria-label={tab.tooltip ?? tab.title}
+            aria-pressed={selected === index}
             variants={buttonVariants}
             initial={false}
             animate="animate"

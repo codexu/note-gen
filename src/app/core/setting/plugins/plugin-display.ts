@@ -151,7 +151,8 @@ export function splitPluginPaths(value: string): string[] {
 }
 
 export const permissionOrder: PluginPermissionName[] = [
-  'records.read', 'records.write', 'chat.read', 'chat.write', 'ai.generate',
+  'records.read', 'records.write', 'credentials.use', 'chat.message.read', 'tasks.schedule', 'chat.context.provide',
+  'chat.read', 'chat.write', 'ai.generate',
   'clipboard.write', 'files.export', 'editor.style', 'terminal.open' as PluginPermissionName,
   'editor.read',
   'editor.write',
@@ -187,4 +188,16 @@ export function resolvePluginViewTitle(
   return messages[match[1]]
     ?? (nameKey ? messages[nameKey] : plugin.manifest.name)
     ?? plugin.manifest.id
+}
+
+/** Views using the short tab title keep the full plugin name in menus and tooltips. */
+export function resolvePluginTabLabels(
+  plugin: InstalledPlugin,
+  view: PluginViewContribution,
+  locale: string,
+  settings?: Record<string, PluginSettingValue>,
+) {
+  const title = resolvePluginViewTitle(plugin, view, locale, settings)
+  const tooltip = view.title === '%tabTitle%' ? getInstalledPluginText(plugin, locale).name : title
+  return { title, tooltip }
 }

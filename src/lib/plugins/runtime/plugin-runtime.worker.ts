@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { hostApiVersion, mainCapabilities, editorCapabilities } from '../capabilities'
 import variant from '@jitl/quickjs-singlefile-browser-release-sync'
 import {
   newQuickJSWASMModuleFromVariant,
@@ -9,7 +10,6 @@ import {
   type QuickJSRuntime,
 } from 'quickjs-emscripten-core'
 import {
-  PLUGIN_API_VERSION,
   PLUGIN_ERROR_CODES as PUBLIC_PLUGIN_ERROR_CODES,
   type PluginErrorCode,
   type PluginManifestV1,
@@ -515,11 +515,23 @@ const context = Object.freeze({
     update: (options) => rpc('records.update', options),
     onDidChange: (listener) => { recordListeners.add(listener); return disposable(() => recordListeners.delete(listener)); },
   }),
-  chat: Object.freeze({ setDraft: (options) => rpc('chat.setDraft', options) }),
+  credentials: Object.freeze({
+    status: options => rpc('credentials.status', options),
+    configure: options => rpc('credentials.configure', options),
+  }),
+  tasks: Object.freeze({ register: options => rpc('tasks.register', options) }),
+  chat: Object.freeze({
+    registerMessageAction: options => rpc('chat.registerMessageAction', options),
+    registerContextProvider: options => rpc('chat.registerContextProvider', options),
+    readMessage: options => rpc('chat.readMessage', options),
+    setDraft: options => rpc('chat.setDraft', options),
+  }),
   notes: Object.freeze({
     read: (options) => rpc('notes.read', options),
     openOrCreate: (options) => rpc('notes.openOrCreate', options),
     list: (options) => rpc('notes.list', options),
+    query: (options = {}) => rpc('notes.query', options),
+    patch: (options) => rpc('notes.patch', options),
     search: (options) => rpc('notes.search', options),
     searchRelated: (options) => rpc('notes.searchRelated', options),
     prepareForWrite: (options) => rpc('notes.prepareForWrite', options),
@@ -554,6 +566,11 @@ const context = Object.freeze({
     },
   }),
   storage: Object.freeze({
+    vectors: Object.freeze({
+      upsert: value => rpc('storage.vectors.upsert', value),
+      search: value => rpc('storage.vectors.search', value),
+      clear: () => rpc('storage.vectors.clear', {}),
+    }),
     device: Object.freeze({
       get: (key) => rpc('storage.get', { scope: 'device', key }),
       set: (key, value) => rpc('storage.set', { scope: 'device', key, value: assertJsonValue(value) }),
@@ -771,8 +788,8 @@ async function initialize(message: Extract<PluginHostToWorkerMessage, { type: 'i
     plugin: {
       id: message.manifest.id,
       version: message.manifest.version,
-      apiVersion: PLUGIN_API_VERSION,
-      capabilities: message.surface === 'editor-window' ? ['document-rendering', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles'] : ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'terminal', 'related-notes-search'],
+      apiVersion: hostApiVersion,
+      capabilities: message.surface === 'editor-window' ? editorCapabilities : mainCapabilities,
     },
     commands: (message.manifest.contributes.commands ?? []).map((command) => command.id),
     statusItems: (message.manifest.contributes.statusBar ?? []).map((item) => item.id),

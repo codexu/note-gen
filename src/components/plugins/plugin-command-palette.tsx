@@ -75,10 +75,14 @@ export function PluginCommandPalette() {
         <CommandGroup heading={t('group')}>
           {commands.map((command) => {
             const Icon = getPluginIcon(command.icon)
+            // cmdk ranks prefix matches first. Searching a plugin name should open
+            // its main view or dialog before offering actions that need a form.
+            const primary = command.id === `${command.pluginId}.open`
             return (
               <CommandItem
                 key={command.id}
-                value={`${command.id} ${command.title} ${command.description ?? ''} ${command.pluginName} ${(command.keywords ?? []).join(' ')}`}
+                value={`${primary ? command.pluginName : command.title} ${command.id}`}
+                keywords={[primary ? command.title : command.pluginName, command.description ?? '', ...(command.keywords ?? [])]}
                 onSelect={() => void runCommand(command)}
               >
                 <Icon aria-hidden="true" />

@@ -1123,7 +1123,6 @@
         "viewFailed": "Unable to open plugin view",
         "retry": "Retry",
         "empty": "No content yet",
-        "chat": "AI Chat",
         "editor": "Editor",
         "closeView": "Close {name}",
         "close": "Close",
@@ -1165,6 +1164,7 @@
         "details": "Details",
         "enabling": "Enabling...",
         "clearFailure": "Clear failure state",
+        "exportCapabilities": "Export host capabilities",
         "exportDiagnostics": "Export diagnostics"
       },
       "labels": {
@@ -1321,7 +1321,37 @@
         "empty": "No plugins to manage",
         "emptyDesc": "Installed marketplace and development plugins appear here."
       },
+      "services": {
+        "credential": "Configure service credential",
+        "credentialPurpose": "Allow {id} to use this key for {origin}. Saving replaces the previous value.",
+        "failure": "Cannot access the system credential store. Check access and retry.",
+        "cancel": "Cancel",
+        "save": "Save",
+        "remove": "Remove",
+        "schedule": "Every {minutes} minutes · {pending} pending · Last {last} · Next {next}",
+        "paused": "Paused",
+        "enable": "Enable and run",
+        "run": "Run now",
+        "pause": "Pause and cancel",
+        "running": "Working…",
+        "message": "Use a plugin on this message",
+        "share": "After confirmation, the plugin receives this text and may send it to its approved sites.",
+        "ineligible": "Requires completed text of up to 20,000 characters",
+        "complete": "Plugin action completed",
+        "failed": "Action failed or access expired. Try again.",
+        "offline": "No network access",
+        "references": "Plugin references",
+        "queryPolicy": "Search shares the query with the selected plugin, which can contact the listed sites. Only attached references are sent to the model when you send.",
+        "query": "Search terms",
+        "search": "Search",
+        "empty": "No results",
+        "budget": "Select up to 10 items with at most 12,000 characters in total.",
+        "attach": "Attach selected references",
+        "stale": "Plugin reference expired. Remove it and select again."
+      },
       "permissionNames": {
+        "credentials": {"use": "Use credentials bound to an approved site"},
+        "tasks": {"schedule": "Schedule tasks while NoteGen is running"},
         "ai": {
           "generate": "Use configured AI models (may incur charges)"
         },
@@ -1360,6 +1390,8 @@
           "write": "Create and modify application records"
         },
         "chat": {
+        "message": {"read": "Read one explicitly confirmed message"},
+        "context": {"provide": "Receive manual queries and suggest references"},
           "read": "Read conversation message metadata",
           "write": "Fill the chat draft"
         }
@@ -1475,7 +1507,6 @@
         "description": "Choose where this plugin appears on this device. Changes apply immediately. Hiding entries keeps the plugin and its data; commands remain available in the command palette.",
         "locations": {
           "left-sidebar": "Left sidebar tabs",
-          "right-sidebar": "Right sidebar tabs",
           "editor-tab": "Editor tabs",
           "file/context": "File context menu",
           "editor/context": "Editor context menu",

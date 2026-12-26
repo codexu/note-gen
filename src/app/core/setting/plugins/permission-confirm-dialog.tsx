@@ -172,13 +172,16 @@ export function PermissionConfirmDialog({
       const grant = workspaceState?.permissions[permission]
       // Preselect on first review only; preserve refusals and leave newly added
       // optional permissions unselected when reviewing an existing installation.
+      const optionalCloudAccess = plugin.manifest.permissions['credentials.use']?.optional
+        && (permission === 'credentials.use' || isNetworkOriginPermissionScope(declaration.scope))
+      const optionalWrite = permission === 'notes.write' || permission === 'editor.write'
       nextSelected[permission] = declaration.optional
-        ? grant?.granted ?? firstReview
+        ? grant?.granted ?? (firstReview && !optionalCloudAccess && !optionalWrite)
         : true
       if (isWorkspacePathPermissionScope(declaration.scope) || isNetworkOriginPermissionScope(declaration.scope)) {
         nextPaths[permission] = grant?.paths?.length
           ? grant.paths.map((path) => path || '.').join(', ')
-          : declaration.scope === 'workspace-folder' ? '.' : ''
+          : declaration.scope === 'workspace-folder' ? (permission === 'notes.write' && declaration.optional ? suggestedFolder : '.') : ''
       }
     }
     setSelected(nextSelected)
@@ -201,12 +204,12 @@ export function PermissionConfirmDialog({
     for (const { permission, declaration } of permissions) {
       if (selected[permission] !== true || (!isWorkspacePathPermissionScope(declaration.scope) && !isNetworkOriginPermissionScope(declaration.scope))) continue
       const paths = splitPluginPaths(effectivePaths(permission))
-      if (paths.length === 0) {
-        nextErrors[permission] = t('permissionDialog.pathRequired')
-      } else if (isNetworkOriginPermissionScope(declaration.scope)) {
-        if (paths.some((origin) => !isSafePluginNetworkOrigin(origin))) {
+      if (isNetworkOriginPermissionScope(declaration.scope)) {
+        if (paths.length === 0 || paths.some((origin) => !isSafePluginNetworkOrigin(origin))) {
           nextErrors[permission] = t('permissionDialog.originOnly')
         }
+      } else if (paths.length === 0) {
+        nextErrors[permission] = t('permissionDialog.pathRequired')
       } else if (paths.some((path) => !isSafeRelativePluginPath(path)
         || (path === '.' && declaration.scope !== 'workspace-folder'))) {
         nextErrors[permission] = t('permissionDialog.relativePathOnly')

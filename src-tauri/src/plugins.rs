@@ -30,7 +30,7 @@ use uuid::Uuid;
 #[cfg(desktop)]
 use zip::{CompressionMethod, ZipArchive};
 
-const PLUGIN_API_VERSION: &str = "0.1.12";
+const PLUGIN_API_VERSION: &str = "0.1.13";
 const PLUGIN_STATE_SCHEMA_VERSION: u32 = 1;
 const MARKET_SCHEMA_VERSION: u32 = 1;
 const INTEGRITY_SCHEMA_VERSION: u32 = 1;
@@ -168,6 +168,8 @@ pub enum PluginPlatform {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPermissionDeclaration {
     pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
     #[serde(default)]
     pub optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1666,9 +1668,16 @@ fn validate_public_metadata_url(raw: &str, field: &str) -> PluginResult<()> {
 }
 
 fn validate_permissions(manifest: &PluginManifestV1) -> PluginResult<()> {
+    let (operator, target) = parse_api_requirement(&manifest.api_version, "Plugin apiVersion")?;
+    if manifest.permissions.keys().any(|key| matches!(key.as_str(),
+        "chat.message.read" | "chat.context.provide" | "credentials.use" | "tasks.schedule"))
+        && api_requirement_matches(&Version::new(0, 1, 12), &operator, &target)
+    {
+        return Err(plugin_error("InvalidManifest", "Service permissions require API ^0.1.13 or later"));
+    }
     for (permission, declaration) in &manifest.permissions {
         let valid = match permission.as_str() {
-            "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open" => declaration.scope == "application",
+            "records.read" | "records.write" | "credentials.use" | "chat.message.read" | "tasks.schedule" | "chat.context.provide" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open" => declaration.scope == "application",
             "editor.read" | "editor.write" => declaration.scope == "active-editor",
             "notes.read" | "attachments.read" => matches!(
                 declaration.scope.as_str(),
@@ -1687,6 +1696,17 @@ fn validate_permissions(manifest: &PluginManifestV1) -> PluginResult<()> {
                 "InvalidManifest",
                 format!("Unsupported plugin permission or scope: {permission}"),
             ));
+        }
+        if permission == "credentials.use" {
+            let aliases = declaration.aliases.as_deref().unwrap_or_default();
+            if declaration.description.is_none() || aliases.is_empty() || aliases.len() > 12
+                || aliases.iter().collect::<BTreeSet<_>>().len() != aliases.len()
+                || aliases.iter().any(|alias| !valid_credential_alias(alias))
+            {
+                return Err(plugin_error("InvalidManifest", "Declare unique credential aliases and a purpose"));
+            }
+        } else if declaration.aliases.is_some() {
+            return Err(plugin_error("InvalidManifest", "Only credentials.use accepts aliases"));
         }
         if let Some(description) = &declaration.description {
             validate_text(description, "permissions.description", 240)?;
@@ -1851,7 +1871,7 @@ fn validate_contributions(manifest: &PluginManifestV1) -> PluginResult<()> {
             ));
         }
         validate_localized_text(&view.title, "contributes.views.title", 240)?;
-        if !matches!(view.location.as_str(), "left-sidebar" | "right-sidebar" | "editor-tab" | "settings" | "title-bar-left" | "title-bar-center" | "title-bar-right" | "new-tab" | "document-top" | "document-bottom" | "file-panel" | "file-selection-panel" | "editor-toolbar" | "chat-input" | "chat-message-actions" | "record-list" | "record-detail" | "status-bar-panel" | "editor/selection-panel" | "editor-inline") {
+        if !matches!(view.location.as_str(), "left-sidebar" | "editor-tab" | "settings" | "title-bar-left" | "title-bar-center" | "title-bar-right" | "new-tab" | "document-top" | "document-bottom" | "file-panel" | "file-selection-panel" | "editor-toolbar" | "chat-input" | "chat-message-actions" | "record-list" | "record-detail" | "status-bar-panel" | "editor/selection-panel" | "editor-inline") {
             return Err(plugin_error("InvalidManifest", "Plugin view location is unsupported"));
         }
         if view.icon.as_ref().is_some_and(|icon| {
@@ -3488,7 +3508,7 @@ fn validate_market_permissions(permissions: &[String]) -> PluginResult<()> {
         if !matches!(
             permission.as_str(),
             "editor.read" | "editor.write" | "notes.read" | "notes.create" | "notes.open"
-                | "notes.list" | "notes.write" | "notes.delete" | "notes.move" | "network.fetch" | "attachments.read" | "attachments.create" | "records.read" | "records.write" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open"
+                | "notes.list" | "notes.write" | "notes.delete" | "notes.move" | "network.fetch" | "attachments.read" | "attachments.create" | "records.read" | "records.write" | "credentials.use" | "chat.message.read" | "tasks.schedule" | "chat.context.provide" | "chat.read" | "chat.write" | "ai.generate" | "clipboard.write" | "files.export" | "editor.style" | "terminal.open"
         ) || !unique.insert(permission)
         {
             return Err(plugin_error(
@@ -5561,6 +5581,29 @@ pub fn restore_plugin_user_data(app: &AppHandle, source: &Path, recovered_worksp
 }
 
 #[tauri::command]
+pub async fn plugin_vector_storage(
+    app: AppHandle,
+    manager: TauriState<'_, PluginManager>,
+    databases: TauriState<'_, tauri_plugin_sql::DbInstances>,
+    plugin_id: String,
+    workspace: String,
+    publisher: String,
+    operation: crate::vector_search::PluginVectorOperation,
+) -> PluginResult<Value> {
+    if !is_valid_plugin_id(&plugin_id) || workspace.is_empty() || publisher.is_empty() {
+        return Err(plugin_error("InvalidPath", "Missing vector storage scope"));
+    }
+    let _guard = manager.storage_lock.lock().await;
+    if !load_plugin_state(&app)?.plugins.contains_key(&plugin_id) {
+        return Err(plugin_error("NotFound", "Plugin is no longer installed"));
+    }
+    // The broker supplies both identifiers. Never store the development path in note.db.
+    let scope = sha256_hex(serde_json::json!([workspace, publisher]).to_string().as_bytes());
+    crate::vector_search::plugin_vectors(&databases, &plugin_id, &scope, operation).await
+        .map_err(|code| plugin_error(code, "Unable to access private plugin vectors"))
+}
+
+#[tauri::command]
 pub async fn plugin_storage_get(
     app: AppHandle,
     manager: TauriState<'_, PluginManager>,
@@ -6081,6 +6124,8 @@ pub fn plugin_read_usage(
 #[cfg(desktop)]
 async fn remove_plugin_data(app: &AppHandle, manager: &PluginManager, plugin_id: &str) -> PluginResult<()> {
     let _guard = manager.storage_lock.lock().await;
+    let vector_warning = crate::vector_search::remove_plugin_vectors(&app.state::<tauri_plugin_sql::DbInstances>(), plugin_id)
+        .await.err().map(|_| plugin_error("RuntimeFailure", "Unable to clear private plugin vectors"));
     let (path, mut document) = load_owned_plugin_document(
         app, PLUGIN_STORAGE_FILE, PLUGIN_DATA_STORE_PATH,
         MAX_PLUGIN_STORAGE_FILE_BYTES, validate_storage_document,
@@ -6092,7 +6137,7 @@ async fn remove_plugin_data(app: &AppHandle, manager: &PluginManager, plugin_id:
     let mut retained_copy_warning = remove_plugin_recovery_copies(
         app, plugin_id, PLUGIN_DATA_STORE_PATH, PLUGIN_STORAGE_FILE,
         MAX_PLUGIN_STORAGE_FILE_BYTES, validate_storage_document, remove_storage_namespace,
-    ).err();
+    ).err().or(vector_warning);
     {
         // The host-state paths are separate from KV storage. Only legacy and
         // diagnostic copies are scrubbed here; the active document is changed
@@ -7124,14 +7169,88 @@ fn plugin_network_ip_is_global(ip: IpAddr) -> bool {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginCredential {
+    workspace: String,
+    plugin_id: String,
+    publisher: String,
+    alias: String,
+    origin: String,
+}
+
+fn valid_credential_alias(alias: &str) -> bool {
+    !alias.is_empty() && alias.len() <= 64
+        && alias.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+// Only trusted host code calls these commands. No IPC method returns the secret.
+async fn plugin_secret(
+    app: &AppHandle, reference: PluginCredential, action: &str, secret: Option<String>,
+) -> PluginResult<Option<String>> {
+    let origin = Url::parse(&reference.origin)
+        .map_err(|_| plugin_error("InvalidPath", "Invalid credential origin"))?;
+    if origin.scheme() != "https" || origin.origin().ascii_serialization() != reference.origin
+        || !valid_credential_alias(&reference.alias)
+        || reference.workspace.is_empty() || reference.plugin_id.is_empty() || reference.publisher.is_empty()
+    {
+        return Err(plugin_error("InvalidPath", "Invalid credential binding"));
+    }
+    if action == "set" && !secret.as_ref().is_some_and(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err(plugin_error("InvalidPath", "Invalid service credential"));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    {
+        let identity = serde_json::json!([reference.workspace, reference.plugin_id, reference.publisher, reference.alias, reference.origin]);
+        let account = sha256_hex(identity.to_string().as_bytes());
+        let service = format!("{}.plugins", app.config().identifier);
+        let action = action.to_owned();
+        let unavailable = || plugin_error("UnavailableOnPlatform", "System credential store unavailable");
+        return tauri::async_runtime::spawn_blocking(move || {
+            let entry = keyring::Entry::new(&service, &account)?;
+            match action.as_str() {
+                "set" => entry.set_password(secret.as_deref().unwrap_or_default()).map(|_| None),
+                "delete" => match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(error) => Err(error),
+                },
+                _ => match entry.get_password() {
+                    Ok(value) => Ok(Some(value)),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(error) => Err(error),
+                },
+            }
+        }).await.map_err(|_| unavailable())?.map_err(|_| unavailable());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Err(plugin_error("UnavailableOnPlatform", "Credentials require a desktop host"))
+}
+
+#[tauri::command]
+pub async fn plugin_credential(
+    app: AppHandle, reference: PluginCredential, action: String, secret: Option<String>,
+) -> PluginResult<bool> {
+    if !matches!(action.as_str(), "status" | "set" | "delete") {
+        return Err(plugin_error("PermissionDenied", "Unknown credential operation"));
+    }
+    let value = plugin_secret(&app, reference, &action, secret).await?;
+    Ok(action == "set" || value.is_some())
+}
+
 #[tauri::command]
 pub async fn plugin_network_fetch(
+    app: AppHandle,
+    credential: Option<PluginCredential>,
+    credential_scheme: Option<String>,
     url: String,
     method: String,
     headers: BTreeMap<String, String>,
     body: Option<String>,
     timeout_ms: u64,
 ) -> PluginResult<PluginNetworkResponse> {
+    if credential_scheme.is_some() && credential.is_none() {
+        return Err(plugin_error("InvalidPath", "A credential scheme requires a credential"));
+    }
     let parsed = Url::parse(&url).map_err(|_| plugin_error("InvalidPath", "Network URL is invalid"))?;
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some()
@@ -7187,7 +7306,25 @@ pub async fn plugin_network_fetch(
             // first (often IPv6) address is unreachable. No address is re-resolved.
             .resolve_to_addrs(&host, &addresses)
             .build().map_err(|_| plugin_error("RuntimeFailure", "Unable to initialize network client"))?;
+        let origin = parsed.origin().ascii_serialization();
         let mut request = client.request(method, parsed);
+        if let Some(reference) = credential {
+            if reference.origin != origin || headers.keys().any(|h| h.eq_ignore_ascii_case("authorization")) {
+                return Err(plugin_error("PermissionDenied", "Credential origin or authorization header conflict"));
+            }
+            let token = plugin_secret(&app, reference, "status", None).await?
+                .ok_or_else(|| plugin_error("PermissionDenied", "Configure the service credential first"))?;
+            request = match credential_scheme.as_deref().unwrap_or("Bearer") {
+                "Bearer" => request.bearer_auth(token),
+                "Token" => {
+                    let mut value = reqwest::header::HeaderValue::from_bytes(format!("Token {token}").as_bytes())
+                        .map_err(|_| plugin_error("InvalidPath", "Invalid credential"))?;
+                    value.set_sensitive(true);
+                    request.header(reqwest::header::AUTHORIZATION, value)
+                }
+                _ => return Err(plugin_error("InvalidPath", "Unsupported credential scheme")),
+            };
+        }
         for (name, value) in headers {
             if name.len() > 100 || value.len() > 8_192 {
                 return Err(plugin_error("QuotaExceeded", "Network header is too large"));

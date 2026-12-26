@@ -51,6 +51,9 @@ function ItemRow({ item, block, pending, spacious, run }: {
   const [confirmationGeneration, setConfirmationGeneration] = useState(block.generation)
   const [confirmation, setConfirmation] = useState<PluginUiAction | null>(null)
   const inlineAction = block.inlineActions && !block.reorderCommand ? block.actions?.[0] : undefined
+  const compactRow = block.compact && !block.reorderCommand && item.checked === undefined && Boolean(item.icon)
+  const quickAction = compactRow && block.actions?.[0]?.iconOnly ? block.actions[0] : undefined
+  const menuActions = quickAction ? block.actions?.slice(1) : block.actions
   const descriptionClamp = block.descriptionLines === 3 ? 'line-clamp-3' : block.descriptionLines === 2 ? 'line-clamp-2' : block.descriptionLines === 1 ? 'line-clamp-1' : spacious ? 'line-clamp-none' : 'truncate'
   const invoke = (action: PluginUiAction) => run(action.command, { ...argument, ...(action.argument === undefined ? {} : { argument: action.argument }), actionId: action.id })
   const select = (action: PluginUiAction) => { if (action.confirmation) { setConfirmationGeneration(block.generation); setConfirmation(action) } else void invoke(action) }
@@ -78,9 +81,10 @@ function ItemRow({ item, block, pending, spacious, run }: {
           {item.description ? <button type="button" disabled={pending || item.disabled || !block.openCommand} onClick={() => block.openCommand && void run(block.openCommand, argument)} title={item.description}
             className="w-full rounded-sm text-left text-xs leading-5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"><span className={cn('block overflow-hidden whitespace-pre-wrap break-words', descriptionClamp, block.descriptionLines === 3 ? 'max-h-[3.75rem]' : block.descriptionLines === 2 ? 'max-h-[2.5rem]' : block.descriptionLines === 1 ? 'max-h-[1.25rem]' : '')}><HighlightedDescription text={item.description} highlight={item.descriptionHighlight} /></span></button> : null}
         </div> : <div ref={dragFileRow ? setActivatorNodeRef : undefined}
-          {...(dragFileRow ? attributes : { tabIndex: 0 })} {...(dragFileRow ? listeners : {})}
+          {...(dragFileRow ? attributes : { tabIndex: compactRow ? undefined : 0 })} {...(dragFileRow ? listeners : {})}
           aria-label={dragFileRow ? `${block.reorderLabel}: ${item.label}` : undefined}
-          className={cn('group relative flex min-h-8 min-w-0 items-center gap-2 rounded-md hover:bg-accent focus-within:bg-accent', spacious ? 'min-h-16 px-3 py-2.5' : block.compact ? 'px-1 py-1' : 'px-1', dragFileRow && 'touch-none select-none')}>
+          className={cn('group relative flex min-h-8 min-w-0 items-center gap-2 rounded-md hover:bg-accent focus-within:bg-accent', spacious ? 'min-h-16 px-3 py-2.5' : block.compact ? 'px-1 py-1' : 'px-1', dragFileRow && 'touch-none select-none',
+            compactRow && 'gap-1 rounded-lg px-1.5 py-1.5 transition-colors motion-reduce:transition-none')}>
           {block.reorderCommand && !dragFileRow ? <button ref={setActivatorNodeRef} type="button" {...attributes} {...listeners}
             aria-label={`${block.reorderLabel}: ${item.label}`} disabled={pending || item.disabled}
             className="flex size-7 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-muted-foreground opacity-60 outline-none focus-visible:ring-2 focus-visible:ring-ring md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 active:cursor-grabbing disabled:pointer-events-none">
@@ -88,16 +92,44 @@ function ItemRow({ item, block, pending, spacious, run }: {
           </button> : null}
           {item.checked !== undefined && block.toggleCommand ? <Checkbox checked={item.checked} aria-label={item.label} disabled={pending || item.disabled} onCheckedChange={checked => void run(block.toggleCommand!, { ...argument, checked: checked === true })} /> : null}
           <button type="button" disabled={pending || item.disabled || !block.openCommand} onClick={() => !isDragging && block.openCommand && void run(block.openCommand, argument)} title={item.label}
-            className={cn('flex min-h-8 min-w-0 flex-1 gap-2 rounded-sm text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60', spacious ? 'items-start gap-3' : block.compact ? 'items-start py-0.5 pr-2' : 'items-center pr-2')}>
-            {item.icon ? <PluginIcon name={item.icon} className={cn('size-4 shrink-0 text-muted-foreground', spacious && 'mt-0.5')} /> : null}
+            className={cn('flex min-h-8 min-w-0 flex-1 gap-2 rounded-sm text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60', spacious ? 'items-start gap-3' : block.compact ? 'items-start py-0.5 pr-2' : 'items-center pr-2',
+              compactRow && 'items-center gap-2.5 pr-0 text-[13px]')}>
+            {item.icon && compactRow ? (
+              <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground',
+                quickAction && 'bg-primary/5 text-foreground')}>
+                <PluginIcon name={item.icon} className="size-4" />
+              </span>
+            ) : item.icon ? <PluginIcon name={item.icon} className={cn('size-4 shrink-0 text-muted-foreground', spacious && 'mt-0.5')} /> : null}
             <span className={cn('min-w-0 flex-1', (spacious || block.compact) && 'flex flex-col gap-0.5')}>
               <span className={cn('block truncate', (spacious || block.compact) && 'font-medium leading-5', spacious && block.actions?.length && 'pr-7')}>{item.label}</span>
               {item.description ? <span className={cn('block whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground', descriptionClamp)} title={item.description}><HighlightedDescription text={item.description} highlight={item.descriptionHighlight} /></span> : null}
               {item.metadata ? <span className="block truncate text-[11px] leading-4 text-muted-foreground" title={item.metadata}>{item.metadata}</span> : null}
             </span>
           </button>
-          {block.actions?.length && (!dragFileRow || spacious) ? <span className={cn('shrink-0', spacious && 'absolute right-2 top-2')} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-            <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" title={t('moreActions')} aria-label={`${t('moreActions')}: ${item.label}`} disabled={pending || item.disabled} className="md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 data-[state=open]:opacity-100"><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup>{block.actions.map(action => <DropdownMenuItem key={action.id} disabled={pending || item.disabled || action.disabled} onSelect={() => select(action)}>{action.icon ? <PluginIcon name={action.icon} /> : null}{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
+          {quickAction ? (
+            <Button type="button" size="icon-sm" variant={quickAction.variant ?? 'outline'}
+              title={quickAction.label} aria-label={`${quickAction.label}: ${item.label}`}
+              disabled={pending || item.disabled || quickAction.disabled}
+              className={cn('shrink-0 rounded-full shadow-none', quickAction.icon === 'check' && 'border-success/30 text-success-foreground hover:bg-success/15 hover:text-success-foreground')}
+              onClick={() => select(quickAction)}>
+              <PluginIcon name={quickAction.icon} className="size-3.5" />
+            </Button>
+          ) : null}
+          {menuActions?.length && (!dragFileRow || spacious) ? <span className={cn('shrink-0', spacious && 'absolute right-2 top-2')} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" title={t('moreActions')}
+                  aria-label={`${t('moreActions')}: ${item.label}`} disabled={pending || item.disabled}
+                  className={compactRow ? 'text-muted-foreground' : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 data-[state=open]:opacity-100'}>
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end"><DropdownMenuGroup>
+                {menuActions.map(action => <DropdownMenuItem key={action.id} disabled={pending || item.disabled || action.disabled} onSelect={() => select(action)}>
+                  {action.icon ? <PluginIcon name={action.icon} /> : null}{action.label}
+                </DropdownMenuItem>)}
+              </DropdownMenuGroup></DropdownMenuContent>
+            </DropdownMenu>
           </span> : null}
         </div>}
       </ContextMenuTrigger>

@@ -2,6 +2,8 @@
 import { useMobileChatSession } from '@/contexts/mobile-chat-session'
 import { registerPluginChatComposer } from '@/lib/plugins/chat-bridge'
 import { PluginError } from '@notegen/plugin-api'
+import { PluginContextPicker, PluginReferences, type PluginReference } from '@/components/plugins/plugin-chat-services'
+import { currentService, type PluginService } from '@/lib/plugins/services'
 import { PluginEmbeddedViews } from '@/components/plugins/plugin-embedded-views'
 import * as React from "react"
 import { useShallow } from 'zustand/react/shallow'
@@ -325,6 +327,13 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
   const [selectedSkills, setSelectedSkills] = useState<SkillMetadata[]>(draft?.skills ?? [])
   const [activeTabContexts, setActiveTabContexts] = useState<MentionedContext[]>([])
   const [mentionedContexts, setMentionedContexts] = useState<(MentionedContext & { searchDraft?: string })[]>(draft?.mentions ?? [])
+  const [pluginRefs, setPluginRefs] = useState<PluginReference[]>([])
+  const [pluginSearch, setPluginSearch] = useState<{ provider: PluginService; cursor: number } | null>(null)
+  const refScope = JSON.stringify([workspacePath, currentConversationId, isTemporaryConversation])
+  useEffect(() => {
+    setPluginSearch(null)
+    setPluginRefs([])
+  }, [refScope])
   const searchDraft = JSON.stringify([workspacePath, currentConversationId, isTemporaryConversation, placeholderSequence])
   useEffect(() => {
     // A result explicitly added to one draft shouldn't follow a conversation switch.
@@ -623,7 +632,7 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
     window.requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
-  function replaceComposerMenuToken(replacement = '') {
+  function consumeComposerMenuToken(replacement = '') {
     if (!composerMenu) return
 
     const tokenEnd = composerMenu.start + composerMenu.query.length + 1
@@ -631,10 +640,22 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
     const nextCursor = composerMenu.start + replacement.length
     setText(nextText)
     setComposerMenu(null)
+    return nextCursor
+  }
+
+  function replaceComposerMenuToken(replacement = '') {
+    const nextCursor = consumeComposerMenuToken(replacement)
+    if (nextCursor === undefined) return
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus()
       textareaRef.current?.setSelectionRange(nextCursor, nextCursor)
     })
+  }
+
+  function openPluginSearch(provider: PluginService) {
+    if (!currentService(provider)) return
+    const cursor = consumeComposerMenuToken()
+    if (cursor !== undefined) setPluginSearch({ provider, cursor })
   }
 
   function createRecordQuote(mark: Mark): MentionedRecord {
@@ -1395,6 +1416,7 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
 
   // 处理发送后的清理工作
   function handleSent() {
+    setPluginRefs([])
     if (mobileApp) {
       mobileHaptic('selection')
       emitter.emit('mobile-chat-follow')
@@ -1825,6 +1847,9 @@ ${previewLines.join('\n')}
         )}
         <div className={isMobile ? "chat-composer-context space-y-1 empty:hidden" : "contents"}>
           <PluginEmbeddedViews location="chat-input" compact />
+          {!mobileApp && !isMobile && pluginRefs.length > 0 && (
+            <PluginReferences selected={pluginRefs} change={setPluginRefs} />
+          )}
           <AgentPendingMessageList />
           <ChatContextStrip
             linkedResource={linkedResource}
@@ -2031,6 +2056,7 @@ ${previewLines.join('\n')}
           <div inert={voiceActive} className={cn("flex shrink-0 items-center", voiceActive && "invisible")}>
             <ChatSend
               inputValue={text}
+              pluginRefs={pluginRefs}
               guidedSend={guidedSend}
               preparingAttachments={pendingFolderAttachments > 0}
               composing={mobileApp && isComposing}
@@ -2069,13 +2095,26 @@ ${previewLines.join('\n')}
         </div>
 
       </div>
+      {!mobileApp && !isMobile && pluginSearch && (
+        <PluginContextPicker
+          provider={pluginSearch.provider}
+          selected={pluginRefs}
+          change={setPluginRefs}
+          onClose={() => setPluginSearch(null)}
+          restoreFocus={() => {
+            textareaRef.current?.focus()
+            textareaRef.current?.setSelectionRange(pluginSearch.cursor, pluginSearch.cursor)
+          }}
+        />
+      )}
       <ChatComposerMenu
         ref={composerMenuRef}
         mode={composerMenu?.mode ?? null}
         query={composerMenu?.query ?? ''}
         excludedItemKeys={associatedComposerItemKeys}
-        onClose={closeComposerMenu}
+        onClose={() => setComposerMenu(null)}
         onCommandSelect={prompt => replaceComposerMenuToken(prompt)}
+        onProviderSelect={mobileApp || isMobile ? undefined : openPluginSearch}
         onFolderSelect={relativePath => { void handleMentionFolder(relativePath) }}
         onFileSelect={file => {
           const duplicatesLinkedFile = Boolean(

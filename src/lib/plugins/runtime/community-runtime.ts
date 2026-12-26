@@ -40,6 +40,7 @@ import type {
 } from '@/lib/plugins/runtime/protocol'
 import { usePluginStore } from '@/stores/plugins'
 import { onPluginViewChange, onPluginDialogClose, usePluginUiStore } from '@/lib/plugins/ui-registry'
+import { useCredentialPrompt } from '../credentials'
 import { isPluginExportDialogOpen } from '@/lib/plugins/document-output'
 
 const MAX_NETWORK_TIMEOUT_MS = 30_000
@@ -50,8 +51,10 @@ const MAX_RPC_PER_SECOND = 120
 const MAX_NOTICES_PER_TEN_SECONDS = 5
 const MAX_BRIDGE_PAYLOAD_BYTES = 2 * 1_048_576 + 128 * 1_024
 const EDITOR_WINDOW_UNAVAILABLE_RPC_METHODS: ReadonlySet<PluginRpcMethod> = new Set<PluginRpcMethod>([
+  'credentials.status', 'credentials.configure', 'tasks.register', 'chat.registerContextProvider', 'chat.registerMessageAction', 'chat.readMessage',
+  'storage.vectors.upsert', 'storage.vectors.search', 'storage.vectors.clear',
   'ui.prompt', 'ai.generate', 'ai.cancel',
-  'notes.searchRelated',
+  'notes.query', 'notes.patch', 'notes.searchRelated',
   'records.list', 'records.read', 'records.tags', 'records.create', 'records.update', 'chat.setDraft',
   'ui.statusBar.update',
   'ui.views.update',
@@ -176,7 +179,7 @@ export class CommunityPluginRuntime {
       this.activationReject = reject
     })
     const checkActivationTimeout = () => {
-      if (usePluginUiStore.getState().prompt?.pluginId === this.plugin.manifest.id) {
+      if (useCredentialPrompt.getState().prompt?.reference.pluginId === this.plugin.manifest.id || usePluginUiStore.getState().prompt?.pluginId === this.plugin.manifest.id) {
         this.activationTimer = setTimeout(checkActivationTimeout, ACTIVATION_TIMEOUT_MS)
         return
       }
@@ -237,7 +240,7 @@ export class CommunityPluginRuntime {
       const checkTimeout = () => {
         const pending = this.pendingCommands.get(requestId)
         if (!pending) return
-        if (usePluginUiStore.getState().prompt?.pluginId === this.plugin.manifest.id || isPluginExportDialogOpen(this.controller.signal)) {
+        if (useCredentialPrompt.getState().prompt?.reference.pluginId === this.plugin.manifest.id || usePluginUiStore.getState().prompt?.pluginId === this.plugin.manifest.id || isPluginExportDialogOpen(this.controller.signal)) {
           pending.timer = setTimeout(checkTimeout, COMMAND_TIMEOUT_MS)
           return
         }
@@ -339,6 +342,9 @@ export class CommunityPluginRuntime {
           )
         }
         const params = parseBridgePayload(message.paramsJson, 'Plugin API request')
+        if (this.surface === 'editor-window' && message.method === 'network.fetch' && params && typeof params === 'object' && 'credential' in params) {
+          throw new PluginError('UnavailableOnPlatform', 'Credentials require the main window')
+        }
         const value = await invokePluginCapability(
           this.plugin.manifest.id,
           message.method,

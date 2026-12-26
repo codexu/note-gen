@@ -15,6 +15,7 @@ import {
   ListTree,
   Package,
   Palette,
+  Puzzle,
   Search,
   FilePlus2,
   WandSparkles,
@@ -44,6 +45,7 @@ import { cn } from "@/lib/utils"
 import { getDefaultArticleAbsolutePath, getWorkspacePath } from "@/lib/workspace"
 import { getCanvasProject, getCanvasResourceList } from "@/db/canvases"
 import { useSkillsStore } from "@/stores/skills"
+import { currentService, useServices, type PluginService } from "@/lib/plugins/services"
 import type { CanvasProject } from "@/types/canvas"
 import type { SkillMetadata } from "@/lib/skills/types"
 
@@ -60,6 +62,7 @@ interface ChatComposerMenuProps {
   excludedItemKeys: ReadonlySet<string>
   onClose: () => void
   onCommandSelect: (prompt: string) => void
+  onProviderSelect?: (provider: PluginService) => void
   onFileSelect: (file: MarkdownFile) => void
   onFolderSelect: (relativePath: string) => void
   onRecordSelect: (mark: Mark) => void
@@ -104,6 +107,7 @@ export const ChatComposerMenu = forwardRef<
   excludedItemKeys,
   onClose,
   onCommandSelect,
+  onProviderSelect,
   onFileSelect,
   onFolderSelect,
   onRecordSelect,
@@ -111,6 +115,8 @@ export const ChatComposerMenu = forwardRef<
   onSkillSelect,
 }, ref) {
   const t = useTranslations("record.chat.input.composerMenu")
+  const tServices = useTranslations("settings.plugins.services")
+  const services = useServices(state => state.items)
   const [projects, setProjects] = useState<Awaited<ReturnType<typeof getCanvasResourceList>>>([])
   const skillsEnabled = useSkillsStore(state => state.enabled)
   const skills = useSkillsStore(state => state.skills)
@@ -197,6 +203,17 @@ export const ChatComposerMenu = forwardRef<
           icon,
           onSelect: () => onCommandSelect(t(`commands.${key}.prompt`)),
         })),
+        ...(mode === "command" && onProviderSelect ? services : [])
+          .filter(service => service.kind === "context" && currentService(service))
+          .map(provider => ({
+            key: `context:${provider.key}`,
+            group: tServices("references"),
+            label: provider.title,
+            description: provider.description ?? "",
+            searchText: `${tServices("references")} plugin references ${provider.pluginId}`,
+            icon: Puzzle,
+            onSelect: () => onProviderSelect?.(provider),
+          })),
         ...(skillsEnabled ? skills : [])
           .filter(skill => skill.enabled !== false && skill.userInvocable !== false)
           .map(skill => ({
@@ -265,15 +282,18 @@ export const ChatComposerMenu = forwardRef<
     mode,
     onCanvasSelect,
     onCommandSelect,
+    onProviderSelect,
     onFileSelect,
     onFolderSelect,
     onRecordSelect,
     onSkillSelect,
     projects,
     records,
+    services,
     skills,
     skillsEnabled,
     t,
+    tServices,
   ])
 
   // 工作区引用可能是相对路径，本地附件则是绝对路径，统一后再去重。

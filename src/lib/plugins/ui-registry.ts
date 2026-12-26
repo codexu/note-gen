@@ -75,14 +75,12 @@ interface PluginUiState {
   views: Record<string, PluginUiDocument>
   hiddenTitleBarViews: string[]
   setTitleBarVisible: (key: string, visible: boolean) => void
-  activeRightView: string | null
   activeChatMessageKey: string | null
   setActiveChatMessageKey: (key: string | null) => void
   focusRequest: { key: string; sequence: number } | null
   prompt: { id: string; pluginId: string; options: PluginPromptOptions } | null
   dialog: PluginDialogState | null
   setView: (key: string, content: PluginUiDocument) => void
-  setActiveRightView: (key: string | null) => void
   requestFocus: (key: string) => void
   setDialog: (dialog: PluginDialogState | null) => void
   clearPlugin: (pluginId: string) => void
@@ -131,6 +129,18 @@ const fieldSchema = z.discriminatedUnion('type', [
   z.object({ ...fieldBase, type: z.literal('select'), value: z.string().max(160).optional(), options: z.array(z.object({ label: z.string().min(1).max(160), value: z.string().min(1).max(160) }).strict()).min(1).max(100) }).strict(),
 ])
 
+const formSubmitActionSchema = z.object({
+  id: z.string().min(1).max(160),
+  label: z.string().min(1).max(160),
+  command: z.string().min(1).max(220),
+  icon: z.string().min(1).max(80).optional(),
+  iconOnly: z.boolean().optional(),
+  variant: z.enum(['default', 'secondary', 'destructive']).optional(),
+  disabled: z.boolean().optional(),
+}).strict().refine(action => !action.iconOnly || Boolean(action.icon), 'Icon-only actions require an icon')
+
+export type FormSubmitAction = z.infer<typeof formSubmitActionSchema>
+
 const legacyBlockSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('navigation-list'),
@@ -149,7 +159,17 @@ const legacyBlockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('list'), items: z.array(z.string().max(2_000)).max(100) }).strict(),
   z.object({ type: z.literal('key-value'), items: z.array(z.object({ label: z.string().max(500), value: z.string().max(2_000) }).strict()).max(100) }).strict(),
   z.object({ type: z.literal('actions'), actions: z.array(actionSchema).max(20) }).strict(),
-  z.object({ type: z.literal('form'), id: z.string().min(1).max(160), resetKey: z.string().max(160).optional(), changeCommand: z.string().min(1).max(220).optional(), submitDisabled: z.boolean().optional(), fields: z.array(fieldSchema).min(1).max(30), submitLabel: z.string().min(1).max(160), command: z.string().min(1).max(220), submitActions: z.array(z.object({ id: z.string().min(1).max(160), label: z.string().min(1).max(160), command: z.string().min(1).max(220), variant: z.enum(['default', 'secondary', 'destructive']).optional(), disabled: z.boolean().optional() }).strict()).min(1).max(6).optional() }).strict(),
+  z.object({
+    type: z.literal('form'),
+    id: z.string().min(1).max(160),
+    resetKey: z.string().max(160).optional(),
+    changeCommand: z.string().min(1).max(220).optional(),
+    submitDisabled: z.boolean().optional(),
+    fields: z.array(fieldSchema).min(1).max(30),
+    submitLabel: z.string().min(1).max(160),
+    command: z.string().min(1).max(220),
+    submitActions: z.array(formSubmitActionSchema).min(1).max(6).optional(),
+  }).strict(),
   z.object({ type: z.literal('table'), id: z.string().min(1).max(160).optional(), rowIds: z.array(z.string().min(1).max(160)).max(100).optional(), columns: z.array(z.string().max(500)).min(1).max(20), rows: z.array(z.array(z.union([z.string().max(2_000), z.object({ text: z.string().min(1).max(160), command: z.string().min(1).max(220), argument: jsonValueSchema.optional(), disabled: z.boolean().optional() }).strict()])).max(20)).max(100) }).strict(),
   z.object({ type: z.literal('tree'), items: z.array(z.object({ id: z.string().min(1).max(160), parentId: z.string().min(1).max(160).optional(), label: z.string().max(500), command: z.string().min(1).max(220).optional(), argument: jsonValueSchema.optional() }).strict()).max(100) }).strict(),
 ])
@@ -253,14 +273,12 @@ export const usePluginUiStore = create<PluginUiState>((set) => ({
   views: {},
   hiddenTitleBarViews: [],
   setTitleBarVisible: (key, visible) => set(state => ({ hiddenTitleBarViews: visible ? state.hiddenTitleBarViews.filter(item => item !== key) : [...new Set([...state.hiddenTitleBarViews, key])] })),
-  activeRightView: null,
   activeChatMessageKey: null,
   setActiveChatMessageKey: (activeChatMessageKey) => set({ activeChatMessageKey }),
   focusRequest: null,
   dialog: null,
   prompt: null,
   setView: (key, content) => set((state) => ({ views: { ...state.views, [key]: content } })),
-  setActiveRightView: (activeRightView) => set({ activeRightView }),
   requestFocus: (key) => set(state => ({ focusRequest: { key, sequence: (state.focusRequest?.sequence ?? 0) + 1 } })),
   setDialog: (dialog) => set({ dialog }),
   clearPlugin: (pluginId) => set((state) => ({
@@ -271,7 +289,6 @@ export const usePluginUiStore = create<PluginUiState>((set) => ({
     embeddedContexts: Object.fromEntries(Object.entries(state.embeddedContexts).filter(([key]) => !key.startsWith(`${pluginId}:`))),
     embeddedTargets: Object.fromEntries(Object.entries(state.embeddedTargets).filter(([key]) => !key.startsWith(`${pluginId}:`))),
     views: Object.fromEntries(Object.entries(state.views).filter(([key]) => !key.startsWith(`${pluginId}:`))),
-    activeRightView: state.activeRightView?.startsWith(`${pluginId}:`) ? null : state.activeRightView,
     focusRequest: state.focusRequest?.key.startsWith(`${pluginId}:`) ? null : state.focusRequest,
     prompt: state.prompt?.pluginId === pluginId ? null : state.prompt,
     dialog: state.dialog?.pluginId === pluginId ? null : state.dialog,
@@ -368,10 +385,7 @@ export async function openPluginView(pluginId: string, viewId: string, assertCur
   let applying = false
   const cancel = () => { if (!applying) cancelled = true }
   const stopSidebar = useSidebarStore.subscribe((state, previous) => {
-    if (state.leftSidebarVisible !== previous.leftSidebarVisible || state.rightSidebarVisible !== previous.rightSidebarVisible || state.leftSidebarTab !== previous.leftSidebarTab) cancel()
-  })
-  const stopUi = usePluginUiStore.subscribe((state, previous) => {
-    if (state.activeRightView !== previous.activeRightView) cancel()
+    if (state.leftSidebarVisible !== previous.leftSidebarVisible || state.leftSidebarTab !== previous.leftSidebarTab) cancel()
   })
   const stopSettings = useSettingsDialogStore.subscribe((state, previous) => {
     if (state.open !== previous.open || state.activeSection !== previous.activeSection) cancel()
@@ -407,17 +421,14 @@ export async function openPluginView(pluginId: string, viewId: string, assertCur
     if (!sidebar.leftSidebarVisible) await apply(() => sidebar.toggleLeftSidebar())
     guard()
     await apply(() => sidebar.setLeftSidebarTab(key))
-  } else if (view.location === 'right-sidebar') {
-    if (!sidebar.rightSidebarVisible) await apply(() => sidebar.toggleRightSidebar())
-    guard()
-    apply(() => usePluginUiStore.getState().setActiveRightView(key))
   } else if (view.location.startsWith('title-bar-') || isEmbeddedViewLocation(view.location)) {
     apply(() => usePluginUiStore.getState().setTitleBarVisible(key, true))
   } else throw new PluginError('InvalidPath', `Unsupported plugin view location: ${view.location}`)
   guard()
   usePluginUiStore.getState().requestFocus(key)
   } finally {
-    stopSidebar(); stopUi(); stopSettings()
+    stopSidebar()
+    stopSettings()
     if (typeof document !== 'undefined') { document.removeEventListener('pointerdown', cancel, true); document.removeEventListener('keydown', cancel, true) }
   }
 }
@@ -452,7 +463,6 @@ export async function closePluginView(pluginId: string, viewId: string): Promise
     const settings = useSettingsDialogStore.getState()
     if (settings.activeSection === `plugin:${pluginId}`) settings.closeSettings()
   } else if (view.location.startsWith('title-bar-') || isEmbeddedViewLocation(view.location)) state.setTitleBarVisible(key, false)
-  else if (view.location === 'right-sidebar' && state.activeRightView === key) state.setActiveRightView(null)
   else if ((view.location as string) === 'editor-tab') {
     const article = useArticleStore.getState()
     const tab = article.openTabs.find(item => item.path === pluginEditorTabPath(pluginId, viewId))
@@ -479,9 +489,7 @@ export function getPluginViewState(pluginId: string, viewId: string): PluginView
     : view.location === 'settings' ? settings.open && settings.activeSection === `plugin:${pluginId}` && usePluginStore.getState().isEnabled(pluginId)
     : view.location.startsWith('title-bar-') ? !state.hiddenTitleBarViews.includes(key)
     : (view.location as string) === 'editor-tab' ? useArticleStore.getState().activeTabId === pluginEditorTabPath(pluginId, viewId) && usePluginStore.getState().isEnabled(pluginId)
-    : view.location === 'left-sidebar' ? sidebar.leftSidebarVisible && sidebar.leftSidebarTab === key
-      : view.location === 'right-sidebar' ? sidebar.rightSidebarVisible && state.activeRightView === key
-        : false
+    : view.location === 'left-sidebar' && sidebar.leftSidebarVisible && sidebar.leftSidebarTab === key
   return { id: viewId, location: view.location, visible: visible && isPluginDisplayVisible(usePluginStore.getState().deviceSettings, pluginId, view.location), ...(isEmbeddedViewLocation(view.location) && state.embeddedContexts[key] ? { contextId: state.embeddedContexts[key], ...(state.embeddedTargets[key] ? { target: state.embeddedTargets[key] } : {}) } : {}) }
 }
 

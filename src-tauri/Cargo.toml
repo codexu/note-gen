@@ -121,6 +121,7 @@ windows62 = { package = "windows", version = "0.62", features = ["Win32_Foundati
 openssl = { version = "0.10.83", features = ["vendored"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = "4.2.0"
 block2 = "0.6.2"
 core-graphics = "0.25.0"
 objc2-app-kit = { version = "0.3.1", default-features = false, features = ["NSBitmapImageRep", "NSButton", "NSGraphics", "NSImage", "NSImageRep", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSCell", "NSControl", "NSImageView", "NSView"] }

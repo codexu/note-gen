@@ -4,6 +4,8 @@ import { useEffect, useId, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import type { PluginFormBlock, PluginFormField, PluginFormValue } from '@notegen/plugin-api'
 import { PluginNotePicker } from './plugin-note-picker'
+import { PluginIcon } from './plugin-icon'
+import type { FormSubmitAction } from '@/lib/plugins/ui-registry'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { PluginSettingsRow, usePluginSettingsLayout } from './plugin-settings-layout'
@@ -122,13 +124,37 @@ export function PluginForm({ block, scope }: { block: PluginFormBlock; scope: st
     }
   }
 
+  const actions: readonly FormSubmitAction[] | undefined = block.submitActions
+  const iconButtons = actions?.every(action => action.iconOnly)
+  const inline = !settingsLayout && iconButtons && actions && actions.length <= 2 && block.fields.length === 1
+    && (block.fields[0].type === 'search' || block.fields[0].type === 'select') && visible(block.fields[0], values)
+  const buttons = block.changeCommand && block.submitDisabled ? null : actions ? <div className="flex flex-wrap items-center gap-1.5">
+    {actions.map(action => {
+      const pending = busy && busyAction === action.id
+      return <Button
+        key={action.id}
+        type="submit"
+        value={action.id}
+        size={action.iconOnly ? 'icon-sm' : 'default'}
+        variant={action.variant}
+        disabled={busy || block.submitDisabled || action.disabled}
+        aria-busy={pending}
+        aria-label={action.label}
+        title={action.iconOnly ? action.label : undefined}
+      >
+        {pending ? <Spinner /> : action.icon ? <PluginIcon name={action.icon} /> : null}
+        {action.iconOnly ? null : action.label}
+      </Button>
+    })}
+  </div> : <Button type="submit" disabled={busy || block.submitDisabled} className={settingsLayout ? "self-end" : "self-start"}>{busy ? <Spinner data-icon="inline-start" /> : null}{block.submitLabel}</Button>
+
   return <form aria-busy={busy} noValidate onSubmit={event => {
     event.preventDefault()
     const submitter = (event.nativeEvent as SubmitEvent).submitter
     const actionId = submitter instanceof HTMLButtonElement ? submitter.value : block.submitActions?.find(action => !action.disabled)?.id
     void submit(actionId)
   }}>
-    <FieldGroup className={settingsLayout ? "gap-3" : undefined}>
+    <FieldGroup className={settingsLayout || iconButtons ? "gap-3" : undefined}>
       {block.fields.map(field => {
         if (!visible(field, values)) return null
         const id = `${prefix}-${field.id}`
@@ -160,16 +186,17 @@ export function PluginForm({ block, scope }: { block: PluginFormBlock; scope: st
         if (settingsLayout) return <PluginSettingsRow key={field.id} id={id} title={<>{field.label}{field.required ? ' *' : ''}</>} description={field.description} descriptionId={`${id}-description`} error={errors[field.id]} errorId={`${id}-error`} disabled={disabled} invalid={invalid} wide={field.type === 'textarea'}>{control}</PluginSettingsRow>
         return <Field key={field.id} data-invalid={invalid} data-disabled={disabled}>
           <FieldLabel htmlFor={id}>{field.label}{field.required ? ' *' : ''}</FieldLabel>
-          {control}
+          {inline ? <div className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0 flex-1 [&>*]:w-full">{control}</div>
+            {buttons}
+          </div> : control}
           {field.description ? <FieldDescription id={`${id}-description`}>{field.description}</FieldDescription> : null}
           <FieldError id={`${id}-error`}>{errors[field.id]}</FieldError>
         </Field>
       })}
       <FieldError>{failure}</FieldError>
       {message ? <p role="status" className="whitespace-pre-wrap text-sm">{message}</p> : null}
-      {block.changeCommand && block.submitDisabled ? null : block.submitActions ? <div className="flex flex-wrap gap-2">
-        {block.submitActions.map(action => <Button key={action.id} type="submit" value={action.id} variant={action.variant} disabled={busy || block.submitDisabled || action.disabled}>{busy && busyAction === action.id ? <Spinner data-icon="inline-start" /> : null}{action.label}</Button>)}
-      </div> : <Button type="submit" disabled={busy || block.submitDisabled} className={settingsLayout ? "self-end" : "self-start"}>{busy ? <Spinner data-icon="inline-start" /> : null}{block.submitLabel}</Button>}
+      {!inline && buttons}
     </FieldGroup>
   </form>
 }

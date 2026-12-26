@@ -1123,7 +1123,6 @@
         "viewFailed": "无法打开插件视图",
         "retry": "重试",
         "empty": "暂无内容",
-        "chat": "AI 对话",
         "editor": "编辑器",
         "closeView": "关闭 {name}",
         "close": "关闭",
@@ -1165,6 +1164,7 @@
         "details": "详情",
         "enabling": "启用中...",
         "clearFailure": "清除故障状态",
+        "exportCapabilities": "导出宿主能力",
         "exportDiagnostics": "导出诊断信息"
       },
       "labels": {
@@ -1321,7 +1321,37 @@
         "empty": "没有可管理的插件",
         "emptyDesc": "已安装的市场插件和开发版本会显示在这里。"
       },
+      "services": {
+        "credential": "配置服务凭据",
+        "credentialPurpose": "允许 {id} 在请求 {origin} 时使用此密钥。保存会替换同名凭据。",
+        "failure": "无法访问系统凭据库，请检查授权后重试。",
+        "cancel": "取消",
+        "save": "保存",
+        "remove": "移除",
+        "schedule": "每 {minutes} 分钟执行，待处理 {pending} 项。上次 {last}，下次 {next}。",
+        "paused": "已暂停",
+        "enable": "启用并运行",
+        "run": "立即运行",
+        "pause": "暂停并取消",
+        "running": "处理中…",
+        "message": "使用插件处理这条消息",
+        "share": "确认后，插件会收到下方正文，并可将其发送到已授权的网站。",
+        "ineligible": "仅支持已完成且不超过 20,000 字符的文本消息",
+        "complete": "插件已处理消息",
+        "failed": "操作失败或授权已失效，请重试。",
+        "offline": "未授予网络权限",
+        "references": "插件引用",
+        "queryPolicy": "搜索会将检索词交给所选插件，它可以访问下方已授权的网站。只有你选择的引用会随消息发给模型。",
+        "query": "检索词",
+        "search": "搜索",
+        "empty": "没有找到结果",
+        "budget": "最多选择 10 项，正文合计不超过 12,000 字符。",
+        "attach": "添加选中引用",
+        "stale": "插件引用已失效，请移除后重新选择。"
+      },
       "permissionNames": {
+        "credentials": {"use": "使用绑定网站的凭据"},
+        "tasks": {"schedule": "在应用运行时定期执行任务"},
         "ai": {
           "generate": "使用已配置的 AI 模型（可能产生费用）"
         },
@@ -1360,6 +1390,8 @@
           "write": "创建和修改应用记录"
         },
         "chat": {
+        "message": {"read": "读取手动确认的一条消息正文"},
+        "context": {"provide": "接收手动检索词并提供聊天引用"},
           "read": "读取对话消息信息",
           "write": "填写聊天草稿"
         }
@@ -1475,7 +1507,6 @@
         "description": "控制此插件在各处的入口，保存到当前设备并立即生效。隐藏入口不会停用插件或删除数据，命令面板仍可使用。",
         "locations": {
           "left-sidebar": "左侧边栏 Tab",
-          "right-sidebar": "右侧边栏 Tab",
           "editor-tab": "编辑器标签页",
           "file/context": "文件右键菜单",
           "editor/context": "编辑器右键菜单",

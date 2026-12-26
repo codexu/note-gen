@@ -11,7 +11,6 @@ import {
   workspaceRootsReferToSameLocation,
 } from '@/lib/editor-deactivation'
 import { showRecordSidebar } from '@/lib/record-navigation'
-import { usePluginUiStore } from '@/lib/plugins/ui-registry'
 import { getFilePathOptions } from '@/lib/workspace'
 import useArticleStore from '@/stores/article'
 import { getDesktopOnboardingWorkspaceIdentity, useDesktopOnboardingStore } from '@/stores/desktop-onboarding'
@@ -257,7 +256,6 @@ export function useDesktopOnboarding({
         await revealAgentPanel()
         if (!stillCurrent() || useDesktopOnboardingStore.getState().progress !== progress) return
         if (useArticleStore.getState().activeFilePath !== notePath) return
-        usePluginUiStore.getState().setActiveRightView(null)
         store.beginAgent(workspace, notePath)
         setHintAttemptId(useDesktopOnboardingStore.getState().attempt?.id ?? null)
       }

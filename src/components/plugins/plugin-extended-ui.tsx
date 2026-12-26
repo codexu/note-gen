@@ -48,9 +48,37 @@ export function PluginExtendedUi({ block, scope, render, compact = false }: {
     <ItemActions className="ml-auto flex-wrap">{block.actions.map(action => <PluginAction key={action.id} command={action.command} argument={action.argument} confirmation={action.confirmation} label={action.label} size={action.iconOnly ? 'icon-sm' : 'sm'} disabled={action.disabled} variant={action.variant ?? 'outline'}>{action.icon ? <PluginIcon name={action.icon} data-icon="inline-start" /> : null}{action.iconOnly ? null : action.label}</PluginAction>)}</ItemActions>
   </Item>
   if (block.type === 'toolbar') return <div role="toolbar" aria-label={block.label} className={cn("flex items-center gap-1", !compact && "flex-wrap")}>{block.actions.map(action => <PluginAction key={action.id} command={action.command} argument={action.argument} confirmation={action.confirmation} label={action.label} size={action.iconOnly ? 'icon-sm' : 'sm'} disabled={action.disabled} variant={action.variant ?? 'ghost'}>{action.icon ? <PluginIcon name={action.icon} data-icon="inline-start" /> : null}{action.iconOnly ? null : action.label}</PluginAction>)}</div>
-  if (block.type === 'layout') return <div className={cn('flex min-w-0 [&>*]:min-w-0', block.direction === 'row' ? 'flex-row flex-wrap items-start' : 'flex-col', block.gap === 'small' ? 'gap-1' : block.gap === 'large' ? 'gap-6' : 'gap-3')}>{render(block.blocks)}</div>
+  if (block.type === 'layout') {
+    const toolbarRow = block.direction === 'row' && block.blocks.some(child => child.type === 'toolbar')
+    return <div className={cn(
+      'flex min-w-0 [&>*]:min-w-0',
+      block.direction === 'row' ? 'flex-row flex-wrap' : 'flex-col',
+      block.direction === 'row' && (toolbarRow ? 'items-center' : 'items-start'),
+      block.gap === 'small' ? 'gap-1' : block.gap === 'large' ? 'gap-6' : 'gap-3',
+    )}>{render(block.blocks)}</div>
+  }
   if (block.type === 'section') {
     if (!block.collapsible && settingsLayout) return <SettingSection title={block.title}>{render(block.blocks)}</SettingSection>
+    const list = block.blocks.length === 1 ? block.blocks[0] : undefined
+    if (!settingsLayout && list?.type === 'item-list' && list.compact) {
+      const heading = <>
+        <span className="min-w-0 truncate text-[13px] font-semibold">{block.title}</span>
+        <span className="rounded-md bg-muted px-1.5 text-[11px] font-medium leading-[18px] text-muted-foreground tabular-nums">{list.items.length}</span>
+      </>
+      if (!block.collapsible) return <section className="min-w-0">
+        <h3 className="mb-1 flex items-center gap-2 px-1 py-1">{heading}</h3>
+        {render(block.blocks)}
+      </section>
+      return <Collapsible defaultOpen={block.defaultOpen ?? true} className="min-w-0">
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" size="sm" className="group w-full justify-start gap-2 px-1.5">
+            {heading}
+            <ChevronRight className="ml-auto text-muted-foreground transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="pt-1">{render(block.blocks)}</CollapsibleContent>
+      </Collapsible>
+    }
     if (!block.collapsible) return <section className="flex min-w-0 flex-col gap-2"><h3 className="text-sm font-medium">{block.title}</h3>{render(block.blocks)}</section>
     return <Collapsible defaultOpen={block.defaultOpen ?? true}><CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm" className="group"><ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />{block.title}</Button></CollapsibleTrigger><CollapsibleContent className="flex flex-col gap-2">{render(block.blocks)}</CollapsibleContent></Collapsible>
   }

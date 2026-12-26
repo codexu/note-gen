@@ -21,7 +21,7 @@ import { getPluginIcon } from '@/components/plugins/plugin-icon'
 import { PluginViewSurface, PluginViewToolbar } from '@/components/plugins/plugin-view-surface'
 import { isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
 import { usePluginStore } from '@/stores/plugins'
-import { resolvePluginViewTitle } from '@/app/core/setting/plugins/plugin-display'
+import { resolvePluginTabLabels } from '@/app/core/setting/plugins/plugin-display'
 import useSettingStore, { useSettingsHydrationStore } from '@/stores/setting'
 import { useEditorOutlineStore } from '@/stores/editor-outline'
 import dynamic from 'next/dynamic'
@@ -57,7 +57,11 @@ export function LeftSidebar() {
     const enabled = isPluginEnabledInWorkspace(plugin, state)
     return enabled ? (plugin.manifest.contributes.views ?? [])
       .filter((view) => view.location === 'left-sidebar' && isPluginDisplayVisible(displaySettings, plugin.manifest.id, view.location))
-      .map((view) => ({ title: resolvePluginViewTitle(plugin, view, locale, state?.settings), icon: getPluginIcon(view.icon), id: `${plugin.manifest.id}:${view.id}` })) : []
+      .map((view) => ({
+        ...resolvePluginTabLabels(plugin, view, locale, state?.settings),
+        icon: getPluginIcon(view.icon),
+        id: `${plugin.manifest.id}:${view.id}`,
+      })) : []
   })
   const allTabs = [
     ...SIDEBAR_TABS.map((tab) => ({ ...tab, id: tab.title, title: t(`navigation.${tab.title === 'notes' ? 'record' : tab.title}`) })),

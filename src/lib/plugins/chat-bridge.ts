@@ -1,6 +1,5 @@
 import { PluginError, type PluginChatDraftOptions } from '@notegen/plugin-api'
 import { z } from 'zod/v3'
-import { usePluginUiStore } from './ui-registry'
 import { useSidebarStore } from '@/stores/sidebar'
 
 const draftSchema = z.object({ text: z.string().max(20_000), mode: z.enum(['append', 'replace']).optional(), overwrite: z.boolean().optional() }).strict()
@@ -19,6 +18,5 @@ export async function setPluginChatDraft(options: PluginChatDraftOptions, guard:
   if (!sidebar.rightSidebarVisible) await sidebar.toggleRightSidebar()
   await guard()
   if (composer !== handler) throw new PluginError('Cancelled', 'Chat composer changed')
-  usePluginUiStore.getState().setActiveRightView(null)
   handler(result.data)
 }

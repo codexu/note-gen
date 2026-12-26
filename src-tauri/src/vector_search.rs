@@ -276,3 +276,107 @@ pub async fn search_vector_documents(
     }
     Ok(result)
 }
+
+// Use the same database, binary encoding and cosine ranking as the note index.
+// A separate table keeps private plugin data out of RAG, note rebuilds and snapshots.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PluginVectorOperation {
+    Upsert { id: String, text: String, embedding: Vec<f64> },
+    Search { embedding: Vec<f64>, limit: usize, threshold: f64, literal: Option<String> },
+    Clear,
+}
+
+fn validate_vector(values: &[f64]) -> Result<f64, &'static str> {
+    if values.is_empty() || values.len() > 2048 || values.iter().any(|n| !n.is_finite() || n.abs() > 1e10) {
+        return Err("InvalidPath");
+    }
+    let norm = values.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm == 0.0 { return Err("InvalidPath"); }
+    Ok(norm)
+}
+
+pub(crate) async fn plugin_vectors(
+    databases: &DbInstances,
+    plugin_id: &str,
+    scope: &str,
+    operation: PluginVectorOperation,
+) -> Result<serde_json::Value, &'static str> {
+    const FAILED: &str = "RuntimeFailure";
+    let pool = record_database_pool(databases).await.map_err(|_| FAILED)?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS plugin_vectors (
+        plugin_id TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL,
+        content TEXT NOT NULL, embedding BLOB NOT NULL,
+        PRIMARY KEY (plugin_id, scope, id))")
+        .execute(&pool).await.map_err(|_| FAILED)?;
+    match operation {
+        PluginVectorOperation::Upsert { id, text, embedding } => {
+            validate_vector(&embedding)?;
+            if id.trim().is_empty() || id.len() > 120 || text.trim().is_empty() || text.len() > 80_000 {
+                return Err("InvalidPath");
+            }
+            // Serialize quota checks and writes with the plugin manager's storage lock.
+            let (count, size, dimension): (i64, i64, Option<i64>) = sqlx::query_as(
+                "SELECT COUNT(*), COALESCE(SUM(length(CAST(content AS BLOB)) + length(embedding)),0), MAX(length(embedding))
+                 FROM plugin_vectors WHERE plugin_id=? AND scope=? AND id<>?")
+                .bind(plugin_id).bind(scope).bind(&id)
+                .fetch_one(&pool).await.map_err(|_| FAILED)?;
+            let bytes = encode_embedding(&embedding);
+            if dimension.is_some_and(|len| len != bytes.len() as i64) {
+                return Err("InvalidPath");
+            }
+            if count >= 1000 || size as usize + text.len() + bytes.len() > 32 * 1024 * 1024 {
+                return Err("QuotaExceeded");
+            }
+            sqlx::query("INSERT INTO plugin_vectors(plugin_id,scope,id,content,embedding) VALUES(?,?,?,?,?)
+                         ON CONFLICT(plugin_id,scope,id) DO UPDATE SET content=excluded.content, embedding=excluded.embedding")
+                .bind(plugin_id).bind(scope).bind(id).bind(text).bind(bytes)
+                .execute(&pool).await.map_err(|_| FAILED)?;
+        }
+        PluginVectorOperation::Search { embedding, limit, threshold, literal } => {
+            let norm = validate_vector(&embedding)?;
+            let literal = literal.as_deref().unwrap_or_default().trim();
+            if !(1..=10).contains(&limit) || !(0.0..=1.0).contains(&threshold) || literal.len() > 4000 {
+                return Err("InvalidPath");
+            }
+            let mut rows = sqlx::query("SELECT id, embedding,
+                CASE WHEN ? = '' THEN 0 ELSE instr(lower(content), lower(?)) > 0 END AS matched
+                FROM plugin_vectors WHERE plugin_id=? AND scope=? ORDER BY id")
+                .bind(literal).bind(literal).bind(plugin_id).bind(scope).fetch(&pool);
+            let mut best = Vec::new();
+            while let Some(row) = rows.try_next().await.map_err(|_| FAILED)? {
+                let bytes: &[u8] = row.get("embedding");
+                let score = cosine(&embedding, norm, binary_values(bytes)).map_err(|_| "InvalidPath")?;
+                let matched = row.get::<i64, _>("matched") != 0;
+                if matched || score >= threshold {
+                    best.push((matched, score, row.get::<String, _>("id")));
+                }
+            }
+            drop(rows);
+            best.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+            let mut hits = Vec::new();
+            for (_, score, id) in best.into_iter().take(limit) {
+                let text: String = sqlx::query_scalar("SELECT content FROM plugin_vectors WHERE plugin_id=? AND scope=? AND id=?")
+                    .bind(plugin_id).bind(scope).bind(&id).fetch_one(&pool).await.map_err(|_| FAILED)?;
+                hits.push(serde_json::json!({ "id": id, "text": text, "score": score }));
+            }
+            return Ok(serde_json::Value::Array(hits));
+        }
+        PluginVectorOperation::Clear => {
+            sqlx::query("DELETE FROM plugin_vectors WHERE plugin_id=? AND scope=?")
+                .bind(plugin_id).bind(scope).execute(&pool).await.map_err(|_| FAILED)?;
+        }
+    }
+    Ok(serde_json::Value::Null)
+}
+
+pub(crate) async fn remove_plugin_vectors(databases: &DbInstances, plugin_id: &str) -> Result<(), String> {
+    let pool = record_database_pool(databases).await?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='plugin_vectors'")
+        .fetch_one(&pool).await.map_err(|e| e.to_string())?;
+    if exists > 0 {
+        sqlx::query("DELETE FROM plugin_vectors WHERE plugin_id=?")
+            .bind(plugin_id).execute(&pool).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

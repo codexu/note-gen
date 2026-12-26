@@ -1,5 +1,6 @@
 'use client'
 
+import { PluginServiceControls } from '@/components/plugins/plugin-service-controls'
 import { Box } from 'lucide-react'
 import { useLocale, useTranslations } from 'next-intl'
 import { FieldGroup } from '@/components/ui/field'
@@ -40,6 +41,8 @@ export function PluginSettingsPage({ pluginId }: { pluginId: string }) {
     {enabled && active ? views.map(view => <SettingSection key={`${workspaceId}:${getPluginManifestFingerprint(plugin)}:${view.id}`} title={resolvePluginText(pluginId, view.title, locale)}>
       <PluginViewSurface viewKey={`${pluginId}:${view.id}`} active={active} />
     </SettingSection>) : null}
+    {active && <PluginServiceControls key={JSON.stringify([workspaceId, getPluginManifestFingerprint(plugin)])}
+      plugin={plugin} purpose={resolvePluginText(pluginId, plugin.manifest.permissions['credentials.use']?.description, locale)} />}
     <PluginDisplaySettings plugin={plugin} />
   </SettingType>
 }

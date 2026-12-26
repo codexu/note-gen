@@ -76,7 +76,7 @@ use plugins::{
     plugin_commit_host_state, plugin_delete_workspace_note, plugin_list_workspace_notes,
     plugin_move_workspace_note, plugin_network_fetch, plugin_open_or_create_note,
     plugin_read_host_state, plugin_read_workspace_note, plugin_write_workspace_note, PluginManager,
-    plugin_storage_get, plugin_storage_set, plugin_storage_remove,
+    plugin_storage_get, plugin_storage_set, plugin_storage_remove, plugin_vector_storage,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use plugins::{
@@ -217,6 +217,7 @@ pub fn run() {
             plugin_storage_get,
             plugin_storage_set,
             plugin_storage_remove,
+            plugin_vector_storage,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             plugin_terminal::plugin_terminal_open,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -258,6 +259,7 @@ pub fn run() {
             plugin_write_workspace_note,
             plugin_delete_workspace_note,
             plugin_move_workspace_note,
+            plugins::plugin_credential,
             plugin_network_fetch,
             search_remote_skills,
             inspect_remote_skill,

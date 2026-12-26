@@ -1,14 +1,19 @@
+import { identifyNotes, moveIdentities, optionalIdentity } from './note-identity'
+import { configureCredential, credentialAction, credentialBinding } from './credentials'
+import { registerService, consumeMessage, taskCancelled, taskRunning } from './services'
+import { applySavedNotePatch, querySavedNotes, type NotePatchOptions, type NoteQueryOptions, type NoteQueryResult } from './note-operations'
+import { requirePluginUserAction } from './user-actions'
 import { renderPluginDocument, releasePluginDocument, clearPluginDocuments } from './documents'
 import { writePluginClipboard, exportPluginFile, exportPluginHtml, copyPluginHtml } from './document-output'
 import { setPluginEditorStyles, clearPluginEditorStyles } from './editor-styles'
 import { generatePluginAi, cancelPluginAi, onPluginAiStream } from './ai'
 import { createRecordsApi } from './records'
+import { hostApiVersion, mainCapabilities } from './capabilities'
 import { setPluginChatDraft } from './chat-bridge'
 import { setRuntimeFileIcons, clearRuntimeFileIcons } from './resources'
 import type { PluginFileIconRule } from '@notegen/plugin-api'
 import { appDataDir, join } from '@tauri-apps/api/path'
 import {
-  PLUGIN_API_VERSION,
   isPluginError,
   PluginError,
   type OpenOrCreateNoteOptions,
@@ -57,6 +62,7 @@ import { registerPluginCommandHandler } from '@/lib/plugins/command-registry'
 import { invokePluginBackend } from '@/lib/plugins/backend'
 import {
   getPluginManifestFingerprint,
+  getPluginSourceIdentity,
   type InstalledPlugin,
   type PluginStatusBarState,
   type PluginWorkspaceBinding,
@@ -85,7 +91,13 @@ const MAX_STATUS_TEXT_LENGTH = 160
 const MIN_STATUS_UPDATE_INTERVAL_MS = 100
 
 // Describe this host's actual surface while other capability-gated SDK additions are developed separately.
-export type HostPluginContext = Omit<PluginContext, 'canvas' | 'sources' | 'knowledge' | 'diagrams' | 'files' | 'ai'> & {
+export type HostPluginContext = Omit<PluginContext, 'canvas' | 'sources' | 'knowledge' | 'diagrams' | 'files' | 'ai' | 'credentials' | 'tasks' | 'chat' | 'storage' | 'notes'> & {
+  notes: Omit<PluginContext['notes'], 'query' | 'patch'> & {
+    query: (options?: NoteQueryOptions) => Promise<NoteQueryResult>
+    patch: (options: NotePatchOptions) => ReturnType<PluginContext['notes']['write']>
+  }
+  storage: Pick<PluginContext['storage'], 'workspace' | 'device'>
+  chat: Pick<PluginContext['chat'], 'setDraft'>
   files: Pick<PluginContext['files'], 'export'>
   ai: Pick<PluginContext['ai'], 'generate' | 'cancel' | 'onDidStream'>
 }
@@ -386,6 +398,21 @@ export function emitPluginNoteChange(
   if (source === 'file-watcher' && isDuplicateWatcherChange(binding, event, now)) return
   if (source !== 'file-watcher') rememberAuthoritativeNoteChange(binding, event, now)
 
+  void deliverNoteChange(event, binding)
+}
+
+async function deliverNoteChange(event: NoteChangeEvent, binding: PluginWorkspaceBinding) {
+  try {
+    if (event.type === 'deleted') {
+      event = { ...event, stableId: event.stableId ?? await moveIdentities(binding.workspaceId, event.path) }
+    } else {
+      if (event.type === 'moved' && event.previousPath) await moveIdentities(binding.workspaceId, event.previousPath, event.path)
+      const [stableId] = await identifyNotes(binding.workspaceId, [event.path])
+      event = { ...event, stableId }
+    }
+  } catch { /* Legacy notifications remain usable if the optional identity store is unavailable. */ }
+  if (!isPluginWorkspaceBindingCurrent(binding)) return
+  if (event.stableId === undefined) delete event.stableId
   const workspaceKey = pluginWorkspaceBindingKey(binding)
   lastNoteChangeEvents.delete(workspaceKey)
   lastNoteChangeEvents.set(workspaceKey, event)
@@ -424,6 +451,23 @@ export function onDidChangePluginNotes(
   }
   return { dispose: () => noteChangeListeners.delete(subscription) }
 }
+
+// App-managed moves include whole folders, which the Markdown watcher may omit.
+function relocateIdentity({ oldPath, newPath }: { oldPath: string; newPath: string }) {
+  const binding = currentPluginWorkspaceBinding()
+  if (binding) void moveIdentities(binding.workspaceId, oldPath, newPath).catch(() => undefined)
+}
+emitter.on('editor-navigation-path-moved', relocateIdentity)
+emitter.on('editor-file-path-changed', relocateIdentity)
+emitter.on('editor-navigation-path-deleted', ({ path, workspaceRoot }) => {
+  const binding = currentPluginWorkspaceBinding()
+  if (!binding) return
+  void getCurrentWorkspaceSnapshot().then(snapshot => {
+    if (binding.workspaceId === snapshot.id && (!workspaceRoot || snapshot.root === workspaceRoot)) {
+      return moveIdentities(binding.workspaceId, path)
+    }
+  }).catch(() => undefined)
+})
 
 emitter.on('article-saved', ({ path, pluginChangeType, pluginNoteChangeAlreadyEmitted }) => {
   if (
@@ -575,7 +619,7 @@ export async function filterPluginNoteChangeEvent(
 
   if (event.type !== 'moved') {
     if (!await canObserveNotePathCurrent(pluginId, event.path, binding)) return null
-    return { type: event.type, path: event.path }
+    return { type: event.type, path: event.path, ...(event.stableId ? { stableId: event.stableId } : {}) }
   }
 
   const targetVisible = await canObserveNotePathCurrent(pluginId, event.path, binding)
@@ -585,10 +629,10 @@ export async function filterPluginNoteChangeEvent(
   if (!isPluginWorkspaceBindingCurrent(binding)) return null
 
   if (sourceVisible && targetVisible && event.previousPath) {
-    return { type: 'moved', path: event.path, previousPath: event.previousPath }
+    return { type: 'moved', path: event.path, previousPath: event.previousPath, ...(event.stableId ? { stableId: event.stableId } : {}) }
   }
-  if (targetVisible) return { type: 'created', path: event.path }
-  if (sourceVisible && event.previousPath) return { type: 'deleted', path: event.previousPath }
+  if (targetVisible) return { type: 'created', path: event.path, ...(event.stableId ? { stableId: event.stableId } : {}) }
+  if (sourceVisible && event.previousPath) return { type: 'deleted', path: event.previousPath, ...(event.stableId ? { stableId: event.stableId } : {}) }
   return null
 }
 
@@ -698,6 +742,7 @@ async function readNote(pluginId: string, path: string) {
     throw new PluginError('QuotaExceeded', 'The note is too large for the plugin API')
   }
   return {
+    ...await optionalIdentity(workspace.id, normalizedPath),
     id: `note:${note.revision}`,
     ...(typeof note.modifiedAt === 'number' && Number.isFinite(note.modifiedAt) ? { modifiedAt: note.modifiedAt } : {}),
     path: normalizedPath,
@@ -718,7 +763,10 @@ async function listNotes(pluginId: string, folder = '', recursive = false, limit
   )
   await assertWorkspaceStillCurrent(workspace)
   assertPermission(pluginId, 'notes.list', normalizedFolder, workspace.id)
-  return result
+  const ids = await identifyNotes(workspace.id, result.entries.map(entry => entry.path)).catch(() => null)
+  await assertWorkspaceStillCurrent(workspace)
+  assertPermission(pluginId, 'notes.list', normalizedFolder, workspace.id)
+  return ids ? { ...result, entries: result.entries.map((entry, index) => ({ ...entry, stableId: ids[index] })) } : result
 }
 
 async function mutateClosedNotes<T>(
@@ -878,7 +926,7 @@ async function writeNote(pluginId: string, options: { path: string; content: str
         { workspaceId: workspace.id, workspaceKey: workspace.key },
       )
     })
-    return result
+    return { ...result, ...await optionalIdentity(workspace.id, path) }
   })
 }
 
@@ -892,12 +940,13 @@ async function deleteNote(pluginId: string, pathValue: string, expectedRevision:
   }, async () => {
     await invokePluginBackend('plugin_delete_workspace_note', { workspaceRoot: workspace.root, relativePath: path, expectedRevision })
     markEditorPathMutation(path, workspace.root)
+    const stableId = await moveIdentities(workspace.id, path).catch(() => undefined)
     await reconcileCommittedNoteMutation(workspace, path, async () => {
       await useArticleStore.getState().cleanTabsByDeletedFile(path, workspace.root)
       useArticleStore.getState().removeLocalEntry(path)
       emitter.emit('editor-file-close', { path })
       emitPluginNoteChange(
-        { type: 'deleted', path },
+        { type: 'deleted', path, stableId },
         {
           binding: { workspaceId: workspace.id, workspaceKey: workspace.key },
           source: 'plugin-api',
@@ -937,6 +986,21 @@ async function moveNote(pluginId: string, fromValue: string, toValue: string, as
   })
 }
 
+export async function configureCredentialFromSettings(plugin: InstalledPlugin, origin: string, alias: string, signal: AbortSignal) {
+  const binding = currentPluginWorkspaceBinding()
+  if (!binding) throw new PluginError('WorkspaceChanged', 'No active workspace')
+  const reference = credentialBinding(plugin, binding.workspaceId, origin, alias)
+  const current = async () => {
+    await assertCurrentPluginAuthority(plugin.manifest.id, binding, 'network.fetch', origin)
+    const installed = await assertCurrentPluginAuthority(plugin.manifest.id, binding, 'credentials.use')
+    if (signal.aborted || getPluginManifestFingerprint(installed) !== getPluginManifestFingerprint(plugin)) {
+      throw new PluginError('Cancelled', 'Plugin settings changed')
+    }
+  }
+  await current()
+  return configureCredential(reference, current, signal)
+}
+
 function normalizeNetworkOrigin(urlValue: string): { url: string; origin: string } {
   let parsed: URL
   try { parsed = new URL(urlValue) } catch { throw new PluginError('InvalidPath', 'Network URL is invalid') }
@@ -947,6 +1011,8 @@ function normalizeNetworkOrigin(urlValue: string): { url: string; origin: string
 }
 
 async function fetchNetwork(pluginId: string, request: {
+  credential?: string
+  credentialScheme?: 'Bearer' | 'Token'
   url: string
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   headers?: Readonly<Record<string, string>>
@@ -1019,7 +1085,16 @@ async function fetchNetwork(pluginId: string, request: {
   activeNetworkRequests += 1
   activeNetworkRequestsByPlugin.set(pluginId, pluginRequests + 1)
   try {
+    const credential = request.credential === undefined ? undefined :
+      credentialBinding(currentPlugin(pluginId), workspace.id, origin, request.credential)
+    if (credential) {
+      if (headers.authorization !== undefined) throw new PluginError('PermissionDenied', 'Conflicting authorization')
+      assertPermission(pluginId, 'credentials.use')
+    }
+    if (taskCancelled(pluginId)) throw new PluginError('Cancelled', 'Task cancelled')
     const response = await invokePluginBackend<PluginNetworkResponse>('plugin_network_fetch', {
+      credential,
+      credentialScheme: request.credentialScheme,
       url,
       method,
       headers,
@@ -1029,6 +1104,7 @@ async function fetchNetwork(pluginId: string, request: {
     await assertWorkspaceStillCurrent(workspace)
     assertCurrent()
     assertPermission(pluginId, 'network.fetch', origin, workspace.id)
+    if (credential) assertPermission(pluginId, 'credentials.use')
     return response
   } finally {
     activeNetworkRequests = Math.max(0, activeNetworkRequests - 1)
@@ -1206,6 +1282,7 @@ async function openOrCreateNote(
 
   return {
     status: nativeResult.status,
+    ...await optionalIdentity(workspace.id, path),
     workspaceId: workspace.id,
     path,
     opened,
@@ -1494,8 +1571,8 @@ export function createPluginContext(options: {
     plugin: {
       id: pluginId,
       version: plugin.manifest.version,
-      apiVersion: PLUGIN_API_VERSION,
-      capabilities: ['embedded-views', 'workspace-views', 'contextual-views', 'editor-actions', 'records', 'chat-draft', 'ai-generation', 'ui-prompts', 'document-rendering', 'document-preview', 'html-export', 'html-copy', 'clipboard-write', 'file-export', 'editor-styles', 'terminal', 'related-notes-search'] as PluginContext['plugin']['capabilities'],
+      apiVersion: hostApiVersion,
+      capabilities: mainCapabilities as PluginContext['plugin']['capabilities'],
     },
     log: {
       info: message => { guard(); usePluginStore.getState().addLog({ pluginId, level: 'info', message }) },
@@ -1606,6 +1683,36 @@ export function createPluginContext(options: {
       },
     },
     notes: {
+      query: async (options = {}) => {
+        await guardCurrent('notes.read')
+        const page = await querySavedNotes(options, {
+          list: async ({ folder, limit, cursor }) => {
+            await guardCurrent('notes.list', folder)
+            return listNotes(pluginId, folder, true, limit, cursor)
+          },
+          allowed: path => canUsePluginPermission(pluginId, 'notes.read', path),
+          read: async path => {
+            await guardCurrent('notes.read', path)
+            return readNote(pluginId, path)
+          },
+        })
+        await guardCurrent('notes.list', options.folder ?? '')
+        await guardCurrent('notes.read')
+        for (const item of page.items) await guardCurrent('notes.read', item.path)
+        return page
+      },
+      patch: async options => {
+        const path = normalizeRelativeMarkdownPath(options.path)
+        const authorizePatch = async () => {
+          await guardCurrent('notes.read', path)
+          await guardCurrent('notes.write', path)
+        }
+        await authorizePatch()
+        const note = await readNote(pluginId, path)
+        const content = applySavedNotePatch(note, options)
+        await authorizePatch()
+        return writeNote(pluginId, { path, content, expectedRevision: options.expectedRevision }, authorizePatch)
+      },
       search: async (searchOptions: SearchNotesOptions): Promise<SearchNotesResult> => {
         const { query, folder = '', caseSensitive = false, limit = 50 } = searchOptions
         if (typeof query !== 'string' || !query.trim() || query.length > 500) throw new PluginError('InvalidPath', 'Search query must contain 1–500 characters')
@@ -1871,6 +1978,7 @@ export function createPluginContext(options: {
     network: {
       fetch: async (request) => {
         await guardCurrent('network.fetch', normalizeNetworkOrigin(request.url).origin)
+        if (request.credential !== undefined) await guardCurrent('credentials.use')
         return fetchNetwork(pluginId, request, guard)
       },
     },
@@ -1947,7 +2055,43 @@ export async function invokePluginCapability(
   })
   const record = isRecord(params) ? params : {}
 
+  const authorize = async (permission: PluginPermissionName) => {
+    await assertCurrentPluginAuthority(pluginId, currentBinding, permission)
+    if (signal?.aborted || taskCancelled(pluginId)) throw new PluginError('Cancelled', 'Service stopped')
+  }
+  if (taskCancelled(pluginId)) throw new PluginError('Cancelled', 'Task cancelled')
+  if (taskRunning(pluginId) && /^(ui\.|chat\.|commands\.|credentials\.configure|clipboard\.|files\.|documents\.(export|copy))/.test(method)) {
+    throw new PluginError('PermissionDenied', 'Background tasks cannot invoke interactive APIs')
+  }
   switch (method) {
+    case 'credentials.status':
+    case 'credentials.configure': {
+      const origin = requireString(record.origin, 'origin')
+      const reference = credentialBinding(plugin, currentBinding.workspaceId, origin, requireString(record.alias, 'alias'))
+      const current = async () => {
+        await assertCurrentPluginAuthority(pluginId, currentBinding, 'network.fetch', origin)
+        await authorize('credentials.use')
+      }
+      await current()
+      if (method === 'credentials.configure') {
+        requirePluginUserAction(pluginId)
+        return configureCredential(reference, current, signal)
+      }
+      const configured = await credentialAction(reference, 'status')
+      await current()
+      return configured
+    }
+    case 'tasks.register':
+    case 'chat.registerContextProvider':
+    case 'chat.registerMessageAction': {
+      if (!signal) throw new PluginError('Cancelled', 'No runtime')
+      const kind = method === 'tasks.register' ? 'task' : method === 'chat.registerMessageAction' ? 'message' : 'context'
+      await authorize(kind === 'task' ? 'tasks.schedule' : kind === 'message' ? 'chat.message.read' : 'chat.context.provide')
+      return registerService(kind, plugin, currentBinding.workspaceId, signal, record, authorize)
+    }
+    case 'chat.readMessage':
+      await authorize('chat.message.read')
+      return consumeMessage(requireString(record.token, 'token'), signal)
     case 'documents.render': return context.documents.render(record as unknown as Parameters<PluginContext['documents']['render']>[0])
     case 'documents.release': return context.documents.release(requireString(record.id, 'id'))
     case 'documents.exportHtml': return context.documents.exportHtml(record as unknown as Parameters<PluginContext['documents']['exportHtml']>[0])
@@ -2001,6 +2145,14 @@ export async function invokePluginCapability(
         recursive: record.recursive === true,
         limit: typeof record.limit === 'number' ? record.limit : undefined,
         cursor: record.cursor as string | undefined,
+      })
+    case 'notes.query':
+      return context.notes.query(record as NoteQueryOptions)
+    case 'notes.patch':
+      return context.notes.patch({
+        path: requireString(record.path, 'path'),
+        expectedRevision: record.expectedRevision as number,
+        edits: record.edits as NotePatchOptions['edits'],
       })
     case 'notes.search':
       return context.notes.search({ query: requireString(record.query, 'query'), folder: typeof record.folder === 'string' ? record.folder : undefined, caseSensitive: record.caseSensitive === true, limit: typeof record.limit === 'number' ? record.limit : undefined })
@@ -2063,6 +2215,24 @@ export async function invokePluginCapability(
     }
     case 'editor.setSelection':
       return context.editor.setSelection({ editorId: requireString(record.editorId, 'editorId'), expectedRevision: typeof record.expectedRevision === 'number' ? record.expectedRevision : -1, from: typeof record.from === 'number' ? record.from : -1, to: typeof record.to === 'number' ? record.to : -1 })
+    case 'storage.vectors.upsert':
+    case 'storage.vectors.search':
+    case 'storage.vectors.clear': {
+      const publisher = getPluginSourceIdentity(plugin)
+      if (!publisher || !currentBinding.workspaceId) throw new PluginError('PermissionDenied', 'Missing vector storage scope')
+      if (method === 'storage.vectors.clear') requirePluginUserAction(pluginId)
+      const { getDb } = await import('@/db')
+      await getDb()
+      await assertCurrentPluginAuthority(pluginId, currentBinding)
+      if (signal?.aborted || taskCancelled(pluginId)) throw new PluginError('Cancelled', 'Plugin stopped')
+      const result = await invokePluginBackend('plugin_vector_storage', {
+        pluginId, publisher, workspace: currentBinding.workspaceId,
+        operation: { ...record, kind: method.slice('storage.vectors.'.length) },
+      })
+      await assertCurrentPluginAuthority(pluginId, currentBinding)
+      if (signal?.aborted) throw new PluginError('Cancelled', 'Plugin stopped')
+      return result
+    }
     case 'storage.get':
       return (record.scope === 'workspace' ? context.storage.workspace : context.storage.device)
         .get(requireString(record.key, 'key'))
@@ -2102,7 +2272,13 @@ export async function invokePluginCapability(
     case 'ui.openDialog':
       return context.ui.openDialog(record as unknown as PluginDialogOptions)
     case 'network.fetch':
+      if (record.credentialScheme !== undefined && (!record.credential
+        || (record.credentialScheme !== 'Bearer' && record.credentialScheme !== 'Token'))) {
+        throw new PluginError('InvalidPath', 'Invalid credential scheme')
+      }
       return context.network.fetch({
+        ...(record.credentialScheme === 'Token' ? { credentialScheme: 'Token' as const } : {}),
+        ...(record.credential !== undefined ? { credential: requireString(record.credential, 'credential') } : {}),
         url: requireString(record.url, 'url'),
         method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(String(record.method))
           ? record.method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'

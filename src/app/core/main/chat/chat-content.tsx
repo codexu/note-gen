@@ -61,6 +61,7 @@ import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { parseModelChangeMarker } from './model-selection'
+import { MessageServiceActions } from '@/components/plugins/plugin-chat-services'
 import { PluginChatMessageActions } from '@/components/plugins/plugin-embedded-views'
 import { getAgentArtifactPaths } from '@/lib/agent/artifacts'
 import { ChatUiMessages } from '@/components/chat-ui/chat-ui-messages'
@@ -654,6 +655,7 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children, arch
             <CopyControl chat={chat} variant="ghost" />
             {chat.type === 'chat' && <ReadAloudControl chat={chat} />}
             {!archived && <TooltipButton icon={<X />} tooltipText={t('delete')} variant="ghost" size="icon-xs" buttonClassName="[&_svg:not([class*='size-'])]:size-3.5" onClick={handleDelete} />}
+            {!isMobile && !archived && <MessageServiceActions chat={chat} />}
             <PluginChatMessageActions conversationId={chat.conversationId} messageId={chat.id} role={chat.role} messageType={chat.type} />
           </div>
         </div>
@@ -670,6 +672,7 @@ const MessageWrapper = React.memo(function MessageWrapper({ chat, children, arch
       onClick={toggleActions}>
       <div data-message-reply="" className='text-sm leading-6 flex-1 word-break min-w-0 overflow-hidden [&_[data-slot=card]]:ring-inset'>
         {children}
+        {!isMobile && !archived && <MessageServiceActions chat={chat} />}
         <PluginChatMessageActions conversationId={chat.conversationId} messageId={chat.id} role={chat.role} messageType={chat.type} />
       </div>
     </div>

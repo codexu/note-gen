@@ -44,7 +44,7 @@ import { usePluginStore } from '@/stores/plugins'
 import { isPluginEnabledInWorkspace } from '@/lib/plugins/internal-types'
 import { isPluginDisplayVisible } from '@/lib/plugins/display-preferences'
 import { usePluginLocalization } from '@/lib/plugins/localization'
-import { resolvePluginViewTitle } from '@/app/core/setting/plugins/plugin-display'
+import { resolvePluginTabLabels } from '@/app/core/setting/plugins/plugin-display'
 import { openPluginView } from '@/lib/plugins/ui-registry'
 import { parsePluginEditorTabPath } from '@/lib/plugins/editor-tab'
 import { toast } from 'sonner'
@@ -139,11 +139,13 @@ function SortableTabWithMenu({
   const pluginView = pluginTab && plugin?.manifest.contributes.views?.find(view => view.id === pluginTab.viewId)
   const pluginState = pluginTab && workspaceId ? workspaceStates[workspaceId]?.[pluginTab.pluginId] : undefined
   const pluginIcon = pluginView?.icon
-  const displayName = plugin && pluginView ? resolvePluginViewTitle(plugin, pluginView, locale, pluginState?.settings) : tab.name
+  const pluginLabels = plugin && pluginView ? resolvePluginTabLabels(plugin, pluginView, locale, pluginState?.settings) : undefined
+  const displayName = pluginLabels?.title ?? tab.name
   const canDetach = !generating && canOpenInEditorWindow(tab)
   const canClose = tabs.length > 1 || tab.kind !== 'blank' || !tab.autoCreated
   const recordTypeLabel = isRecordTab ? recordTypeT(tab.markType || 'text') : ''
-  const baseTitle = isRecordTab ? `${recordTypeLabel}: ${tab.name}` : tab.kind === 'blank' || tab.kind === 'browser' || pluginTab ? displayName : tab.path
+  const tabTooltip = pluginLabels?.tooltip ?? displayName
+  const baseTitle = isRecordTab ? `${recordTypeLabel}: ${tab.name}` : tab.kind === 'blank' || tab.kind === 'browser' || pluginTab ? tabTooltip : tab.path
   const hasClosableOtherTabs = tabs.some(item => item.id !== tab.id && !item.pinned)
   const hasClosableLeftTabs = tabs.slice(0, currentIndex).some(item => !item.pinned)
   const hasClosableRightTabs = tabs.slice(currentIndex + 1).some(item => !item.pinned)
@@ -291,7 +293,7 @@ export function TabBar({
     if (!isPluginEnabledInWorkspace(plugin, state) || !isPluginDisplayVisible(pluginSettings, plugin.manifest.id, 'editor-tab')) return []
     return (plugin.manifest.contributes.views ?? [])
       .filter(view => (view.location as string) === 'editor-tab')
-      .map(view => ({ plugin, view, title: resolvePluginViewTitle(plugin, view, locale, state?.settings) }))
+      .map(view => ({ plugin, view, title: resolvePluginTabLabels(plugin, view, locale, state?.settings).tooltip }))
   }).sort((a, b) => ((a.view as { order?: number }).order ?? 0) - ((b.view as { order?: number }).order ?? 0)
     || a.plugin.manifest.id.localeCompare(b.plugin.manifest.id)
     || a.view.id.localeCompare(b.view.id))

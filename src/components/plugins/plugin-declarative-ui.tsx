@@ -45,7 +45,7 @@ function TreeItems({ items, parentId, depth = 0 }: { items: Extract<PluginUiBloc
   })}</ul>
 }
 
-export function PluginDeclarativeUi({ document, scope, nested = false, compact = false }: { document?: PluginUiDocument; scope: string; nested?: boolean; compact?: boolean }) {
+export function PluginDeclarativeUi({ document, scope, nested = false, compact = false, sidebar = false }: { document?: PluginUiDocument; scope: string; nested?: boolean; compact?: boolean; sidebar?: boolean }) {
   const settingsLayout = usePluginSettingsLayout()
   const t = useTranslations('settings.plugins.ui')
   if (!document || document.blocks.length === 0) return <Empty><EmptyHeader><EmptyDescription>{t('empty')}</EmptyDescription></EmptyHeader></Empty>
@@ -56,6 +56,15 @@ export function PluginDeclarativeUi({ document, scope, nested = false, compact =
     if (block.type === 'navigation-list') return <PluginNavigationList key={`navigation:${block.id}`} block={block} scope={scope} />
     if (block.type === 'separator') return <Separator key={index} orientation={compact ? "vertical" : "horizontal"} className={compact ? "h-4" : undefined} />
     if (block.type === 'callout') return <Alert key={index} variant={block.tone ?? 'default'}><AlertTitle>{block.title}</AlertTitle><AlertDescription className="whitespace-pre-wrap break-words">{block.text}</AlertDescription></Alert>
+    if (block.type === 'progress' && sidebar) return (
+      <div key={index} className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-success/15 bg-success/5 px-3 py-3 tabular-nums">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 text-[13px] font-medium">{block.label}</span>
+          <span aria-hidden="true" className="shrink-0 text-sm font-semibold text-success-foreground">{Math.round(block.value)}%</span>
+        </div>
+        <Progress value={block.value} aria-label={block.label} className="h-1.5 bg-success/15 [&>[data-slot=progress-indicator]]:rounded-full [&>[data-slot=progress-indicator]]:bg-success" />
+      </div>
+    )
     if (block.type === 'progress') return <div key={index} className={compact ? "flex w-32 items-center gap-2" : "flex flex-col gap-2"}><p className="text-sm">{block.label}</p><Progress value={block.value} aria-label={block.label} aria-valuenow={block.value} /></div>
     if (block.type === 'form') return <PluginForm key={`form:${block.id}`} block={block} scope={scope} />
     if (block.type === 'table') return <Table key={block.id ? `table:${block.id}` : index}><TableHeader><TableRow>{block.columns.map((column, columnIndex) => <TableHead key={columnIndex}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{block.rows.map((row, rowIndex) => <TableRow key={block.rowIds?.[rowIndex] ?? rowIndex}>{row.map((cell, cellIndex) => <TableCell key={cellIndex}>{typeof cell === 'string' ? cell : <PluginAction variant="link" command={cell.command} argument={cell.argument} disabled={cell.disabled}>{cell.text}</PluginAction>}</TableCell>)}</TableRow>)}</TableBody></Table>

@@ -11,5 +11,5 @@ export async function withPluginUserAction<T>(pluginId: string, action: () => Pr
   }
 }
 export function requirePluginUserAction(pluginId: string): void {
-  if (!actions.has(pluginId)) throw new PluginError('PermissionDenied', 'Clipboard and file export require a user-invoked plugin command')
+  if (!actions.has(pluginId)) throw new PluginError('PermissionDenied', 'This action requires a user-invoked plugin command')
 }

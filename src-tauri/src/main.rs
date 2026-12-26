@@ -92,7 +92,7 @@ use plugins::{
     plugin_delete_workspace_note, plugin_list_workspace_notes, plugin_move_workspace_note,
     plugin_network_fetch, plugin_open_or_create_note, plugin_read_entry, plugin_read_locale,
     plugin_read_usage, plugin_read_workspace_note, plugin_rollback, plugin_uninstall, plugin_write_workspace_note,
-    plugin_storage_get, plugin_storage_set, plugin_storage_remove,
+    plugin_storage_get, plugin_storage_set, plugin_storage_remove, plugin_vector_storage,
     PluginManager,
 };
 use remote_skills::{
@@ -269,6 +269,7 @@ fn main() {
             plugin_storage_get,
             plugin_storage_set,
             plugin_storage_remove,
+            plugin_vector_storage,
             plugin_list_installed,
             plugin_fetch_market,
             plugin_fetch_market_statistics,
@@ -295,6 +296,7 @@ fn main() {
             plugin_write_workspace_note,
             plugin_delete_workspace_note,
             plugin_move_workspace_note,
+            plugins::plugin_credential,
             plugin_network_fetch,
             search_remote_skills,
             inspect_remote_skill,

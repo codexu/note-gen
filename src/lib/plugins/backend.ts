@@ -127,6 +127,11 @@ export async function uninstallPluginPackage(
   pluginId: string,
   options: { removeData?: boolean } = {},
 ): Promise<PluginUninstallResult> {
+  if (options.removeData) {
+    // Give native cleanup access to note.db even before any notes have been opened.
+    // If unavailable, the backend still removes other data and returns a cleanup warning.
+    await import('@/db').then(({ getDb }) => getDb()).catch(() => undefined)
+  }
   return invokePluginBackend<PluginUninstallResult>('plugin_uninstall', {
     pluginId,
     removeData: options.removeData ?? false,

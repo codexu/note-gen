@@ -17,6 +17,7 @@ import { resolveManifestText } from '@/lib/plugins/manifest'
 export interface RegisteredPluginCommand extends PluginCommandContribution {
   pluginId: string
   pluginName: string
+  pluginDescription?: string
   source: InstalledPlugin['source']
   group?: string
   disabled?: boolean
@@ -80,7 +81,8 @@ export function registerPluginContributions(
       title: resolveManifestText(contribution.title, messages) ?? contribution.id,
       description: resolveManifestText(contribution.description, messages),
       pluginId,
-      pluginName: plugin.manifest.name,
+      pluginName: resolveManifestText(plugin.manifest.name, messages) ?? pluginId,
+      pluginDescription: resolveManifestText(plugin.manifest.description, messages),
       source: plugin.source,
     }
     commands.set(contribution.id, registered)

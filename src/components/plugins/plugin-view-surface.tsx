@@ -1,5 +1,6 @@
 'use client'
 
+import { RefreshCw } from 'lucide-react'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useRef, useState } from 'react'
 import { activatePluginView, usePluginUiStore } from '@/lib/plugins/ui-registry'
@@ -76,7 +77,7 @@ export function PluginViewSurface({ viewKey, active = true, toolbarInHeader = fa
     const inline = !forcePopover && content?.blocks.every(block => ['toolbar', 'actions', 'text', 'badge', 'loading', 'separator', 'progress'].includes(block.type))
     const headless = selectionPanel && !inline
     return <div ref={container} tabIndex={-1} aria-label={title} aria-busy={loading} className={cn('flex min-w-0 items-center focus-visible:outline-ring', headless ? 'size-px' : forcePopover ? 'h-6' : 'h-8')}>
-      {error ? <Button variant="ghost" size="sm" title={error} onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button>
+      {error ? <Button variant="ghost" size="icon-sm" aria-label={t('retry')} title={`${t('retry')} · ${error}`} onClick={() => setAttempt(value => value + 1)}><RefreshCw aria-hidden /></Button>
         : !content && loading ? selectionPanel ? null : <Spinner aria-label={t('loadingView')} />
         : content?.blocks.length ? inline ? <PluginDeclarativeUi scope={viewKey} document={content} compact />
           : forcePopover ? <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}><SheetTrigger asChild><Button variant="ghost" size="xs" className="gap-1 px-2" aria-label={title} title={title}>{icon ? <PluginIcon name={icon} /> : null}<span>{title}</span></Button></SheetTrigger><SheetContent side="right" className="!w-[min(960px,90vw)] !max-w-none gap-0 overflow-hidden"><SheetHeader className="shrink-0 border-b pr-12"><SheetTitle>{title}</SheetTitle></SheetHeader>{articleDrawer && content ? <PluginArticleDrawer document={content} scope={viewKey} /> : <div className="min-h-0 flex-1 overflow-y-auto"><PluginDeclarativeUi scope={viewKey} document={content} /></div>}</SheetContent></Sheet>
@@ -86,7 +87,7 @@ export function PluginViewSurface({ viewKey, active = true, toolbarInHeader = fa
   }
   return <PluginSettingsLayoutContext.Provider value={settingsLayout}><div ref={container} tabIndex={-1} aria-busy={loading} className={settingsLayout ? "min-w-0 focus-visible:outline-ring" : cn("h-full min-h-0 min-w-0 overflow-auto focus-visible:outline-ring", fill && "w-full flex-1 overflow-hidden")}>
     {loading ? <div role="status" className="flex items-center gap-2 p-4"><Spinner />{t('loadingView')}</div> : null}
-    {error ? <div className="p-4"><Alert variant="destructive"><AlertTitle>{t('viewFailed')}</AlertTitle><AlertDescription className="flex flex-col gap-2"><span className="break-words">{error}</span><Button variant="outline" size="sm" className="self-start" onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button></AlertDescription></Alert></div> : null}
-    {content || (!loading && !error) ? <PluginDeclarativeUi key={viewKey} scope={viewKey} document={toolbarInHeader && content?.blocks[0]?.type === 'toolbar' ? { ...content, blocks: content.blocks.slice(1) } : content} /> : null}
+    {error ? <div className="p-4"><Alert variant="destructive"><AlertTitle>{t('viewFailed')}</AlertTitle><AlertDescription className="flex flex-col gap-2"><span className="break-words">{error}</span><Button variant="outline" size="icon-sm" aria-label={t('retry')} title={t('retry')} className="self-start" onClick={() => setAttempt(value => value + 1)}><RefreshCw aria-hidden /></Button></AlertDescription></Alert></div> : null}
+    {content || (!loading && !error) ? <PluginDeclarativeUi key={viewKey} scope={viewKey} sidebar={toolbarInHeader} document={toolbarInHeader && content?.blocks[0]?.type === 'toolbar' ? { ...content, blocks: content.blocks.slice(1) } : content} /> : null}
   </div></PluginSettingsLayoutContext.Provider>
 }

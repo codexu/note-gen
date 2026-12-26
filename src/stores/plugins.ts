@@ -1012,6 +1012,18 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       },
       (committed) => set({ workspaceStates: { ...committed.workspaces } }),
     )
+    const revoked = copiedUpdates.some(update => !update.grant.granted)
+    if (revoked) {
+      const { clearSchedules } = await import('@/lib/plugins/services')
+      clearSchedules(pluginId, workspaceId)
+    }
+    if (uniquePermissions.has('network.fetch') || uniquePermissions.has('credentials.use')) {
+      const permissions = get().workspaceStates[workspaceId]?.[pluginId]?.permissions
+      const network = permissions?.['network.fetch']
+      const keep = permissions?.['credentials.use']?.granted && network?.granted ? network.paths : []
+      const { removeCredentials } = await import('@/lib/plugins/credentials')
+      await removeCredentials(pluginId, workspaceId, keep)
+    }
   },
 
   revokePermission: async (pluginId, permission) => {
@@ -1186,6 +1198,10 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         })),
       )
 
+      const { removeCredentials } = await import('@/lib/plugins/credentials')
+      await removeCredentials(pluginId)
+      const { clearSchedules } = await import('@/lib/plugins/services')
+      clearSchedules(pluginId)
       const result = await uninstallPluginPackage(pluginId, { removeData })
       packageRemoved = true
       await commitPersistedStateMutation(

@@ -74,6 +74,7 @@ export interface AgentRequestSnapshot {
   mentionedCanvases: CanvasSelectionContext[]
   browserTabId: string | null
   browserPageContext: string | Promise<string>
+  pluginContext?: () => Promise<string>
 }
 
 export function getContextualArticleSnapshot(articleState: {

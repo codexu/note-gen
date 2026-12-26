@@ -6,6 +6,7 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'src-tauri/src/plugins.rs'
+      - 'src/lib/plugins/**'
       - 'scripts/check-plugin-contract.py'
       - '.github/workflows/plugin-contract.yml'
   push:
@@ -14,6 +15,7 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'src-tauri/src/plugins.rs'
+      - 'src/lib/plugins/**'
       - 'scripts/check-plugin-contract.py'
       - '.github/workflows/plugin-contract.yml'
 permissions:

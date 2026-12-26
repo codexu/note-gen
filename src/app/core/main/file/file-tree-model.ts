@@ -1,4 +1,4 @@
-import type { DirTree } from '@/stores/article'
+import type { DirTree, OpenTabInfo } from '@/stores/article'
 
 export const FILE_TREE_ROOT_ID = '__notegen_file_tree_root__'
 
@@ -29,6 +29,16 @@ export type FileTreeVisibilityOptions = {
   showAssetsFolders: boolean
   assetsFolderName: string
   isPathHidden?: (path: string) => boolean
+}
+
+export function getNoteToReveal(
+  activeFilePath: string,
+  tab: OpenTabInfo | undefined,
+  { showAssetsFolders, assetsFolderName }: Pick<FileTreeVisibilityOptions, 'showAssetsFolders' | 'assetsFolderName'>,
+) {
+  if (!tab || tab.isFolder || tab.path !== activeFilePath || !/\.md$/i.test(activeFilePath)) return null
+  if (!showAssetsFolders && activeFilePath.split('/').slice(0, -1).includes(assetsFolderName)) return null
+  return activeFilePath
 }
 
 export function isFileTreeEntryVisible(

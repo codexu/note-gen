@@ -6858,6 +6858,8 @@
         "newArticle": "新建笔记",
         "newFolder": "新建文件夹",
         "refresh": "刷新",
+        "locateCurrentNote": "定位当前笔记",
+        "locateFailed": "无法定位当前笔记",
         "toggleFolders": "文件夹展开折叠",
         "expandAll": "全部展开",
         "collapseAll": "全部折叠",

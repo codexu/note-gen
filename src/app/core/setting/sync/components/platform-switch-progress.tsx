@@ -566,7 +566,9 @@ export function PlatformSwitchProgress({ autoOpen: openForSettings = true }: { a
       </ItemActions>
       {(busy || completed) && <SyncProgress estimate={state.estimate} completed={completed} paused={!!fileIssue || state.cancelRequested} />}
     </Item>
-    <DialogContent showCloseButton={false} className="flex h-[min(760px,calc(100dvh-2rem))] min-h-0 min-w-0 flex-col gap-0 overflow-hidden p-0 max-sm:top-[env(safe-area-inset-top)] max-sm:left-0 max-sm:h-[calc(var(--mobile-viewport-height,100dvh)-env(safe-area-inset-top))] max-sm:w-full max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-none sm:min-w-0 sm:max-w-4xl"
+    {/* The mobile shell's global dialog rule in mobile-styles.css sets left/top/max-width with
+        higher specificity, so the full-screen portrait overrides have to be important. */}
+    <DialogContent showCloseButton={false} className="flex h-[min(760px,calc(100dvh-2rem))] min-h-0 min-w-0 flex-col gap-0 overflow-hidden p-0 max-sm:top-[env(safe-area-inset-top)]! max-sm:left-0! max-sm:h-[calc(var(--mobile-viewport-height,100dvh)-env(safe-area-inset-top))]! max-sm:w-full! max-sm:max-w-none! max-sm:max-h-none! max-sm:translate-x-0! max-sm:translate-y-0! max-sm:overflow-hidden! max-sm:rounded-none! sm:min-w-0 sm:max-w-4xl"
       onEscapeKeyDown={event => { event.stopPropagation(); if (state.recoveringSelfHostedBackup) event.preventDefault() }}
       onOpenAutoFocus={event => { event.preventDefault(); heading.current?.focus() }}
       onCloseAutoFocus={event => { if (launcher.current) { event.preventDefault(); launcher.current.focus() } }}>

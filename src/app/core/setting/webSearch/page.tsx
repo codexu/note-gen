@@ -346,6 +346,7 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
         nativeEnabled: true,
         thirdPartyEnabled: true,
         basicEnabled: true,
+        keenableContext: true,
         provider: 'auto' as const,
         apiKeys: {},
         providerOrder: SEARCH_PROVIDERS.map(provider => provider.id),
@@ -553,6 +554,21 @@ export default function WebSearchSettingPage({ mobile = false }: { mobile?: bool
                 checked={settings?.basicEnabled !== false}
                 disabled={!settings}
                 onCheckedChange={(basicEnabled) => updateSettings({ basicEnabled })}
+              />
+            </div>
+          </div>
+
+          <div className="mt-4 rounded-xl border bg-muted/10 p-4 sm:p-5">
+            <div className="flex min-w-0 items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <CardTitle>{t('keenableContextTitle')}</CardTitle>
+                <CardDescription>{t('keenableContextDesc')}</CardDescription>
+              </div>
+              <Switch
+                aria-label={t('keenableContextTitle')}
+                checked={settings?.keenableContext !== false}
+                disabled={!settings}
+                onCheckedChange={(keenableContext) => updateSettings({ keenableContext })}
               />
             </div>
           </div>

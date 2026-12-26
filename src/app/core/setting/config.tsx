@@ -203,6 +203,8 @@ export interface AiConfig {
   enableNativeWebSearch?: boolean
   enableThirdPartyWebSearch?: boolean
   enableBasicWebSearch?: boolean
+  // Keenable only: send a random run id and the model id with each search. Default on.
+  sendKeenableContext?: boolean
   webSearchProvider?: WebSearchProvider
   webSearchApiKey?: string
   webSearchApiKeys?: WebSearchApiKeys

@@ -6858,6 +6858,8 @@
         "newArticle": "New Note",
         "newFolder": "New Folder",
         "refresh": "Refresh",
+        "locateCurrentNote": "Locate Current Note",
+        "locateFailed": "Unable to locate the current note",
         "toggleFolders": "Toggle Folders",
         "expandAll": "Expand All",
         "collapseAll": "Collapse All",

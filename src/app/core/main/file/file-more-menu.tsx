@@ -18,6 +18,7 @@ import {
   FileOutput,
   FolderInput,
   LoaderCircle,
+  LocateFixed,
   PackageOpen,
   SortAsc,
   SortDesc,
@@ -48,7 +49,8 @@ import { getSyncConfiguration } from './file-tree-action-policy'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import useSettingStore from '@/stores/setting'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
-import { filterFileTreeByVisibility } from './file-tree-model'
+import { revealChatNote } from '@/lib/chat-ui/reveal-chat-note'
+import { filterFileTreeByVisibility, getNoteToReveal } from './file-tree-model'
 import { flattenFileTree } from './file-selection'
 
 type FileMoreMenuProps = {
@@ -77,6 +79,9 @@ export function FileMoreMenu({
   const supportsManualTransfers = useSettingStore(state => state.primaryBackupMethod !== 'selfHosted')
   const assetsFolderName = getWritingAssetsFolderName(assetsPath)
   const {
+    activeFilePath,
+    activeTabId,
+    openTabs,
     loadFileTree,
     loadRemoteSyncFiles,
     markFileRemote,
@@ -123,6 +128,18 @@ export function FileMoreMenu({
       .map(entry => entry.path)
   ), [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles])
   const hasExpandedVisibleFolders = collapsibleList.some(path => visibleFolderPaths.has(path))
+  const noteToReveal = getNoteToReveal(activeFilePath, openTabs.find(tab => tab.id === activeTabId), {
+    showAssetsFolders, assetsFolderName,
+  })
+
+  async function handleRevealNote() {
+    if (!noteToReveal) return
+    try {
+      await revealChatNote(noteToReveal)
+    } catch {
+      toast({ description: tToolbar('locateFailed'), variant: 'destructive' })
+    }
+  }
 
   async function ensureSyncConfigured() {
     const sync = await getSyncConfiguration()
@@ -338,6 +355,10 @@ export function FileMoreMenu({
         }}>
           <span>{tOperations('updateLinks')}</span>
           <Switch className="pointer-events-none ml-auto" checked={updateLinks} tabIndex={-1} aria-label={tOperations('updateLinks')} />
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={!noteToReveal} onSelect={() => void handleRevealNote()}>
+          <LocateFixed className="mr-2 size-4" />
+          {tToolbar('locateCurrentNote')}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => hasExpandedVisibleFolders ? collapseAllFolders() : expandAllFolders()}>
           {hasExpandedVisibleFolders

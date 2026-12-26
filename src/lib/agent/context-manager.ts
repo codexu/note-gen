@@ -1,9 +1,16 @@
 import type OpenAI from 'openai'
 import { convertImageToBase64 } from '@/lib/ai/utils'
+import { estimateTokens } from '@/lib/ai/token-counter'
+import {
+  compactToolResultContent,
+  resolveToolResultTokenBudget,
+} from './tool-result-compactor'
 
-const MAX_RECENT_TOOL_RESULT_CHARS = 12000
-const MAX_OLD_TOOL_RESULT_CHARS = 2000
 const MAX_HISTORY_MESSAGES = 60
+
+export interface PrepareMessagesOptions {
+  contextWindow?: number
+}
 
 function isToolMessage(message: OpenAI.Chat.ChatCompletionMessageParam) {
   return message.role === 'tool'
@@ -11,33 +18,30 @@ function isToolMessage(message: OpenAI.Chat.ChatCompletionMessageParam) {
 
 function compactToolMessage(
   message: OpenAI.Chat.ChatCompletionMessageParam,
-  maxChars: number
+  maxTokens: number
 ): OpenAI.Chat.ChatCompletionMessageParam {
   if (!isToolMessage(message)) {
     return message
   }
 
   const content = typeof message.content === 'string' ? message.content : ''
-  if (content.length <= maxChars) {
+  const result = compactToolResultContent(content, maxTokens, message.tool_call_id, estimateTokens)
+  if (!result.compacted) {
     return message
   }
 
   return {
     ...message,
-    content: [
-      content.slice(0, Math.floor(maxChars * 0.7)),
-      '',
-      `[tool result pruned: source=${message.tool_call_id}; ${content.length - maxChars} characters omitted]`,
-      '',
-      content.slice(-Math.ceil(maxChars * 0.3)),
-    ].join('\n'),
+    content: result.content,
   }
 }
 
 export class AgentContextManager {
   prepareMessages(
-    messages: OpenAI.Chat.ChatCompletionMessageParam[] = []
+    messages: OpenAI.Chat.ChatCompletionMessageParam[] = [],
+    options?: PrepareMessagesOptions
   ): OpenAI.Chat.ChatCompletionMessageParam[] {
+    const budget = resolveToolResultTokenBudget(options?.contextWindow)
     const userIndexes = messages
       .map((message, index) => message.role === 'user' ? index : -1)
       .filter(index => index >= 0)
@@ -46,8 +50,8 @@ export class AgentContextManager {
       compactToolMessage(
         message,
         index >= recentTurnStart
-          ? MAX_RECENT_TOOL_RESULT_CHARS
-          : MAX_OLD_TOOL_RESULT_CHARS
+          ? budget.recentMaxTokens
+          : budget.oldMaxTokens
       )
     )
 

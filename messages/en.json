@@ -7698,6 +7698,8 @@
       "noResults": "No matching headings",
       "searchPlaceholder": "Search headings",
       "clearSearch": "Clear search",
+      "expandAll": "Expand all headings",
+      "collapseAll": "Collapse all headings",
       "expandHeading": "Expand {title}",
       "collapseHeading": "Collapse {title}",
       "untitledHeading": "Untitled H{level}",

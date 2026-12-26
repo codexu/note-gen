@@ -11,6 +11,34 @@ export interface HeadingItem {
   nodeSize: number
 }
 
+const COLLAPSIBLE_HEADING_LEVELS = new Set([2, 3])
+
+export function buildOutlineMeta(headings: HeadingItem[]) {
+  const ancestorIdsById = new Map<string, string[]>()
+  const collapsibleHeadingIds = new Set<string>()
+  const parentIdById = new Map<string, string | null>()
+  const stack: HeadingItem[] = []
+
+  for (const heading of headings) {
+    while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) {
+      stack.pop()
+    }
+
+    const ancestorIds = stack.map(item => item.id)
+    ancestorIdsById.set(heading.id, ancestorIds)
+    parentIdById.set(heading.id, ancestorIds.at(-1) ?? null)
+
+    const parent = stack.at(-1)
+    if (parent && COLLAPSIBLE_HEADING_LEVELS.has(parent.level)) {
+      collapsibleHeadingIds.add(parent.id)
+    }
+
+    stack.push(heading)
+  }
+
+  return { ancestorIdsById, collapsibleHeadingIds, parentIdById }
+}
+
 interface ChangedRange {
   from: number
   to: number

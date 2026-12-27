@@ -7,7 +7,8 @@ import { Editor } from '@tiptap/react'
 import { CellSelection } from '@tiptap/pm/tables'
 import { writeClipboardText } from './editor-clipboard'
 import { formatCjk } from './writing-actions'
-import { ColorMenu } from './color-menu'
+import { ColorMenu, CodeLineMenu } from './color-menu'
+import { inCodeBlock } from './code-line-decorations'
 import { isEditingMath } from './math-extension'
 import {
   Bold, Ellipsis, Volume2, VolumeX,
@@ -164,7 +165,7 @@ function hasTextSelection(editor: Editor): boolean {
     return false
   }
 
-  return getSelectedText(editor).trim().length > 0
+  return inCodeBlock(selection) || getSelectedText(editor).trim().length > 0
 }
 
 function canConvertTextSelection(editor: Editor): boolean {
@@ -700,8 +701,8 @@ export function BubbleMenu({
 
   if (!show) return null
 
-  const { $from, $to } = editor.state.selection
-  const inCode = $from.sameParent($to) && $from.parent.type.name === 'codeBlock'
+  const { $from } = editor.state.selection
+  const inCode = inCodeBlock(editor.state.selection)
   const showBlockTypeConversion = canConvertTextSelection(editor)
   const activeHeading = HEADING_OPTIONS.find(({ level }) => isActive('heading', { level }))
   const activeBlockType = activeHeading ? String(activeHeading.level) : isActive('paragraph') ? 'paragraph' : undefined
@@ -871,6 +872,7 @@ export function BubbleMenu({
 
         {inCode ? (
           <>
+            {pluginsEnabled && <CodeLineMenu editor={editor} owner={pluginMenuOwner} />}
             <ToolbarButton title={t('controls.copySelection')} onClick={async () => {
               try {
                 await writeClipboardText(getSelectedText(editor))

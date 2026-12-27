@@ -34,7 +34,7 @@ const CjkMarks = Extension.create({
   },
 })
 
-export function editorExtensions(placeholderText: string | (() => string), shouldHighlight: () => boolean) {
+export function editorExtensions(placeholderText: string | (() => string), shouldHighlight: () => boolean, lineDecorations = false) {
   return [
     GitHubAlertBlockquoteEditor,
     StarterKit.configure({
@@ -73,6 +73,7 @@ export function editorExtensions(placeholderText: string | (() => string), shoul
       enableTabIndentation: true,
       tabSize: 2,
       shouldHighlight,
+      lineDecorations,
     }),
     ColorHighlight.configure({
       multicolor: true,

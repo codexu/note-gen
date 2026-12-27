@@ -471,6 +471,7 @@ function validateLocalization(manifest: PluginManifestV1): void {
     ]),
     ...(manifest.contributes.views ?? []).map((item) => item.title),
     ...getCodeBlockRenderers(manifest.resources).map(renderer => renderer.name),
+    manifest.resources?.codeLineDecorations?.[0]?.name,
   ].filter((value): value is string => typeof value === 'string')
 
   for (const text of texts) {
@@ -491,7 +492,19 @@ export function parsePluginManifest(value: unknown): PluginManifestV1 {
   }
 
   const manifest = result.data as PluginManifestV1
-  if (!manifest.entry && (!manifest.resources || !Object.values(manifest.resources).some(items => items.length) || manifest.activationEvents.length || Object.values(manifest.contributes).some(items => items.length) || Object.keys(manifest.permissions).some(key => key !== 'attachments.read') || (!manifest.resources.documentPreviews?.length && Object.keys(manifest.permissions).length))) {
+  const decoration = manifest.resources?.codeLineDecorations?.[0]
+  if (decoration) {
+    const setting = manifest.contributes.settings?.[0]
+    if (manifest.entry || manifest.platforms.length !== 1 || manifest.platforms[0] !== 'desktop'
+      || Object.keys(manifest.permissions).length || Object.keys(manifest.resources ?? {}).length !== 1
+      || manifest.contributes.settings?.length !== 1 || setting?.type !== 'select'
+      || setting.options.length !== decoration.styles.length
+      || decoration.styles.some((style, i) => setting.options[i].value !== style.id)) {
+      throw new PluginError('InvalidManifest', 'Line decorations require one matching select setting in a desktop resource package')
+    }
+  }
+  const runtime = Object.entries(manifest.contributes).some(([key, items]) => !(decoration && key === 'settings') && items.length)
+  if (!manifest.entry && (!manifest.resources || !Object.values(manifest.resources).some(items => items.length) || manifest.activationEvents.length || runtime || Object.keys(manifest.permissions).some(key => key !== 'attachments.read') || (!manifest.resources.documentPreviews?.length && Object.keys(manifest.permissions).length))) {
     throw new PluginError('InvalidManifest', 'A resource package must declare resources without runtime contributions')
   }
   if (manifest.resources?.documentPreviews?.length && !manifest.permissions['attachments.read']) throw new PluginError('InvalidManifest', 'Previews require attachments.read')
@@ -545,6 +558,7 @@ export function getManifestTranslationKeys(manifest: PluginManifestV1): string[]
     }
   }
   getCodeBlockRenderers(manifest.resources).forEach(renderer => add(renderer.name))
+  add(manifest.resources?.codeLineDecorations?.[0]?.name)
   return [...keys]
 }
 

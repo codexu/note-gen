@@ -21,6 +21,13 @@ import type {
   MarkdownToken,
 } from '@tiptap/core'
 
+// Keep the suffix verbatim, including VitePress's attached {lines} and
+// :line-numbers options. Only the language is sent to lowlight and plugins.
+function codeFenceAttributes(info: string) {
+  const language = /^[^\s{\[=:"']+(?=$|[\s{\[:])/.exec(info)?.[0] ?? ''
+  return { language: language || null, fenceMeta: info.slice(language.length) }
+}
+
 function longestMarkerRun(content: string, marker: '`' | '~') {
   let max = 0
   let current = 0
@@ -55,7 +62,7 @@ export function parseFencedCodeBlockToken(
 
   return helpers.createNode(
     'codeBlock',
-    { language: lang || null },
+    codeFenceAttributes(lang || ''),
     text ? [helpers.createTextNode(text)] : []
   )
 }
@@ -65,16 +72,19 @@ export function renderFencedCodeBlockNode(
   helpers: MarkdownRendererHelpers
 ) {
   const language = (node.attrs?.language as string | undefined) || ''
+  const meta = typeof node.attrs?.fenceMeta === 'string' ? node.attrs.fenceMeta : ''
+  const info = language && meta && !/^[\s{\[:]/.test(meta)
+    ? `${language} ${meta}` : language + meta
   const content = node.content ? helpers.renderChildren(node.content) : ''
 
   // Backtick fence info strings cannot contain backticks. Tilde fences do not
   // have that restriction, so use one when preserving such an info string.
-  const marker = language.includes('`') ? '~' : '`'
+  const marker = info.includes('`') ? '~' : '`'
   const fenceLength = Math.max(3, longestMarkerRun(content, marker) + 1)
   const fence = marker.repeat(fenceLength)
-  const openingFence = marker === '~' && language
-    ? `${fence} ${language}`
-    : `${fence}${language}`
+  const openingFence = marker === '~' && info
+    ? `${fence} ${info.trimStart()}`
+    : `${fence}${info}`
 
   return content
     ? `${openingFence}\n${content}\n${fence}`

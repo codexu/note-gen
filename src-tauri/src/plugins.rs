@@ -2082,13 +2082,14 @@ fn validate_locales(
             "Plugin defaultLocale and locales must be declared together",
         ));
     }
-    let renderer_names: Vec<&str> = manifest.resources.as_ref()
-        .and_then(|resources| resources.get("codeBlockRenderers"))
-        .and_then(Value::as_array).map(|renderers| renderers.iter()
-            .filter_map(|renderer| renderer.get("name").and_then(Value::as_str)).collect())
-        .unwrap_or_default();
+    let mut renderer_names = Vec::new();
+    for kind in ["codeBlockRenderers", "codeLineDecorations"] {
+        if let Some(items) = manifest.resources.as_ref().and_then(|r| r.get(kind)).and_then(Value::as_array) {
+            renderer_names.extend(items.iter().filter_map(|item| item["name"].as_str()));
+        }
+    }
     for name in &renderer_names {
-        validate_localized_text(name, "resources.codeBlockRenderers.name", 160)?;
+        validate_localized_text(name, "resources.codeBlock.name", 160)?;
     }
     if manifest.locales.is_empty() {
         if renderer_names.iter().any(|name| localization_key(name).is_some()) {
@@ -7492,7 +7493,8 @@ fn validate_resources(manifest: &PluginManifestV1, root: &Path, files: &BTreeMap
         if manifest.entry.is_empty() { return Err(invalid()); }
         return Ok(());
     };
-    let object = resource_object(resources, &["themes", "languages", "fileIcons", "documentPreviews", "embeddedViews", "codeBlockRenderers"])?;
+    let object = resource_object(resources, &["themes", "languages", "fileIcons", "documentPreviews", "embeddedViews", "codeBlockRenderers", "codeLineDecorations"])?;
+    let mut line_setting = false;
     let mut count = 0;
     for (kind, values) in object {
         let items = values.as_array().ok_or_else(invalid)?;
@@ -7506,6 +7508,33 @@ fn validate_resources(manifest: &PluginManifestV1, root: &Path, files: &BTreeMap
                 if !id.as_bytes()[0].is_ascii_alphanumeric() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) || !ids.insert(id) { return Err(invalid()); }
             }
             match kind.as_str() {
+                "codeLineDecorations" => {
+                    resource_object(item, &["id", "name", "styles", "bracedStyle", "shortcut"])?;
+                    let identifier = |id: &Value| resource_extension(id)
+                        && id.as_str().is_some_and(|s| s.as_bytes()[0].is_ascii_lowercase());
+                    if !manifest.entry.is_empty() || !manifest.permissions.is_empty()
+                        || manifest.platforms.len() != 1 || !manifest.platforms.contains(&PluginPlatform::Desktop)
+                        || object.len() != 1 || items.len() != 1 || !identifier(&item["id"])
+                        || item.get("shortcut").is_some_and(|v| v.as_str() != Some("toggleHighlight"))
+                        || manifest.contributes.settings.len() != 1 { return Err(invalid()); }
+                    let setting = &manifest.contributes.settings[0];
+                    let options = setting.options.as_ref().ok_or_else(invalid)?;
+                    let styles = item["styles"].as_array().ok_or_else(invalid)?;
+                    if setting.setting_type != "select" || !(1..=12).contains(&styles.len())
+                        || styles.len() != options.len() { return Err(invalid()); }
+                    let mut names = BTreeSet::new();
+                    for (style, option) in styles.iter().zip(options) {
+                        resource_object(style, &["id", "background"])?;
+                        let color = resource_text(&style["background"], 7)?;
+                        if !identifier(&style["id"]) || style["id"].as_str() != Some(option.value.as_str())
+                            || !names.insert(option.value.as_str()) || color.len() != 7 || !color.starts_with('#')
+                            || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()) { return Err(invalid()); }
+                    }
+                    if let Some(style) = item.get("bracedStyle") {
+                        if !names.contains(resource_text(style, 32)?) { return Err(invalid()); }
+                    }
+                    line_setting = true;
+                }
                 "themes" => {
                     resource_object(item, &["id", "name", "light", "dark"])?;
                     for mode in ["light", "dark"] {
@@ -7587,7 +7616,7 @@ fn validate_resources(manifest: &PluginManifestV1, root: &Path, files: &BTreeMap
     }
     if manifest.entry.is_empty() {
         if count == 0 || !manifest.activation_events.is_empty() || !manifest.contributes.commands.is_empty()
-            || !manifest.contributes.settings.is_empty() || !manifest.contributes.views.is_empty() || !manifest.contributes.menus.is_empty() || !manifest.contributes.status_bar.is_empty()
+            || (!line_setting && !manifest.contributes.settings.is_empty()) || !manifest.contributes.views.is_empty() || !manifest.contributes.menus.is_empty() || !manifest.contributes.status_bar.is_empty()
             || manifest.permissions.keys().any(|key| key != "attachments.read")
             || (resources.get("documentPreviews").and_then(Value::as_array).map(|x| x.is_empty()).unwrap_or(true) && !manifest.permissions.is_empty()) { return Err(invalid()); }
     }

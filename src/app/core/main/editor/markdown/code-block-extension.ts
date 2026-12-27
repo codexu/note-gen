@@ -2,10 +2,12 @@ import CodeBlock, { type CodeBlockOptions } from '@tiptap/extension-code-block'
 import { TextSelection } from '@tiptap/pm/state'
 import { createCodeBlockNodeView } from './code-block-node-view'
 import { createViewportLowlightPlugin } from './viewport-lowlight-plugin'
+import { codeLineDecorationPlugin } from './code-line-decorations'
 import { parseFencedCodeBlockToken, renderFencedCodeBlockNode } from './code-block-markdown'
 
 interface ViewportCodeBlockOptions extends CodeBlockOptions {
   shouldHighlight?: () => boolean
+  lineDecorations?: boolean
 }
 
 export const StableCodeBlockLowlight = CodeBlock.extend<ViewportCodeBlockOptions>({
@@ -18,6 +20,13 @@ export const StableCodeBlockLowlight = CodeBlock.extend<ViewportCodeBlockOptions
     return {
       ...parentOptions,
       shouldHighlight: undefined,
+    }
+  },
+
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      fenceMeta: { default: '', rendered: false, parseHTML: () => '' },
     }
   },
 
@@ -35,10 +44,12 @@ export const StableCodeBlockLowlight = CodeBlock.extend<ViewportCodeBlockOptions
 
     return [
       ...parentPlugins,
+      ...(this.options.lineDecorations ? [codeLineDecorationPlugin()] : []),
       createViewportLowlightPlugin({
         name: this.name,
         defaultLanguage: this.options.defaultLanguage,
         shouldHighlight: this.options.shouldHighlight,
+        lineDecorations: this.options.lineDecorations,
       }),
     ]
   },

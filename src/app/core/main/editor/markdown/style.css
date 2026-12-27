@@ -569,6 +569,31 @@
   font-size: 14px;
 }
 
+.tiptap-editor .ProseMirror .code-lines-highlighted {
+  --code-line-opacity: 58%;
+}
+
+.dark .tiptap-editor .ProseMirror .code-lines-highlighted {
+  --code-line-opacity: 19%;
+}
+
+.tiptap-editor .ProseMirror .code-lines-highlighted > pre > code {
+  display: block;
+  /* Preserve the pre's inline line boxes when switching to a block background. */
+  line-height: 1lh;
+  background-image: var(--code-lines-background);
+}
+
+.tiptap-editor .ProseMirror .code-lines-highlighted > pre:not([data-line-numbers]) > code {
+  min-width: 100%;
+  width: max-content;
+}
+
+.tiptap-editor .ProseMirror .code-lines-highlighted:has(.code-block-wrap-button[aria-pressed="true"]) > pre:not([data-line-numbers]) > code {
+  width: auto;
+  background-image: var(--wrapped-lines-background, none);
+}
+
 .tiptap-editor .ProseMirror .code-block-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -590,7 +615,17 @@
   border-radius: 6px;
 }
 
-.tiptap-editor .ProseMirror .code-block-toolbar > button:is(:hover, [aria-pressed="true"], [data-state="open"]) {
+/* Note loading temporarily sets editable=false without remounting node views. */
+.tiptap-editor .ProseMirror[contenteditable="false"] .code-block-toolbar > .code-line-highlight-button {
+  display: none;
+}
+
+.tiptap-editor .ProseMirror .code-block-toolbar > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tiptap-editor .ProseMirror .code-block-toolbar > button:enabled:is(:hover, [aria-pressed="true"], [data-state="open"]) {
   background: hsl(var(--accent));
   color: hsl(var(--accent-foreground));
 }

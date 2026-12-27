@@ -32,3 +32,5 @@ export function getCodeBlockRenderers(resources: unknown): CodeBlockRendererReso
     .refine(values => new Set(values.map(value => value.id)).size === values.length)
     .parse(resources.codeBlockRenderers)
 }
+
+export type { PluginCodeLineDecorationResource as CodeLineDecoration } from '@notegen/plugin-api'

@@ -4,6 +4,9 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { createLowlight } from 'lowlight'
 import { getEditorViewportRoot } from './viewport-activation'
 import { getCommonLowlight } from './code-block-languages'
+import { codeLineBackground } from './code-line-decorations'
+import { codeLineProvider, usePluginResources } from '@/lib/plugins/resources'
+import type { CodeLineDecoration } from '@/lib/plugins/code-block-contract'
 
 type Lowlight = ReturnType<typeof createLowlight>
 
@@ -123,12 +126,14 @@ function sameCodeBlocks(left: ViewportCodeBlock[], right: ViewportCodeBlock[]) {
 }
 
 function buildViewportDecorations({
+  lineRule,
   doc,
   blocks,
   lowlight,
   defaultLanguage,
   tokenCache,
 }: {
+  lineRule?: CodeLineDecoration
   doc: ProseMirrorNode
   blocks: ViewportCodeBlock[]
   lowlight: Lowlight
@@ -137,6 +142,13 @@ function buildViewportDecorations({
 }) {
   const decorations: Decoration[] = []
   for (const { node, pos } of blocks) {
+    const background = lineRule && codeLineBackground(node, lineRule)
+    if (background) {
+      decorations.push(Decoration.node(pos, pos + node.nodeSize, {
+        class: 'code-lines-highlighted',
+        style: `--code-lines-background: ${background}`,
+      }))
+    }
     let tokenFrom = pos + 1
 
     for (const token of getHighlightTokens({ node, lowlight, defaultLanguage, tokenCache })) {
@@ -216,7 +228,9 @@ export function createViewportLowlightPlugin({
   name,
   defaultLanguage,
   shouldHighlight,
+  lineDecorations,
 }: {
+  lineDecorations?: boolean
   name: string
   defaultLanguage?: string | null
   shouldHighlight?: () => boolean
@@ -250,6 +264,7 @@ export function createViewportLowlightPlugin({
       let hasPaintedBasicDocument = false
       let isDestroyed = false
       let isLoadingLowlight = false
+      let lineRule = lineDecorations ? codeLineProvider(usePluginResources.getState())?.codeLines : undefined
       let lastDoc: ProseMirrorNode | null = null
       let lastRange: ViewportRange | null = null
       const rootResizeObserver = typeof ResizeObserver === 'undefined'
@@ -313,6 +328,7 @@ export function createViewportLowlightPlugin({
         const prepared: ViewportLowlightState = {
           blocks,
           decorations: buildViewportDecorations({
+            lineRule,
             doc,
             blocks,
             lowlight,
@@ -350,6 +366,17 @@ export function createViewportLowlightPlugin({
         }, SCROLL_HIGHLIGHT_DELAY_MS)
       }
 
+      const unsubscribe = lineDecorations && usePluginResources.subscribe(state => {
+        const next = codeLineProvider(state)?.codeLines
+        if (next === lineRule || isDestroyed || editorView.isDestroyed) return
+        lineRule = next
+        lastDoc = null
+        // Invalidate existing backgrounds even when the document is unchanged.
+        editorView.dispatch(editorView.state.tr
+          .setMeta(pluginKey, { blocks: [], decorations: DecorationSet.empty })
+          .setMeta('addToHistory', false))
+        scheduleUpdate()
+      })
       window.addEventListener('resize', scheduleUpdate, { passive: true })
       // Let the basic document paint before adding token decorations.
       initialFrameId = requestAnimationFrame(() => {
@@ -371,6 +398,7 @@ export function createViewportLowlightPlugin({
         },
         destroy: () => {
           isDestroyed = true
+          if (unsubscribe) unsubscribe()
           if (frameId !== null) cancelAnimationFrame(frameId)
           if (initialFrameId !== null) cancelAnimationFrame(initialFrameId)
           clearScrollUpdate()

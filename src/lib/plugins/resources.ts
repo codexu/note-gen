@@ -6,8 +6,20 @@ import type { InstalledPlugin } from './internal-types'
 import { setPluginThemeBase } from '@/lib/theme-utils'
 import { registerPluginLanguages, unregisterPluginLanguages, validateLanguageOverrides } from '@/i18n/config'
 import { validateHostPluginResources } from './manifest'
+import type { CodeLineDecoration } from './code-block-contract'
 
-export interface RegisteredResources { plugin: InstalledPlugin; resources: PluginResources }
+export interface RegisteredResources {
+  plugin: InstalledPlugin
+  resources: PluginResources
+  codeLines?: CodeLineDecoration
+}
+
+// Only one provider may own a fence and its keyboard action. Overlapping
+// providers must never compete to rewrite the same metadata on text edits.
+export function codeLineProvider({ entries }: { entries: RegisteredResources[] }) {
+  const providers = entries.filter(entry => entry.codeLines)
+  return providers.length === 1 ? providers[0] : undefined
+}
 const THEME_KEY = 'plugin-theme'
 let preferencesListening = false
 function listenPreferences() {
@@ -49,6 +61,7 @@ export async function preparePluginResources(plugin: InstalledPlugin) {
   const resources = plugin.manifest.resources
   if (!resources) return () => () => undefined
   validateHostPluginResources(resources)
+  const codeLines = resources.codeLineDecorations?.[0]
   const languages: { locale: string; name: string; messages: AbstractIntlMessages }[] = []
   for (const language of resources.languages ?? []) {
     const bytes = await readPluginResource(plugin, language.messages)
@@ -62,7 +75,7 @@ export async function preparePluginResources(plugin: InstalledPlugin) {
     registerPluginLanguages(plugin.manifest.id, languages)
     usePluginResources.setState(state => ({
       selectedTheme: localStorage.getItem(THEME_KEY) ?? '',
-      entries: [...state.entries.filter(x => x.plugin.manifest.id !== plugin.manifest.id), { plugin, resources }].sort((a, b) => a.plugin.manifest.id.localeCompare(b.plugin.manifest.id)),
+      entries: [...state.entries.filter(x => x.plugin.manifest.id !== plugin.manifest.id), { plugin, resources, codeLines }].sort((a, b) => a.plugin.manifest.id.localeCompare(b.plugin.manifest.id)),
     }))
     iconCache.clear()
     applySelectedTheme()

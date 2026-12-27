@@ -7,6 +7,7 @@ import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tip
 import { createUploadPlaceholder, hasPendingEditorUploads, trackEditorRange, type UploadPreview } from './async-editor-operations'
 import { hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
 import { normalizeTextColor } from './color-marks'
+import { toggleCodeLineStyle } from './code-line-decorations'
 import Image from '@tiptap/extension-image'
 import type { SourceHistory } from './source-markdown-editor'
 import { useWritingModes } from './use-writing-modes'
@@ -778,8 +779,10 @@ export function TipTapEditor({
   const placeholderText = placeholder || t(enableSlashCommand ? 'placeholder' : 'writingPlaceholder')
   const placeholderRef = useRef(placeholderText)
   placeholderRef.current = placeholderText
-  const writingExtensions = useMemo(() =>
-    editorExtensions(() => placeholderRef.current, () => !isSourceViewRef.current), [])
+  const writingExtensions = useMemo(
+    () => editorExtensions(() => placeholderRef.current, () => !isSourceViewRef.current, exposeToPluginHost && !isMobile),
+    [exposeToPluginHost, isMobile],
+  )
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -3455,7 +3458,7 @@ export function TipTapEditor({
       toggleStrike: (targetEditor) => targetEditor.chain().focus().toggleStrike().run(),
       toggleUnderline: (targetEditor) => targetEditor.chain().focus().toggleUnderline().run(),
       toggleInlineCode: (targetEditor) => targetEditor.chain().focus().toggleCode().run(),
-      toggleHighlight: (targetEditor) => targetEditor.chain().focus().toggleHighlight().run(),
+      toggleHighlight: (targetEditor) => toggleCodeLineStyle(targetEditor) || targetEditor.chain().focus().toggleHighlight().run(),
       openLinkInput: () => {
         setOpenLinkInputSignal((value) => value + 1)
         return true

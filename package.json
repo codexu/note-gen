@@ -40,7 +40,7 @@
     "@json-render/react": "0.24.0",
     "@mozilla/readability": "^0.6.0",
     "@noble/hashes": "1.8.0",
-    "@notegen/plugin-api": "0.1.14",
+    "@notegen/plugin-api": "0.1.15",
     "@shadcn/react": "^0.3.1",
     "@streamdown/cjk": "^1.0.7",
     "@streamdown/math": "^1.1.0",
@@ -183,6 +183,7 @@
     },
     "overrides": {
       "@lezer/common": "1.5.2",
+      "@notegen/plugin-api@0.1.15": "file:vendor/notegen-plugin-api-0.1.15.tgz",
       "tauri-plugin-clipboard-api>@tauri-apps/api": "$@tauri-apps/api",
       "@tiptap/markdown>marked": "$marked",
       "tauri-plugin-clipboard-api>valibot": "1.6.0"

@@ -4,6 +4,9 @@ import type { Editor, NodeViewRendererProps } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { TextSelection } from '@tiptap/pm/state'
 import { CODE_BLOCK_LANGUAGE_OPTIONS, type CodeBlockLanguageOption } from './code-block-languages'
+import { codeLineBackground, supportsCodeLines } from './code-line-decorations'
+import { CodeLineButton } from './color-menu'
+import { codeLineProvider, usePluginResources } from '@/lib/plugins/resources'
 import { Check, ChevronDown, Copy, WrapText, SquareCode, ListOrdered, ChevronsDownUp, ChevronsUpDown, Expand, Shrink, CornerDownLeft } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { toast } from '@/hooks/use-toast'
@@ -134,6 +137,34 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
     }
     return () => { delete pre.dataset.lineNumbers }
   }, [codeText, element, numbered, sourceVisible])
+
+  const lineEntry = usePluginResources(codeLineProvider)
+  const lineRule = lineEntry && supportsCodeLines(editor) ? lineEntry.codeLines : undefined
+  // With soft wrapping, logical line numbers no longer equal visual rows.
+  // Measure only highlighted boundaries, after ProseMirror has updated its DOM.
+  useLayoutEffect(() => {
+    if (!wrap || !lineRule || !sourceVisible || collapsed || !node.attrs.fenceMeta) return
+    const pre = element.querySelector('pre')
+    const code = pre?.querySelector('code')
+    if (!pre || !code) return
+    const paint = () => {
+      if (editor.isDestroyed || !code.getClientRects().length) return
+      const pos = getPos()
+      if (typeof pos !== 'number' || editor.state.doc.nodeAt(pos) !== node) return
+      const top = editor.view.coordsAtPos(pos + 1).top
+      const background = codeLineBackground(node, lineRule, offset =>
+        `${editor.view.coordsAtPos(pos + 1 + offset).top - top}px`)
+      pre.style.setProperty('--wrapped-lines-background', background)
+    }
+    const frame = requestAnimationFrame(paint)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(paint)
+    observer?.observe(code)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+      pre.style.removeProperty('--wrapped-lines-background')
+    }
+  }, [collapsed, editor, element, getPos, node, sourceVisible, lineRule, wrap])
 
   useLayoutEffect(() => {
     element.classList.toggle('code-collapsed', collapsed && sourceVisible)
@@ -341,6 +372,9 @@ export function CodeBlockView({ editor, node, updateAttributes, getPos, element,
             </PopoverContent>
           </Popover>
           {!providers.length ? <CodeBlockPluginDiscovery language={language ?? ''} active compact /> : null}
+          {lineEntry && lineRule && !collapsed && (
+            <CodeLineButton editor={editor} node={node} getPos={getPos} entry={lineEntry} />
+          )}
           <button type="button" aria-expanded={!collapsed} title={t(collapsed ? 'expandCode' : 'foldCode')}
             aria-label={t(collapsed ? 'expandCode' : 'foldCode')} onClick={() => {
               if (!collapsed) editor.commands.blur()

@@ -6,6 +6,7 @@ settings:
 
 overrides:
   '@lezer/common': 1.5.2
+  '@notegen/plugin-api@0.1.15': file:vendor/notegen-plugin-api-0.1.15.tgz
   tauri-plugin-clipboard-api>@tauri-apps/api: 2.13.0
   '@tiptap/markdown>marked': 18.4.2
   tauri-plugin-clipboard-api>valibot: 1.6.0
@@ -72,8 +73,8 @@ importers:
         specifier: 1.8.0
         version: 1.8.0
       '@notegen/plugin-api':
-        specifier: 0.1.14
-        version: 0.1.14
+        specifier: file:vendor/notegen-plugin-api-0.1.15.tgz
+        version: file:vendor/notegen-plugin-api-0.1.15.tgz
       '@shadcn/react':
         specifier: ^0.3.1
         version: 0.3.1(@types/react@19.3.4)(react@19.3.1)
@@ -1642,8 +1643,9 @@ packages:
     resolution: {integrity: sha512-nn5ozdjYQpUCZlWGuxcJY/KpxkWQs4DcbMCmKojjyrYDEAGy4Ce19NN4v5MduafTwJlbKc99UA8YhSVqq9yPZA==}
     engines: {node: '>=12.4.0'}
 
-  '@notegen/plugin-api@0.1.14':
-    resolution: {integrity: sha512-bzGGGATGvy8Nv4Vl0MkqkRQy2qqX6m63h3UVbHOGgfaXpyXstBSJYIWASmDCPzzsB+3rYOM0McB2b46BSmuJtg==}
+  '@notegen/plugin-api@file:vendor/notegen-plugin-api-0.1.15.tgz':
+    resolution: {integrity: sha512-jFsQmOkzHb3EoCYdjMnOnZv7ZwX7w/zMPHLHefn9LIO58K3N/sudsPZgs5jmORedXPdTxRKx5j50Fm2dHjGb5A==, tarball: file:vendor/notegen-plugin-api-0.1.15.tgz}
+    version: 0.1.15
     engines: {node: '>=20'}
 
   '@opentelemetry/api@1.9.1':
@@ -8058,7 +8060,7 @@ snapshots:
 
   '@nolyfill/is-core-module@1.0.39': {}
 
-  '@notegen/plugin-api@0.1.14':
+  '@notegen/plugin-api@file:vendor/notegen-plugin-api-0.1.15.tgz':
     dependencies:
       yaml: 2.9.1
 

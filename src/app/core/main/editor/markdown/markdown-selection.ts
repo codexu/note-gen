@@ -73,7 +73,7 @@ function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent
 export function serializeMarkdownSelection(markdown: MarkdownManager, selection: Selection, slice: Slice): string {
   const selectionJson = slice.content.toJSON()
   if (selection.$from.parent.inlineContent && selection.$from.sameParent(selection.$to)) {
-    return isInlineCodeOnlySelection(slice) || isEmailAddressSelection(selection)
+    return selection.$from.parent.type.name === 'codeBlock' || isInlineCodeOnlySelection(slice) || isEmailAddressSelection(selection)
       ? slice.content.textBetween(0, slice.content.size, '\n')
       : markdown.renderNodes(selectionJson)
   }

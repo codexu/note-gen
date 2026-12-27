@@ -150,6 +150,13 @@ class CodeBlockNodeView extends NodeView<null> {
     return from < pos + this.node.nodeSize && to > pos
   }
 
+  stopEvent(event: Event) {
+    // Toolbar controls contain nested SVG/span targets that the default
+    // NodeView.stopEvent() does not recognize as interactive elements.
+    if (event.target instanceof Node && this.renderer?.element.contains(event.target)) return true
+    return super.stopEvent(event)
+  }
+
   update(node: ProseMirrorNode) {
     if (this.destroyed || node.type !== this.node.type) return false
     if (node === this.node) return true

@@ -1,3 +1,10 @@
+import structuredClonePolyfill from '@ungap/structured-clone'
+
+// Canvas templates clone their defaults as soon as the mobile layout is imported.
+if (typeof window.structuredClone !== 'function') {
+  window.structuredClone = <T>(value: T) => structuredClonePolyfill(value)
+}
+
 // Tauri proxies mobile pages but cannot proxy the HMR WebSocket that Next 16
 // waits for before hydration. Leave desktop and application sockets alone.
 if (process.env.NODE_ENV === 'development' && (

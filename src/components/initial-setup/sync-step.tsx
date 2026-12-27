@@ -20,6 +20,7 @@ import { getDefaultArticleAbsolutePath } from '@/lib/workspace'
 import useSettingStore, { flushChangedSyncableSettingsPersist } from '@/stores/setting'
 import useSyncStore from '@/stores/sync'
 import { showPlatformSwitchDetails, switchSyncPlatform, usePlatformSwitchStore } from '@/stores/sync-platform-switch'
+import { blocksPlatformSwitchWrites } from '@/lib/sync/platform-switch-status'
 import type { CloudFolderConfig, SyncProvider } from '@/types/sync'
 import { SetupOption } from './setup-option'
 import { SetupStepActions, type SetupStepProps } from './setup-step-actions'
@@ -68,7 +69,8 @@ export function SetupSyncStep({ onNext, onBack, onDefer, mobile, focused }: Setu
   const selected = mode === 'local' ? 'local'
     : provider === 'iCloud' || provider === 'oneDrive' ? 'cloudFolder' : provider
   const connected = useSyncStore(state => selected ? isSyncProviderConnected(selected, state) : false)
-  const pending = Boolean(switchingPlatform && (switchStep !== 'completed' || switchSkipped))
+  const pending = blocksPlatformSwitchWrites({ platform: switchingPlatform, step: switchStep })
+    || Boolean(switchingPlatform && switchStep === 'completed' && switchSkipped)
   const canResume = Boolean(switchingPlatform && switchStep === 'cancelled' && cancelledHidden)
   const locked = busy || pending
   const canDeferSelfHostedSetup = selected === 'selfHosted' && Boolean(pendingSetupProfileId) && !locked

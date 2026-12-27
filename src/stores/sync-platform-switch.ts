@@ -23,6 +23,7 @@ import { acquireActiveSwitchBackup, prunePlatformSwitchBackups } from '@/lib/syn
 import { settleSwitchBackupRecovery } from '@/lib/sync/platform-switch-journal'
 import { sanitizeSyncErrorMessage } from '@/lib/sync/remote-file'
 import { syncStaleError, withSyncStaleContext, type SyncStaleDetails } from '@/lib/sync/sync-stale-error'
+import { canReplaceTerminalPlatformSwitch } from '@/lib/sync/platform-switch-status'
 
 type SwitchStep = 'local' | 'currentRemote' | 'nextRemote' | 'review' | 'confirm' | 'preparing' | 'saving' | 'starting' | 'reconciling' | 'error' | 'cancelled' | 'completed'
 interface PlatformSwitchState {
@@ -347,7 +348,9 @@ async function clearCancelledPlatformSwitch(store: Store, recovery: PlatformSwit
     await store.save()
     pauseSyncEngine('selfHosted')
     reviewDecision = null
-    usePlatformSwitchStore.setState({ step: 'cancelled', failedStep: state.step, error: 'SYNC_SWITCH_CANCELLED', cancelRequested: false, cancelledHidden: true, mutated: true })
+    // Keep a partially applied cancellation visible; it needs an explicit
+    // rescan, skip, or backup restoration instead of silently disappearing.
+    usePlatformSwitchStore.setState({ step: 'cancelled', failedStep: state.step, error: 'SYNC_SWITCH_CANCELLED', cancelRequested: false, cancelledHidden: false, mutated: true })
     return false
   }
   // No content was changed, or workspace setup was fully undone. Only this
@@ -532,8 +535,16 @@ export async function switchSyncPlatform(platform: SyncPlatform, retry = false, 
   // cancellation, backup and recovery lifecycle.
   if (options.isActive?.() === false) return false
   if (retry && usePlatformSwitchStore.getState().platform !== platform) return false
-  const previousState = usePlatformSwitchStore.getState()
-  if (running || cancelling || dismissing || (!retry && previousState.platform && !(previousState.step === 'completed' && previousState.skipped))) return false
+  if (running || cancelling || dismissing) return false
+  let previousState = usePlatformSwitchStore.getState()
+  if (!retry && canReplaceTerminalPlatformSwitch(previousState)) {
+    // A failed or completed attempt without unresolved writes must not keep
+    // another provider locked out (for example after returning to OneDrive).
+    await dismissPlatformSwitch()
+    if (options.isActive?.() === false) return false
+    previousState = usePlatformSwitchStore.getState()
+  }
+  if (!retry && previousState.platform && !(previousState.step === 'completed' && previousState.skipped)) return false
   const restoreRemote = retry ? previousState.restoreRemote : Boolean(options.restoreRemote)
   if (restoreRemote && (platform === 'local' || platform === 'selfHosted' || workspaceSetup
     || platform !== useSettingStore.getState().primaryBackupMethod || (!retry && previousState.platform))) return false

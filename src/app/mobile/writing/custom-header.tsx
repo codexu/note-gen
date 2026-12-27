@@ -5,6 +5,7 @@ import { onForegroundIdle } from '../foreground'
 import { scrollListToTop, useMobileNavigation, useTabReselect } from '../components/mobile-navigation'
 import { getCurrentFolder } from '@/lib/path'
 import { useEventCallback } from 'usehooks-ts'
+import { memoize } from 'lodash-es'
 import type { MobileActionDrawerItem } from '../components/mobile-action-drawer'
 import { useShallow } from 'zustand/react/shallow'
 
@@ -181,7 +182,9 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
   const mutating = useRef(false)
 
   const [searchQuery, setSearchQuery] = useState('')
-  const [currentDir, setCurrentDir] = useState('')
+  const normalizedActivePath = normalizePath(activeFilePath)
+  const [openedDir, setCurrentDir] = useState<string | null>(null)
+  const currentDir = openedDir ?? (active ? parentPath(normalizedActivePath) : '')
   const offline = useSyncActivity(state => state.offline)
   const [folderLoading, setFolderLoading] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -228,8 +231,6 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     listRef, active && !selection && !globalResults && !pasting && !moving && !folderLoading, currentDir,
   )
 
-  const normalizedActivePath = normalizePath(activeFilePath)
-
   const currentDirLabel = useMemo(() => {
     if (!currentDir) return tMobile('root')
     return currentDir.split('/').pop() || currentDir
@@ -242,15 +243,23 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
   const currentFolderNode = useMemo(() => getNodeByPath(fileTree, currentDir, visibility),
     [fileTree, currentDir, visibility])
 
-  useEffect(() => {
-    if (!currentDir || !visibility.isPathHidden?.(currentDir)) return
-    let nextDir = parentPath(currentDir)
-    while (nextDir && !getNodeByPath(fileTree, nextDir, visibility)) nextDir = parentPath(nextDir)
-    setCurrentDir(nextDir)
+  // Keep the last browsed directory unless it has become hidden or was deleted.
+  let visibleDir = currentDir
+  if (visibleDir && visibility.isPathHidden?.(visibleDir)) {
+    do {
+      visibleDir = parentPath(visibleDir)
+    } while (visibleDir && !getNodeByPath(fileTree, visibleDir, visibility))
+  }
+  if (active && !showAssetsFolders) visibleDir = getVisibleDirectoryPath(visibleDir, assetsFolderName)
+  if (visibleDir !== currentDir) {
+    setCurrentDir(visibleDir)
     setSelection(null)
     setSearchQuery('')
     setWorkspaceSearch(false)
-  }, [currentDir, fileTree, visibility])
+  } else if (active && openedDir === null) {
+    setCurrentDir(currentDir)
+  }
+  if (!active && folderLoading) setFolderLoading(false)
 
   // A refresh starts a new metadata lifetime. Appending a page reuses it.
   const selectDirectory = useMemo(() => createDirectorySelector(
@@ -261,18 +270,10 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
   }, [selectDirectory, currentDir, currentFolderNode, fileTree])
 
   const transfers = useSyncActivity(state => state.files)
-  const syncStatus = useMemo(() => {
-    const cache = new Map<string, FileTreeSyncStatus>()
-    return (entry: BrowserEntry) => {
-      const cached = cache.get(entry.name)
-      if (cached) return cached
-      const node = nodes.get(entry.name)
-      if (!node) return 'local-only'
-      const status = resolveBranchSyncStatus(node, entry.relativePath, officialFileStatus, transfers)
-      cache.set(entry.name, status)
-      return status
-    }
-  }, [nodes, officialFileStatus, transfers])
+  const syncStatus = useMemo(() => memoize((entry: BrowserEntry): FileTreeSyncStatus => {
+    const node = nodes.get(entry.name)
+    return node ? resolveBranchSyncStatus(node, entry.relativePath, officialFileStatus, transfers) : 'local-only'
+  }), [nodes, officialFileStatus, transfers])
 
   const matchesEntry = useMemo(() => {
     if (!searchQuery.trim() || globalResults) return
@@ -490,24 +491,20 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     if (!active) {
       wasActiveRef.current = false
       navigating.current++
-      setFolderLoading(false)
       return
     }
     if (globalResults) return
-    if (wasActiveRef.current) {
-      if (mobilePage && mobilePage.directory !== currentDir && !initialRead
-        && !fileTreeLoading && !folderLoading && !isRefreshing && !failure) {
-        void readDirectory(currentDir)
-      }
-      return
-    }
-    wasActiveRef.current = true
-    const dir = initializedRef.current ? currentDir : parentPath(normalizedActivePath)
-    initializedRef.current = true
-    const initialDir = showAssetsFolders ? dir : getVisibleDirectoryPath(dir, assetsFolderName)
-    setCurrentDir(initialDir)
-    void readDirectory(initialDir)
-  }, [active, assetsFolderName, currentDir, normalizedActivePath, readDirectory, showAssetsFolders,
+    if (wasActiveRef.current && (!mobilePage || mobilePage.directory === currentDir || initialRead
+      || fileTreeLoading || folderLoading || isRefreshing || failure)) return
+
+    // Cancel the pending read if the user leaves or switches folders before the next frame.
+    const frame = requestAnimationFrame(() => {
+      wasActiveRef.current = true
+      initializedRef.current = true
+      void readDirectory(currentDir)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, currentDir, readDirectory,
     mobilePage, globalResults, initialRead, fileTreeLoading, folderLoading, isRefreshing, failure])
 
   useLayoutEffect(() => {
@@ -570,9 +567,7 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     setSelection(new Set(path ? [path] : []))
   }, [])
 
-  useEffect(() => {
-    if (!selection) setBeforeSelection(null)
-  }, [selection])
+  if (!selection && beforeSelection) setBeforeSelection(null)
 
   function handleBrowserBack() {
     if (selection) setSelection(null)
@@ -585,18 +580,6 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     else scrollListToTop(listRef.current)
   })
   useMobileBack(active && detailVisible && (!!selection || !!searchQuery) && !dragEntry, handleBrowserBack)
-
-  useEffect(() => {
-    if (!active || showAssetsFolders) return
-
-    const nextDir = getVisibleDirectoryPath(currentDir, assetsFolderName)
-    if (nextDir === currentDir) return
-
-    setCurrentDir(nextDir)
-    setSearchQuery('')
-    setSelection(null)
-    setWorkspaceSearch(false)
-  }, [active, assetsFolderName, currentDir, showAssetsFolders])
 
   const ensureLocalFolder = useCallback(async (dir: string) => {
     if (!dir) return
@@ -931,19 +914,19 @@ export function MobileFileBrowser({ active, detailVisible, preview: previewFiles
     }
   }, [mobilePage, fileTreeLoading, folderLoading, isRefreshing, dragEntry, failure, loadMore])
 
+  if (selectingAll && (!selection || failure || (!hasMore && !isBrowserRefreshing))) {
+    if (selection && !failure) setSelection(new Set(selectable.map(entry => entry.relativePath)))
+    setSelectingAll(false)
+  }
+
   // Continue across batches containing only hidden or non-matching files.
   useEffect(() => {
-    if (!selection || failure) setSelectingAll(false)
-    else if (selectingAll && !hasMore && !isBrowserRefreshing) {
-      setSelection(new Set(selectable.map(entry => entry.relativePath)))
-      setSelectingAll(false)
-    }
     if (!active || globalResults || !hasMore || fileTreeLoading || folderLoading || isRefreshing || failure || dragEntry) return
     if (waitingForInput || (visibleEntries.length && !selectingAll)) return
     const timer = window.setTimeout(() => void loadMore(), 0)
     return () => window.clearTimeout(timer)
-  }, [active, globalResults, hasMore, mobilePage, failure, dragEntry, fileTreeLoading, folderLoading, isRefreshing, isBrowserRefreshing, loadMore,
-    waitingForInput, selectable, selectingAll, selection, visibleEntries.length])
+  }, [active, globalResults, hasMore, mobilePage, failure, dragEntry, fileTreeLoading, folderLoading, isRefreshing, loadMore,
+    waitingForInput, selectingAll, visibleEntries.length])
 
   const allSelected = !hasMore && selected.length > 0 && selected.length === selectable.length
   const canTransfer = selected.length > 0 && selected.every(item => item.isLocale && !item.isSymlink)

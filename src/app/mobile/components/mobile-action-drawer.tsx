@@ -107,7 +107,8 @@ export function MobileActionDrawer({
       'aria-expanded': false,
       onClick: event => {
         trigger.props.onClick?.(event)
-        if (!event.defaultPrevented) changeOpen(true)
+        // No previous session or pending action exists before the first mount.
+        if (!event.defaultPrevented) setOpen(true)
       },
     })
   }

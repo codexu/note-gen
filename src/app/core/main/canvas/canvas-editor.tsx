@@ -433,6 +433,15 @@ function CanvasColorPalette({ label, colors, value, customLabel, customColor, on
   )
 }
 
+function MobileSelectionActions({ actions }: { actions: SelectionAction[] }) {
+  return actions.map(({ label, icon: Icon, onClick, disabled }) => (
+    <Button key={label} variant="ghost" className="min-w-0 justify-start" disabled={disabled} onClick={onClick}>
+      <Icon data-icon="inline-start" />
+      <span className="truncate">{label}</span>
+    </Button>
+  ))
+}
+
 function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: CanvasEditorProps) {
   const t = useTranslations('canvas')
   const { resolvedTheme } = useTheme()
@@ -1052,7 +1061,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       setWireSource(null)
       mobileHaptic('success')
     }
-  }, [edges, mobile, nodes, pushHistory, setEdges, t])
+  }, [edges, mobile, nodes, pushHistory, setEdges, setWireSource, t])
 
   const getSelectedSnapshot = useCallback((): CanvasSnapshot | null => {
     const selectedNodes = nodes.filter(node => node.selected)
@@ -1150,7 +1159,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     }
     if (!mobile) containerRef.current?.focus({ preventScroll: true })
     if (mobile || canvasInsertBehavior === 'select') setTool('select')
-  }, [canvasInsertBehavior, mobile, setTool])
+  }, [canvasInsertBehavior, mobile, setMobileInspectorOpen, setMulti, setTool, setToolPanel, setWireSource])
 
   const getNodeLabel = useCallback((nodeType: InsertableCanvasNodeType) => {
     const definition = CANVAS_SHAPE_DEFINITIONS.find(item => item.type === nodeType)
@@ -1201,7 +1210,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       }, current))
     }
     completeNodeInsertion()
-  }, [completeNodeInsertion, getNodeLabel, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes])
+  }, [completeNodeInsertion, getNodeLabel, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setLabelDraft, setNewText, setNodes])
 
   const addNode = useCallback((nodeType: InsertableCanvasNodeType) => {
     const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
@@ -1715,7 +1724,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setEditingEdgeId(selected.id)
     setEdgeLabelDraft(typeof selected.label === 'string' ? selected.label : '')
     setEdgeEditorOpen(true)
-  }, [edges, mobile, setEditingEdgeId, setEdgeLabelDraft, setEdgeEditorOpen])
+  }, [edges, mobile, setEditingEdgeId, setEdgeLabelDraft, setEdgeEditorOpen, setLabelDraft])
 
   const saveEdgeLabel = useCallback(() => {
     if (!editingEdgeId) return
@@ -1800,9 +1809,9 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setCustomComponents(next)
     if (!next.length) setToolPanel(null)
     localStorage.setItem(CUSTOM_COMPONENTS_KEY, JSON.stringify(next))
-  }, [customComponents, setCustomComponents])
+  }, [customComponents, setCustomComponents, setToolPanel])
 
-  const updateSelectedChartAppearance = useCallback((appearance: Partial<CanvasChartAppearance>) => {
+  function updateSelectedChartAppearance(appearance: Partial<CanvasChartAppearance>) {
     if (!selectedChartNode) return
     pushHistory()
     setNodes(current => current.map(node => (
@@ -1819,9 +1828,9 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           }
         : node
     )))
-  }, [pushHistory, selectedChartNode, setNodes])
+  }
 
-  const updateSelectedFreehandColor = useCallback((color: string) => {
+  function updateSelectedFreehandColor(color: string) {
     if (selectedFreehandNodes.length === 0) return
     pushHistory()
     setNodes(current => current.map(node => (
@@ -1829,7 +1838,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         ? { ...node, data: { ...node.data, color } }
         : node
     )))
-  }, [pushHistory, selectedFreehandNodes.length, setNodes])
+  }
 
   const updateSelectedNodeLayer = useCallback((action: 'front' | 'forward' | 'backward' | 'back') => {
     if (selectedNodeCount === 0) return
@@ -1867,9 +1876,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     })
   }, [pushHistory, selectedNodeCount, setNodes])
 
-  const updateSelectedFreehandWidth = useCallback((size: number, recordHistory = true) => {
+  function updateSelectedFreehandWidth(size: number) {
     if (selectedFreehandNodes.length === 0) return
-    if (recordHistory) pushHistory()
     setNodes(current => current.map(node => {
       if (!node.selected || node.type !== 'freehand') return node
       if (!Array.isArray(node.data.points) || node.data.points.length === 0) {
@@ -1907,7 +1915,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         },
       }
     }))
-  }, [pushHistory, selectedFreehandNodes.length, setNodes])
+  }
 
   if (useInputsChanged([selectedFreehandWidth, selectedOnlyFreehand], true)) {
     if (selectedOnlyFreehand) setSelectedStrokeWidth(selectedFreehandWidth)
@@ -2255,7 +2263,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         && point.y >= node.position.y - 8 && point.y <= node.position.y + height + 8) ids.add(node.id)
     }
     if (previous !== ids.size) setErasures(new Set(ids))
-  }, [nodes])
+  }, [nodes, setErasures])
 
   const handleDrawingPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!drawOverlayEnabled || !event.isPrimary) return
@@ -2334,7 +2342,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     drawingFlowPointsRef.current = []
     setPreviewPath('')
     endCanvasLocalInteraction(canvasId, 'drawing')
-  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setEdges, setNodes, tool, setDrawingPoints, setPreviewPath])
+  }, [activeBrushColor, activeBrushStyle, canvasId, pushHistory, setEdges, setNodes, tool, setDrawingPoints, setErasures, setPreviewPath])
 
   const persistViewport = useCallback((viewport: CanvasDocument['viewport']) => {
     if (!document || suppressViewportPersistRef.current || !isFiniteCanvasViewport(viewport)) return
@@ -2509,7 +2517,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const selectionToolsVisible = selectedCount > 0 && tool === 'select' && !previewSnapshot && !toolPanelOpen && !chartEditorOpen
   const showMinimap = isActive && viewportIsFinite && canvasMinimapVisible && nodes.length > 0
 
-  function renderSelectionTools() {
+  let selectionTools: React.ReactNode = null
+  if (document && isActive && viewportIsFinite && !isExporting && selectionToolsVisible && (!mobile || mobileInspectorOpen)) {
     const lockAction: SelectionAction = {
       label: t(selectedNodesAreLocked ? 'selection.unlock' : 'selection.lock'),
       icon: selectedNodesAreLocked ? Unlock : Lock,
@@ -2592,7 +2601,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
                   freehandWidthHistoryRef.current = true
                 }
                 setSelectedStrokeWidth(size)
-                updateSelectedFreehandWidth(size, false)
+                updateSelectedFreehandWidth(size)
               }}
               onValueCommit={() => {
                 freehandWidthHistoryRef.current = false
@@ -2754,17 +2763,16 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
 
     if (!mobile) {
       const panels = [...styles, ...commands]
-      const actions: SelectionAction[] = []
-      if (selectedImage) actions.push({ label: t('imageGeneration.edit'), icon: Sparkles, onClick: editImage })
       if (selectedNodeCount > 0) {
         panels.push({ label: t('more'), icon: Ellipsis, content: <SelectionCommands actions={moreActions} /> })
-        actions.push(lockAction, { label: t('contextMenu.duplicate'), icon: CopyPlus, onClick: duplicateSelection })
       }
-      if (!selectedNodesAreLocked || selectedEdgeCount > 0) {
-        actions.push({ label: t('contextMenu.delete'), icon: Trash2, onClick: deleteSelection })
-      }
+      const actions: SelectionAction[] = [
+        ...(selectedImage ? [{ label: t('imageGeneration.edit'), icon: Sparkles, onClick: editImage }] : []),
+        ...(selectedNodeCount > 0 ? [lockAction, { label: t('contextMenu.duplicate'), icon: CopyPlus, onClick: duplicateSelection }] : []),
+        ...(!selectedNodesAreLocked || selectedEdgeCount > 0 ? [{ label: t('contextMenu.delete'), icon: Trash2, onClick: deleteSelection }] : []),
+      ]
       const nodeIds = selectedNodes.map(node => node.id)
-      return (
+      selectionTools = (
         <CanvasSelectionBar
           key={JSON.stringify([canvasId, nodeIds, selectedEdges.map(edge => edge.id)])}
           nodeIds={nodeIds}
@@ -2774,61 +2782,56 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           actions={actions}
         />
       )
-    }
-
-    return (
-      <div className="absolute inset-x-3 bottom-2 z-10 mx-auto flex max-h-[min(55%,28rem)] max-w-md flex-col overflow-hidden rounded-xl border bg-background shadow-lg">
-        <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
-          <span className="truncate text-sm font-medium">{t(selectedNodeCount ? 'selection.tools' : 'edge.title')}</span>
-          <Button variant="ghost" size="icon-sm" aria-label={t('toolbox.close')} onClick={() => setMobileInspectorOpen(false)}>
-            <X data-icon="inline-start" />
-          </Button>
-        </div>
-        <Separator />
-        <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-          <div className="grid grid-cols-2 gap-1.5 p-2">
-            {selectedImage && (
-              <Button variant="outline" size="sm" className="col-span-2" onClick={editImage}>
-                <Sparkles data-icon="inline-start" />{t('imageGeneration.edit')}
-              </Button>
-            )}
-            {selectedNodeCount > 0 && [lockAction, ...moreActions].map(({ label, icon: Icon, onClick, disabled }) => (
-              <Button key={label} variant="ghost" className="min-w-0 justify-start" disabled={disabled} onClick={onClick}>
-                <Icon data-icon="inline-start" />
-                <span className="truncate">{label}</span>
-              </Button>
-            ))}
-            {commands.map(({ label, description, icon: Icon, content }) => (
-              <Popover key={label}>
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" className="col-span-2 justify-start">
-                    <Icon data-icon="inline-start" />{label}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" side="right" className="w-60">
-                  <PopoverHeader>
-                    <PopoverTitle>{label}</PopoverTitle>
-                    <PopoverDescription>{description}</PopoverDescription>
-                  </PopoverHeader>
-                  {content}
-                </PopoverContent>
-              </Popover>
-            ))}
+    } else {
+      selectionTools = (
+        <div className="absolute inset-x-3 bottom-2 z-10 mx-auto flex max-h-[min(55%,28rem)] max-w-md flex-col overflow-hidden rounded-xl border bg-background shadow-lg">
+          <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
+            <span className="truncate text-sm font-medium">{t(selectedNodeCount ? 'selection.tools' : 'edge.title')}</span>
+            <Button variant="ghost" size="icon-sm" aria-label={t('toolbox.close')} onClick={() => setMobileInspectorOpen(false)}>
+              <X data-icon="inline-start" />
+            </Button>
           </div>
-          {styles.length > 0 && (
-            <>
-              <Separator />
-              <section className="flex flex-col gap-3 p-3">
-                <h3 className="text-xs font-medium text-muted-foreground">
-                  {selectedOnlyFreehand || selectedChartNode ? styles[0].label : t('selection.style')}
-                </h3>
-                {styles.map(panel => <Fragment key={panel.label}>{panel.content}</Fragment>)}
-              </section>
-            </>
-          )}
-        </ScrollArea>
-      </div>
-    )
+          <Separator />
+          <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+            <div className="grid grid-cols-2 gap-1.5 p-2">
+              {selectedImage && (
+                <Button variant="outline" size="sm" className="col-span-2" onClick={editImage}>
+                  <Sparkles data-icon="inline-start" />{t('imageGeneration.edit')}
+                </Button>
+              )}
+              {selectedNodeCount > 0 && <MobileSelectionActions actions={[lockAction, ...moreActions]} />}
+              {commands.map(({ label, description, icon: Icon, content }) => (
+                <Popover key={label}>
+                  <PopoverTrigger asChild>
+                    <Button variant="ghost" className="col-span-2 justify-start">
+                      <Icon data-icon="inline-start" />{label}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" side="right" className="w-60">
+                    <PopoverHeader>
+                      <PopoverTitle>{label}</PopoverTitle>
+                      <PopoverDescription>{description}</PopoverDescription>
+                    </PopoverHeader>
+                    {content}
+                  </PopoverContent>
+                </Popover>
+              ))}
+            </div>
+            {styles.length > 0 && (
+              <>
+                <Separator />
+                <section className="flex flex-col gap-3 p-3">
+                  <h3 className="text-xs font-medium text-muted-foreground">
+                    {selectedOnlyFreehand || selectedChartNode ? styles[0].label : t('selection.style')}
+                  </h3>
+                  {styles.map(panel => <Fragment key={panel.label}>{panel.content}</Fragment>)}
+                </section>
+              </>
+            )}
+          </ScrollArea>
+        </div>
+      )
+    }
   }
 
   const showMobileBar = mobile && !previewSnapshot && !chartEditorOpen && !toolPanelOpen && !drawOverlayEnabled
@@ -3249,7 +3252,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </Popover>
         )}
 
-        {isActive && viewportIsFinite && !isExporting && selectionToolsVisible && (!mobile || mobileInspectorOpen) && renderSelectionTools()}
+        {selectionTools}
 
         {isDrawingTool && brushOpen && !toolPanelOpen && !chartEditorOpen && (
           <div className={cn(

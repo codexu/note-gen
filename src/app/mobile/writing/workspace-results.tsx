@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { FileText, FolderOpen } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -96,6 +97,12 @@ export function WorkspaceResults({ active, query, hiddenFolder, onOpen, onReveal
     if (active) resume.current?.()
   }, [active])
 
+  if (useInputsChanged([query, hiddenFolder, revision])) {
+    setFiles(null)
+    setFailed(false)
+    setHasMore(false)
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     // Suspend between native batches. A new query must also wake a hidden
@@ -110,9 +117,6 @@ export function WorkspaceResults({ active, query, hiddenFolder, onOpen, onReveal
       })
     })
     let busy = false
-    setFiles(null)
-    setFailed(false)
-    setHasMore(false)
     const load = async () => {
       if (busy || controller.signal.aborted) return
       busy = true

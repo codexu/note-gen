@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { MobileDrafts } from '@/app/core/main/chat/chat-input'
 import type { ReadingPositions } from '@/app/core/main/chat/use-mobile-chat-scroll'
 import useSettingStore from '@/stores/setting'
@@ -8,6 +8,19 @@ import { listTextSizes } from './text-size-context'
 
 type Session = { drafts: MobileDrafts, positions: ReadingPositions }
 const textSizeKey = 'notegen.mobile.chatTextSize'
+const subscribe = () => () => {}
+const defaultSize = () => 'sm'
+
+function readTextSize() {
+  try {
+    const saved = window.localStorage.getItem(textSizeKey)
+    if (saved && listTextSizes.has(saved)) return saved
+  } catch {
+    // Storage can be unavailable in a WebView.
+  }
+  return defaultSize()
+}
+
 const SessionContext = createContext<(Session & {
   textSize: string
   setTextSize: (size: string) => void
@@ -21,16 +34,10 @@ export function MobileChatSessionProvider({ children }: { children: ReactNode })
   if (state.workspace !== workspace) setState({ workspace, session: newSession() })
 
   // History can render before the shared settings store finishes loading.
-  // Read only the device's chat size before paint, independently of workspace changes.
-  const [textSize, setSize] = useState('sm')
-  useLayoutEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(textSizeKey)
-      if (saved && listTextSizes.has(saved)) setSize(saved)
-    } catch {
-      // Keep the default when WebView storage is unavailable.
-    }
-  }, [])
+  // Use the server default during hydration, then prefer the current session's choice.
+  const savedSize = useSyncExternalStore(subscribe, readTextSize, defaultSize)
+  const [sessionSize, setSize] = useState<string>()
+  const textSize = sessionSize ?? savedSize
 
   const value = useMemo(() => ({
     ...state.session,

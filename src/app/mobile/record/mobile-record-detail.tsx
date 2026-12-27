@@ -68,7 +68,15 @@ const RecordMarkdownEditor = dynamic(
 export function MobileRecordWorkspace({ markId, isActive }: MobileRecordWorkspaceProps) {
   const split = useMobileSplitView()
   const listRef = useRef<HTMLDivElement>(null)
-  const selectOnReturn = useRef<number | null>(null)
+  const pendingSelection = useRef<number | null>(null)
+  const selectOnReturn = useCallback((id: number) => {
+    pendingSelection.current = id
+  }, [])
+  const takePendingSelection = useCallback(() => {
+    const id = pendingSelection.current
+    pendingSelection.current = null
+    return id
+  }, [])
   const preview = !split && markId !== null
   const fromSearch = useMobileSearch(state => state.destination?.identity === resultIdentity('record', markId))
   const router = useRouter()
@@ -94,7 +102,7 @@ export function MobileRecordWorkspace({ markId, isActive }: MobileRecordWorkspac
         <div ref={listRef} className="isolate col-start-1 row-start-1 min-h-0 min-w-0"
           inert={preview} aria-hidden={preview}>
           <MobileRecordStream preview={preview} selectedId={split ? markId : null}
-            selectOnReturn={selectOnReturn} onOpenRecord={openRecord} />
+            takePendingSelection={takePendingSelection} onOpenRecord={openRecord} />
         </div>
       ) : null}
       {markId !== null ? (
@@ -119,7 +127,7 @@ function MobileRecordDetailScreen({ markId, isActive, split, fromSearch, listRef
   split: boolean
   fromSearch: boolean
   listRef: RefObject<HTMLDivElement | null>
-  selectOnReturn: RefObject<number | null>
+  selectOnReturn: (id: number) => void
   beforeBackRef: RefObject<BackGuard | null>
 }) {
   const t = useTranslations()
@@ -155,7 +163,7 @@ function MobileRecordDetailScreen({ markId, isActive, split, fromSearch, listRef
     const chat = useChatStore.getState()
     if (chat.mobileActiveContexts.markId === markId) chat.setMobileActiveContexts({ markId: null })
     if (restoreMobileSearch(searchIdentity, router)) return
-    if (selecting.current) selectOnReturn.current = markId
+    if (selecting.current) selectOnReturn(markId)
     router.replace('/mobile/record', { scroll: false })
   }, [markId, router, searchIdentity, selectOnReturn])
 

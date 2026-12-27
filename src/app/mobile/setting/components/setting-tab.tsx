@@ -46,8 +46,9 @@ const searchPaths: Partial<Record<BuiltinSettingSection, string[]>> = {
 }
 
 const icons = new Map(baseConfig.flatMap(item => 'anchor' in item ? [[item.anchor, item.icon] as const] : []))
-const queries = { profile: '', index: '', sidebar: '' }
-const expandedByMode = { profile: false, index: false, sidebar: false }
+type SettingsMode = 'profile' | 'index' | 'sidebar'
+const queries = new Map<SettingsMode, string>()
+const expandedModes = new Set<SettingsMode>()
 
 function collectSearchTerms(value: unknown): string[] {
   if (typeof value === 'string') return [value]
@@ -72,9 +73,9 @@ export function SettingTab({
   const t = useTranslations('settings')
   const narrow = useIsNarrowViewport()
   const mode = current ? 'sidebar' : fromIndex ? 'index' : 'profile'
-  const [query, setQuery] = useState(() => queries[mode])
+  const [query, setQuery] = useState(() => queries.get(mode) ?? '')
   const [showMore, setShowMore] = useState(() =>
-    expandedByMode[mode] || Boolean(current && !frequentPages.has(current))
+    expandedModes.has(mode) || Boolean(current && !frequentPages.has(current))
   )
   const nav = useRef<HTMLElement>(null)
   const search = query.trim().toLocaleLowerCase()
@@ -115,7 +116,8 @@ export function SettingTab({
   }, [current, searching])
 
   function changeExpanded(open: boolean) {
-    expandedByMode[mode] = open
+    if (open) expandedModes.add(mode)
+    else expandedModes.delete(mode)
     setShowMore(open)
   }
 
@@ -154,7 +156,7 @@ export function SettingTab({
           const offset = root.getBoundingClientRect().top - pane.getBoundingClientRect().top
           if (offset < 0 || (searchHost && value.trim())) pane.scrollTop += offset - 8
         }
-        queries[mode] = value
+        queries.set(mode, value)
         setQuery(value)
       }}
       placeholder={t('searchPlaceholder')}

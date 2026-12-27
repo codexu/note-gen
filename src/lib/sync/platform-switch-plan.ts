@@ -415,15 +415,15 @@ function excludeIgnoredFiles(snapshot: Snapshot, files?: RestoreFiles) {
 // item would delete its local copy. Keep its existing identity and references.
 function keepIgnoredItems(local: Snapshot, remote: Snapshot, files?: RestoreFiles) {
   if (!files?.ignored.size) return
-  for (const module of ['canvases', 'conversations'] as const) {
-    const ids = files.ignoredItems[module]
+  for (const moduleId of ['canvases', 'conversations'] as const) {
+    const ids = files.ignoredItems[moduleId]
     if (!ids.size) continue
-    const retained = local[module].filter(entry => ids.has(entry.id) && !entry.deleted)
-    remote[module] = [
-      ...remote[module].filter(entry => !ids.has(entry.id)),
+    const retained = local[moduleId].filter(entry => ids.has(entry.id) && !entry.deleted)
+    remote[moduleId] = [
+      ...remote[moduleId].filter(entry => !ids.has(entry.id)),
       ...retained.map(entry => ({ ...entry })),
     ]
-    if (module === 'conversations') {
+    if (moduleId === 'conversations') {
       const needed = new Set(retained.flatMap(entry => (entry.value as ConversationSyncItem).messages.map(message => message.tagId)))
       const present = new Set(remote.tags.map(entry => Number(entry.id)))
       for (const tag of local.tags) {

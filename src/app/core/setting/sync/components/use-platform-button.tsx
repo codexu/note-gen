@@ -39,13 +39,12 @@ export function UsePlatformButton({
   const isCurrent = primaryBackupMethod === platform
   const pendingLabel = step === 'cancelled' ? p('cancelled') : step === 'error' ? p('failed') : step === 'review' || step === 'confirm' ? p('waitingChoice') : p('working')
   const [check, setCheck] = useState<'idle' | 'checking' | 'failed'>('idle')
-  if (useInputsChanged([disabled]) && check === 'failed') setCheck('idle')
+  const platformChanged = useInputsChanged([platform])
+  const disabledChanged = useInputsChanged([disabled])
+  if (platformChanged || (disabledChanged && check === 'failed')) setCheck('idle')
   const checking = check === 'checking'
   const generation = useRef(0)
-  useEffect(() => {
-    setCheck('idle')
-    return () => { generation.current++ }
-  }, [platform])
+  useEffect(() => () => { generation.current++ }, [platform])
   const buttonRef = useRef<HTMLButtonElement>(null)
   const previousTarget = useRef(switchingPlatform)
   useEffect(() => {

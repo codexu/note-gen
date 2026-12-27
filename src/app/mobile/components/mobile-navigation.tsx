@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Store } from '@tauri-apps/plugin-store'
@@ -77,9 +78,13 @@ export function MobileNavigationProvider({ children }: { children: ReactNode }) 
     remember(committed)
   }, [active, committed, path, router])
 
-  useLayoutEffect(() => {
-    if (path.startsWith('/mobile/setting/pages')) return
+  const inSettings = path.startsWith('/mobile/setting/pages')
+  if (useInputsChanged([path, params.toString()]) && !inSettings && settingsPreview !== null) {
     setSettingsPreview(null)
+  }
+
+  useLayoutEffect(() => {
+    if (inSettings) return
     const origin = path + window.location.search
     sessionStorage.setItem('mobile-settings-origin', origin)
     if (sessionStorage.getItem('mobile-me-return-url') !== origin) {
@@ -87,7 +92,7 @@ export function MobileNavigationProvider({ children }: { children: ReactNode }) 
       sessionStorage.removeItem('mobile-me-restore-open')
       sessionStorage.removeItem('mobile-me-restore-open-instant')
     }
-  }, [path, params])
+  }, [inSettings, path, params])
 
   const select = useCallback((tab: MobileTab) => {
     if (tab === pending) return

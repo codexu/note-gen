@@ -35,11 +35,10 @@ export function AppLaunchProvider({ children }: { children: ReactNode }) {
   const ready = phase !== 'loading'
   const [hidden, setHidden] = useState(false)
 
+  if (!ready && hidden) setHidden(false)
+
   useLayoutEffect(() => {
-    if (!ready) {
-      setHidden(false)
-      return
-    }
+    if (!ready) return
     const timer = window.setTimeout(() => setHidden(true), 180)
     return () => window.clearTimeout(timer)
   }, [ready])

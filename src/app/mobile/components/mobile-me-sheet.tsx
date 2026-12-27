@@ -203,7 +203,7 @@ export function MobileMeSheet({ active = true, edgeEnabled = true }: { active?: 
     return () => window.clearTimeout(timer)
   }, [primaryBackupMethod, syncing])
 
-  function settle(expand: boolean, immediate = false, velocity = 0) {
+  const settle = useCallback((expand: boolean, immediate = false, velocity = 0) => {
     drag.current = null
     progress.stop()
     const target = expand ? 1 : 0
@@ -221,13 +221,13 @@ export function MobileMeSheet({ active = true, edgeEnabled = true }: { active?: 
       ...swipeTransition(target - progress.get(), velocity),
       onComplete: finish,
     })
-  }
+  }, [progress, reduceMotion])
 
-  function openSheet(instant = false) {
+  const openSheet = useCallback((instant = false) => {
     setInstantRestore(instant)
     setOpen(true)
     settle(true, instant)
-  }
+  }, [settle])
 
   function closeSheet() {
     settle(false)
@@ -243,9 +243,11 @@ export function MobileMeSheet({ active = true, edgeEnabled = true }: { active?: 
     window.sessionStorage.setItem(MOBILE_ME_RESTORE_OPEN_KEY, 'true')
   }
 
-  useLayoutEffect(() => {
+  const attachTrigger = useCallback((node: HTMLButtonElement | null) => {
+    trigger.current = node
+    if (!node) return
     if (!active || pathname.startsWith('/mobile/setting')) {
-      dismissSheet()
+      settle(false, true)
       return
     }
     // Restore the two surfaces before paint when returning from a detail.
@@ -256,7 +258,7 @@ export function MobileMeSheet({ active = true, edgeEnabled = true }: { active?: 
     sessionStorage.removeItem(MOBILE_ME_RESTORE_INSTANT_KEY)
     sessionStorage.removeItem('mobile-me-return-url')
     openSheet(instant)
-  }, [active, pathname])
+  }, [active, pathname, openSheet, settle])
 
   useLayoutEffect(() => () => progress.stop(), [progress])
 
@@ -309,7 +311,7 @@ export function MobileMeSheet({ active = true, edgeEnabled = true }: { active?: 
       <Sheet open={open} onOpenChange={next => next ? openSheet() : closeSheet()}>
         <SheetTrigger asChild>
           <Button
-            ref={trigger}
+            ref={attachTrigger}
             variant="ghost"
             size="icon"
             aria-label={[tNavigation("me"), syncLabel].filter(Boolean).join(' · ')}

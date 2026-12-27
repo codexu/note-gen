@@ -27,6 +27,23 @@ interface Props<T> {
 }
 
 const OVERSCAN = 8
+const useRowVirtualizer = useVirtualizer<HTMLElement, HTMLDivElement, RowKey>
+
+// The virtualizer mutates in place. Snapshot its display values on every render
+// so the list can memoize rows without caching a stale range or height.
+function useRowWindow(options: Parameters<typeof useRowVirtualizer>[0]) {
+  'use no memo'
+  const list = useRowVirtualizer(options)
+  const rows = list.getVirtualItems()
+  return {
+    list,
+    rows,
+    height: list.getTotalSize(),
+    scrolling: list.isScrolling,
+    first: list.range?.startIndex,
+    last: list.range?.endIndex,
+  }
+}
 
 // Range changes usually add one row. Keep the unchanged rows, including
 // their event handlers and expensive file/record renderers, out of that work.
@@ -83,7 +100,7 @@ export function MobileVirtualList<T>({
     return indexes
   }, [items, pinned, sectionStart])
 
-  const list = useVirtualizer<HTMLElement, HTMLDivElement, RowKey>({
+  const { list, rows, height, scrolling, first, last } = useRowWindow({
     count: items.length,
     getScrollElement: () => body.current?.parentElement ?? null,
     getItemKey: keyAt,
@@ -120,11 +137,6 @@ export function MobileVirtualList<T>({
     return () => observer.disconnect()
   }, [])
 
-  const rows = list.getVirtualItems()
-  const height = list.getTotalSize()
-  const scrolling = list.isScrolling
-  const first = list.range?.startIndex
-  const last = list.range?.endIndex
   useEffect(() => {
     if (inactive || scrolling || first == null || last == null || !onWindowChange) return
     return onWindowChange(Math.max(0, first - OVERSCAN), Math.min(items.length, last + OVERSCAN + 1))

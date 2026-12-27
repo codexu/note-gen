@@ -27,6 +27,7 @@ import { ChatSend, type ChatSendHandle } from "./chat-send"
 import { isLinkedFolder, LinkedResource, MarkdownFile, LinkedFolder } from "@/lib/files"
 import emitter, { type Events } from "@/lib/emitter"
 import { ChatToolsDrawer } from "@/app/mobile/chat/components/chat-tools-drawer"
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ImageAttachments, ImageAttachment } from "./image-attachments"
 import { Archive, ImageIcon, KeyboardOff, Play } from "lucide-react"
@@ -152,6 +153,14 @@ function WorkspaceComposer() {
   return <ChatInput key={key} drafts={drafts} />
 }
 
+function resizeComposer(textarea: HTMLTextAreaElement) {
+  // Preserve the visible lines while measuring a draft edited in the middle.
+  const scrollTop = textarea.scrollTop
+  textarea.style.height = 'auto'
+  textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`
+  if (scrollTop) textarea.scrollTop = scrollTop
+}
+
 export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: MobileDrafts }) {
   const mobileApp = !!drafts
   const [draft] = useState(() => {
@@ -171,7 +180,7 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
     setTextValue(value)
   }, [])
   const pluginDraftRef = useRef(text)
-  pluginDraftRef.current = text
+  React.useLayoutEffect(() => { pluginDraftRef.current = text }, [text])
   useEffect(() => registerPluginChatComposer(options => {
     const current = pluginDraftRef.current
     if (options.mode === 'replace' && current && !options.overwrite) throw new PluginError('Conflict', 'The chat draft is not empty')
@@ -242,7 +251,6 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
   const [lockedKeys, setLockedKeys] = useState<string[]>(draft?.locks ?? [])
   const [autoLinkRevision, setAutoLinkRevision] = useState(0)
   const lockedKeysRef = useRef(lockedKeys)
-  lockedKeysRef.current = lockedKeys
   const [lockedBrowserPages, setLockedBrowserPages] = useState<{
     id: string
     url: string
@@ -312,7 +320,10 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
   const [linkedResource, setLinkedResource] = useState<LinkedResource | null>(null)
   const autoLinkedResourceRef = useRef<LinkedResource | null>(null)
   const linkedResourceRef = useRef(linkedResource)
-  linkedResourceRef.current = linkedResource
+  React.useLayoutEffect(() => {
+    linkedResourceRef.current = linkedResource
+    lockedKeysRef.current = lockedKeys
+  }, [linkedResource, lockedKeys])
   const dismissedNotePathRef = useRef<string | null>(null)
   const [attachedImages, setAttachedImages] = useState<ImageAttachment[]>(draft?.images ?? [])
   const [fileAttachments, setFileAttachments] = useState<RuntimeChatAttachment[]>(draft?.files ?? [])
@@ -329,27 +340,26 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
   const [mentionedContexts, setMentionedContexts] = useState<(MentionedContext & { searchDraft?: string })[]>(draft?.mentions ?? [])
   const [pluginRefs, setPluginRefs] = useState<PluginReference[]>([])
   const [pluginSearch, setPluginSearch] = useState<{ provider: PluginService; cursor: number } | null>(null)
-  const refScope = JSON.stringify([workspacePath, currentConversationId, isTemporaryConversation])
-  useEffect(() => {
+  if (useInputsChanged([workspacePath, currentConversationId, isTemporaryConversation])) {
     setPluginSearch(null)
     setPluginRefs([])
-  }, [refScope])
+  }
   const searchDraft = JSON.stringify([workspacePath, currentConversationId, isTemporaryConversation, placeholderSequence])
-  useEffect(() => {
-    // A result explicitly added to one draft shouldn't follow a conversation switch.
+  // A result explicitly added to one draft shouldn't follow a conversation switch.
+  if (useInputsChanged([searchDraft, mentionedContexts], true)) {
     const expired = mentionedContexts.filter(context => context.searchDraft && context.searchDraft !== searchDraft)
-    if (!expired.length) return
-    const keys = new Set(expired.map(getMentionedContextKey))
-    setMentionedContexts(current => current.filter(context => !expired.includes(context)))
-    setLockedKeys(current => current.filter(key => !keys.has(key)))
-  }, [searchDraft, mentionedContexts])
+    if (expired.length) {
+      const keys = new Set(expired.map(getMentionedContextKey))
+      setMentionedContexts(mentionedContexts.filter(context => !expired.includes(context)))
+      setLockedKeys(current => current.filter(key => !keys.has(key)))
+    }
+  }
   const chatSendRef = useRef<ChatSendHandle | null>(null)
   const composerMenuRef = useRef<ChatComposerMenuHandle>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const isMobileDevice_ = isMobileDevice()
   const imageDragDepthRef = useRef(0)
-  const canvasPromptTypingTimers = useRef<number[]>([])
   const maxImageSizeLabel = formatFileSize(MAX_IMAGE_ATTACHMENT_SIZE_BYTES)
   const [lockedQuote, setLockedQuote] = useState<PendingQuote | null>(draft?.quote ?? null)
   // The composer key remains stable when the first send assigns a database ID.
@@ -550,20 +560,9 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
   }, [contextUsageLinkedResourceIsActiveFile, linkedResource])
 
   const composerValue = voiceActive && voicePreview?.base === text ? voicePreview.value : text
-  const resizeComposer = useCallback(() => {
-    const textarea = textareaRef.current
-    if (!textarea) return
-
-    // Preserve the visible lines while measuring a draft edited in the middle.
-    const scrollTop = textarea.scrollTop
-    textarea.style.height = 'auto'
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`
-    if (scrollTop) textarea.scrollTop = scrollTop
-  }, [])
-
   React.useLayoutEffect(() => {
-    resizeComposer()
-  }, [composerValue, resizeComposer])
+    if (textareaRef.current) resizeComposer(textareaRef.current)
+  }, [composerValue])
 
   useEffect(() => {
     const textarea = textareaRef.current
@@ -573,11 +572,11 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
     const observer = new ResizeObserver(() => {
       if (width === textarea.clientWidth) return
       width = textarea.clientWidth
-      resizeComposer()
+      resizeComposer(textarea)
     })
     observer.observe(textarea)
     return () => observer.disconnect()
-  }, [isMobile, resizeComposer])
+  }, [isMobile])
 
   function handleComposerTextChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
     const nextText = event.target.value
@@ -1469,8 +1468,6 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
       chatSendRef.current?.sendPrompt(prompt)
     })
     return () => {
-      canvasPromptTypingTimers.current.forEach((timerId) => window.clearTimeout(timerId))
-      canvasPromptTypingTimers.current = []
       emitter.off('revertChat')
       emitter.off('fileSelected')
       emitter.off('folderSelected')
@@ -1480,34 +1477,29 @@ export const ChatInput = React.memo(function ChatInput({ drafts }: { drafts?: Mo
     }
   }, [setPendingQuote, setText])
 
+  if (useInputsChanged([canvasPromptDraft, mobileApp], true) && canvasPromptDraft) {
+    setOnboardingDraft(null)
+    setTextValue(mobileApp ? canvasPromptDraft : '')
+  }
+
   useEffect(() => {
-    if (!canvasPromptDraft) {
-      return
-    }
+    if (!canvasPromptDraft) return
+    onboardingDraftRef.current = null
     if (mobileApp) {
-      setText(canvasPromptDraft)
       setCanvasPromptDraft(null)
       return
     }
 
-    canvasPromptTypingTimers.current.forEach((timerId) => window.clearTimeout(timerId))
-    canvasPromptTypingTimers.current = []
-    setText('')
-    setTimeout(() => {
-      textareaRef.current?.focus()
-    }, 50)
-
+    const focus = window.setTimeout(() => textareaRef.current?.focus(), 50)
     const frames = buildTypingFrames(canvasPromptDraft, 2)
-    frames.forEach((frame, index) => {
-      const timerId = window.setTimeout(() => {
-        setText(frame)
-        if (index === frames.length - 1) {
-          canvasPromptTypingTimers.current = []
-          setCanvasPromptDraft(null)
-        }
-      }, 160 + index * 42)
-      canvasPromptTypingTimers.current.push(timerId)
-    })
+    const timers = frames.map((frame, index) => window.setTimeout(() => {
+      setText(frame)
+      if (index === frames.length - 1) setCanvasPromptDraft(null)
+    }, 160 + index * 42))
+    return () => {
+      window.clearTimeout(focus)
+      timers.forEach(timer => window.clearTimeout(timer))
+    }
   }, [canvasPromptDraft, mobileApp, setCanvasPromptDraft, setText])
 
   // 生成文件的行号预览（用于 AI 对话）
@@ -2035,7 +2027,7 @@ ${previewLines.join('\n')}
           <ChatVoiceInput
             key={`${currentConversationId}-${isTemporaryConversation}`}
             disabled={!primaryModel || isComposing}
-            sendDisabled={pendingFolderAttachments > 0 || guidedSend !== undefined}
+            sendDisabled={pendingFolderAttachments > 0 || onboardingDraft !== null}
             onActiveChange={setVoiceActive}
             draft={text}
             onPreview={setVoicePreview}

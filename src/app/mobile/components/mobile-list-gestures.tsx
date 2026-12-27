@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -43,8 +44,9 @@ export function MobileListGestures({ list, identity, enabled, kind, busy, refres
   const latest = useRef({ busy, refresh, select, t })
   useLayoutEffect(() => { latest.current = { busy, refresh, select, t } })
 
+  if (useInputsChanged([enabled, kind, identity, list]) && failed) setFailed(false)
+
   useEffect(() => {
-    setFailed(false)
     const root = list.current
     if (!root || !enabled) return
     let disposed = false

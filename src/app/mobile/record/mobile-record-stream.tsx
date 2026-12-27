@@ -1,5 +1,6 @@
 'use client'
 
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { captureBackPreview } from '../components/back-preview'
 import { scrollListToTop, useTabReselect } from '../components/mobile-navigation'
 import { useEventCallback } from 'usehooks-ts'
@@ -70,11 +71,11 @@ function getMarkPreview(mark: Mark): string {
 interface MobileRecordStreamProps {
   preview: boolean
   selectedId: number | null
-  selectOnReturn: RefObject<number | null>
+  takePendingSelection: () => number | null
   onOpenRecord: (id: number) => void
 }
 
-export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpenRecord }: MobileRecordStreamProps) {
+export function MobileRecordStream({ preview, selectedId, takePendingSelection, onOpenRecord }: MobileRecordStreamProps) {
   const t = useTranslations()
   const trashRecords = useTrashRecords()
   const browsingDetail = selectedId != null
@@ -205,8 +206,10 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
   // Entering multi-select only needs a count. Fetch identities on explicit
   // select-all, or validate a small existing selection after filters change.
   const [resultTotal, setResultTotal] = useState<number>()
-  useEffect(() => {
+  if (useInputsChanged([multiMode, isFilterActive, preview, isRecordDataReady, current?.exactCount, query])) {
     setResultTotal(undefined)
+  }
+  useEffect(() => {
     if ((!multiMode && !isFilterActive) || preview || !isRecordDataReady) return
     let cancelled = false
     const selected = useMarkStore.getState().selectedMarkIds
@@ -294,9 +297,7 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
     }
   }
 
-  useEffect(() => {
-    if (!multiMode) setBeforeSelection(null)
-  }, [multiMode])
+  if (!multiMode && beforeSelection) setBeforeSelection(null)
 
   function selectRecord(id?: number) {
     if (!multiMode) setBeforeSelection(captureBackPreview(scrollContainerRef.current?.parentElement ?? null))
@@ -521,11 +522,10 @@ export function MobileRecordStream({ preview, selectedId, selectOnReturn, onOpen
   const onEdit = useEventCallback((id: number) => setDescriptionDialog({ id, open: true }))
 
   useLayoutEffect(() => {
-    if (preview || browsingDetail || selectOnReturn.current === null) return
-    const id = selectOnReturn.current
-    selectOnReturn.current = null
-    onSelect(id)
-  }, [preview, browsingDetail, selectOnReturn, onSelect])
+    if (preview || browsingDetail) return
+    const id = takePendingSelection()
+    if (id !== null) onSelect(id)
+  }, [preview, browsingDetail, takePendingSelection, onSelect])
 
   const content = (
     <div className={cn('flex h-full min-h-0 flex-col', browsingDetail && 'mobile-record-browser')}>

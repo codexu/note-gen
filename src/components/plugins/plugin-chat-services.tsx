@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Field, FieldLabel } from '@/components/ui/field'
+import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { usePluginStore } from '@/stores/plugins'
 import useChatStore from '@/stores/chat'
 import type { Chat } from '@/db/chats'
@@ -33,7 +34,10 @@ export function MessageServiceActions({ chat }: { chat: Chat }) {
   const busy = useChatStore(state => state.loading || state.agentState.isRunning)
   const actions = items.filter(item => item.kind === 'message' && currentService(item))
   const original = chat.content
-  useEffect(() => { setActive(undefined); setOpen(false) }, [chat.id, chat.conversationId, original])
+  if (useInputsChanged([chat.id, chat.conversationId, original])) {
+    setActive(undefined)
+    setOpen(false)
+  }
   const read = () => {
     const state = useChatStore.getState()
     const latest = state.chats.find(entry => entry.id === chat.id)

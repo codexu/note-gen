@@ -23,6 +23,7 @@ import PluginsSettingPage from '../plugins/page'
 import SyncPage from '../sync/page'
 import BackupPage from '../backup/page'
 import TemplatePage from '../template/page'
+import ImageGenerationPage from '../imageGeneration/page'
 import WebSearchSettingPage from '../webSearch/page'
 import { SettingTab } from './setting-tab'
 import { PluginSettingsPage } from '../plugins/plugin-settings-page'
@@ -37,6 +38,7 @@ const settingPages: Record<BuiltinSettingSection, ComponentType> = {
   backup: BackupPage,
   imageHosting: ImageHostingPage,
   ai: AiPage,
+  imageGeneration: ImageGenerationPage,
   webSearch: WebSearchSettingPage,
   rag: RagSettingPage,
   mcp: McpSettingPage,

@@ -33,7 +33,7 @@ import { AgentPanelWithRag } from './agent-panel-with-rag'
 import { CreatedConversations } from './created-conversations'
 import { groupScheduledMessages, ScheduledMessage } from './scheduled-message'
 import { previewEditorImage } from '@/stores/mobile-preview'
-import { ChatImages } from "./chat-images"
+import { ChatImages, GeneratedImages } from "./chat-images"
 import {
   buildChatImageContext,
   parseChatImageAnalyses,
@@ -956,6 +956,9 @@ const Message = React.memo(function Message({ chat, workspaceNotes, archived }: 
             )}
 
             <ChatThinking chat={chat} />
+            {(chat.agentHistory?.includes('image_generate') || agentState?.toolCalls.some(call => call.toolName === 'image_generate')) && (
+              <GeneratedImages history={chat.agentHistory} calls={agentState?.toolCalls} />
+            )}
             {hasCreatedConversation ? (
               <CreatedConversations
                 parentId={chat.conversationId}

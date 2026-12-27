@@ -318,6 +318,7 @@ export interface SlashCommandTranslations {
     taskList: string
     taskListDesc: string
     image: string
+    generateImage: string
     imageDesc: string
     file: string
     fileDesc: string
@@ -463,6 +464,7 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
       taskList: '任务列表',
       taskListDesc: '创建带复选框的任务列表',
       image: '图片',
+      generateImage: 'AI 生图',
       imageDesc: '插入本地图片或图床图片',
       file: '文件',
       fileDesc: '选择本地文件并插入链接',
@@ -632,6 +634,18 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
     },
 
     // 块级元素
+    {
+      id: 'generate-image',
+      title: tr.items.generateImage,
+      icon: <Sparkles className="size-4" />,
+      group: tr.groups.block,
+      searchTerms: ['generate-image', 'ai', 'image', 'shengtu', 'img'],
+      command: ({ editor, range }) => {
+        if (!/\.md$/i.test(getSlashCommandTarget(editor).path)) return
+        editor.chain().focus().deleteRange(range).run()
+        document.dispatchEvent(new CustomEvent('tiptap-generate-image', { detail: editor }))
+      },
+    },
     {
       title: tr.items.image,
       description: tr.items.imageDesc,
@@ -829,7 +843,9 @@ export const suggestionItems = (t?: SlashCommandTranslations, editor?: Editor): 
   ]
 
   const isMobileRecord = editor && !editor.isDestroyed && editor.view.dom.closest('[data-mobile-record-editor]')
-  return isMobileRecord ? items : [...directAiItems, ...items]
+  const blocks = editor && !editor.isDestroyed && !/\.md$/i.test(getSlashCommandTarget(editor).path)
+    ? items.filter(item => item.id !== 'generate-image') : items
+  return isMobileRecord ? blocks : [...directAiItems, ...blocks]
 }
 
 function findSlashMatch({ $position: $pos }: Trigger) {

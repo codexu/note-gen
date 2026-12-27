@@ -1,3 +1,4 @@
+import { defaultImagePreferences, normalizeImagePreferences, normalizeImageSize, type ImagePreferences, type ImageSize } from '@/lib/ai/image-preferences'
 import { Store } from '@tauri-apps/plugin-store'
 import { supportsSelfHostedSync } from '@/lib/check'
 import { emit } from '@tauri-apps/api/event'
@@ -192,6 +193,12 @@ interface SettingState extends EditorToggles {
   primaryModel: string
   setPrimaryModel: (primaryModel: string) => void
 
+  imagePreferences: ImagePreferences
+  setImagePreferences: (patch: Partial<ImagePreferences>) => void
+  imageGenerationModel: string
+  setImageGenerationModel: (id: string) => Promise<void>
+  imageGenerationSize: ImageSize
+  setImageGenerationSize: (size: ImageSize) => Promise<void>
   editorModel: string
   setEditorModel: (editorModel: string) => Promise<void>
 
@@ -643,6 +650,8 @@ async function persistChangedSettings(
 // Apply device restrictions in memory so restoring synced preferences on iOS
 // does not clear the model choices on the user's other devices.
 function applyDeviceModelPolicy(settings: Record<string, unknown>) {
+  if ('imagePreferences' in settings) settings.imagePreferences = normalizeImagePreferences(settings.imagePreferences)
+  if ('imageGenerationSize' in settings) settings.imageGenerationSize = normalizeImageSize(settings.imageGenerationSize)
   if (supportsNoteGenModels()) return
   const hiddenIds = new Set<string>()
   if (Array.isArray(settings.aiModelList)) {
@@ -657,7 +666,7 @@ function applyDeviceModelPolicy(settings: Record<string, unknown>) {
     settings.aiModelList = availableAiProviders(configs)
   }
   for (const field of ['currentAi', 'primaryModel', 'editorModel', 'placeholderModel', 'completionModel', 'markDescModel',
-    'commitModel', 'embeddingModel', 'rerankingModel', 'imageMethodModel', 'audioModel', 'sttModel', 'wikiModel']) {
+    'commitModel', 'embeddingModel', 'rerankingModel', 'imageGenerationModel', 'imageMethodModel', 'audioModel', 'sttModel', 'wikiModel']) {
     const selected = settings[field]
     if (isNoteGenModelSelection(selected) || (typeof selected === 'string' && hiddenIds.has(selected))) settings[field] = ''
   }
@@ -1124,6 +1133,25 @@ const useSettingStore = create<SettingState>((set, get) => ({
 
   primaryModel: '',
   setPrimaryModel: (primaryModel) => set({ primaryModel }),
+
+  imagePreferences: defaultImagePreferences,
+  setImagePreferences: patch => set(state => ({
+    imagePreferences: normalizeImagePreferences({ ...state.imagePreferences, ...patch }),
+  })),
+  imageGenerationModel: '',
+  setImageGenerationModel: async (imageGenerationModel) => {
+    set({ imageGenerationModel })
+    const store = await Store.load('store.json')
+    await store.set('imageGenerationModel', imageGenerationModel)
+    await store.save()
+  },
+  imageGenerationSize: 'auto',
+  setImageGenerationSize: async (imageGenerationSize) => {
+    set({ imageGenerationSize })
+    const store = await Store.load('store.json')
+    await store.set('imageGenerationSize', imageGenerationSize)
+    await store.save()
+  },
 
   editorModel: '',
   setEditorModel: async (editorModel) => {

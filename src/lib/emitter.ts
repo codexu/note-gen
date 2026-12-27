@@ -1,10 +1,17 @@
 import mitt from 'mitt'
+import type { SavedCanvasImage } from '@/lib/canvas/image'
 import type { Editor } from '@tiptap/core'
 import type { MarkdownFile } from '@/lib/files'
 import type { Mark } from '@/db/marks'
 import type { CanvasProject, CanvasDocument } from '@/types/canvas'
 import type { WikiRelatedFilesRequest } from '@/components/wiki/wiki-related-files'
 import type { MarkdownExportFormat } from '@/app/core/main/editor/markdown/markdown-export'
+
+export interface CanvasImageInsertion {
+  canvasId: string
+  images: SavedCanvasImage[]
+  nodeIds?: string[]
+}
 
 // 定义事件类型
 export interface OrganizeAnchor {
@@ -17,6 +24,12 @@ export interface OrganizeAnchor {
 }
 
 interface Events {
+  'editor-insert-generated-images': {
+    path: string
+    images: { src: string; relativeSrc: string; alt: string }[]
+    position: 'start' | 'cursor' | 'end'
+    inserted: boolean
+  };
   'editor-organize-anchor': (anchor: OrganizeAnchor) => void;
   'wiki-show-related-files': WikiRelatedFilesRequest;
   'workspace-file-changed': {
@@ -260,6 +273,7 @@ interface Events {
   'editor-can-undo-redo': { resolve: (can: { undo: boolean; redo: boolean }) => void };
   'editor-prepare-deactivate': { resolve: (canDeactivate: boolean) => void };
   'editor-undo-redo-changed': { undo: boolean; redo: boolean };
+  'canvas-insert-image': CanvasImageInsertion;
   'canvas-document-replace': { canvasId: string; document: CanvasDocument };
   'canvas-history-checkpoint': void;
   'canvas-undo': { canvasId: string };

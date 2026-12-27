@@ -105,7 +105,7 @@ function inferMimeType(name: string, fallback = 'image/png') {
   return fallback
 }
 
-async function readImageBlob(attachment: ChatImageAttachment) {
+export async function readImageBlob(attachment: ChatImageAttachment) {
   if (attachment.url.startsWith('data:image')) {
     return await fetch(attachment.url).then(response => response.blob())
   }

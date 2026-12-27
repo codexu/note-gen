@@ -1,3 +1,4 @@
+import { normalizeImagePreferences, normalizeImageSize } from '@/lib/ai/image-preferences'
 import { normalizeDictationMode, normalizeSpeechMode } from '@/lib/speech/preferences'
 import { filterSyncData, type SyncExclusionOptions } from '@/config/sync-exclusions'
 import { DEFAULT_EDITOR_CONTENT_WIDTH, normalizeEditorContentWidth, normalizeEditorLineHeight, normalizeEditorViewMode } from '@/lib/editor-layout-styles'
@@ -17,6 +18,7 @@ export function normalizeSettingsSnapshot(value: Record<string, unknown>, defaul
   result.editorContentWidth = normalizeEditorContentWidth(value.editorContentWidth
     ?? (value.centeredContent === true ? 'standard' : DEFAULT_EDITOR_CONTENT_WIDTH))
   const normalizers: Record<string, (value: unknown) => unknown> = {
+    imagePreferences: normalizeImagePreferences, imageGenerationSize: normalizeImageSize,
     dictationMode: normalizeDictationMode,
     textToSpeechMode: normalizeSpeechMode, speechToTextMode: normalizeSpeechMode,
     editorLineHeight: normalizeEditorLineHeight, editorViewMode: normalizeEditorViewMode,

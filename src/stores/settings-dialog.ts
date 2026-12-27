@@ -10,6 +10,7 @@ export type BuiltinSettingSection =
   | 'backup'
   | 'imageHosting'
   | 'ai'
+  | 'imageGeneration'
   | 'webSearch'
   | 'rag'
   | 'mcp'
@@ -40,6 +41,7 @@ export const settingSections: SettingSection[] = [
   'imageMethod',
   'audio',
   'ai',
+  'imageGeneration',
   'webSearch',
   'rag',
   'memories',

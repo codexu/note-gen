@@ -105,6 +105,35 @@ const TOOL_CONFIRMATION_DISPLAY: Record<string, ToolConfirmationDisplayConfig> =
     summaryFields: ['content'],
     contentFields: ['content'],
   },
+  canvas_insert_generated_image: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.canvas_insert_generated_image.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.canvas_insert_generated_image.description',
+  },
+  image_generate: {
+    titleKey: 'record.chat.input.agent.confirmation.tools.image_generate.title',
+    descriptionKey: 'record.chat.input.agent.confirmation.tools.image_generate.description',
+    summaryFields: ['model', 'target', 'size', 'prompt'],
+    contentFields: ['prompt'],
+    parameterLabels: {
+      model: 'canvas.imageGeneration.model',
+      count: 'settings.imageGeneration.count',
+      quality: 'settings.imageGeneration.quality',
+      background: 'settings.imageGeneration.background',
+      style: 'settings.imageGeneration.style',
+      format: 'settings.imageGeneration.format',
+      language: 'settings.imageGeneration.language',
+      resolution: 'settings.imageGeneration.resolution',
+      upload: 'settings.imageGeneration.upload',
+      enhance: 'settings.imageGeneration.enhance',
+      prefix: 'settings.imageGeneration.prefix',
+      negative: 'settings.imageGeneration.negative',
+      position: 'settings.imageGeneration.position',
+      references: 'canvas.imageGeneration.reference',
+      target: 'record.chat.input.agent.confirmation.tools.image_generate.target',
+      size: 'record.chat.input.agent.confirmation.tools.image_generate.size',
+      prompt: 'record.chat.input.agent.confirmation.tools.image_generate.prompt',
+    },
+  },
   canvas_apply_operations: {
     titleKey: 'record.chat.input.agent.confirmation.tools.canvas_apply_operations.title',
     descriptionKey: 'record.chat.input.agent.confirmation.tools.canvas_apply_operations.description',
@@ -259,9 +288,13 @@ export function formatConfirmationPreview(
 
   return {
     titleKey: config?.titleKey ?? 'record.chat.input.agent.confirmation.fallback.title',
-    descriptionKey: toolName === 'conversation_create' && params.mode === 'handoff'
-      ? 'record.chat.input.agent.confirmation.tools.conversation_create.handoff'
-      : config?.descriptionKey ?? 'record.chat.input.agent.confirmation.fallback.description',
+    descriptionKey: toolName === 'image_generate' && params.target === 'note'
+      ? 'record.chat.input.agent.confirmation.tools.image_generate.noteDescription'
+      : toolName === 'image_generate' && params.target === 'canvas'
+      ? 'record.chat.input.agent.confirmation.tools.image_generate.canvasDescription'
+      : toolName === 'conversation_create' && params.mode === 'handoff'
+        ? 'record.chat.input.agent.confirmation.tools.conversation_create.handoff'
+        : config?.descriptionKey ?? 'record.chat.input.agent.confirmation.fallback.description',
     fields: fieldNames.map((name) => ({
       name,
       labelKey: config?.parameterLabels?.[name]

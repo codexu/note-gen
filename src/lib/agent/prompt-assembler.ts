@@ -1,3 +1,4 @@
+import useSettingStore from '@/stores/setting'
 import { buildMcpAgentToolCatalog } from '@/lib/mcp/agent-tools'
 import {
   DEFAULT_SYSTEM_PROMPT,
@@ -341,6 +342,18 @@ export class AgentPromptAssembler {
       formatKnowledgeGuidance(tools),
       formatActiveFile(context),
       formatActiveCanvas(context),
+      tools.some(tool => tool.name === 'image_generate') ? [
+        '## Image generation',
+        'When the user asks to generate an image, illustration, photo or logo, call image_generate. Use canvas tools for editable diagrams and shapes.',
+        'Use target="auto" unless the user specifies chat preview, canvas or note. For a note cover choose note and position=start. When a requested destination is unavailable explain how to link it first. Do not edit the note separately.',
+        'For edits use references with exact image attachment IDs, selection for selected canvas images or last for the previous generated image. Never invent a reference. Only send references when requested. For multiple images provide count in one call.',
+        useSettingStore.getState().imagePreferences.useNote
+          ? 'For requested note illustrations, use the relevant linked note context to describe the scene. Avoid unrelated personal details.'
+          : 'Do not include note content in image prompts unless the user explicitly asks to use it.',
+        context.lastGeneratedImage && (context.activeCanvasId || context.activeFilePath)
+          ? 'To insert the last generated image without editing, use canvas_insert_generated_image. Do not pay to regenerate it.' : '',
+        'The app displays the image in chat automatically. Report the actual insertion result. Do not invent or embed links, redraw the image using nodes, or retry a paid generation without a user request.',
+      ].join('\n') : '',
       formatEditorSelection(context),
       formatQuote(context),
       formatAttachments(context),

@@ -81,6 +81,7 @@ export interface AgentContextSnapshot {
   conversationId?: number
   activeFilePath?: string
   activeCanvasId?: string
+  lastGeneratedImage?: import('./generated-images').GeneratedImage
   currentEditorState?: AgentEditorStateSnapshot
   userInput: string
   currentQuote?: AgentQuoteSnapshot
@@ -128,6 +129,7 @@ export interface AgentSkillSummary {
 }
 
 export interface AgentToolExecutionContext {
+  imageGeneration?: Awaited<ReturnType<typeof import('./tools/image-tools').prepareImageGeneration>>
   onTaskCleanup?: (cleanup: () => Promise<void>) => void
   skillCommand?: import('@/lib/skills/runtime').PreparedSkillCommand
   onProgress?: (message: string) => void
@@ -272,6 +274,7 @@ export interface AgentRuntimeInput {
   activeFilePath?: string
   activeEditorOnly?: boolean
   activeCanvasId?: string
+  lastGeneratedImage?: import('./generated-images').GeneratedImage
   currentEditorState?: AgentEditorStateSnapshot
   currentQuote?: AgentQuoteSnapshot
   availableSkills?: AgentSkillSummary[]

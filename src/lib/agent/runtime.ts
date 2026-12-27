@@ -1,3 +1,4 @@
+import useSettingStore from '@/stores/setting'
 import { buildEditorTextEdits, EDITOR_EDIT_SKIPPED, EditorEditSkipped } from './editor-adapter'
 import type OpenAI from 'openai'
 import { takeToolDisplayTitle } from './tool-display'
@@ -11,6 +12,7 @@ import { memoryContextService } from '@/lib/context/loader'
 import { AgentRecoveryManager } from './recovery-manager'
 import { PendingMessageQueue } from './pending-message-queue'
 import { createAgentId, AgentTraceRecorder } from './trace-recorder'
+import { missingImageModel, prepareImageGeneration } from './tools/image-tools'
 import { agentToolRegistry, buildEditorApprovalPreview, hasFileEditPreview, validateEditApprovalPreview, LOADED_SKILL_TOOL_NAMES } from './tool-registry'
 import { skillManager } from '@/lib/skills'
 import { checkIsTauri, isMobileDevice } from '@/lib/check'
@@ -76,12 +78,12 @@ async function executeAgentTool(
   requestUserInteraction?: AgentToolExecutionContext['requestUserInteraction'],
   startConversationTask?: AgentToolExecutionContext['startConversationTask'],
   aiConfig?: AgentToolExecutionContext['aiConfig'],
-  skillExecution?: Pick<AgentToolExecutionContext, 'skillCommand' | 'onProgress' | 'onTaskCleanup'>,
+  executionOptions?: Pick<AgentToolExecutionContext, 'imageGeneration' | 'skillCommand' | 'onProgress' | 'onTaskCleanup'>,
 ): Promise<AgentToolResult> {
   try {
     return await tool.execute(args, {
       runId, signal, context, requestUserQuestion, requestUserInteraction, workspaceIdentity, startConversationTask,
-      ...skillExecution,
+      ...executionOptions,
       // Keep provider credentials out of tool arguments, traces and third-party tools.
       aiConfig: tool.name === 'web_search' && !tool.mcp ? aiConfig : undefined,
     })
@@ -701,12 +703,19 @@ function selectToolsForContext(
     selectedTools = selectedTools.filter((tool) => tool.category !== 'canvas')
   }
 
+  if (!useSettingStore.getState().imagePreferences.agent) {
+    selectedTools = selectedTools.filter(tool => tool.name !== 'image_generate')
+  }
+  if (!context.lastGeneratedImage || !context.activeCanvasId && !context.activeFilePath) {
+    selectedTools = selectedTools.filter(tool => tool.name !== 'canvas_insert_generated_image')
+  }
+
   if (!context.attachments?.length) {
     selectedTools = selectedTools.filter((tool) => tool.category !== 'attachment')
   }
 
   if (!context.imageAttachments?.length) {
-    selectedTools = selectedTools.filter((tool) => tool.category !== 'image')
+    selectedTools = selectedTools.filter((tool) => tool.name !== 'image_inspect')
   }
 
   return selectedTools
@@ -813,6 +822,7 @@ export class AgentRuntime {
       conversationId: input.conversationId,
       activeFilePath: input.activeFilePath,
       activeCanvasId: input.activeCanvasId,
+      lastGeneratedImage: input.lastGeneratedImage,
       currentEditorState: input.currentEditorState,
       userInput: input.userInput,
       currentQuote: input.currentQuote,
@@ -975,7 +985,7 @@ export class AgentRuntime {
     const executeToolWithBudget = async (
       tool: AgentTool,
       args: Record<string, unknown>,
-      skillExecution?: Pick<AgentToolExecutionContext, 'skillCommand' | 'onProgress'>,
+      executionOptions?: Pick<AgentToolExecutionContext, 'imageGeneration' | 'skillCommand' | 'onProgress'>,
     ): Promise<AgentToolResult> => {
       await assertRunContext()
       if (tool.name === 'web_search') {
@@ -1058,7 +1068,7 @@ export class AgentRuntime {
         aiConfig,
         tool.name === 'skill_prepare_inputs'
           ? { onTaskCleanup: cleanup => taskCleanup.push(cleanup) }
-          : skillExecution,
+          : executionOptions,
       )
       // Do not discard a completed write if the workspace changed while it ran.
       // The caller records its outcome before checking the workspace again.
@@ -2245,7 +2255,21 @@ export class AgentRuntime {
             return completeFinalResponse(approvalPreview
               ? '改动未应用，可以在对话中查看拟议差异。' : '改动未应用，原有内容保持不变。')
           }
-          if (requiresApproval) {
+          // Pin the actual provider and size before approval. Only public labels
+          // belong in the preview, never the provider's credentials or headers.
+          const imageGeneration = tool.name === 'image_generate' && !tool.mcp
+            ? await prepareImageGeneration(args, context)
+            : undefined
+          if (tool.name === 'image_generate' && !tool.mcp && !imageGeneration) {
+            toolCall.status = 'error'
+            toolCall.result = toolResultToLegacy(missingImageModel)
+            callbacks.onToolCall?.(toolCall)
+            appendToolResult(toolUse.id, toolName, args, missingImageModel)
+            continue
+          }
+          const confirmGeneration = imageGeneration && (imageGeneration.preferences.confirm ||
+            imageGeneration.target === 'note' && imageGeneration.preferences.note === 'ask')
+          if (requiresApproval || confirmGeneration) {
             callbacks.onStatus?.('waiting_approval')
             agentDebugLog('approval_request', {
               runId,
@@ -2273,7 +2297,20 @@ export class AgentRuntime {
               : await callbacks.requestConfirmation?.(
                   tool.name,
                   args,
-                  approvalPreview ?? { previewParams: args, canApproveSkillTask: Boolean(skillTaskKey) }
+                  approvalPreview ?? {
+                    previewParams: imageGeneration ? {
+                      ...args,
+                      model: imageGeneration.selected.provider.title + ' · ' + imageGeneration.selected.model,
+                      target: imageGeneration.target,
+                      count: imageGeneration.count,
+                      size: imageGeneration.dimensions,
+                      ...(imageGeneration.preferences.upload && { upload: true }),
+                      ...(imageGeneration.preferences.enhance && { enhance: true }),
+                      ...(imageGeneration.preferences.prefix && { prefix: imageGeneration.preferences.prefix }),
+                      ...(imageGeneration.preferences.negative && { negative: imageGeneration.preferences.negative }),
+                    } : args,
+                    canApproveSkillTask: Boolean(skillTaskKey),
+                  }
                 )
 
             agentDebugLog('approval_result', {
@@ -2444,7 +2481,7 @@ export class AgentRuntime {
                   '本轮已经读取过相同的编辑器状态，请直接使用此前返回的内容，不要再次读取。',
                 ].join('\n\n'),
               }
-            : await executeToolWithBudget(tool, args, skillCommand ? {
+            : await executeToolWithBudget(tool, args, imageGeneration ? { imageGeneration } : skillCommand ? {
                 skillCommand,
                 onProgress: message => {
                   if (this.stopped || toolCall.status !== 'running') return

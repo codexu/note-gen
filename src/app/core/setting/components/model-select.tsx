@@ -122,6 +122,8 @@ export function ModelSelect({
   // 获取需要过滤的模型类型
   function getTargetModelType(modelKey: string): string {
     switch (modelKey) {
+      case 'imageGeneration':
+        return 'image'
       case 'embedding':
         return 'embedding'
       case 'reranking':

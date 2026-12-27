@@ -15,7 +15,7 @@ import { mobileHaptic } from '@/lib/mobile-haptics'
 const sections: { group: SettingNavigationGroup; pages: BuiltinSettingSection[] }[] = [
   { group: 'basic', pages: ['general', 'editor', 'record', 'canvas', 'imageMethod', 'audio'] },
   { group: 'data', pages: ['sync', 'file', 'imageHosting'] },
-  { group: 'ai', pages: ['ai', 'webSearch', 'rag', 'memories', 'prompt'] },
+  { group: 'ai', pages: ['ai', 'imageGeneration', 'webSearch', 'rag', 'memories', 'prompt'] },
   { group: 'extensions', pages: ['template', 'skills', 'mcp'] },
 ]
 const frequentPages: ReadonlySet<string> = new Set<BuiltinSettingSection>(['general', 'editor', 'record', 'audio', 'sync', 'file', 'ai'])

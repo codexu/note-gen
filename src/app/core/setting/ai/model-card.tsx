@@ -1,4 +1,7 @@
 'use client'
+import { imageApis, type ImageApi } from '@/lib/ai/image-preferences'
+import { Textarea } from '@/components/ui/textarea'
+import { ImageConnectionButton } from '../components/image-connection-button'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
 import { NoteGenModelLabel } from '@/components/notegen-model-label'
 import { Button } from "@/components/ui/button"
@@ -31,6 +34,7 @@ import {
   ChevronDown,
   CircleCheck,
   CircleX,
+  ImagePlus,
   ListOrdered,
   LoaderCircle,
   MessageSquare,
@@ -73,6 +77,7 @@ const modelTypeOptions: Array<{
   icon: LucideIcon
 }> = [
   { value: 'chat', icon: MessageSquare },
+  { value: 'image', icon: ImagePlus },
   { value: 'tts', icon: Volume2 },
   { value: 'stt', icon: Mic },
   { value: 'embedding', icon: ChartScatter },
@@ -90,17 +95,18 @@ export default function ModelCard({
   onDelete,
 }: ModelCardProps) {
   const t = useTranslations('settings.ai')
+  const images = useTranslations('settings.ai.imageTests')
   const tc = useTranslations('common')
   const [checkState, setCheckState] = useState<'ok' | 'error' | 'checking' | 'init'>('init')
   const abortControllerRef = useRef<AbortController | null>(null)
 
-  if (useInputsChanged([modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders])) {
+  if (useInputsChanged([modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders, aiConfig.proxyMode, aiConfig.proxyURL])) {
     setCheckState('init')
   }
 
   useEffect(() => {
     return () => abortControllerRef.current?.abort()
-  }, [modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders])
+  }, [modelConfig, aiConfig.baseURL, aiConfig.apiKey, aiConfig.customHeaders, aiConfig.proxyMode, aiConfig.proxyURL])
 
   const handleCheck = async () => {
     // 取消之前的请求
@@ -109,10 +115,11 @@ export default function ModelCard({
     }
     
     setCheckState('checking')
-    abortControllerRef.current = new AbortController()
-    
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    const { signal } = controller
+
     try {
-      const { signal } = abortControllerRef.current
       const aiStatus = await checkModelStatus(modelConfig, aiConfig, signal)
       if (signal.aborted) return
       if (aiStatus) {
@@ -124,10 +131,11 @@ export default function ModelCard({
         setCheckState('error')
       }
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        return
-      }
+      if (signal.aborted) return
       setCheckState('error')
+      toast({ description: error instanceof Error ? error.message : t('connectionFailed'), variant: 'destructive' })
+    } finally {
+      if (abortControllerRef.current === controller) abortControllerRef.current = null
     }
   }
 
@@ -221,6 +229,20 @@ export default function ModelCard({
     }
   }
 
+  const checkButton = modelConfig.modelType === 'image' ? (
+    <ImageConnectionButton provider={aiConfig} model={modelConfig.model} api={modelConfig.imageApi} workflow={modelConfig.imageWorkflow} />
+  ) : (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={handleCheck}
+      disabled={!modelConfig.model?.trim() || !aiConfig.baseURL?.trim() || checkState === 'checking'}
+    >
+      {renderCheckIcon()}
+      {t('checkConnection')}
+    </Button>
+  )
+
   return (
     <Collapsible open={open} onOpenChange={onOpenChange}>
       <Card size="sm">
@@ -254,15 +276,7 @@ export default function ModelCard({
                 {t(`modelType.${modelConfig.modelType}`)}
               </Badge>
               <ButtonGroup>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCheck}
-                  disabled={!modelConfig.model || checkState === 'checking'}
-                >
-                  {renderCheckIcon()}
-                  {t('checkConnection')}
-                </Button>
+                {checkButton}
                 <Button
                   variant="outline"
                   size="icon-sm"
@@ -290,15 +304,7 @@ export default function ModelCard({
               onClick={(event) => event.stopPropagation()}
             >
               <ButtonGroup>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCheck}
-                  disabled={!modelConfig.model || checkState === 'checking'}
-                >
-                  {renderCheckIcon()}
-                  {t('checkConnection')}
-                </Button>
+                {checkButton}
                 <Button
                   variant="outline"
                   size="icon-sm"
@@ -354,7 +360,7 @@ export default function ModelCard({
                     value={modelConfig.modelType}
                     onValueChange={(value) => onUpdate(modelConfig.id, 'modelType', value as ModelType)}
                   >
-                    <TabsList className="grid h-8 w-full grid-cols-5">
+                    <TabsList className="grid h-8 w-full grid-cols-6">
                       {modelTypeOptions.map(({ value, icon: Icon }) => (
                         <TabsTrigger
                           key={value}
@@ -370,6 +376,24 @@ export default function ModelCard({
                   </Tabs>
                 )}
               </Field>
+
+              {modelConfig.modelType === 'image' && (
+                <Field>
+                  <FieldLabel>{images('api')}</FieldLabel>
+                  <ResponsiveSelect title={images('api')} value={modelConfig.imageApi ?? 'auto'}
+                    onValueChange={value => onUpdate(modelConfig.id, 'imageApi', value as ImageApi)}
+                    options={imageApis.map(value => ({ value, label: images('apis.' + value) }))} />
+                  {modelConfig.imageApi === 'comfy' ? (
+                    <>
+                      <FieldDescription>{images('workflow')}</FieldDescription>
+                      <code className="text-xs text-muted-foreground">{'{{prompt}} · {{negative}} · {{width}} · {{height}} · {{seed}} · {{image}}'}</code>
+                      <Textarea rows={4} maxRows={10} className="font-mono text-xs"
+                        aria-label={images('workflow')} value={modelConfig.imageWorkflow ?? ''}
+                        onChange={event => onUpdate(modelConfig.id, 'imageWorkflow', event.target.value)} />
+                    </>
+                  ) : <FieldDescription>{t('imageGenerationHint')}</FieldDescription>}
+                </Field>
+              )}
 
               {modelConfig.modelType === 'chat' && (
                 <Collapsible className="flex flex-col gap-3">

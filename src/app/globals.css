@@ -876,6 +876,27 @@ ol {
   }
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .notegen-canvas:not(:has(.connectingfrom)) .react-flow__node:not(.selected, :hover, :focus-within) .react-flow__handle {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.notegen-canvas .react-flow__background-pattern.dots {
+  --xy-background-pattern-color: hsl(var(--muted-foreground) / 0.32);
+}
+
+.notegen-canvas .react-flow__background-pattern.lines {
+  --xy-background-pattern-color: hsl(var(--muted-foreground) / 0.13);
+}
+
+.notegen-canvas {
+  --xy-minimap-background-color: hsl(var(--background));
+  --xy-minimap-mask-background-color: hsl(var(--muted) / 0.7);
+  --xy-minimap-node-background-color: hsl(var(--muted-foreground) / 0.5);
+}
+
 /* Canvas anchors use larger hit areas and keep resize handles away from connection points. */
 .notegen-canvas .react-flow__handle {
   z-index: 32;
@@ -885,7 +906,7 @@ ol {
   border: 1.5px solid hsl(var(--background));
   background: hsl(var(--primary));
   box-shadow: 0 1px 4px hsl(var(--foreground) / 0.2);
-  transition: box-shadow 120ms ease, background-color 120ms ease;
+  transition: opacity 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
 }
 
 .notegen-canvas .react-flow__handle::after {

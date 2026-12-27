@@ -8,6 +8,7 @@ import type {
   CanvasDocument,
   CanvasNode,
 } from '@/types/canvas'
+import { canvasImageDataUrl } from './image'
 import { getCanvasNodeDefaultSize, isCanvasFlowchartNodeType } from '@/lib/canvas/shapes'
 
 const PADDING = 64
@@ -23,7 +24,7 @@ function escapeXml(value: string) {
 
 function getNodeSize(node: CanvasNode) {
   if (node.type === 'freehand') return { width: node.width || node.data.width || 4, height: node.height || node.data.height || 4 }
-  if (node.type === 'note' || node.type === 'record' || node.type === 'image' || node.type === 'link' || node.type === 'todo') {
+  if (node.type === 'note' || node.type === 'record' || node.type === 'link' || node.type === 'todo') {
     return { width: node.width || 220, height: node.height || 76 }
   }
   const fallback = getCanvasNodeDefaultSize(node.type)
@@ -270,10 +271,13 @@ function renderChartNode(
   return `<g transform="translate(${x} ${y})">${shell}${title}${chart}</g>`
 }
 
-function renderNode(node: CanvasNode, offsetX: number, offsetY: number) {
+function renderNode(node: CanvasNode, offsetX: number, offsetY: number, image?: string) {
   const { width, height } = getNodeSize(node)
   const x = node.position.x + offsetX
   const y = node.position.y + offsetY
+  if (node.type === 'image' && image) {
+    return `<image x="${x}" y="${y}" width="${width}" height="${height}" href="${image}" preserveAspectRatio="xMidYMid meet"/>`
+  }
   const label = escapeXml(node.data.label || '')
   const accentColor = escapeXml(node.data.color || '#a1a1aa')
   const borderWidth = node.data.borderWidth || 1
@@ -353,7 +357,7 @@ function renderNode(node: CanvasNode, offsetX: number, offsetY: number) {
   return `<g><rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}" fill="${nodeFill}" fill-opacity="${nodeFillOpacity}" stroke="${accentColor}" stroke-width="${borderWidth}"${dashArray}/><text x="${x + width / 2}" y="${y + height / 2 - (subtitle ? 5 : -5)}" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#18181b">${label}</text>${subtitle ? `<text x="${x + width / 2}" y="${y + height / 2 + 15}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#71717a">${escapeXml(String(subtitle))}</text>` : ''}</g>`
 }
 
-export function canvasDocumentToSvg(document: CanvasDocument) {
+export function canvasDocumentToSvg(document: CanvasDocument, images?: ReadonlyMap<string, string>) {
   const allNodes = document.nodes
   if (allNodes.length === 0) {
     return '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"></svg>'
@@ -384,7 +388,7 @@ export function canvasDocumentToSvg(document: CanvasDocument) {
       (left.zIndex ?? 0) - (right.zIndex ?? 0)
       || (originalIndex.get(left.id) ?? 0) - (originalIndex.get(right.id) ?? 0)
     ))
-    .map(node => renderNode(node, offsetX, offsetY))
+    .map(node => renderNode(node, offsetX, offsetY, images?.get(node.data.imagePath ?? '')))
     .join('')
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#71717a"/></marker></defs>${edges}${nodes}</svg>`
 }
@@ -394,7 +398,14 @@ export async function canvasDocumentToPngFile(
   fileName: string,
   options: { maxDimension?: number; scale?: number } = {}
 ) {
-  const svg = canvasDocumentToSvg(document)
+  const images = new Map<string, string>()
+  const paths = new Set(document.nodes.flatMap(node => node.type === 'image' && node.data.imagePath ? [node.data.imagePath] : []))
+  for (const path of paths) {
+    // A missing or not-yet-synced asset falls back to the node label.
+    const image = await canvasImageDataUrl(path, Math.min(2048, options.maxDimension ?? 2048)).catch(() => undefined)
+    if (image) images.set(path, image)
+  }
+  const svg = canvasDocumentToSvg(document, images)
   const blob = new Blob([svg], { type: 'image/svg+xml' })
   const url = URL.createObjectURL(blob)
   try {

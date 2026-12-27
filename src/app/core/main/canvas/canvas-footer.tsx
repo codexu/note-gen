@@ -103,6 +103,7 @@ export function CanvasFooter({
   embedded = false,
 }: CanvasFooterProps) {
   const t = useTranslations('canvas.footer')
+  const resetZoom = useTranslations('canvas.mobile')('resetZoom')
 
   return (
     <div className={cn(
@@ -195,18 +196,21 @@ export function CanvasFooter({
 
       <div className={embedded ? 'contents' : 'flex shrink-0 items-center gap-0.5'}>
         <CanvasTool embedded={embedded} id="canvas:zoom" rank={60}><div className="flex items-center gap-1.5 px-1">
-          <ZoomOut className="size-3" aria-hidden="true" />
+          <Button size="icon-xs" variant="ghost" aria-label={t('zoomOut')} disabled={zoom <= 0.25}
+            onClick={() => onZoomChange(Math.max(0.25, zoom / 1.25))}><ZoomOut /></Button>
           <Slider
             min={0.25}
             max={2}
             step={0.05}
             value={[zoom]}
             onValueChange={value => onZoomChange(value[0] ?? zoom)}
-            aria-label={`${t('zoomOut')} / ${t('zoomIn')}`}
-            className="w-20"
+            thumbProps={{ 'aria-label': `${t('zoomOut')} / ${t('zoomIn')}`, 'aria-valuetext': `${Math.round(zoom * 100)}%` }}
+            className="w-16"
           />
-          <ZoomIn className="size-3" aria-hidden="true" />
-          <span className="w-9 text-right tabular-nums">{Math.round(zoom * 100)}%</span>
+          <Button size="icon-xs" variant="ghost" aria-label={t('zoomIn')} disabled={zoom >= 2}
+            onClick={() => onZoomChange(Math.min(2, zoom * 1.25))}><ZoomIn /></Button>
+          <Button variant="ghost" size="xs" className="w-10 tabular-nums" title={resetZoom} aria-label={resetZoom}
+            onClick={() => onZoomChange(1)}>{Math.round(zoom * 100)}%</Button>
         </div></CanvasTool>
         <FooterButton label={t('fit')} onClick={onFitView} sortableId={embedded ? 'canvas:fit' : undefined} rank={61}>
           <Maximize2 />

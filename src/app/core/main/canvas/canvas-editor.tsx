@@ -4,7 +4,7 @@ import { mobileHaptic } from '@/lib/mobile-haptics'
 import { useMobileCanvasGestures } from './use-mobile-canvas-gestures'
 import { MobileCanvasBar, MobileInsertDrawer, MobileLabelDrawer, type LabelDraft, type InsertionPoint } from './mobile-canvas-controls'
 import { useInputsChanged } from '@/hooks/use-inputs-changed'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addEdge,
   Background,
@@ -33,16 +33,27 @@ import {
   AlignCenterVertical,
   AlignHorizontalDistributeCenter,
   AlignVerticalDistributeCenter,
-  ClipboardPaste,
   Blocks,
+  ChartNoAxesCombined,
   CircleSlash2,
+  ClipboardPaste,
   Copy,
   CopyPlus,
+  CornerDownRight,
+  Ellipsis,
   FolderKanban,
   Lock,
+  MoveUpRight,
   Paintbrush,
+  PaintBucket,
   Palette,
+  Pencil,
   Route,
+  Shapes,
+  Sparkles,
+  Spline,
+  SquareDashed,
+  Type,
   Trash2,
   Unlock,
   X,
@@ -50,7 +61,7 @@ import {
 import { toast } from 'sonner'
 import { useTranslations } from 'next-intl'
 import { useTheme } from 'next-themes'
-import emitter from '@/lib/emitter'
+import emitter, { type CanvasImageInsertion } from '@/lib/emitter'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -148,6 +159,7 @@ import {
   LinkCanvasNode,
   ManualInputNode,
   MultiDocumentNode,
+  NewTextNodeContext,
   NoteCanvasNode,
   OffPageConnectorNode,
   PredefinedProcessNode,
@@ -160,12 +172,22 @@ import {
   TodoCanvasNode,
   type FlowCanvasNode,
 } from './nodes/canvas-nodes'
+import { ImageGenerationDialog } from './image-generation-dialog'
+import { createImageNode, measureCanvasImage, saveCanvasImage, type SavedCanvasImage } from '@/lib/canvas/image'
 import { ChartEditorPanel } from './chart-editor-panel'
 import { CanvasFooter } from './canvas-footer'
+import {
+  CanvasSelectionBar,
+  SelectionCommands,
+  type SelectionAction,
+  type SelectionPanel,
+} from './canvas-selection-bar'
 import { MainStatusBarPortal } from '../main-status-bar'
 import {
   CANVAS_SHAPE_DEFINITIONS,
   CanvasToolsSidebar,
+  TOOL_SHORTCUTS,
+  type ToolPanel,
   type InsertableCanvasNodeType,
 } from './canvas-tools-sidebar'
 import { canvasDocumentToMermaid, MermaidCanvasParseError, mermaidToCanvasDocument } from '@/lib/canvas/mermaid'
@@ -222,6 +244,8 @@ const nodeTypes: NodeTypes = {
   chart: ChartCanvasNode,
 }
 
+const MINIMAP_SIZE = { width: 152, height: 100 }
+
 interface CanvasEditorProps {
   canvasId: string
   mobile?: boolean
@@ -255,7 +279,7 @@ interface CanvasSnapshot {
 
 function isInteractiveCanvasTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && Boolean(target.closest(
-    'input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"], [role="menuitem"]'
+    '[data-generation-panel], input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="slider"], [role="menuitem"]'
   ))
 }
 
@@ -347,6 +371,68 @@ function havePersistentEdgesChanged(previous: Edge[], current: Edge[]) {
   })
 }
 
+function CanvasColorPalette({ label, colors, value, customLabel, customColor, onCustomChange, onChange, mobile }: {
+  label: string
+  colors: string[]
+  value?: string
+  customLabel: string
+  customColor: string
+  onCustomChange: (color: string) => void
+  onChange: (color: string) => void
+  mobile: boolean
+}) {
+  const t = useTranslations('canvas.selection')
+  const options = ['transparent', ...colors]
+  const selected = value?.toLowerCase()
+  const customSelected = selected && !options.includes(selected) && /^#[0-9a-f]{6}$/.test(selected)
+  const swatch = cn(
+    'relative flex shrink-0 items-center justify-center rounded-full border focus-visible:outline-2 focus-visible:outline-offset-2 focus-within:outline-ring',
+    mobile ? 'size-7 shadow-sm' : 'size-6',
+  )
+  const active = 'ring-2 ring-foreground/70 ring-offset-1 ring-offset-background'
+
+  return (
+    <div role="group" aria-label={label} className={cn('flex flex-col', mobile ? 'gap-2 text-sm' : 'gap-1.5 text-xs')}>
+      <span className="text-muted-foreground">{label}</span>
+      <div className="flex flex-wrap gap-x-1 gap-y-2">
+        {options.map(color => (
+          <button
+            key={color}
+            type="button"
+            aria-label={color === 'transparent' ? t('transparent') : color}
+            aria-pressed={selected === color}
+            className={cn(swatch, 'cursor-pointer text-muted-foreground', selected === color && active)}
+            style={{ backgroundColor: color }}
+            onClick={() => onChange(color)}
+          >
+            {color === 'transparent' && <CircleSlash2 className="size-4" aria-hidden="true" />}
+          </button>
+        ))}
+        <label
+          className={cn(
+            swatch,
+            'cursor-pointer overflow-hidden focus-within:outline-2 focus-within:outline-offset-2',
+            customSelected ? active : 'bg-[conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#8b5cf6,#ef4444)]',
+          )}
+          style={{ backgroundColor: customSelected ? selected : undefined }}
+        >
+          <Palette className="size-3.5 text-white drop-shadow-sm" aria-hidden="true" />
+          <Input
+            type="color"
+            value={customSelected ? selected : customColor}
+            aria-label={customLabel}
+            onChange={event => {
+              onCustomChange(event.target.value)
+              onChange(event.target.value)
+            }}
+            className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
+          />
+        </label>
+      </div>
+    </div>
+  )
+}
+
 function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: CanvasEditorProps) {
   const t = useTranslations('canvas')
   const { resolvedTheme } = useTheme()
@@ -378,7 +464,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     ))
   )
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(document?.edges || [])
-  const [tool, setTool] = useState<CanvasTool>('select')
+  const [activeTool, setTool] = useState<CanvasTool>('select')
   const [penColor, setPenColor] = useState('#18181b')
   const [penSize, setPenSize] = useState(PEN_STYLE.size)
   const [highlighterColor, setHighlighterColor] = useState('#facc15')
@@ -395,6 +481,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const [hasStyleClipboard, setHasStyleClipboard] = useState(false)
   const [multi, setMulti] = useState(false)
   const [wireSource, setWireSource] = useState<string | null>(null)
+  const [newText, setNewText] = useState<{ id: string; onFocus: () => void } | null>(null)
   const [labelDraft, setLabelDraft] = useState<LabelDraft | null>(null)
   const [insertPoint, setInsertPoint] = useState<InsertionPoint | null>(null)
   const [brushOpen, setBrushOpen] = useState(false)
@@ -403,7 +490,11 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const inkPointer = useRef<number | null>(null)
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false)
   const [chartEditorOpen, setChartEditorOpen] = useState(false)
-  const [toolPanelOpen, setToolPanelOpen] = useState(false)
+  const [toolPanel, setToolPanel] = useState<ToolPanel>(null)
+  const toolPanelOpen = !!toolPanel
+  const [imageDialog, setImageDialog] = useState<'open' | 'minimized' | null>(null)
+  const [spacePressed, setSpacePressed] = useState(false)
+  const tool = spacePressed ? 'hand' : activeTool
   const [editingChartNodeId, setEditingChartNodeId] = useState<string | null>(null)
   const [agentPreviewOperations, setAgentPreviewOperations] = useState<unknown[] | null>(null)
   const [isExporting, setIsExporting] = useState(false)
@@ -454,7 +545,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const lastStoreDocumentRef = useRef(document)
   const appliedDefaultZoomRef = useRef('')
   const suppressViewportPersistRef = useRef(true)
-  const { screenToFlowPosition, getViewport, getNodesBounds, fitView, setViewport } = useReactFlow()
+  const { screenToFlowPosition, getViewport, getNodesBounds, fitView, setViewport, zoomTo } = useReactFlow()
   const pendingFocus = useCanvasStore(state => state.pendingFocus)
   const setPendingFocus = useCanvasStore(state => state.setPendingFocus)
   const viewport = useViewport()
@@ -466,23 +557,28 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     ...(tool === 'highlighter' ? HIGHLIGHTER_STYLE : PEN_STYLE),
     size: activeBrushSize,
   }), [activeBrushSize, tool])
-  const selectedNodeCount = nodes.filter(node => node.selected).length
-  const selectedEdgeCount = edges.filter(edge => edge.selected).length
+  const selectedNodes = nodes.filter(node => node.selected)
+  const selectedNodeCount = selectedNodes.length
+  const selectedEdges = edges.filter(edge => edge.selected)
+  const selectedEdgeCount = selectedEdges.length
   const selectedCount = selectedNodeCount + selectedEdgeCount
-  const selectionToolsVisible = selectedCount > 0 && (!mobile || mobileInspectorOpen)
   const selectedNodesAreLocked = selectedNodeCount > 0
-    && nodes.filter(node => node.selected).every(node => node.data.locked)
-  const selectedFreehandNodes = nodes.filter(node => node.selected && node.type === 'freehand')
+    && selectedNodes.every(node => node.data.locked)
+  const selectedFreehandNodes = selectedNodes.filter(node => node.type === 'freehand')
   const selectedFreehandIds = selectedFreehandNodes.map(node => node.id).join(':')
   const selectedOnlyFreehand = selectedNodeCount > 0 && selectedFreehandNodes.length === selectedNodeCount
-  const selectedChartNodes = nodes.filter(node => node.selected && node.type === 'chart')
+  const selectedImage = selectedNodeCount === 1 ? selectedNodes.find(node => node.type === 'image') : undefined
+  const selectedChartNodes = selectedNodes.filter(node => node.type === 'chart')
   const selectedChartNode = selectedNodeCount === 1 ? selectedChartNodes[0] : undefined
   const selectedChartAppearance = resolveCanvasChartAppearance(selectedChartNode?.data.chartAppearance)
-  const selectedBoxNode = nodes.find(node => (
-    node.selected && node.type !== 'freehand' && node.type !== 'text' && node.type !== 'chart'
-  ))
+  const styledNodes = selectedNodes.filter(node => node.type !== 'freehand' && node.type !== 'chart')
+  const boxNodes = styledNodes.filter(node => node.type !== 'text')
+  const selectedBoxNode = boxNodes[0]
+  const selectedColor = styledNodes.every(node => node.data.color === styledNodes[0]?.data.color)
+    ? styledNodes[0]?.data.color : undefined
   const selectedBorderStyle = selectedBoxNode?.data.borderStyle || (selectedBoxNode?.type === 'group' ? 'dashed' : 'solid')
-  const selectedFillColor = selectedBoxNode?.data.fillColor
+  const selectedFillColor = boxNodes.every(node => node.data.fillColor === selectedBoxNode?.data.fillColor)
+    ? selectedBoxNode?.data.fillColor : undefined
   const isDrawingTool = tool === 'pen' || tool === 'highlighter'
   const brushPanelIsHighlighter = isDrawingTool
     ? tool === 'highlighter'
@@ -547,7 +643,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     })
   }, [activeCanvasId, canvasId, edges, nodes, projects, setCanvasSelectionContext, t])
 
-  if (mobile && mobileInspectorOpen && (selectedCount === 0 || tool !== 'select')) setMobileInspectorOpen(false)
+  if (mobileInspectorOpen && (selectedCount === 0 || activeTool !== 'select')) setMobileInspectorOpen(false)
 
   useEffect(() => {
     if (mobile) return
@@ -1044,6 +1140,79 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     return () => globalThis.document.removeEventListener('pointerdown', releaseCanvasFocus, true)
   }, [])
 
+  const completeNodeInsertion = useCallback(() => {
+    setMobileInspectorOpen(false)
+    setToolPanel(null)
+    if (mobile) {
+      setWireSource(null)
+      setMulti(false)
+      mobileHaptic('success')
+    }
+    if (!mobile) containerRef.current?.focus({ preventScroll: true })
+    if (mobile || canvasInsertBehavior === 'select') setTool('select')
+  }, [canvasInsertBehavior, mobile, setTool])
+
+  const getNodeLabel = useCallback((nodeType: InsertableCanvasNodeType) => {
+    const definition = CANVAS_SHAPE_DEFINITIONS.find(item => item.type === nodeType)
+    return definition ? t(`nodes.${definition.labelKey}`) : t('nodes.process')
+  }, [t])
+
+  const insertNodeAtScreenPosition = useCallback((
+    nodeType: InsertableCanvasNodeType,
+    clientX: number,
+    clientY: number,
+    options: Omit<InsertionPoint, 'x' | 'y'> & { select?: boolean; stagger?: boolean } = {}
+  ) => {
+    pushHistory()
+    const position = screenToFlowPosition({ x: clientX, y: clientY })
+    const size = getCanvasNodeDefaultSize(nodeType)
+    position.x -= size.width / 2
+    position.y -= size.height / 2
+    if (options.stagger) {
+      for (let i = 0; i < 5 && nodes.some(node => Math.hypot(node.position.x - position.x, node.position.y - position.y) < 12); i++) {
+        position.x += 24
+        position.y += 24
+      }
+    }
+    if (options.select) setEdges(current => current.map(edge => ({ ...edge, selected: false })))
+    const id = crypto.randomUUID()
+    const label = getNodeLabel(nodeType)
+    if (nodeType === 'text') {
+      if (mobile) setLabelDraft({ kind: 'node', id, original: label })
+      else setNewText({ id, onFocus: () => setNewText(null) })
+    }
+    setNodes(current => [...current.map(node => options.select ? { ...node, selected: false } : node), {
+      id,
+      type: nodeType,
+      position,
+      ...size,
+      selected: options.select,
+      data: { label },
+    }])
+    const from = options.sourceId
+    if (from) {
+      setEdges(current => addEdge({
+        id: crypto.randomUUID(),
+        source: options.reverse ? id : from,
+        target: options.reverse ? from : id,
+        sourceHandle: options.reverse ? null : options.handleId ?? null,
+        targetHandle: options.reverse ? options.handleId ?? null : null,
+        type: 'smoothstep',
+      }, current))
+    }
+    completeNodeInsertion()
+  }, [completeNodeInsertion, getNodeLabel, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes])
+
+  const addNode = useCallback((nodeType: InsertableCanvasNodeType) => {
+    const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
+    insertNodeAtScreenPosition(
+      nodeType,
+      bounds ? bounds.left + bounds.width / 2 : window.innerWidth / 2,
+      bounds ? bounds.top + bounds.height / 2 : window.innerHeight / 2,
+      { select: true, stagger: true }
+    )
+  }, [insertNodeAtScreenPosition])
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
@@ -1051,7 +1220,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       const root = containerRef.current
       if (!root || !(event.target instanceof globalThis.Node) || !root.contains(event.target)) return
       const target = event.target
-      if (isInteractiveCanvasTarget(target)) return
+      const dismissToolbar = event.key === 'Escape' && target instanceof Element && target.closest('[data-canvas-selection-bar]')
+      if ((!dismissToolbar && isInteractiveCanvasTarget(target)) || previewSnapshot || inkPointer.current !== null) return
 
       const modifier = event.metaKey || event.ctrlKey
       const selection = window.getSelection()
@@ -1081,99 +1251,51 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         event.preventDefault()
         if (event.shiftKey) redo()
         else undo()
-      } else if (!modifier && event.key.toLowerCase() === 'f') {
+      } else if (!mobile && !modifier && !event.altKey && !event.shiftKey && event.code === 'Space') {
         event.preventDefault()
-        void fitView({ padding: 0.2, duration: 300 })
-      } else if (!mobile && !modifier && event.code === 'Space') {
+        if (!event.repeat) setSpacePressed(true)
+      } else if (!mobile && event.key === 'Escape') {
         event.preventDefault()
-        setTool(current => current === 'select' ? 'hand' : current)
+        if (chartEditorOpen) setChartEditorOpen(false)
+        else if (toolPanelOpen) setToolPanel(null)
+        else if (activeTool !== 'select') setTool('select')
+        else {
+          if (dismissToolbar) root.focus({ preventScroll: true })
+          setNodes(current => current.map(node => node.selected ? { ...node, selected: false } : node))
+          setEdges(current => current.map(edge => edge.selected ? { ...edge, selected: false } : edge))
+        }
+      } else if (!modifier && !event.altKey && !event.shiftKey && !mobile && !chartEditorOpen && !event.repeat
+        && event.key.length === 1) {
+        const key = event.key.toLowerCase()
+        if (key === 'f') void fitView({ padding: 0.2, duration: 300 })
+        else if (key === '1') void zoomTo(1)
+        else if (key === 't') addNode('text')
+        else if (key === 'r') addNode('process')
+        else if (Object.hasOwn(TOOL_SHORTCUTS, key)) {
+          setToolPanel(null)
+          setTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS])
+        } else return
+        event.preventDefault()
       } else if (event.key === 'Backspace' || event.key === 'Delete') {
         event.preventDefault()
         deleteSelection()
       }
     }
 
+    const releaseSpace = () => setSpacePressed(false)
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (!mobile && event.code === 'Space') {
-        setTool(current => current === 'hand' ? 'select' : current)
-      }
+      if (event.code === 'Space') releaseSpace()
     }
-
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', releaseSpace)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', releaseSpace)
     }
-  }, [canvasId, copySelection, deleteSelection, duplicateSelection, fitView, mobile, pasteSelection, redo, selectAll, undo])
-
-  const completeNodeInsertion = useCallback(() => {
-    if (mobile) {
-      setMobileInspectorOpen(false)
-      setWireSource(null)
-      setMulti(false)
-      mobileHaptic('success')
-    }
-    if (mobile || canvasInsertBehavior === 'select') setTool('select')
-  }, [canvasInsertBehavior, mobile, setTool])
-
-  const getNodeLabel = useCallback((nodeType: InsertableCanvasNodeType) => {
-    const definition = CANVAS_SHAPE_DEFINITIONS.find(item => item.type === nodeType)
-    return definition ? t(`nodes.${definition.labelKey}`) : t('nodes.process')
-  }, [t])
-
-  const insertNodeAtScreenPosition = useCallback((
-    nodeType: InsertableCanvasNodeType,
-    clientX: number,
-    clientY: number,
-    options: Omit<InsertionPoint, 'x' | 'y'> & { select?: boolean; stagger?: boolean } = {}
-  ) => {
-    pushHistory()
-    const position = screenToFlowPosition({ x: clientX, y: clientY })
-    const size = getCanvasNodeDefaultSize(nodeType)
-    if (mobile) {
-      position.x -= size.width / 2
-      position.y -= size.height / 2
-      if (options.stagger) {
-        for (let i = 0; i < 5 && nodes.some(node => Math.hypot(node.position.x - position.x, node.position.y - position.y) < 12); i++) {
-          position.x += 24
-          position.y += 24
-        }
-      }
-      if (options.select) setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-    }
-    const id = crypto.randomUUID()
-    setNodes(current => [...current.map(node => options.select ? { ...node, selected: false } : node), {
-      id,
-      type: nodeType,
-      position,
-      ...size,
-      selected: options.select,
-      data: { label: getNodeLabel(nodeType) },
-    }])
-    const from = options.sourceId
-    if (from) {
-      setEdges(current => addEdge({
-        id: crypto.randomUUID(),
-        source: options.reverse ? id : from,
-        target: options.reverse ? from : id,
-        sourceHandle: options.reverse ? null : options.handleId ?? null,
-        targetHandle: options.reverse ? options.handleId ?? null : null,
-        type: 'smoothstep',
-      }, current))
-    }
-    completeNodeInsertion()
-  }, [completeNodeInsertion, getNodeLabel, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes])
-
-  const addNode = useCallback((nodeType: InsertableCanvasNodeType) => {
-    const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
-    insertNodeAtScreenPosition(
-      nodeType,
-      bounds ? bounds.left + bounds.width / 2 : window.innerWidth / 2,
-      bounds ? bounds.top + bounds.height / 2 : window.innerHeight / 2,
-      { select: mobile, stagger: mobile }
-    )
-  }, [insertNodeAtScreenPosition, mobile])
+  }, [activeTool, addNode, canvasId, chartEditorOpen, copySelection, deleteSelection, duplicateSelection, fitView,
+    mobile, pasteSelection, previewSnapshot, redo, selectAll, setEdges, setNodes, toolPanelOpen, undo, zoomTo])
 
   const insertCustomComponentAtScreenPosition = useCallback((
     component: CanvasCustomComponent,
@@ -1186,12 +1308,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     const minX = Math.min(...component.nodes.map(node => node.position.x))
     const minY = Math.min(...component.nodes.map(node => node.position.y))
     const idMap = new Map(component.nodes.map(node => [node.id, crypto.randomUUID()]))
-    if (mobile) {
-      const maxX = Math.max(...component.nodes.map(node => node.position.x + (node.width ?? getCanvasNodeDefaultSize(node.type).width)))
-      const maxY = Math.max(...component.nodes.map(node => node.position.y + (node.height ?? getCanvasNodeDefaultSize(node.type).height)))
-      origin.x -= (maxX - minX) / 2
-      origin.y -= (maxY - minY) / 2
-    }
+    const maxX = Math.max(...component.nodes.map(node => node.position.x + (node.width ?? getCanvasNodeDefaultSize(node.type).width)))
+    const maxY = Math.max(...component.nodes.map(node => node.position.y + (node.height ?? getCanvasNodeDefaultSize(node.type).height)))
+    origin.x -= (maxX - minX) / 2
+    origin.y -= (maxY - minY) / 2
     const nextNodes = component.nodes.map(node => ({
       ...structuredClone(node),
       id: idMap.get(node.id) || crypto.randomUUID(),
@@ -1215,7 +1335,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     setNodes(current => [...current.map(node => ({ ...node, selected: false })), ...nextNodes])
     setEdges(current => [...current.map(edge => ({ ...edge, selected: false })), ...nextEdges])
     completeNodeInsertion()
-  }, [completeNodeInsertion, mobile, pushHistory, screenToFlowPosition, setEdges, setNodes])
+  }, [completeNodeInsertion, pushHistory, screenToFlowPosition, setEdges, setNodes])
 
   const insertCustomComponent = useCallback((component: CanvasCustomComponent) => {
     const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
@@ -1270,64 +1390,73 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     completeNodeInsertion()
   }, [completeNodeInsertion, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
 
+  const placeImages = useCallback((images: SavedCanvasImage[], fromChat: boolean, replace?: string) => {
+    const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
+    if (!bounds?.width || !bounds.height) return
+    const zoom = getSafeCanvasViewport(getViewport(), canvasDefaultZoom).zoom
+    const center = screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 })
+    const slot = bounds.width / zoom / images.length
+    const added = images.map((image, index) => createImageNode(image, {
+      x: center.x + (index - (images.length - 1) / 2) * Math.min(slot * 0.85, 432), y: center.y,
+    }, { width: slot, height: bounds.height / zoom }))
+    if (replace) {
+      const source = nodes.find(node => node.id === replace && node.type === 'image' && !node.data.locked)
+      if (!source || images.length !== 1) return
+      pushHistory()
+      setNodes(current => current.map(node => node.id === replace
+        ? { ...node, data: { ...node.data, ...added[0].data } } : node))
+      return [replace]
+    }
+    pushHistory()
+    if (fromChat) {
+      setNodes(current => [...current, ...added])
+    } else {
+      setEdges(current => current.map(edge => ({ ...edge, selected: false })))
+      setNodes(current => [...current.map(node => ({ ...node, selected: false })),
+        ...added.map(node => ({ ...node, selected: true }))])
+      completeNodeInsertion()
+    }
+    return added.map(node => node.id)
+  }, [canvasDefaultZoom, completeNodeInsertion, getViewport, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes])
+
+  useEffect(() => {
+    if (!isActive || !hasCanvasDocument) return
+    const insert = (request: CanvasImageInsertion) => {
+      if (request.canvasId === canvasId && !request.nodeIds) request.nodeIds = placeImages(request.images, true)
+    }
+    emitter.on('canvas-insert-image', insert)
+    return () => emitter.off('canvas-insert-image', insert)
+  }, [canvasId, hasCanvasDocument, isActive, placeImages])
+
+  const insertImage = useCallback(async (file: File, dimensions?: { width: number; height: number }) => {
+    const natural = dimensions ?? await measureCanvasImage(file)
+    const imagePath = await saveCanvasImage(file)
+    if (!placeImages([{ ...natural, imagePath, label: file.name || t('nodes.image') }], false)) {
+      throw new Error('Canvas viewport is unavailable')
+    }
+    void loadFileTree({ skipRemoteSync: true }).catch(error => console.warn('Unable to refresh canvas assets:', error))
+  }, [loadFileTree, placeImages, t])
+
   const addImageNode = useCallback(async () => {
     try {
-      let imageName: string
-      let imageData: Uint8Array
-
       if (mobile) {
         const [file] = await pickImagesFromPhotoLibrary()
-        if (!file) return
-        imageName = file.name
-        imageData = new Uint8Array(await file.arrayBuffer())
-      } else {
-        const sourcePath = await open({
-          multiple: false,
-          filters: [{ name: t('nodes.image'), extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
-        })
-        if (!sourcePath || Array.isArray(sourcePath)) return
-        imageName = sourcePath.split(/[\\/]/).pop() || t('nodes.image')
-        imageData = await readFile(sourcePath)
+        if (file) await insertImage(file)
+        return
       }
-
-      const sourceExtension = imageName.split('.').pop()?.toLowerCase()
-      const extension = sourceExtension === 'jpeg' ? 'jpg' : sourceExtension || 'png'
-      const relativePath = `画布资源/${crypto.randomUUID()}.${extension}`
-      const directoryOptions = await getFilePathOptions('画布资源')
-      await mkdir(
-        directoryOptions.path,
-        directoryOptions.baseDir ? { baseDir: directoryOptions.baseDir, recursive: true } : { recursive: true }
-      )
-      const targetOptions = await getFilePathOptions(relativePath)
-      await writeFile(
-        targetOptions.path,
-        imageData,
-        targetOptions.baseDir ? { baseDir: targetOptions.baseDir } : undefined
-      )
-      await loadFileTree({ skipRemoteSync: true })
-      pushHistory()
-      const bounds = mobile && containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
-      const position = screenToFlowPosition(bounds
-        ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
-        : { x: window.innerWidth / 2, y: window.innerHeight / 2 })
-      if (mobile) {
-        position.x -= 128
-        position.y -= 80
-        setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-      }
-      setNodes(current => [...current.map(node => mobile ? { ...node, selected: false } : node), {
-        id: crypto.randomUUID(),
-        type: 'image',
-        selected: mobile,
-        position,
-        data: { label: imageName, imagePath: relativePath },
-      }])
-      completeNodeInsertion()
+      const sourcePath = await open({
+        multiple: false,
+        filters: [{ name: t('nodes.image'), extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
+      })
+      if (!sourcePath || Array.isArray(sourcePath)) return
+      const name = sourcePath.split(/[\\/]/).pop() || t('nodes.image')
+      const type = name.split('.').pop()?.toLowerCase().replace('svg', 'svg+xml').replace(/^jpg$/, 'jpeg')
+      await insertImage(new File([await readFile(sourcePath)], name, { type: `image/${type}` }))
     } catch (error) {
       console.error('Failed to insert image into canvas:', error)
       toast.error(t('selection.imagePasteError'))
     }
-  }, [completeNodeInsertion, loadFileTree, mobile, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
+  }, [insertImage, mobile, t])
 
   const openChartCreator = useCallback(() => {
     setEditingChartNodeId(null)
@@ -1362,15 +1491,13 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           : node
       )))
     } else {
-      const bounds = mobile && containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
+      const bounds = containerRef.current?.querySelector('.react-flow')?.getBoundingClientRect()
       const position = screenToFlowPosition(bounds
         ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
         : { x: window.innerWidth / 2, y: window.innerHeight / 2 })
-      if (mobile) {
-        position.x -= 260
-        position.y -= 170
-        setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-      }
+      position.x -= 260
+      position.y -= 170
+      setEdges(current => current.map(edge => ({ ...edge, selected: false })))
       setNodes(current => [
         ...current.map(node => ({ ...node, selected: false })),
         {
@@ -1490,7 +1617,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         chartGenerationRef.current.delete(nodeId)
       }
     })
-  }, [completeNodeInsertion, editingChartNodeId, mobile, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
+  }, [completeNodeInsertion, editingChartNodeId, nodes, pushHistory, screenToFlowPosition, setEdges, setNodes, t])
 
   useEffect(() => () => {
     chartGenerationRef.current.forEach(controller => controller.abort())
@@ -1503,33 +1630,12 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
       const root = containerRef.current
       if (!root || !(event.target instanceof globalThis.Node) || !root.contains(event.target)) return
       const target = event.target
-      if (isInteractiveCanvasTarget(target)) return
+      if (isInteractiveCanvasTarget(target) || previewSnapshot) return
       const image = [...(event.clipboardData?.files || [])].find(file => file.type.startsWith('image/'))
       if (!image) return
       event.preventDefault()
       try {
-        const extension = image.type.split('/')[1]?.replace('svg+xml', 'svg') || 'png'
-        const relativePath = `画布资源/${crypto.randomUUID()}.${extension}`
-        const directoryOptions = await getFilePathOptions('画布资源')
-        await mkdir(
-          directoryOptions.path,
-          directoryOptions.baseDir ? { baseDir: directoryOptions.baseDir, recursive: true } : { recursive: true }
-        )
-        const targetOptions = await getFilePathOptions(relativePath)
-        await writeFile(
-          targetOptions.path,
-          new Uint8Array(await image.arrayBuffer()),
-          targetOptions.baseDir ? { baseDir: targetOptions.baseDir } : undefined
-        )
-        await loadFileTree({ skipRemoteSync: true })
-        pushHistory()
-        setNodes(current => [...current, {
-          id: crypto.randomUUID(),
-          type: 'image',
-          position: screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 }),
-          data: { label: image.name || t('nodes.image'), imagePath: relativePath },
-        }])
-        completeNodeInsertion()
+        await insertImage(image)
         toast.success(t('selection.imagePasted'))
       } catch (error) {
         console.error('Failed to paste image into canvas:', error)
@@ -1538,7 +1644,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     }
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
-  }, [canvasId, completeNodeInsertion, loadFileTree, pushHistory, screenToFlowPosition, setNodes, t])
+  }, [canvasId, insertImage, previewSnapshot, t])
 
   const alignSelection = useCallback((axis: 'horizontal' | 'vertical') => {
     const selected = nodes.filter(node => node.selected && !node.data.locked)
@@ -1692,6 +1798,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   const deleteCustomComponent = useCallback((id: string) => {
     const next = customComponents.filter(component => component.id !== id)
     setCustomComponents(next)
+    if (!next.length) setToolPanel(null)
     localStorage.setItem(CUSTOM_COMPONENTS_KEY, JSON.stringify(next))
   }, [customComponents, setCustomComponents])
 
@@ -2276,11 +2383,14 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     else clearMobileSelection()
   }
 
-  function selectMobileTool(next: CanvasTool) {
+  function selectCanvasTool(next: CanvasTool) {
     if (mobile) {
       cancelInk()
       clearMobileSelection()
       setBrushOpen(next === tool ? !brushOpen : false)
+    } else {
+      containerRef.current?.focus({ preventScroll: true })
+      setBrushOpen(next === tool ? !brushOpen : true)
     }
     setTool(next)
   }
@@ -2348,6 +2458,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   }
 
   function tapPane(event: React.MouseEvent) {
+    if (toolPanelOpen) setToolPanel(null)
     if (!mobile || previewSnapshot || tool !== 'select') return
     if (wireNode) {
       setInsertPoint({ x: event.clientX, y: event.clientY, sourceId: wireNode.id })
@@ -2395,6 +2506,331 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
     })
   }, [erasures, nodes, offsets, previewSnapshot])
 
+  const selectionToolsVisible = selectedCount > 0 && tool === 'select' && !previewSnapshot && !toolPanelOpen && !chartEditorOpen
+  const showMinimap = isActive && viewportIsFinite && canvasMinimapVisible && nodes.length > 0
+
+  function renderSelectionTools() {
+    const lockAction: SelectionAction = {
+      label: t(selectedNodesAreLocked ? 'selection.unlock' : 'selection.lock'),
+      icon: selectedNodesAreLocked ? Unlock : Lock,
+      onClick: toggleSelectedNodeLock,
+    }
+    const moreActions: SelectionAction[] = [
+      { label: t('toolbox.saveCustomComponent'), icon: Blocks, onClick: openSaveCustomComponent },
+      { label: t('selection.copyStyle'), icon: Paintbrush, onClick: copySelectedNodeStyle, disabled: selectedOnlyFreehand },
+      { label: t('selection.pasteStyle'), icon: ClipboardPaste, onClick: pasteSelectedNodeStyle, disabled: selectedOnlyFreehand || !hasStyleClipboard },
+    ]
+    const editImage = () => {
+      setMobileInspectorOpen(false)
+      setImageDialog('open')
+    }
+    const commands: SelectionPanel[] = []
+    if (selectedNodeCount >= 2) {
+      commands.push({
+        label: t('arrange.title'),
+        description: t('arrange.description'),
+        icon: FolderKanban,
+        content: <SelectionCommands actions={[
+          { label: t('arrange.alignHorizontal'), icon: AlignCenterHorizontal, onClick: () => alignSelection('horizontal') },
+          { label: t('arrange.alignVertical'), icon: AlignCenterVertical, onClick: () => alignSelection('vertical') },
+          { label: t('arrange.distributeHorizontal'), icon: AlignHorizontalDistributeCenter, onClick: () => distributeSelection('horizontal'), disabled: selectedNodeCount < 3 },
+          { label: t('arrange.distributeVertical'), icon: AlignVerticalDistributeCenter, onClick: () => distributeSelection('vertical'), disabled: selectedNodeCount < 3 },
+          { label: t('arrange.group'), icon: FolderKanban, onClick: groupSelection },
+        ]} />,
+      })
+    }
+    if (selectedEdgeCount > 0) {
+      commands.push({
+        label: t('edge.title'),
+        description: t('edge.description'),
+        icon: Route,
+        content: <SelectionCommands actions={[
+          { label: t('edge.orthogonal'), icon: CornerDownRight, onClick: () => updateSelectedEdges('smoothstep') },
+          { label: t('edge.straight'), icon: MoveUpRight, onClick: () => updateSelectedEdges('straight') },
+          { label: t('edge.curve'), icon: Spline, onClick: () => updateSelectedEdges('default') },
+          { label: t('edge.editLabel'), icon: Type, onClick: editSelectedEdgeLabel },
+        ]} />,
+      })
+    }
+
+    const styles: SelectionPanel[] = []
+    if (selectedOnlyFreehand) {
+      styles.push({
+        label: t('brush.strokeTitle'),
+        icon: Pencil,
+        color: brushPanelColor,
+        content: <>
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <span className="text-muted-foreground">{t('brush.color')}</span>
+            <label
+              className="relative size-8 cursor-pointer overflow-hidden rounded-full border shadow-sm"
+              style={{ backgroundColor: brushPanelColor }}
+            >
+              <Input
+                type="color"
+                value={brushPanelColor}
+                aria-label={t('brush.color')}
+                onChange={event => updateSelectedFreehandColor(event.target.value)}
+                className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
+              />
+            </label>
+          </div>
+          <div className="flex flex-col gap-2 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">{t('brush.size')}</span>
+              <span>{brushPanelWidth}px</span>
+            </div>
+            <Slider
+              min={brushPanelIsHighlighter ? 8 : 1}
+              max={brushPanelIsHighlighter ? 64 : 32}
+              step={1}
+              value={[brushPanelWidth]}
+              onValueChange={value => {
+                const size = value[0] ?? brushPanelWidth
+                if (!freehandWidthHistoryRef.current) {
+                  pushHistory()
+                  freehandWidthHistoryRef.current = true
+                }
+                setSelectedStrokeWidth(size)
+                updateSelectedFreehandWidth(size, false)
+              }}
+              onValueCommit={() => {
+                freehandWidthHistoryRef.current = false
+              }}
+              thumbProps={{ 'aria-label': t('brush.size') }}
+            />
+          </div>
+        </>,
+      })
+    } else if (selectedChartNode) {
+      styles.push({
+        label: t('chart.appearance.title'),
+        icon: ChartNoAxesCombined,
+        content: (
+          <FieldGroup className="gap-3">
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="canvas-chart-variant">{t('chart.appearance.variant')}</FieldLabel>
+              <Select
+                value={selectedChartAppearance.variant}
+                onValueChange={value => updateSelectedChartAppearance({
+                  variant: value as CanvasChartAppearance['variant'],
+                })}
+              >
+                <SelectTrigger id="canvas-chart-variant" className="w-32">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="card">{t('chart.appearance.variants.card')}</SelectItem>
+                    <SelectItem value="minimal">{t('chart.appearance.variants.minimal')}</SelectItem>
+                    <SelectItem value="transparent">{t('chart.appearance.variants.transparent')}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="canvas-chart-palette">{t('chart.appearance.palette')}</FieldLabel>
+              <Select
+                value={selectedChartAppearance.palette}
+                onValueChange={value => updateSelectedChartAppearance({
+                  palette: value as CanvasChartAppearance['palette'],
+                })}
+              >
+                <SelectTrigger id="canvas-chart-palette" className="w-32">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="system">{t('chart.appearance.palettes.system')}</SelectItem>
+                    <SelectItem value="cool">{t('chart.appearance.palettes.cool')}</SelectItem>
+                    <SelectItem value="warm">{t('chart.appearance.palettes.warm')}</SelectItem>
+                    <SelectItem value="monochrome">{t('chart.appearance.palettes.monochrome')}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+            {([
+              ['showTitle', 'showTitle'],
+              ['showLegend', 'showLegend'],
+              ['showGrid', 'showGrid'],
+              ['showXAxis', 'showXAxis'],
+              ['showYAxis', 'showYAxis'],
+            ] as const).map(([key, label]) => (
+              <Field key={key} orientation="horizontal">
+                <FieldLabel htmlFor={`canvas-chart-${key}`}>{t(`chart.appearance.${label}`)}</FieldLabel>
+                <Switch
+                  id={`canvas-chart-${key}`}
+                  size="sm"
+                  checked={selectedChartAppearance[key]}
+                  onCheckedChange={checked => updateSelectedChartAppearance({ [key]: checked })}
+                />
+              </Field>
+            ))}
+          </FieldGroup>
+        ),
+      })
+    } else if (styledNodes.length && !selectedChartNodes.length) {
+      styles.push({
+        label: t('selection.color'),
+        icon: Palette,
+        color: selectedColor,
+        content: (
+          <CanvasColorPalette
+            label={t('selection.color')}
+            colors={['#64748b', '#3b82f6', '#8b5cf6', '#22c55e', '#f59e0b', '#ef4444']}
+            value={selectedColor}
+            customLabel={t('selection.customColor')}
+            customColor={customNodeColor}
+            onCustomChange={setCustomNodeColor}
+            onChange={updateSelectedNodeColor}
+            mobile={mobile}
+          />
+        ),
+      })
+      if (selectedBoxNode) {
+        styles.push({
+          label: t('selection.fill'),
+          icon: PaintBucket,
+          color: selectedFillColor,
+          content: (
+            <CanvasColorPalette
+              label={t('selection.fill')}
+              colors={['#ffffff', '#e2e8f0', '#dbeafe', '#ede9fe', '#dcfce7']}
+              value={selectedFillColor}
+              customLabel={t('selection.customFill')}
+              customColor={customFillColor}
+              onCustomChange={setCustomFillColor}
+              onChange={fillColor => updateSelectedNodeStyle({ fillColor, fillStyle: undefined })}
+              mobile={mobile}
+            />
+          ),
+        }, {
+          label: t('selection.border'),
+          icon: SquareDashed,
+          content: <>
+            <div className={cn('flex flex-wrap items-center justify-between gap-2', mobile ? 'text-sm' : 'text-xs')}>
+              <span className="text-muted-foreground">{t('selection.border')}</span>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                aria-label={t('selection.border')}
+                value={selectedBorderStyle}
+                onValueChange={value => {
+                  if (value === 'solid' || value === 'dashed' || value === 'dotted') {
+                    updateSelectedNodeStyle({ borderStyle: value })
+                  }
+                }}
+              >
+                {(['solid', 'dashed', 'dotted'] as const).map(style => (
+                  <ToggleGroupItem key={style} value={style} title={t(`selection.${style}`)} aria-label={t(`selection.${style}`)}>
+                    {mobile ? t(`selection.${style}`) : (
+                      <span aria-hidden="true" className="w-5 border-t-2 border-current" style={{ borderTopStyle: style }} />
+                    )}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+            <div className={cn('flex gap-2', mobile ? 'flex-col text-sm' : 'items-center text-xs')}>
+              <div className={cn('flex items-center justify-between', !mobile && 'contents')}>
+                <span className="shrink-0 text-muted-foreground">{t('selection.borderWidth')}</span>
+                <span className={cn('tabular-nums', !mobile && 'order-last')}>{selectedNodeBorderWidth}px</span>
+              </div>
+              <Slider
+                min={1}
+                max={4}
+                step={1}
+                value={[selectedNodeBorderWidth]}
+                onValueChange={value => setSelectedNodeBorderWidth(value[0] ?? 1)}
+                onValueCommit={value => updateSelectedNodeStyle({ borderWidth: value[0] ?? 1 })}
+                thumbProps={{ 'aria-label': t('selection.borderWidth') }}
+              />
+            </div>
+          </>,
+        })
+      }
+    }
+
+    if (!mobile) {
+      const panels = [...styles, ...commands]
+      const actions: SelectionAction[] = []
+      if (selectedImage) actions.push({ label: t('imageGeneration.edit'), icon: Sparkles, onClick: editImage })
+      if (selectedNodeCount > 0) {
+        panels.push({ label: t('more'), icon: Ellipsis, content: <SelectionCommands actions={moreActions} /> })
+        actions.push(lockAction, { label: t('contextMenu.duplicate'), icon: CopyPlus, onClick: duplicateSelection })
+      }
+      if (!selectedNodesAreLocked || selectedEdgeCount > 0) {
+        actions.push({ label: t('contextMenu.delete'), icon: Trash2, onClick: deleteSelection })
+      }
+      const nodeIds = selectedNodes.map(node => node.id)
+      return (
+        <CanvasSelectionBar
+          key={JSON.stringify([canvasId, nodeIds, selectedEdges.map(edge => edge.id)])}
+          nodeIds={nodeIds}
+          count={selectedCount}
+          minimap={showMinimap ? MINIMAP_SIZE : undefined}
+          panels={panels}
+          actions={actions}
+        />
+      )
+    }
+
+    return (
+      <div className="absolute inset-x-3 bottom-2 z-10 mx-auto flex max-h-[min(55%,28rem)] max-w-md flex-col overflow-hidden rounded-xl border bg-background shadow-lg">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
+          <span className="truncate text-sm font-medium">{t(selectedNodeCount ? 'selection.tools' : 'edge.title')}</span>
+          <Button variant="ghost" size="icon-sm" aria-label={t('toolbox.close')} onClick={() => setMobileInspectorOpen(false)}>
+            <X data-icon="inline-start" />
+          </Button>
+        </div>
+        <Separator />
+        <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+          <div className="grid grid-cols-2 gap-1.5 p-2">
+            {selectedImage && (
+              <Button variant="outline" size="sm" className="col-span-2" onClick={editImage}>
+                <Sparkles data-icon="inline-start" />{t('imageGeneration.edit')}
+              </Button>
+            )}
+            {selectedNodeCount > 0 && [lockAction, ...moreActions].map(({ label, icon: Icon, onClick, disabled }) => (
+              <Button key={label} variant="ghost" className="min-w-0 justify-start" disabled={disabled} onClick={onClick}>
+                <Icon data-icon="inline-start" />
+                <span className="truncate">{label}</span>
+              </Button>
+            ))}
+            {commands.map(({ label, description, icon: Icon, content }) => (
+              <Popover key={label}>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" className="col-span-2 justify-start">
+                    <Icon data-icon="inline-start" />{label}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" side="right" className="w-60">
+                  <PopoverHeader>
+                    <PopoverTitle>{label}</PopoverTitle>
+                    <PopoverDescription>{description}</PopoverDescription>
+                  </PopoverHeader>
+                  {content}
+                </PopoverContent>
+              </Popover>
+            ))}
+          </div>
+          {styles.length > 0 && (
+            <>
+              <Separator />
+              <section className="flex flex-col gap-3 p-3">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  {selectedOnlyFreehand || selectedChartNode ? styles[0].label : t('selection.style')}
+                </h3>
+                {styles.map(panel => <Fragment key={panel.label}>{panel.content}</Fragment>)}
+              </section>
+            </>
+          )}
+        </ScrollArea>
+      </div>
+    )
+  }
+
   const showMobileBar = mobile && !previewSnapshot && !chartEditorOpen && !toolPanelOpen && !drawOverlayEnabled
   const canEditNode = singleNode && (canEditLabel(singleNode)
     || (singleNode.type === 'chart' && !singleNode.data.locked && singleNode.data.chartStatus !== 'loading'))
@@ -2406,14 +2842,15 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
   return (
     <div data-canvas-editor ref={containerRef} tabIndex={-1} className="flex size-full min-h-0 flex-col bg-background outline-none">
       <div
-        className="relative min-h-0 flex-1 overflow-hidden"
+        className="relative min-h-0 flex-1 overflow-hidden [container-type:size]"
         onPointerDownCapture={event => {
           if (!isInteractiveCanvasTarget(event.target)) {
             containerRef.current?.focus({ preventScroll: true })
           }
         }}
       >
-        <ContextMenu>
+        <NewTextNodeContext.Provider value={newText}>
+          <ContextMenu>
           <ContextMenuTrigger asChild disabled={mobile}>
             <div className={cn('size-full min-h-px min-w-px', mobile && 'pt-14')}
               onContextMenuCapture={event => {
@@ -2447,7 +2884,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
         )}
         connectionRadius={mobile ? 42 : 28}
         connectOnClick={!mobile}
-        minZoom={mobile ? 0.25 : 0.5}
+        minZoom={0.25}
         zoomOnDoubleClick={!mobile}
         isValidConnection={mobile ? connection => connection.source !== connection.target
           && [connection.source, connection.target].every(id => nodes.some(node => node.id === id && canWire(node))) : undefined}
@@ -2533,6 +2970,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           if (mobile) setMobileInspectorOpen(true)
         }}
         onNodeClick={(event, targetNode) => {
+          if (toolPanelOpen) setToolPanel(null)
           if (!mobile) return
           if (event.target instanceof Element && event.target.closest('button, a, .react-flow__handle, .react-flow__resize-control')) return
           tapNode(targetNode, event.target instanceof Element && !!event.target.closest('[data-canvas-label]'))
@@ -2626,7 +3064,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
               size={1}
             />
           )}
-          {isActive && viewportIsFinite && canvasMinimapVisible && <MiniMap pannable zoomable className={mobile ? 'hidden md:block' : undefined} />}
+          {showMinimap && (
+            <MiniMap pannable zoomable {...MINIMAP_SIZE}
+              className={cn('overflow-hidden rounded-xl border shadow-sm', mobile && 'hidden md:block')} />
+          )}
               </ReactFlow>
             </div>
           </ContextMenuTrigger>
@@ -2676,7 +3117,8 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
               </ContextMenuItem>
             </ContextMenuGroup>
           </ContextMenuContent>
-        </ContextMenu>
+          </ContextMenu>
+        </NewTextNodeContext.Provider>
 
         {box && (
           <div aria-hidden className="pointer-events-none absolute inset-x-0 top-14 bottom-0">
@@ -2690,16 +3132,56 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </Badge>
         )}
 
+        {!nodes.length && !previewSnapshot && !toolPanelOpen && !chartEditorOpen && tool === 'select' && (
+          <div className={cn(
+            'pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-4',
+            mobile ? 'pt-14' : 'pl-20'
+          )}>
+            <p className="text-sm font-medium text-muted-foreground">{t('empty.start')}</p>
+            <div className="pointer-events-auto flex max-w-full flex-wrap justify-center gap-2">
+              <Button variant="outline" onClick={() => addNode('text')}><Type />{t('nodes.text')}</Button>
+              <Button variant="outline" onClick={() => {
+                setToolPanel('shapes')
+                if (!mobile) containerRef.current?.focus({ preventScroll: true })
+              }}><Shapes />{t('toolbox.shapes')}</Button>
+              <Button onClick={() => setImageDialog('open')}><Sparkles />{t('imageGeneration.title')}</Button>
+            </div>
+            {!mobile && <p className="text-xs text-muted-foreground">{t('empty.shortcuts')}</p>}
+          </div>
+        )}
+
+        {imageDialog && (
+          <ImageGenerationDialog
+            mobile={mobile}
+            selection={nodes.filter(node => node.selected && node.type !== 'image').map(node => node.data.label?.trim()).filter(Boolean).join('\n')}
+            minimized={imageDialog === 'minimized' || !isActive}
+            onMinimize={() => setImageDialog('minimized')}
+            onRestore={() => {
+              setToolPanel(null)
+              setImageDialog('open')
+            }}
+            onClose={() => setImageDialog(null)}
+            source={selectedImage?.data.imagePath}
+            canReplace={!!selectedImage && !selectedImage.data.locked}
+            onInsert={(records, replace) => Boolean(placeImages(records, false, replace ? selectedImage?.id : undefined))}
+          />
+        )}
+
         <CanvasToolsSidebar
           tool={tool}
           customComponents={customComponents}
           chartOpen={chartEditorOpen}
-          onToolChange={selectMobileTool}
+          onToolChange={selectCanvasTool}
           onAddNode={addNode}
           onAddImage={() => void addImageNode()}
           onOpenChart={openChartCreator}
           onCloseChart={() => setChartEditorOpen(false)}
-          onPanelOpenChange={setToolPanelOpen}
+          panel={toolPanel}
+          onPanelChange={panel => {
+            setToolPanel(panel)
+            if (!mobile) containerRef.current?.focus({ preventScroll: true })
+          }}
+          onGenerateImage={() => setImageDialog('open')}
           onInsertCustomComponent={insertCustomComponent}
           onDeleteCustomComponent={deleteCustomComponent}
           onShapePreferenceChange={setPreferredNodeType}
@@ -2767,355 +3249,9 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           </Popover>
         )}
 
-        {selectionToolsVisible && !toolPanelOpen && !chartEditorOpen && !isDrawingTool && (
-          <div className={cn(
-            'absolute z-10 flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
-            mobile
-              ? 'inset-x-3 bottom-2 mx-auto max-h-[min(55%,28rem)] max-w-md'
-              : 'left-[4.25rem] top-3 max-h-[calc(100%-1.5rem)] w-[min(18rem,calc(100%-5.5rem))]'
-          )}>
-            <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
-              <span className="text-sm font-medium">
-                {selectedNodeCount > 0 ? t('selection.tools') : t('edge.title')}
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('toolbox.close')}
-                onClick={() => {
-                  if (mobile) { setMobileInspectorOpen(false); return }
-                  setNodes(current => current.map(node => ({ ...node, selected: false })))
-                  setEdges(current => current.map(edge => ({ ...edge, selected: false })))
-                }}
-              >
-                <X data-icon="inline-start" />
-              </Button>
-            </div>
-            <Separator />
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="grid grid-cols-2 gap-1.5 p-2">
-            {selectedNodeCount > 0 && (
-              <>
-                <Button type="button" variant="ghost" className="justify-start" onClick={toggleSelectedNodeLock}>
-                  {selectedNodesAreLocked
-                    ? <Unlock data-icon="inline-start" />
-                    : <Lock data-icon="inline-start" />}
-                  {selectedNodesAreLocked ? t('selection.unlock') : t('selection.lock')}
-                </Button>
-                <Button type="button" variant="ghost" className="justify-start" onClick={openSaveCustomComponent}>
-                  <Blocks data-icon="inline-start" />
-                  {t('toolbox.saveCustomComponent')}
-                </Button>
-                <Button type="button" variant="ghost" className="justify-start" onClick={copySelectedNodeStyle}>
-                  <Paintbrush data-icon="inline-start" />
-                  {t('selection.copyStyle')}
-                </Button>
-                <Button type="button" variant="ghost" className="justify-start" disabled={!hasStyleClipboard} onClick={pasteSelectedNodeStyle}>
-                  <ClipboardPaste data-icon="inline-start" />
-                  {t('selection.pasteStyle')}
-                </Button>
-              </>
-            )}
-            {selectedNodeCount >= 2 && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" className="col-span-2 justify-start">
-                    <FolderKanban data-icon="inline-start" />
-                    {t('arrange.title')}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" side="right" className="w-56">
-                  <PopoverHeader>
-                    <PopoverTitle>{t('arrange.title')}</PopoverTitle>
-                    <PopoverDescription>{t('arrange.description')}</PopoverDescription>
-                  </PopoverHeader>
-                  <div className="flex flex-col gap-1">
-                    <Button variant="ghost" className="justify-start" onClick={() => alignSelection('horizontal')}><AlignCenterHorizontal data-icon="inline-start" />{t('arrange.alignHorizontal')}</Button>
-                    <Button variant="ghost" className="justify-start" onClick={() => alignSelection('vertical')}><AlignCenterVertical data-icon="inline-start" />{t('arrange.alignVertical')}</Button>
-                    <Button variant="ghost" className="justify-start" disabled={selectedNodeCount < 3} onClick={() => distributeSelection('horizontal')}><AlignHorizontalDistributeCenter data-icon="inline-start" />{t('arrange.distributeHorizontal')}</Button>
-                    <Button variant="ghost" className="justify-start" disabled={selectedNodeCount < 3} onClick={() => distributeSelection('vertical')}><AlignVerticalDistributeCenter data-icon="inline-start" />{t('arrange.distributeVertical')}</Button>
-                    <Button variant="ghost" className="justify-start" onClick={groupSelection}><FolderKanban data-icon="inline-start" />{t('arrange.group')}</Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            )}
-            {selectedEdgeCount > 0 && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" className="col-span-2 justify-start">
-                    <Route data-icon="inline-start" />
-                    {t('edge.title')}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" side="right" className="w-52">
-                  <PopoverHeader>
-                    <PopoverTitle>{t('edge.title')}</PopoverTitle>
-                    <PopoverDescription>{t('edge.description')}</PopoverDescription>
-                  </PopoverHeader>
-                  <div className="flex flex-col gap-1">
-                    <Button variant="ghost" className="justify-start" onClick={() => updateSelectedEdges('smoothstep')}>{t('edge.orthogonal')}</Button>
-                    <Button variant="ghost" className="justify-start" onClick={() => updateSelectedEdges('straight')}>{t('edge.straight')}</Button>
-                    <Button variant="ghost" className="justify-start" onClick={() => updateSelectedEdges('default')}>{t('edge.curve')}</Button>
-                    <Button variant="ghost" className="justify-start" onClick={editSelectedEdgeLabel}>{t('edge.editLabel')}</Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            )}
-              </div>
-              {selectedNodeCount > 0
-                && (selectedOnlyFreehand || Boolean(selectedChartNode) || selectedChartNodes.length === 0) && (
-                <>
-                  <Separator />
-                  <section className="flex flex-col gap-3 p-3">
-                    <h3 className="text-xs font-medium text-muted-foreground">
-                      {selectedOnlyFreehand
-                        ? t('brush.strokeTitle')
-                        : selectedChartNode
-                          ? t('chart.appearance.title')
-                          : t('selection.style')}
-                    </h3>
+        {isActive && viewportIsFinite && !isExporting && selectionToolsVisible && (!mobile || mobileInspectorOpen) && renderSelectionTools()}
 
-                    {selectedOnlyFreehand && (
-                      <>
-                        <div className="flex items-center justify-between gap-3 text-sm">
-                          <span className="text-muted-foreground">{t('brush.color')}</span>
-                          <label
-                            className="relative size-8 cursor-pointer overflow-hidden rounded-full border shadow-sm"
-                            style={{ backgroundColor: brushPanelColor }}
-                          >
-                            <Input
-                              type="color"
-                              value={brushPanelColor}
-                              aria-label={t('brush.color')}
-                              onChange={event => updateSelectedFreehandColor(event.target.value)}
-                              className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
-                            />
-                          </label>
-                        </div>
-                        <div className="flex flex-col gap-2 text-sm">
-                          <div className="flex items-center justify-between">
-                            <span className="text-muted-foreground">{t('brush.size')}</span>
-                            <span>{brushPanelWidth}px</span>
-                          </div>
-                          <Slider
-                            min={brushPanelIsHighlighter ? 8 : 1}
-                            max={brushPanelIsHighlighter ? 64 : 32}
-                            step={1}
-                            value={[brushPanelWidth]}
-                            onValueChange={value => {
-                              const size = value[0] ?? brushPanelWidth
-                              if (!freehandWidthHistoryRef.current) {
-                                pushHistory()
-                                freehandWidthHistoryRef.current = true
-                              }
-                              setSelectedStrokeWidth(size)
-                              updateSelectedFreehandWidth(size, false)
-                            }}
-                            onValueCommit={() => {
-                              freehandWidthHistoryRef.current = false
-                            }}
-                            aria-label={t('brush.size')}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {selectedChartNode && (
-                      <FieldGroup className="gap-3">
-                        <Field orientation="horizontal">
-                          <FieldLabel htmlFor="canvas-chart-variant">{t('chart.appearance.variant')}</FieldLabel>
-                          <Select
-                            value={selectedChartAppearance.variant}
-                            onValueChange={value => updateSelectedChartAppearance({
-                              variant: value as CanvasChartAppearance['variant'],
-                            })}
-                          >
-                            <SelectTrigger id="canvas-chart-variant" className="w-32">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="card">{t('chart.appearance.variants.card')}</SelectItem>
-                                <SelectItem value="minimal">{t('chart.appearance.variants.minimal')}</SelectItem>
-                                <SelectItem value="transparent">{t('chart.appearance.variants.transparent')}</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                        <Field orientation="horizontal">
-                          <FieldLabel htmlFor="canvas-chart-palette">{t('chart.appearance.palette')}</FieldLabel>
-                          <Select
-                            value={selectedChartAppearance.palette}
-                            onValueChange={value => updateSelectedChartAppearance({
-                              palette: value as CanvasChartAppearance['palette'],
-                            })}
-                          >
-                            <SelectTrigger id="canvas-chart-palette" className="w-32">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                <SelectItem value="system">{t('chart.appearance.palettes.system')}</SelectItem>
-                                <SelectItem value="cool">{t('chart.appearance.palettes.cool')}</SelectItem>
-                                <SelectItem value="warm">{t('chart.appearance.palettes.warm')}</SelectItem>
-                                <SelectItem value="monochrome">{t('chart.appearance.palettes.monochrome')}</SelectItem>
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                        {([
-                          ['showTitle', 'showTitle'],
-                          ['showLegend', 'showLegend'],
-                          ['showGrid', 'showGrid'],
-                          ['showXAxis', 'showXAxis'],
-                          ['showYAxis', 'showYAxis'],
-                        ] as const).map(([key, label]) => (
-                          <Field key={key} orientation="horizontal">
-                            <FieldLabel htmlFor={`canvas-chart-${key}`}>{t(`chart.appearance.${label}`)}</FieldLabel>
-                            <Switch
-                              id={`canvas-chart-${key}`}
-                              size="sm"
-                              checked={selectedChartAppearance[key]}
-                              onCheckedChange={checked => updateSelectedChartAppearance({ [key]: checked })}
-                            />
-                          </Field>
-                        ))}
-                      </FieldGroup>
-                    )}
-
-                    {!selectedOnlyFreehand && !selectedChartNode && selectedChartNodes.length === 0 && (
-                      <>
-                        <div className="flex flex-col gap-2 text-sm">
-                          <span className="text-muted-foreground">{t('selection.color')}</span>
-                          <div className="grid grid-cols-8 gap-1">
-                            <button
-                              type="button"
-                              aria-label={t('selection.transparent')}
-                              className="flex size-7 items-center justify-center rounded-full border bg-card text-muted-foreground shadow-sm"
-                              onClick={() => updateSelectedNodeColor('transparent')}
-                            >
-                              <CircleSlash2 className="size-4" aria-hidden="true" />
-                            </button>
-                            {['#64748b', '#3b82f6', '#8b5cf6', '#22c55e', '#f59e0b', '#ef4444'].map(color => (
-                              <button key={color} type="button" aria-label={color} className="size-7 rounded-full border shadow-sm" style={{ backgroundColor: color }} onClick={() => updateSelectedNodeColor(color)} />
-                            ))}
-                            <label
-                              className="relative flex size-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border bg-[conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#8b5cf6,#ef4444)] shadow-sm"
-                              aria-label={t('selection.customColor')}
-                            >
-                              <Palette className="relative size-3.5 text-white drop-shadow-sm" aria-hidden="true" />
-                              <Input
-                                type="color"
-                                value={customNodeColor}
-                                aria-label={t('selection.customColor')}
-                                onChange={event => {
-                                  setCustomNodeColor(event.target.value)
-                                  updateSelectedNodeColor(event.target.value)
-                                }}
-                                className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
-                              />
-                            </label>
-                          </div>
-                        </div>
-                        {selectedBoxNode && (
-                          <div className="flex items-center justify-between gap-3 text-sm">
-                            <span className="text-muted-foreground">{t('selection.border')}</span>
-                            <ToggleGroup
-                              type="single"
-                              variant="outline"
-                              size="sm"
-                              spacing={0}
-                              value={selectedBorderStyle}
-                              onValueChange={value => {
-                                if (value === 'solid' || value === 'dashed' || value === 'dotted') {
-                                  updateSelectedNodeStyle({ borderStyle: value })
-                                }
-                              }}
-                            >
-                              <ToggleGroupItem value="solid">{t('selection.solid')}</ToggleGroupItem>
-                              <ToggleGroupItem value="dashed">{t('selection.dashed')}</ToggleGroupItem>
-                              <ToggleGroupItem value="dotted">{t('selection.dotted')}</ToggleGroupItem>
-                            </ToggleGroup>
-                          </div>
-                        )}
-                        {selectedBoxNode && (
-                          <div className="flex flex-col gap-2 text-sm">
-                            <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">{t('selection.borderWidth')}</span>
-                              <span>{selectedNodeBorderWidth}px</span>
-                            </div>
-                            <Slider
-                              min={1}
-                              max={4}
-                              step={1}
-                              value={[selectedNodeBorderWidth]}
-                              onValueChange={value => setSelectedNodeBorderWidth(value[0] ?? 1)}
-                              onValueCommit={value => updateSelectedNodeStyle({ borderWidth: value[0] ?? 1 })}
-                              aria-label={t('selection.borderWidth')}
-                            />
-                          </div>
-                        )}
-                        {selectedBoxNode && (
-                          <div className="flex flex-col gap-2 text-sm">
-                            <span className="text-muted-foreground">{t('selection.fill')}</span>
-                            <div className="grid grid-cols-7 gap-1.5">
-                              <button
-                                type="button"
-                                aria-label={t('selection.transparent')}
-                                className={cn(
-                                  'flex size-7 items-center justify-center rounded-full border bg-card text-muted-foreground shadow-sm',
-                                  selectedFillColor === 'transparent' && 'ring-2 ring-ring ring-offset-1 ring-offset-background'
-                                )}
-                                onClick={() => updateSelectedNodeStyle({ fillColor: 'transparent', fillStyle: undefined })}
-                              >
-                                <CircleSlash2 className="size-4" aria-hidden="true" />
-                              </button>
-                              {['#ffffff', '#e2e8f0', '#dbeafe', '#ede9fe', '#dcfce7'].map(color => (
-                                <button
-                                  key={color}
-                                  type="button"
-                                  aria-label={color}
-                                  className={cn(
-                                    'size-7 rounded-full border shadow-sm',
-                                    selectedFillColor === color && 'ring-2 ring-ring ring-offset-1 ring-offset-background'
-                                  )}
-                                  style={{ backgroundColor: color }}
-                                  onClick={() => updateSelectedNodeStyle({ fillColor: color, fillStyle: undefined })}
-                                />
-                              ))}
-                              <label
-                                className={cn(
-                                  'relative flex size-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border bg-[conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#8b5cf6,#ef4444)] shadow-sm',
-                                  selectedFillColor === customFillColor && 'ring-2 ring-ring ring-offset-1 ring-offset-background'
-                                )}
-                                aria-label={t('selection.customFill')}
-                              >
-                                <Palette className="relative size-3.5 text-white drop-shadow-sm" aria-hidden="true" />
-                                <Input
-                                  type="color"
-                                  value={customFillColor}
-                                  aria-label={t('selection.customFill')}
-                                  onChange={event => {
-                                    setCustomFillColor(event.target.value)
-                                    updateSelectedNodeStyle({ fillColor: event.target.value, fillStyle: undefined })
-                                  }}
-                                  className="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
-                                />
-                              </label>
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </section>
-                </>
-              )}
-            </ScrollArea>
-          </div>
-        )}
-
-        {isDrawingTool && (!mobile || brushOpen) && !toolPanelOpen && !chartEditorOpen && (
+        {isDrawingTool && brushOpen && !toolPanelOpen && !chartEditorOpen && (
           <div className={cn(
             'absolute z-10 flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
             mobile
@@ -3132,7 +3268,10 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
                 size="icon-sm"
                 aria-label={t('toolbox.close')}
                 data-mobile-dismiss={mobile ? '' : undefined}
-                onClick={() => mobile ? setBrushOpen(false) : setTool('select')}
+                onClick={() => {
+                  setBrushOpen(false)
+                  if (!mobile) containerRef.current?.focus({ preventScroll: true })
+                }}
               >
                 <X data-icon="inline-start" />
               </Button>
@@ -3213,7 +3352,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
             </Button>
           )}
           <Button variant="secondary" className="ml-auto" data-mobile-dismiss={brushOpen && isDrawingTool ? undefined : ''}
-            onClick={() => selectMobileTool('select')}>{t('mobile.finishDrawing')}</Button>
+            onClick={() => selectCanvasTool('select')}>{t('mobile.finishDrawing')}</Button>
         </div>
       )}
 
@@ -3225,7 +3364,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
           connecting={!!wireNode}
           inspector={mobileInspectorOpen}
           hand={tool === 'hand'}
-          onHand={() => selectMobileTool(tool === 'hand' ? 'select' : 'hand')}
+          onHand={() => selectCanvasTool(tool === 'hand' ? 'select' : 'hand')}
           onMulti={() => {
             lastTap.current = { id: '', time: 0 }
             if (tool !== 'select') setTool('select')
@@ -3285,10 +3424,7 @@ function CanvasEditorInner({ canvasId, mobile = false, isActive = true }: Canvas
             zoom={safeViewportZoom}
             onToggleGrid={() => void setCanvasGridVisible(!canvasGridVisible)}
             onToggleSnap={() => void setCanvasSnapToGrid(!canvasSnapToGrid)}
-            onZoomChange={zoom => void setViewport({
-              ...getSafeCanvasViewport(getViewport(), canvasDefaultZoom),
-              zoom,
-            }, { duration: 120 })}
+            onZoomChange={zoom => void zoomTo(zoom)}
             onFitView={() => void fitView({ padding: 0.2, duration: 300 })}
             onLayout={() => void layoutNodes()}
             onExport={(format, pixelRatio) => void exportCanvas(format, pixelRatio)}

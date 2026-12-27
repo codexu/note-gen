@@ -9,6 +9,7 @@ import {
   DatabaseBackup,
   ArchiveRestore,
   ImageUp,
+  ImagePlus,
   FileCog,
   Book,
   KeyboardIcon,
@@ -84,6 +85,10 @@ const baseConfig: SettingNavigationItem[] = [
     anchor: 'ai',
   },
   {
+    icon: <ImagePlus className="size-4" />,
+    anchor: 'imageGeneration',
+  },
+  {
     icon: <Globe2 className="size-4" />,
     anchor: 'webSearch',
   },
@@ -149,6 +154,8 @@ export type WebSearchApiProvider = Exclude<WebSearchProvider, 'auto'>;
 export type WebSearchApiKeys = Partial<Record<WebSearchApiProvider, string>>;
 
 export interface ModelConfig {
+  imageApi?: import('@/lib/ai/image-preferences').ImageApi
+  imageWorkflow?: string
   speech?: SpeechOptions
   id: string
   model: string

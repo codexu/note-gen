@@ -27,6 +27,7 @@ export function isCanvasFlowchartNodeType(value: unknown): value is CanvasFlowch
 }
 
 export function getCanvasNodeDefaultSize(type: CanvasNodeType) {
+  if (type === 'image') return { width: 256, height: 144 }
   if (type === 'chart') return { width: 520, height: 340 }
   if (type === 'decision') return { width: 144, height: 144 }
   if (type === 'connector') return { width: 80, height: 80 }

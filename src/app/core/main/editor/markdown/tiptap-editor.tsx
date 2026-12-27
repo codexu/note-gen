@@ -193,6 +193,7 @@ import {
 } from './editor-presence'
 import { editorExtensions } from './editor-extensions'
 
+const ImageGenerationDialog = dynamic(() => import('../../canvas/image-generation-dialog').then(module => module.ImageGenerationDialog), { ssr: false })
 const OrganizeSourcesDialog = dynamic(
   () => import('@/app/core/main/mark/organize-sources-dialog').then(module => module.OrganizeSourcesDialog),
   { ssr: false },
@@ -3391,6 +3392,47 @@ export function TipTapEditor({
     }
   }, [handleAIPolish, handleAIConcise, handleAIExpand, handleAITranslate])
 
+  useEffect(() => {
+    if (!editor || !editable || !isActive || isSourceView || !/\.md$/i.test(activeFilePath)) return
+    const insert = (request: Events['editor-insert-generated-images']) => {
+      if (request.inserted || request.path !== activeFilePath || editor.isDestroyed || !editor.isEditable) return
+      const position = request.position === 'start' ? 0 : request.position === 'end'
+        ? editor.state.doc.content.size : editor.state.selection.from
+      editor.view.dispatch(closeHistory(editor.state.tr))
+      const before = editor.state.doc
+      let firstImage: number | undefined
+      request.inserted = editor.chain()
+        .insertContentAt(position, request.images.map(attrs => ({ type: 'image', attrs })), { updateSelection: false })
+        .command(({ tr }) => {
+          // At document boundaries ProseMirror wraps inline images in a paragraph.
+          tr.mapping.maps[0]?.forEach((_oldFrom, _oldTo, from, to) => {
+            tr.doc.nodesBetween(from, to, (node, pos) => {
+              if (node.type.name === 'image') firstImage ??= pos
+              return firstImage === undefined
+            })
+          })
+          return true
+        })
+        .run() && editor.state.doc !== before
+      editor.view.dispatch(closeHistory(editor.state.tr))
+      if (request.inserted) revealVisualChange(firstImage ?? position)
+    }
+    emitter.on('editor-insert-generated-images', insert)
+    return () => emitter.off('editor-insert-generated-images', insert)
+  }, [activeFilePath, editable, editor, isActive, isSourceView, revealVisualChange])
+
+  const [generationPanel, setGenerationPanel] = useState<{ path: string; minimized: boolean }>()
+  useEffect(() => {
+    if (!isActive || !editor || !editable) return
+    const open = (event: Event) => {
+      if ((event as CustomEvent<CoreEditor>).detail === editor) {
+        setGenerationPanel({ path: activeFilePath, minimized: false })
+      }
+    }
+    document.addEventListener('tiptap-generate-image', open)
+    return () => document.removeEventListener('tiptap-generate-image', open)
+  }, [editor, isActive, editable, activeFilePath])
+
   const insertImageAtSelection = useCallback(async (replace = false) => {
     if (!editor || editor.isDestroyed) return
     const isCurrentOperation = captureEditorOperation()
@@ -5448,6 +5490,17 @@ export function TipTapEditor({
           standalone={standalone}
           onClose={() => setWikiCitation(null)}
         />
+      )}
+      {generationPanel && generationPanel.path === activeFilePath && (
+        <ImageGenerationDialog mobile={isMobile} notePath={activeFilePath}
+          minimized={generationPanel.minimized || !isActive}
+          onMinimize={() => setGenerationPanel({ ...generationPanel, minimized: true })}
+          onRestore={() => setGenerationPanel({ ...generationPanel, minimized: false })}
+          onClose={() => setGenerationPanel(undefined)}
+          onInsert={async records => {
+            const { insertImagesInNote } = await import('@/lib/ai/image-library')
+            return insertImagesInNote(activeFilePath, records)
+          }} />
       )}
       {!standalone && !isRecordDocument && primaryBackupMethod === 'selfHosted' && (
         <SelfHostedNoteConflicts

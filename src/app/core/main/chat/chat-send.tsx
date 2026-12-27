@@ -35,6 +35,7 @@ import { serializeChatAttachments, type RuntimeChatAttachment } from '@/lib/chat
 import { retainCompletedAgentTraceEvents } from '@/lib/agent/trace-retention'
 import { noteGenModelDisplayName } from '@/components/notegen-model-label'
 import { getAISettingsByModelId } from '@/lib/ai/utils'
+import { lastGeneratedImage } from '@/lib/agent/generated-images'
 import { generateConversationTitle } from '@/lib/ai/conversation-title'
 import { applyChatReasoningOverride } from '@/lib/ai/chat-reasoning'
 import type { AiConfig } from '@/app/core/setting/config'
@@ -587,11 +588,12 @@ function configureChatSession(
       : getContextualArticleSnapshot(articleStore, isMobile)
     const useCanvasStore = (await import('@/stores/canvas')).default
     const canvasStore = useCanvasStore.getState()
-    const mobileContexts = useChatStore.getState().mobileActiveContexts
-    const activeCanvasId = !delegated && !onboardingAttempt && useSettingStore.getState().autoLinkOpenContent
-      && (!isMobile || mobileContexts.canvasId)
-      ? canvasStore.activeCanvasId
-      : null
+    // Only expose the canvas that was linked when this turn was submitted.
+    const currentCanvas = canvasStore.activeCanvasId
+    const activeCanvasId = !delegated && !onboardingAttempt && currentCanvas && (
+      request.canvasSelectionContext?.canvasId === currentCanvas ||
+      request.mentionedCanvases.some(canvas => canvas.canvasId === currentCanvas)
+    ) ? currentCanvas : undefined
     let pendingCapacityProbe: { contextWindow: number } | undefined
     let deferredOverflowError: string | undefined
     let contextCapacityProbeActive = false
@@ -722,7 +724,8 @@ function configureChatSession(
       } : undefined,
       activeFilePath: onboardingAttempt?.notePath ?? activeArticle.activeFilePath,
       activeEditorOnly: Boolean(onboardingAttempt),
-      activeCanvasId: activeCanvasId || undefined,
+      activeCanvasId,
+      lastGeneratedImage: lastGeneratedImage(previousChats.filter(item => item.conversationId === userMessage.conversationId)),
       permissionMode: scheduled ? 'read-only' : agentPermissionMode,
       startConversationTask: delegated || onboardingAttempt ? undefined : message => {
         if (agentSession.isStopRequested || useSettingStore.getState().workspacePath !== agentWorkspacePath) {

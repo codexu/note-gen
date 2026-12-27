@@ -85,7 +85,7 @@ export function AgentApprovalPanel({
   }, [pendingConfirmation, readOnly])
 
   if (useInputsChanged([pendingConfirmation?.id, pendingConfirmation?.toolName, readOnly], true)) {
-    setExpanded(!readOnly && pendingConfirmation?.toolName === "skill_exec_command")
+    setExpanded(!readOnly && (pendingConfirmation?.toolName === "skill_exec_command" || pendingConfirmation?.toolName === "image_generate"))
   }
 
   if (useInputsChanged([pendingConfirmation, readOnly])) {
@@ -224,7 +224,11 @@ export function AgentApprovalPanel({
   const model: ApprovalUiModel = {
     fields: visibleFields.map(field => ({
       label: translateKey(field.labelKey, field.name),
-      value: formatFieldValue(field.value),
+      value: pendingConfirmation.toolName === 'image_generate' && field.name === 'target'
+        ? translateKey(`record.chat.input.agent.confirmation.tools.image_generate.${field.value}`, formatFieldValue(field.value))
+        : pendingConfirmation.toolName === 'image_generate' && field.name === 'size' && field.value === 'auto'
+          ? t('settings.imageGeneration.auto')
+          : formatFieldValue(field.value),
       format: field.displayType,
     })),
     warningTitle: translateKey(

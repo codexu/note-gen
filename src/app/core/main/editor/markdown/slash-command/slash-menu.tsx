@@ -158,6 +158,7 @@ export const SlashMenu = forwardRef<SlashMenuRef, SlashMenuProps>(({ editor, ran
       taskList: t('items.taskList'),
       taskListDesc: t('items.taskListDesc'),
       image: t('items.image'),
+      generateImage: t('items.generateImage'),
       imageDesc: t('items.imageDesc'),
       file: t('items.file'),
       fileDesc: t('items.fileDesc'),

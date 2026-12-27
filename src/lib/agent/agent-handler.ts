@@ -27,6 +27,7 @@ export interface AgentHandlerConfig {
   activeFilePath?: string
   activeEditorOnly?: boolean
   activeCanvasId?: string
+  lastGeneratedImage?: import('./generated-images').GeneratedImage
   permissionMode?: AgentPermissionMode
   conversationId?: number
   workspaceId?: string
@@ -123,6 +124,7 @@ export class AgentHandler {
         activeFilePath: this.config.activeFilePath,
         activeEditorOnly: this.config.activeEditorOnly,
         activeCanvasId: this.config.activeCanvasId,
+        lastGeneratedImage: this.config.lastGeneratedImage,
         currentEditorState,
         currentQuote: this.config.currentQuote,
         availableSkills: skillsInfo,

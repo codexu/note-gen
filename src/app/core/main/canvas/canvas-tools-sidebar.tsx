@@ -24,7 +24,9 @@ import {
   Pentagon,
   Pencil,
   RectangleHorizontal,
+  Search,
   Shapes,
+  Sparkles,
   SquareRoundCorner,
   Timer,
   Trash2,
@@ -34,6 +36,7 @@ import {
 } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -43,7 +46,10 @@ import { cn } from '@/lib/utils'
 
 export type InsertableCanvasNodeType = CanvasFlowchartNodeType | 'text'
 
-type ToolPanel = 'shapes' | 'customComponents'
+export type ToolPanel = 'shapes' | 'customComponents' | null
+export const TOOL_SHORTCUTS = {
+  v: 'select', h: 'hand', p: 'pen', b: 'highlighter', e: 'eraser',
+} as const
 type ShapeGroup = 'common' | 'flowchart' | 'data'
 
 interface ShapeDefinition {
@@ -73,31 +79,43 @@ export const CANVAS_SHAPE_DEFINITIONS: readonly ShapeDefinition[] = [
   { type: 'stored-data', icon: HardDrive, labelKey: 'storedData', group: 'data' },
 ] as const
 
-interface RailButtonProps {
+interface CanvasToolButtonProps {
   label: string
   active?: boolean
   onClick: () => void
   icon: LucideIcon
   mobile?: boolean
+  shortcut?: string
+  disabled?: boolean
+  size?: 'icon' | 'icon-lg'
+  side?: 'right' | 'bottom' | 'top'
 }
 
-function RailButton({ label, active, onClick, icon: Icon, mobile = false }: RailButtonProps) {
+export function CanvasToolButton({
+  label, active, onClick, icon: Icon, shortcut, side, mobile = false, disabled, size = 'icon-lg',
+}: CanvasToolButtonProps) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           type="button"
-          variant={active ? 'secondary' : 'ghost'}
-          size="icon"
+          variant={active ? 'default' : 'ghost'}
+          size={size}
+          disabled={disabled}
           aria-label={label}
           aria-pressed={active}
+          aria-keyshortcuts={mobile ? undefined : shortcut}
           onClick={onClick}
-          className={cn(mobile && 'h-12 min-w-0 flex-1 rounded-md')}
+          onMouseDown={event => { if (!mobile) event.preventDefault() }}
+          className={cn(!active && 'text-muted-foreground', mobile && 'h-12 min-w-11 flex-1')}
         >
           <Icon data-icon="inline-start" />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side={mobile ? 'bottom' : 'right'}>{label}</TooltipContent>
+      <TooltipContent side={side ?? (mobile ? 'bottom' : 'right')}>
+        {label}
+        {!mobile && shortcut && <kbd className="ml-2 font-sans opacity-70">{shortcut}</kbd>}
+      </TooltipContent>
     </Tooltip>
   )
 }
@@ -111,7 +129,9 @@ export function CanvasToolsSidebar({
   onAddImage,
   onOpenChart,
   onCloseChart,
-  onPanelOpenChange,
+  panel,
+  onPanelChange,
+  onGenerateImage,
   onInsertCustomComponent,
   onDeleteCustomComponent,
   onShapePreferenceChange,
@@ -125,113 +145,95 @@ export function CanvasToolsSidebar({
   onAddImage: () => void
   onOpenChart: () => void
   onCloseChart: () => void
-  onPanelOpenChange: (open: boolean) => void
+  panel: ToolPanel
+  onPanelChange: (panel: ToolPanel) => void
+  onGenerateImage: () => void
   onInsertCustomComponent: (component: CanvasCustomComponent) => void
   onDeleteCustomComponent: (id: string) => void
   onShapePreferenceChange: (nodeType: InsertableCanvasNodeType) => void
   mobile?: boolean
 }) {
   const t = useTranslations('canvas')
-  const [panel, setPanel] = useState<ToolPanel | null>(null)
+  const [search, setSearch] = useState('')
+  if (panel !== 'shapes' && search) setSearch('')
 
   const shapeGroups = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase()
+    const shapes = CANVAS_SHAPE_DEFINITIONS.filter(item =>
+      t(`nodes.${item.labelKey}`).toLocaleLowerCase().includes(query) || item.type.includes(query))
     return [
-      { id: 'common', title: t('toolbox.commonShapes'), items: CANVAS_SHAPE_DEFINITIONS.filter(item => item.group === 'common') },
-      { id: 'flowchart', title: t('toolbox.flowchartShapes'), items: CANVAS_SHAPE_DEFINITIONS.filter(item => item.group === 'flowchart') },
-      { id: 'data', title: t('toolbox.dataShapes'), items: CANVAS_SHAPE_DEFINITIONS.filter(item => item.group === 'data') },
-    ]
-  }, [t])
-
-  if (panel === 'customComponents' && customComponents.length === 0) {
-    setPanel(null)
-    onPanelOpenChange(false)
-  }
+      { id: 'common', title: t('toolbox.commonShapes') },
+      { id: 'flowchart', title: t('toolbox.flowchartShapes') },
+      { id: 'data', title: t('toolbox.dataShapes') },
+    ].map(group => ({ ...group, items: shapes.filter(item => item.group === group.id) }))
+      .filter(group => group.items.length)
+  }, [search, t])
 
   const openPanel = (nextPanel: ToolPanel) => {
     onCloseChart()
-    const next = panel === nextPanel ? null : nextPanel
-    setPanel(next)
-    onPanelOpenChange(Boolean(next))
+    onPanelChange(panel === nextPanel ? null : nextPanel)
   }
   const selectTool = (nextTool: CanvasTool) => {
     onToolChange(nextTool)
     onCloseChart()
-    setPanel(null)
-    onPanelOpenChange(false)
-  }
-  const recordShapePreference = (nodeType: InsertableCanvasNodeType) => {
-    onShapePreferenceChange(nodeType)
+    onPanelChange(null)
   }
   const insertNode = (nodeType: InsertableCanvasNodeType) => {
-    recordShapePreference(nodeType)
+    if (nodeType !== 'text') onShapePreferenceChange(nodeType)
     onAddNode(nodeType)
-    setPanel(null)
-    onPanelOpenChange(false)
+    onPanelChange(null)
   }
   return (
     <div className={cn(
-      'absolute z-10 flex',
+      'pointer-events-none absolute z-10 flex',
       mobile
         ? 'inset-x-0 top-0 max-w-none flex-col items-stretch'
-        : 'inset-y-3 left-3 max-w-[calc(100%-1.5rem)] items-start'
+        : 'left-3 top-3 max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] items-start'
     )}>
       <div
         role="toolbar"
         aria-label={t('tools.label')}
         className={cn(
-          'flex shrink-0 items-center bg-background',
+          'pointer-events-auto flex shrink-0 items-center bg-background',
           mobile
             ? 'h-14 w-full flex-row overflow-x-auto overscroll-x-contain border-b px-1 scrollbar-hide'
-            : 'w-12 flex-col gap-1 rounded-xl border p-1 shadow-sm'
+            : 'max-h-[calc(100cqh-1.5rem)] w-12 flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-md scrollbar-hide'
         )}
       >
-        <RailButton
-          label={t('tools.select')}
-          active={tool === 'select'}
-          icon={MousePointer2}
-          onClick={() => selectTool('select')}
-          mobile={mobile}
-        />
-        {!mobile && (
-          <RailButton
-            label={t('tools.hand')}
-            active={tool === 'hand'}
-            icon={Hand}
-            onClick={() => selectTool('hand')}
-          />
-        )}
-        {!mobile && <Separator />}
-        <RailButton
-          label={t('tools.pen')}
-          active={tool === 'pen'}
-          icon={Pencil}
-          onClick={() => selectTool('pen')}
-          mobile={mobile}
-        />
-        <RailButton
-          label={t('tools.highlighter')}
-          active={tool === 'highlighter'}
-          icon={Highlighter}
-          onClick={() => selectTool('highlighter')}
-          mobile={mobile}
-        />
-        <RailButton
-          label={t('tools.eraser')}
-          active={tool === 'eraser'}
-          icon={Eraser}
-          onClick={() => selectTool('eraser')}
-          mobile={mobile}
-        />
-        {!mobile && <Separator />}
-        <RailButton
+        {Object.entries(TOOL_SHORTCUTS).map(([key, value]) => {
+          if (mobile && value === 'hand') return null
+          const icon = { select: MousePointer2, hand: Hand, pen: Pencil, highlighter: Highlighter, eraser: Eraser }[value]
+          return (
+            <CanvasToolButton key={value} label={t(`tools.${value}`)} active={tool === value && !panel && !chartOpen}
+              shortcut={key.toUpperCase()} icon={icon} onClick={() => selectTool(value)} mobile={mobile} />
+          )
+        })}
+        {!mobile && <Separator className="my-1" />}
+        <CanvasToolButton label={t('nodes.text')} icon={Type} shortcut="T" mobile={mobile}
+          onClick={() => {
+            onCloseChart()
+            insertNode('text')
+          }} />
+        <CanvasToolButton
           label={t('toolbox.shapes')}
           active={panel === 'shapes'}
           icon={Shapes}
           onClick={() => openPanel('shapes')}
           mobile={mobile}
         />
+        {!mobile && <Separator className="my-1" />}
+        <CanvasToolButton
+          label={t('imageGeneration.title')}
+          icon={Sparkles}
+          onClick={() => {
+            onCloseChart()
+            onPanelChange(null)
+            onGenerateImage()
+          }}
+          mobile={mobile}
+        />
         {customComponents.length > 0 && (
-          <RailButton
+          <CanvasToolButton
             label={t('toolbox.customComponents')}
             active={panel === 'customComponents'}
             icon={Layers3}
@@ -239,25 +241,23 @@ export function CanvasToolsSidebar({
             mobile={mobile}
           />
         )}
-        <RailButton
+        <CanvasToolButton
           label={t('nodes.chart')}
           active={chartOpen}
           icon={ChartNoAxesCombined}
           onClick={() => {
             if (chartOpen) onCloseChart()
             else onOpenChart()
-            setPanel(null)
-            onPanelOpenChange(false)
+            onPanelChange(null)
           }}
           mobile={mobile}
         />
-        <RailButton
+        <CanvasToolButton
           label={t('nodes.image')}
           icon={ImagePlus}
           onClick={() => {
             onCloseChart()
-            setPanel(null)
-            onPanelOpenChange(false)
+            onPanelChange(null)
             onAddImage()
           }}
           mobile={mobile}
@@ -266,10 +266,10 @@ export function CanvasToolsSidebar({
 
       {panel && (
         <div className={cn(
-          'flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
+          'pointer-events-auto flex flex-col overflow-hidden rounded-xl border bg-background shadow-lg',
           mobile
             ? 'mx-3 mt-2 max-h-[min(60vh,32rem)] w-[calc(100%-1.5rem)]'
-            : 'ml-2 max-h-full w-[min(18rem,calc(100vw-5.5rem))]'
+            : 'ml-2 max-h-[calc(100cqh-1.5rem)] w-72 min-w-0'
         )}>
           <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
             <span className="text-sm font-medium">{t(`toolbox.${panel}`)}</span>
@@ -279,18 +279,32 @@ export function CanvasToolsSidebar({
               size="icon-sm"
               data-mobile-dismiss={mobile ? '' : undefined}
               aria-label={t('toolbox.close')}
-              onClick={() => {
-                setPanel(null)
-                onPanelOpenChange(false)
-              }}
+              onClick={() => onPanelChange(null)}
             >
               <X data-icon="inline-start" />
             </Button>
           </div>
           <Separator />
           {panel === 'shapes' && (
+            <div className="relative mx-3 mt-3">
+              <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input type="search" value={search} className="pl-8" aria-label={t('toolbox.searchShapes')}
+                placeholder={t('toolbox.searchShapes')} onChange={event => setSearch(event.target.value)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    if (search) setSearch('')
+                    else onPanelChange(null)
+                  }
+                  if (event.key === 'Enter' && shapeGroups.length) insertNode(shapeGroups[0].items[0].type)
+                }} />
+            </div>
+          )}
+          {panel === 'shapes' && (
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex flex-col gap-4 p-3">
+                {!shapeGroups.length && <p className="py-5 text-center text-sm text-muted-foreground">{t('toolbox.noShapes')}</p>}
                 {shapeGroups.map(group => (
                   <section key={group.id} className="flex flex-col gap-1.5">
                     <h3 className="px-1 text-xs font-medium text-muted-foreground">{group.title}</h3>
@@ -301,10 +315,10 @@ export function CanvasToolsSidebar({
                           type="button"
                           variant="outline"
                           draggable={!mobile}
-                          className="h-10 min-w-0 justify-start gap-2 px-3 font-normal"
+                          className="h-10 min-w-0 justify-start gap-2 px-2 text-xs font-normal"
                           onClick={() => insertNode(item.type)}
                           onDragStart={(event) => {
-                            recordShapePreference(item.type)
+                            if (item.type !== 'text') onShapePreferenceChange(item.type)
                             event.dataTransfer.effectAllowed = 'copy'
                             event.dataTransfer.setData('application/x-notegen-canvas-node', item.type)
                           }}
@@ -331,8 +345,7 @@ export function CanvasToolsSidebar({
                       draggable={!mobile}
                       onClick={() => {
                         onInsertCustomComponent(component)
-                        setPanel(null)
-                        onPanelOpenChange(false)
+                        onPanelChange(null)
                       }}
                       onDragStart={(event) => {
                         event.dataTransfer.effectAllowed = 'copy'

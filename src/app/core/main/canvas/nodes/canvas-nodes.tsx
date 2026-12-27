@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import Image from 'next/image'
 import { Handle, NodeResizer, Position, useReactFlow, type Node, type NodeProps } from '@xyflow/react'
 import {
@@ -83,9 +83,17 @@ function svgShapeStyle(data: CanvasNodeData) {
   }
 }
 
-const EditableLabel = memo(function EditableLabel({ id, value, className }: { id: string; value: string; className?: string }) {
+// Initial focus is local UI state. Don't save it in the document or replay it on undo.
+export const NewTextNodeContext = createContext<{ id: string; onFocus: () => void } | null>(null)
+
+const EditableLabel = memo(function EditableLabel({ id, value, className, onInitialFocus }: {
+  id: string
+  value: string
+  className?: string
+  onInitialFocus?: () => void
+}) {
   const { updateNodeData } = useReactFlow<FlowCanvasNode>()
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(Boolean(onInitialFocus))
   const editorRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -116,12 +124,13 @@ const EditableLabel = memo(function EditableLabel({ id, value, className }: { id
       className={cn('nodrag nowheel max-h-full w-full resize-none overflow-hidden bg-transparent text-center outline-none', className)}
       rows={Math.max(1, value.split('\n').length)}
       value={value}
-      onFocus={() => emitter.emit('canvas-history-checkpoint')}
+      onFocus={onInitialFocus ?? (() => emitter.emit('canvas-history-checkpoint'))}
       onBlur={() => setEditing(false)}
       onChange={event => updateNodeData(id, { label: event.target.value })}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault()
+          event.currentTarget.closest<HTMLElement>('[data-canvas-editor]')?.focus({ preventScroll: true })
           setEditing(false)
         }
       }}
@@ -311,9 +320,10 @@ export const StoredDataNode = memo(function StoredDataNode({ id, data, selected 
 })
 
 export const TextCanvasNode = memo(function TextCanvasNode({ id, data }: NodeProps<FlowCanvasNode>) {
+  const pending = useContext(NewTextNodeContext)
   return (
     <div style={data.color && data.color !== 'transparent' ? { color: data.color } : undefined} className={cn('min-w-24 rounded-md px-2 py-1 text-sm text-foreground in-[.selected]:ring-1 in-[.selected]:ring-ring', previewClassName(data.previewState))}>
-      <EditableLabel id={id} value={data.label ?? '文本'} />
+      <EditableLabel id={id} value={data.label ?? '文本'} onInitialFocus={pending?.id === id ? pending.onFocus : undefined} />
     </div>
   )
 })
@@ -481,7 +491,7 @@ export const TodoCanvasNode = memo(function TodoCanvasNode({ id, data }: NodePro
   )
 })
 
-export const ImageCanvasNode = memo(function ImageCanvasNode({ data }: NodeProps<FlowCanvasNode>) {
+export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }: NodeProps<FlowCanvasNode>) {
   const [imageUrl, setImageUrl] = useState('')
 
   if (!data.imagePath && imageUrl) setImageUrl('')
@@ -495,20 +505,28 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data }: NodeProps
   }, [data.imagePath])
 
   return (
-    <div className="relative w-64">
+    <div className="relative size-full">
       <ConnectionHandles />
-      <BaseNode style={nodeStyle(data)} className={cn('w-64 overflow-hidden shadow-sm', previewClassName(data.previewState))}>
+      <NodeResizer
+        isVisible={selected && !data.locked}
+        keepAspectRatio
+        minWidth={48}
+        minHeight={48}
+      />
+      <BaseNode style={nodeStyle(data)} className={cn('size-full overflow-hidden shadow-sm', previewClassName(data.previewState))}>
         {imageUrl ? (
           <Image
             src={imageUrl}
-            alt=""
-            width={256}
-            height={144}
+            alt={data.label || ''}
+            fill
+            loading="eager"
+            onError={() => setImageUrl('')}
+            draggable={false}
             unoptimized
-            className="block h-36 w-full object-cover"
+            className="pointer-events-none object-contain"
           />
         ) : (
-          <div className="flex h-36 items-center justify-center bg-muted text-muted-foreground"><ImageIcon /></div>
+          <div className="flex size-full items-center justify-center bg-muted text-muted-foreground"><ImageIcon /></div>
         )}
       </BaseNode>
     </div>

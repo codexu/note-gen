@@ -216,6 +216,7 @@ interface Events {
   'editor-get-selection': { resolve: (data: { text: string; from: number; to: number; html?: string; startLine?: number; endLine?: number }) => void };
   'editor-get-content': { resolve: (data: { markdown: string; text: string; wordCount: number; charCount: number; totalLines?: number; numberedLines?: string; version: number; selection?: { text: string; from: number; to: number; startLine: number; endLine: number } }) => void };
   'editor-insert': {
+    revealChange?: boolean
     requireEditable?: boolean
     isCancelled?: () => boolean
     filePath: string

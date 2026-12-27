@@ -283,6 +283,7 @@ export const insertAtCursorTool: Tool = {
       }, EDITOR_TOOL_RESPONSE_TIMEOUT_MS)
 
       emitter.emit('editor-insert', {
+        revealChange: true,
         isCancelled: () => settled,
         filePath: typeof params.filePath === 'string' ? params.filePath : activeFilePath || '',
         content: params.content,

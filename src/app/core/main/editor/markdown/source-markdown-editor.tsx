@@ -107,7 +107,7 @@ export interface SourceMarkdownEditorController {
   setEditable: (editable: boolean) => void
   isComposing: () => boolean
   applyDiskSnapshot: (expected: string, value: string) => boolean
-  applyEdits: (edits: readonly { from: number; to: number; text: string }[]) => void
+  applyEdits: (edits: readonly { from: number; to: number; text: string }[], reveal?: { from: number; cursor?: number }) => void
   setSelection: (from: number, to: number) => void
   progress: () => number
   isFocused: () => boolean
@@ -623,13 +623,18 @@ export function SourceMarkdownEditor({
       undo: !view.state.facet(EditorState.readOnly) && undoDepth(view.state) > 0,
       redo: !view.state.facet(EditorState.readOnly) && redoDepth(view.state) > 0,
     })
-    const dispatchSourceValue = (nextValue: string, nextSelection?: { from: number; to: number }) => {
+    const dispatchSourceValue = (nextValue: string, nextSelection?: { from: number; to: number }, revealFrom?: number) => {
       const before = view.state.field(sourceSnapshotField)
       const after = createSourceSnapshot(nextValue)
       const changes = buildTextEdits(before.normalized, after.normalized)
       view.dispatch({
         changes: changes.map(edit => ({ from: edit.from, to: edit.to, insert: edit.text })),
-        effects: setSourceLineEndings.of(after.endings),
+        effects: [
+          setSourceLineEndings.of(after.endings),
+          ...(revealFrom !== undefined && changes.length
+            ? [EditorView.scrollIntoView(toEditorPosition(after, revealFrom), { y: 'center' })]
+            : []),
+        ],
         ...(nextSelection ? { selection: {
           anchor: toEditorPosition(after, nextSelection.from),
           head: toEditorPosition(after, nextSelection.to),
@@ -709,7 +714,7 @@ export function SourceMarkdownEditor({
           head: Math.min(head, snapshot.normalized.length),
         }, true)
       },
-      applyEdits: edits => {
+      applyEdits: (edits, reveal) => {
         if (view.composing || view.state.facet(EditorState.readOnly)) throw new PluginError('EditorBusy', 'The source editor is composing or read-only')
         const before = view.state.field(sourceSnapshotField).value
         const parts: string[] = []
@@ -723,7 +728,8 @@ export function SourceMarkdownEditor({
           offset = edit.to
         }
         parts.push(before.slice(offset))
-        dispatchSourceValue(parts.join(''))
+        const cursor = reveal?.cursor
+        dispatchSourceValue(parts.join(''), cursor === undefined ? undefined : { from: cursor, to: cursor }, reveal?.from)
       },
       setSelection: (from, to) => {
         const snapshot = view.state.field(sourceSnapshotField)

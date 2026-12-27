@@ -1106,6 +1106,38 @@ export function TipTapEditor({
       && sourceView === isSourceViewRef.current)
   }, [editor])
 
+  // Agent writes can be far from the selection. Move only this editor's
+  // viewport, leaving keyboard focus in chat and the document selection intact.
+  const revealVisualChange = useCallback((position: number | undefined) => {
+    if (!editor || position === undefined) return
+    const isCurrent = captureEditorOperation()
+    const doc = editor.state.doc
+    requestAnimationFrame(() => {
+      const viewport = scrollContainerRef.current
+      if (!viewport?.clientHeight || !isCurrent() || editor.state.doc !== doc) return
+      const pos = Math.max(0, Math.min(position, doc.content.size))
+      const dom = editor.view.nodeDOM(pos)
+      const image = dom instanceof HTMLImageElement ? dom
+        : dom instanceof HTMLElement && doc.nodeAt(pos)?.type.name === 'image' ? dom.querySelector('img') : null
+      const reveal = () => {
+        const rect = image?.getBoundingClientRect() ?? editor.view.coordsAtPos(pos)
+        const offset = rect.top - viewport.getBoundingClientRect().top - viewport.clientTop
+        const inset = image ? Math.max(12, (viewport.clientHeight - image.offsetHeight) / 2) : viewport.clientHeight * 0.3
+        viewport.scrollTo({ top: viewport.scrollTop + offset - inset, behavior: 'instant' })
+      }
+      reveal()
+      // Lazy images need an initial scroll to begin loading. Re-measure once
+      // the image has its final height unless the user has moved on.
+      if (image && (!image.complete || image.getAttribute('aria-busy') === 'true')) {
+        const top = viewport.scrollTop
+        image.addEventListener('load', () => requestAnimationFrame(() => {
+          if (isCurrent() && editor.state.doc === doc && viewport.contains(image)
+            && Math.abs(viewport.scrollTop - top) < 2) reveal()
+        }), { once: true })
+      }
+    })
+  }, [captureEditorOperation, editor])
+
   useEffect(() => {
     if (!editor || !developerMode || !developerPerformanceInfo) return
     const frame = requestAnimationFrame(() => {
@@ -4469,6 +4501,7 @@ export function TipTapEditor({
 
     // Insert content at cursor
     const handleInsert = ({
+      revealChange,
       isCancelled,
       onApplied,
       requireEditable,
@@ -4531,9 +4564,10 @@ export function TipTapEditor({
             throw new EditorEditSkipped('本次源码编辑会替换全文，已拒绝执行；请拆分为局部修改。')
           }
           if (isCancelled?.()) throw new Error('编辑操作已取消，未写入。')
-          sourceController.applyEdits([{ from: insertFrom, to: insertTo, text: content }])
+          sourceController.applyEdits([{ from: insertFrom, to: insertTo, text: content }],
+            revealChange ? { from: insertFrom, cursor: nextSelection.from } : undefined)
           onApplied?.(markdown.slice(0, insertFrom) + content + markdown.slice(insertTo))
-          sourceController.setSelection(nextSelection.from, nextSelection.to)
+          if (!revealChange) sourceController.setSelection(nextSelection.from, nextSelection.to)
           sourceSelectionRef.current = nextSelection
         } catch (error) {
           resolve({ success: false, insertedLength: 0, error: error instanceof EditorEditSkipped ? EDITOR_EDIT_SKIPPED : String(error) })
@@ -4584,6 +4618,7 @@ export function TipTapEditor({
           if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
           flushMarkdownChange(editor)
 
+          if (revealChange && transaction.docChanged) revealVisualChange(transaction.mapping.map(insertionScope.from, -1))
           // Use the actual cursor position after transaction
           const newPosition = editor.state.selection.from
 
@@ -4717,14 +4752,8 @@ export function TipTapEditor({
           if (!sourceController) throw new Error('源码编辑器未就绪，已取消写入。')
           if (isCancelled?.()) throw new Error('编辑操作已取消，未写入。')
           const sourceEdits = buildEditorTextEdits(markdown, nextMarkdown)
-          if (sourceEdits.length > 0) sourceController.applyEdits(sourceEdits)
-          if (newCursorPosition !== undefined) {
-            const nextSelection = {
-              from: newCursorPosition,
-              to: newCursorPosition,
-            }
-            sourceController.setSelection(nextSelection.from, nextSelection.to)
-            sourceSelectionRef.current = nextSelection
+          if (sourceEdits.length > 0) {
+            sourceController.applyEdits(sourceEdits, { from: sourceEdits[0].from, cursor: newCursorPosition })
           }
           resolve({
             success: true,
@@ -4849,7 +4878,8 @@ export function TipTapEditor({
 
             const updatedDoc = buildAgentMarkdownEdit(editor, currentMarkdown, updatedMarkdown)
             const documentChanged = !editor.state.doc.eq(updatedDoc)
-            applyAgentDocumentEdit(editor, updatedDoc)
+            const firstChange = applyAgentDocumentEdit(editor, updatedDoc)
+            revealVisualChange(firstChange)
             rememberMarkdown(editor, updatedMarkdown)
             visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
             if (!documentChanged) {
@@ -4869,6 +4899,7 @@ export function TipTapEditor({
             visualMarkdownSnapshotRef.current = { doc: editor.state.doc, markdown: updatedMarkdown }
             if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
             flushMarkdownChange(editor)
+            if (transaction.docChanged) revealVisualChange(transaction.mapping.map(from, -1))
           }
 
           // Increment version after successful replacement
@@ -4996,8 +5027,9 @@ export function TipTapEditor({
         return
       }
 
+      const isCurrentPreview = captureEditorOperation()
       window.requestAnimationFrame(() => {
-        if (editor.isDestroyed || !scrollContainerRef.current) return
+        if (!isCurrentPreview() || !agentReviewActiveRef.current || !scrollContainerRef.current) return
 
         const scrollContainer = scrollContainerRef.current
         const containerRect = scrollContainer.getBoundingClientRect()
@@ -5234,6 +5266,7 @@ export function TipTapEditor({
     return cleanupListeners
   }, [
     captureEditorOperation,
+    revealVisualChange,
     activeFilePath,
     classifyCanonicalMarkdown,
     editor,

@@ -339,6 +339,8 @@ export function applyAgentDocumentEdit(editor: Editor, modifiedDoc: ProseMirrorN
   if (transaction.docChanged) editor.view.dispatch(transaction)
   if (!editor.state.doc.eq(modifiedDoc)) throw new Error('编辑器未接受局部编辑，未完成写入。请等待当前预览结束后重试。')
   if (transaction.docChanged) editor.view.dispatch(closeHistory(editor.state.tr))
+  // Line transactions can cover the whole file. Reveal the first actual change.
+  return changes[0]?.fromB
 }
 
 /** Trusted history restoration only; callers must verify the recorded result first. */

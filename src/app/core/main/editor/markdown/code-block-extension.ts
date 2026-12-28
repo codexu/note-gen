@@ -1,4 +1,5 @@
-import CodeBlock, { type CodeBlockOptions } from '@tiptap/extension-code-block'
+import type { CodeBlockOptions } from '@tiptap/extension-code-block'
+import { SelectionCodeBlock } from './code-block-selection'
 import { TextSelection } from '@tiptap/pm/state'
 import { createCodeBlockNodeView } from './code-block-node-view'
 import { createViewportLowlightPlugin } from './viewport-lowlight-plugin'
@@ -10,7 +11,7 @@ interface ViewportCodeBlockOptions extends CodeBlockOptions {
   lineDecorations?: boolean
 }
 
-export const StableCodeBlockLowlight = CodeBlock.extend<ViewportCodeBlockOptions>({
+export const StableCodeBlockLowlight = SelectionCodeBlock.extend<ViewportCodeBlockOptions>({
   addOptions() {
     const parentOptions = this.parent?.()
     if (!parentOptions) {

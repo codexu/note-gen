@@ -39,10 +39,11 @@ function normalizeMarkdownNode(json: JSONContent, schema: Schema): ProseMirrorNo
 
   // Markdown can nest mutually exclusive marks (for example, italic around
   // inline code). Apply schema exclusions and deduplicate before doc.check().
-  const marks = (json.marks ?? []).reduce<readonly Mark[]>(
+  // A block cannot be marked: a linked image is one where images are blocks.
+  const marks = type.isInline ? (json.marks ?? []).reduce<readonly Mark[]>(
     (set, mark) => schema.markFromJSON(mark).addToSet(set),
     Mark.none,
-  )
+  ) : Mark.none
   if (type.isText) {
     if (typeof json.text !== 'string' || json.content?.length) {
       throw new Error('Invalid Markdown text node')

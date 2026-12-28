@@ -48,7 +48,12 @@ const searchWebTool: AgentTool = {
         )
       : []
     try {
-      const result = await searchWeb(query, context.signal, { excludeProviders, aiConfig: context.aiConfig })
+      const result = await searchWeb(query, context.signal, {
+        excludeProviders,
+        aiConfig: context.aiConfig,
+        // runId is a random id made per agent run, so it groups this run's searches only.
+        sessionId: context.runId,
+      })
       const providers = [...new Set(result.providers?.length ? result.providers : [result.provider])]
       return {
         ok: true,

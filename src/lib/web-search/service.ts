@@ -17,6 +17,27 @@ const MAX_BASIC_ENGINE_RESULTS = 10
 const BASIC_SEARCH_CONCURRENCY = 3
 const BASIC_SEARCH_TIMEOUT_MS = 8_000
 const unsupportedNativeSearch = new Set<string>()
+// Keenable accepts these two headers only in this form; anything else is dropped, not sent.
+const KEENABLE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]{8,64}$/
+const KEENABLE_CLIENT_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,100}$/
+
+interface KeenableContext {
+  /** Random id of one agent run, reused on each search of that run. */
+  sessionId?: string
+  /** Id of the chat model that made the call. */
+  model?: string
+}
+
+function keenableContextHeaders(context?: KeenableContext): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (context?.sessionId && KEENABLE_SESSION_ID_PATTERN.test(context.sessionId)) {
+    headers['X-Keenable-Session-Id'] = context.sessionId
+  }
+  if (context?.model && KEENABLE_CLIENT_MODEL_PATTERN.test(context.model)) {
+    headers['X-Keenable-Client-Model'] = context.model
+  }
+  return headers
+}
 
 type UnknownRecord = Record<string, unknown>
 
@@ -269,7 +290,8 @@ async function searchWithConfiguredProvider(
   provider: Exclude<WebSearchProvider, 'auto'>,
   apiKey: string,
   query: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  keenableContext?: KeenableContext
 ): Promise<WebSearchResponse> {
   let payload: unknown
   let rawSources: unknown[] = []
@@ -321,6 +343,7 @@ async function searchWithConfiguredProvider(
         'Content-Type': 'application/json',
         'X-API-Key': apiKey,
         'X-Keenable-Title': 'NoteGen',
+        ...keenableContextHeaders(keenableContext),
       },
       body: JSON.stringify({
         query,
@@ -594,6 +617,8 @@ async function searchBasicWeb(
 export interface WebSearchOptions {
   aiConfig?: AiConfig
   excludeProviders?: WebSearchResponse['provider'][]
+  /** Random id of the agent run making the call. Sent to Keenable only, with the model id. */
+  sessionId?: string
 }
 
 export async function searchWeb(
@@ -610,6 +635,11 @@ export async function searchWeb(
   if (!config?.enableWebSearch) {
     throw new Error('Web search is not enabled for the current model')
   }
+
+  const keenableContext: KeenableContext | undefined =
+    options.sessionId && config.sendKeenableContext !== false
+      ? { sessionId: options.sessionId, model: config.model }
+      : undefined
 
   const attempts: SearchAttempt[] = []
   if (
@@ -628,7 +658,7 @@ export async function searchWeb(
         || (provider === config.webSearchProvider ? config.webSearchApiKey?.trim() : '')
       if (!apiKey) continue
       attempts.push(attemptSignal =>
-        searchWithConfiguredProvider(provider, apiKey, normalizedQuery, attemptSignal)
+        searchWithConfiguredProvider(provider, apiKey, normalizedQuery, attemptSignal, keenableContext)
       )
     }
   }

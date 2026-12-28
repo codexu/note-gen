@@ -5,6 +5,7 @@ import { exists, readTextFile } from '@tauri-apps/plugin-fs'
 import { getFilePathOptions } from '@/lib/workspace'
 import type { AgentEditorStateSnapshot } from '../types'
 import { agentDebugLog, agentDebugText } from '../debug-log'
+import { formatNumberedLines, hasLineRangeParams, sliceTextByLineRange } from '../line-range'
 
 const EDITOR_TOOL_RESPONSE_TIMEOUT_MS = 200
 const storeBackedContentVersion = 0
@@ -22,21 +23,16 @@ function isCurrentEditorTarget(filePath: unknown): filePath is string {
     && normalizeEditorFilePath(filePath) === normalizeEditorFilePath(activeFilePath || '')
 }
 
-function buildEditorContentPayload(markdown: string, version: number): AgentEditorStateSnapshot & { text: string } {
+function buildEditorContentPayload(markdown: string, version: number): AgentEditorStateSnapshot {
   const normalizedMarkdown = markdown
-  const text = normalizedMarkdown
   const markdownLines = normalizedMarkdown.split('\n')
   const totalLines = markdownLines.length
-  const lineNumberWidth = String(totalLines).length
-  const numberedLines = markdownLines
-    .map((line, index) => `${String(index + 1).padStart(lineNumberWidth)} | ${line}`)
-    .join('\n')
+  const numberedLines = formatNumberedLines(markdownLines, 1, totalLines)
 
   return {
     markdown: normalizedMarkdown,
-    text,
-    wordCount: text.split(/\s+/).filter(w => w).length,
-    charCount: text.length,
+    wordCount: normalizedMarkdown.split(/\s+/).filter(w => w).length,
+    charCount: normalizedMarkdown.length,
     totalLines,
     numberedLines,
     version,
@@ -226,12 +222,48 @@ export const getEditorContentTool: Tool = {
 **Note:** Prefer this tool for the currently open file. Use read_markdown_file only when you specifically need the saved on-disk content of another file.`,
   category: 'editor',
   requiresConfirmation: false,
-  parameters: [],
-  execute: async (): Promise<ToolResult> => {
+  parameters: [
+    {
+      name: 'startLine',
+      type: 'number',
+      description: 'Optional 1-based start line for reading a slice of a large document',
+      required: false,
+    },
+    {
+      name: 'endLine',
+      type: 'number',
+      description: 'Optional 1-based inclusive end line for reading a slice of a large document',
+      required: false,
+    },
+  ],
+  execute: async (params): Promise<ToolResult> => {
     const data = await readCurrentEditorState()
+    if (hasLineRangeParams(params)) {
+      const slice = sliceTextByLineRange(data.markdown, params?.startLine, params?.endLine)
+      return {
+        success: true,
+        data: {
+          ...data,
+          markdown: slice.content,
+          numberedLines: slice.numberedLines,
+          startLine: slice.startLine,
+          endLine: slice.endLine,
+          totalLines: slice.totalLines,
+          hasMore: slice.hasMore,
+          ...(slice.nextStartLine !== undefined ? { nextStartLine: slice.nextStartLine } : {}),
+        },
+        message: `编辑器内容第 ${slice.startLine}-${slice.endLine} 行（共 ${slice.totalLines} 行, v${data.version}）`,
+      }
+    }
+
     return {
       success: true,
-      data,
+      data: {
+        ...data,
+        startLine: 1,
+        endLine: data.totalLines,
+        hasMore: false,
+      },
       message: `编辑器内容：${data.markdown.slice(0, 50)}${data.markdown.length > 50 ? '...' : ''} (${data.wordCount} 字，${data.totalLines} 行, v${data.version})`,
     }
   },

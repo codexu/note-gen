@@ -26,6 +26,7 @@ import {
   replaceEditorContentTool,
   insertAtCursorTool,
 } from './tools/editor-tools'
+import { hasLineRangeParams, sliceTextByLineRange } from './line-range'
 import {
   listMarkdownFilesTool,
   readMarkdownFileTool,
@@ -656,6 +657,26 @@ async function executeReadFileFromEditor(input: Record<string, unknown>): Promis
     }
   }
 
+  const slice = sliceTextByLineRange(editorState.markdown, input.startLine, input.endLine)
+  if (hasLineRangeParams(input)) {
+    return {
+      ok: true,
+      message: `已从实时编辑器读取当前文件 ${filePath} 第 ${slice.startLine}-${slice.endLine} 行（共 ${slice.totalLines} 行）`,
+      data: {
+        filePath,
+        content: slice.content,
+        source: 'editor',
+        version: editorState.version,
+        startLine: slice.startLine,
+        endLine: slice.endLine,
+        totalLines: slice.totalLines,
+        hasMore: slice.hasMore,
+        ...(slice.nextStartLine !== undefined ? { nextStartLine: slice.nextStartLine } : {}),
+        charCount: editorState.charCount,
+      },
+    }
+  }
+
   return {
     ok: true,
     message: `已从实时编辑器读取当前文件: ${filePath}`,
@@ -664,7 +685,10 @@ async function executeReadFileFromEditor(input: Record<string, unknown>): Promis
       content: editorState.markdown,
       source: 'editor',
       version: editorState.version,
-      totalLines: editorState.totalLines,
+      startLine: 1,
+      endLine: slice.totalLines,
+      totalLines: slice.totalLines,
+      hasMore: false,
       charCount: editorState.charCount,
     },
   }
@@ -1951,11 +1975,18 @@ function buildTools(): AgentTool[] {
     adaptLegacyTool({
       name: 'editor_get_state',
       title: '读取编辑器状态',
-      description: 'Read the current Markdown editor content including unsaved changes, numberedLines, totalLines, and version. Use editor_replace_range, editor_replace_lines, or editor_apply_transaction for edits.',
+      description: 'Read the current Markdown editor content including unsaved changes, numberedLines, totalLines, and version. For large documents, pass optional 1-based startLine and endLine to read specific ranges without truncation. Use editor_replace_range, editor_replace_lines, or editor_apply_transaction for edits.',
       category: 'editor',
       risk: 'read',
       legacy: getEditorContentTool,
-      inputSchema: EMPTY_SCHEMA,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          startLine: { type: 'number', description: 'Optional 1-based start line for reading a specific range.' },
+          endLine: { type: 'number', description: 'Optional 1-based inclusive end line for reading a specific range.' },
+        },
+        additionalProperties: false,
+      },
     }),
     adaptLegacyTool({
       name: 'editor_get_selection',
@@ -2055,7 +2086,7 @@ function buildTools(): AgentTool[] {
     adaptLegacyTool({
       name: 'note_read_file',
       title: '读取笔记文件',
-      description: 'Read a text-based NoteGen workspace file only when its canonical workspace-relative path is already known. For knowledge discovery and evidence reading, use knowledge_search and knowledge_read_sources. Never use this tool for a user-selected attachment; use attachment_read with its attachment ID.',
+      description: 'Read a text-based NoteGen workspace file only when its canonical workspace-relative path is already known. For large files, pass optional 1-based startLine and endLine to read specific ranges. For knowledge discovery and evidence reading, use knowledge_search and knowledge_read_sources. Never use this tool for a user-selected attachment; use attachment_read with its attachment ID.',
       category: 'note',
       risk: 'read',
       legacy: readMarkdownFileTool,

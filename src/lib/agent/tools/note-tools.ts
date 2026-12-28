@@ -1,4 +1,5 @@
 import { Tool, ToolResult } from '../types'
+import { hasLineRangeParams, sliceTextByLineRange } from '../line-range'
 import { BaseDirectory, readTextFile, writeTextFile, remove, rename, copyFile, stat, exists } from '@tauri-apps/plugin-fs'
 import { appDataDir } from '@tauri-apps/api/path'
 import { getAllMarkdownFiles, MarkdownFile } from '@/lib/files'
@@ -222,6 +223,18 @@ export const readMarkdownFileTool: Tool = {
       description: 'Path of the Markdown file whose saved content should be read (relative path, e.g., "folder/note.md")',
       required: true,
     },
+    {
+      name: 'startLine',
+      type: 'number',
+      description: 'Optional 1-based start line for reading a slice of a large note',
+      required: false,
+    },
+    {
+      name: 'endLine',
+      type: 'number',
+      description: 'Optional 1-based inclusive end line for reading a slice of a large note',
+      required: false,
+    },
   ],
   execute: async (params): Promise<ToolResult> => {
     try {
@@ -267,9 +280,33 @@ export const readMarkdownFileTool: Tool = {
         content = await readTextFile(path)
       }
 
+      const slice = sliceTextByLineRange(content, params.startLine, params.endLine)
+      if (hasLineRangeParams(params)) {
+        return {
+          success: true,
+          data: {
+            filePath: normalizedFilePath,
+            content: slice.content,
+            startLine: slice.startLine,
+            endLine: slice.endLine,
+            totalLines: slice.totalLines,
+            hasMore: slice.hasMore,
+            ...(slice.nextStartLine !== undefined ? { nextStartLine: slice.nextStartLine } : {}),
+          },
+          message: `成功读取文件 ${normalizedFilePath} 第 ${slice.startLine}-${slice.endLine} 行（共 ${slice.totalLines} 行）`,
+        }
+      }
+
       return {
         success: true,
-        data: { filePath: normalizedFilePath, content },
+        data: {
+          filePath: normalizedFilePath,
+          content,
+          startLine: 1,
+          endLine: slice.totalLines,
+          totalLines: slice.totalLines,
+          hasMore: false,
+        },
         message: `成功读取文件: ${normalizedFilePath}`,
       }
     } catch (error) {

@@ -39,6 +39,7 @@ export default function PrintPage() {
   const [error, setError] = useState('')
 
   useEffect(() => {
+    const { head, body } = document
     const key = new URLSearchParams(window.location.search).get('key')
 
     void (async () => {
@@ -59,11 +60,20 @@ export default function PrintPage() {
       document.head.replaceWith(exportedDocument.head)
       document.body.replaceWith(exportedDocument.body)
       await waitForPrintResources()
-      await invoke('print_webview', {
-        path: printDocument.outputPath,
-        eventName: printDocument.completionEvent,
-      })
+      try {
+        await invoke('print_webview', {
+          path: printDocument.outputPath,
+          eventName: printDocument.completionEvent,
+        })
+      } catch (error) {
+        // A dialog cannot fulfill a direct export to a chosen file.
+        if (printDocument.outputPath || typeof window.print !== 'function') throw error
+        window.print()
+      }
     })().catch((reason: unknown) => {
+      // The React error view belongs to the original document, not the preview.
+      if (document.head !== head) document.head.replaceWith(head)
+      if (document.body !== body) document.body.replaceWith(body)
       setError(reason instanceof Error ? reason.message : String(reason))
     })
   }, [])

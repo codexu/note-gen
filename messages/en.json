@@ -4408,6 +4408,10 @@
             "title": "Expand all headings",
             "desc": "Expand all heading sections in full-document visual mode."
           },
+          "toggleReadingMode": {
+            "title": "Toggle read-only mode",
+            "desc": "Switch the active desktop Markdown note between reading and editing."
+          },
           "toggleOutline": {
             "title": "Outline",
             "desc": "Show or hide the current document outline."

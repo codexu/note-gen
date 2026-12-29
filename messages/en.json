@@ -7037,6 +7037,8 @@
         "sortByName": "Sort by Name",
         "sortByCreated": "Sort by Created",
         "sortByModified": "Sort by Modified",
+        "sortManually": "Manual order (drag)",
+        "manualOrderError": "Could not save the file order on this device.",
         "sortAsc": "Sort Ascending",
         "sortDesc": "Sort Descending",
         "sort": "Sort",

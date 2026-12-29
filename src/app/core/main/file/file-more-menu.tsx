@@ -17,6 +17,7 @@ import {
   FileArchive,
   FileOutput,
   FolderInput,
+  GripVertical,
   LoaderCircle,
   PackageOpen,
   SortAsc,
@@ -306,7 +307,9 @@ export function FileMoreMenu({
         <DropdownMenuLabel>{t('fileView')}</DropdownMenuLabel>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
-            {sortDirection === 'asc'
+            {sortType === 'manual'
+              ? <GripVertical className="mr-2 size-4" />
+              : sortDirection === 'asc'
               ? <SortAsc className="mr-2 size-4" />
               : <SortDesc className="mr-2 size-4" />}
             {tToolbar('sort')}
@@ -324,8 +327,12 @@ export function FileMoreMenu({
               <Clock className="mr-2 size-4" />
               {tToolbar('sortByModified')}
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setSortType('manual')} className={sortType === 'manual' ? 'bg-accent' : ''}>
+              <GripVertical className="mr-2 size-4" />
+              {tToolbar('sortManually')}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc')}>
+            <DropdownMenuItem disabled={sortType === 'manual'} onSelect={() => setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc')}>
               {sortDirection === 'asc' ? <SortDesc className="mr-2 size-4" /> : <SortAsc className="mr-2 size-4" />}
               {sortDirection === 'asc' ? tToolbar('sortDesc') : tToolbar('sortAsc')}
             </DropdownMenuItem>

@@ -72,6 +72,7 @@ import {
   type FileTreeNode,
 } from './file-tree-model'
 import { useFileTree } from './use-file-tree'
+import { useManualFileOrder } from './use-manual-file-order'
 import { useSyncAvailability } from './use-sync-availability'
 import useSettingStore from '@/stores/setting'
 import { buildFileTreeSyncStatusMap } from './file-tree-action-policy'
@@ -215,6 +216,7 @@ export function FileManager({
     pendingFileRevealPath,
     setPendingFileRevealPath,
     fileTree,
+    manualOrder,
     loadFileTree,
     newFolder,
     setFileTree,
@@ -237,6 +239,7 @@ export function FileManager({
     pendingFileRevealPath: state.pendingFileRevealPath,
     setPendingFileRevealPath: state.setPendingFileRevealPath,
     fileTree: state.fileTree,
+    manualOrder: state.sortType === 'manual',
     loadFileTree: state.loadFileTree,
     newFolder: state.newFolder,
     setFileTree: state.setFileTree,
@@ -258,6 +261,8 @@ export function FileManager({
   const { clipboardItem, clipboardItems, clipboardOperation, setClipboardItem } = useClipboardStore()
 
   const entryIndex = useMemo(() => indexFileSelection(fileTree), [fileTree])
+  const ordering = useManualFileOrder(fileTree, entryIndex, workspacePath, manualOrder,
+    () => toast({ title: t('toolbar.manualOrderError'), variant: 'destructive' }))
   const selectedEntries = useMemo(() => selectedFilePaths.flatMap(path => {
     const entry = entryIndex.get(path)
     return entry ? [entry] : []
@@ -461,6 +466,7 @@ export function FileManager({
   }
 
   function stopDragFeedback() {
+    ordering.clearHint()
     setDragActive(false)
     if (edgeScroll.current !== undefined) window.cancelAnimationFrame(edgeScroll.current)
     edgeScroll.current = undefined
@@ -472,6 +478,8 @@ export function FileManager({
     setDragActive(true)
     dragY.current = event.clientY
     if (!isRootBlankDropTarget(event.target)) resetRootDropState()
+    ordering.clearHint()
+    if (!filterQuery.trim() && !selectionBusy) ordering.handleDrag(event)
     if (edgeScroll.current !== undefined) return
     const scroll = () => {
       const container = containerRef.current
@@ -512,6 +520,7 @@ export function FileManager({
   }
 
   function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (e.defaultPrevented) return
     if (!canDropOnRoot(e.dataTransfer, e.target)) {
       if (hasFileManagerDragData(e.dataTransfer)) {
         e.dataTransfer.dropEffect = 'none'
@@ -782,14 +791,14 @@ export function FileManager({
 
   // 根据开关状态过滤文件树 - 使用 useMemo 缓存结果
   const filteredFileTree = useMemo(
-    () => filterFileTreeByVisibility(fileTree, {
+    () => filterFileTreeByVisibility(ordering.items, {
       showCloudFiles,
       showAssetsFolders,
       assetsFolderName,
       isPathHidden: pendingDeletionPaths.length > 0
         ? path => isFileDeletionPending(path, workspacePath) : undefined,
     }),
-    [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath]
+    [assetsFolderName, ordering.items, showAssetsFolders, showCloudFiles, pendingDeletionPaths, workspacePath]
   )
   const officialFileStatus = useSelfHostedFileTreeStatus()
   const transfers = useSyncActivity(state => state.files)
@@ -937,7 +946,10 @@ export function FileManager({
       onDragLeaveCapture={event => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) stopDragFeedback()
       }}
-      onDropCapture={stopDragFeedback}
+      onDropCapture={event => {
+        stopDragFeedback()
+        if (!filterQuery.trim() && !selectionBusy) ordering.handleDrag(event)
+      }}
       onDrop={(e) => handleDrop(e)}
       onDragEnter={(e) => handleDragEnter(e)}
       onDragOver={e => handleDragOver(e)}
@@ -1071,6 +1083,8 @@ export function FileManager({
               ...props,
               className: cn(
                 props.className,
+                ordering.hint === 'before:' + node.path && 'shadow-[inset_0_2px_0_hsl(var(--sidebar-primary))]',
+                ordering.hint === 'after:' + node.path && 'shadow-[inset_0_-2px_0_hsl(var(--sidebar-primary))]',
                 selected && isRowSelected(virtualRow.index - 1) && 'file-selection-continues-above',
                 selected && isRowSelected(virtualRow.index + 1) && 'file-selection-continues-below',
               ),

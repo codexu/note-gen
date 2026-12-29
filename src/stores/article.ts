@@ -370,7 +370,7 @@ async function getWorkspaceStoreKey(name: string): Promise<string> {
   return `${name}:${workspace.isCustom ? workspace.path : '__default__'}`
 }
 
-export type SortType = 'name' | 'created' | 'modified' | 'none'
+export type SortType = 'name' | 'created' | 'modified' | 'manual' | 'none'
 export type SortDirection = 'asc' | 'desc'
 
 export interface DirTree extends DirEntry {

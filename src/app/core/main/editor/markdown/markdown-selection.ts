@@ -1,8 +1,31 @@
 import { getMarkRange, type JSONContent } from '@tiptap/core'
 import type { MarkdownManager } from '@tiptap/markdown'
 import type { Slice } from '@tiptap/pm/model'
-import type { Selection } from '@tiptap/pm/state'
+import { TextSelection, type Selection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
+
+// A Markdown paragraph can span several source lines. ProseMirror selects the
+// whole textblock by default, including the lines on either side of the click.
+export function handleMarkdownTripleClick(view: EditorView, pos: number, event: MouseEvent) {
+  if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
+
+  const { state } = view
+  const $pos = state.doc.resolve(pos)
+  const { parent, parentOffset } = $pos
+  if (!parent.isTextblock) return false
+
+  const text = parent.textBetween(0, parent.content.size, '', node =>
+    node.type.name === 'hardBreak' ? '\n' : '\uFFFC',
+  )
+  if (!text.includes('\n') || text.length !== parent.content.size) return false
+
+  const start = $pos.start()
+  const from = start + text.slice(0, parentOffset).lastIndexOf('\n') + 1
+  const next = text.indexOf('\n', parentOffset)
+  const to = start + (next === -1 ? text.length : next)
+  view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, from, to)).setMeta('pointer', true))
+  return true
+}
 
 function isInlineCodeOnlySelection(slice: Slice): boolean {
   let hasText = false

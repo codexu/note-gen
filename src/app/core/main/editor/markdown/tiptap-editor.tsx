@@ -5,7 +5,7 @@ import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
 import { createUploadPlaceholder, hasPendingEditorUploads, trackEditorRange, type UploadPreview } from './async-editor-operations'
-import { hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
+import { getPlainSelectionText, hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
 import { normalizeTextColor } from './color-marks'
 import { toggleCodeLineStyle } from './code-line-decorations'
 import Image from '@tiptap/extension-image'
@@ -3274,7 +3274,7 @@ export function TipTapEditor({
       if (event.clipboardData) {
         // Copy already has ProseMirror's HTML. Cut runs in capture phase
         // before the native handler, so supply the same slice ourselves.
-        if (isCut && plainTextTable === null && hasEmptyParagraph(slice)) {
+        if (isCut && plainTextTable === null && (getPlainSelectionText(slice) !== undefined || hasEmptyParagraph(slice))) {
           try {
             const { dom } = editor.view.serializeForClipboard(selection.content())
             event.clipboardData.setData('text/html', dom.innerHTML)

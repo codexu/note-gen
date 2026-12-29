@@ -70,7 +70,21 @@ function serializeClipboardBlocks(markdown: MarkdownManager, blocks: JSONContent
   return parts.join('') + '\n'.repeat(emptyCount)
 }
 
+// Keep literal text for plain-text clipboard targets. Formatted selections
+// still need the Markdown serializer to retain their marks and structure.
+export function getPlainSelectionText(slice: Slice): string | undefined {
+  const node = slice.content.firstChild
+  if (!node || slice.content.childCount !== 1) return
+
+  // Select-all wraps even a single line in its paragraph.
+  const text = node.type.name === 'paragraph' && node.childCount === 1 ? node.firstChild : node
+  return text?.isText && !text.marks.length ? text.text : undefined
+}
+
 export function serializeMarkdownSelection(markdown: MarkdownManager, selection: Selection, slice: Slice): string {
+  const plainText = getPlainSelectionText(slice)
+  if (plainText !== undefined) return plainText
+
   const selectionJson = slice.content.toJSON()
   if (selection.$from.parent.inlineContent && selection.$from.sameParent(selection.$to)) {
     return selection.$from.parent.type.name === 'codeBlock' || isInlineCodeOnlySelection(slice) || isEmailAddressSelection(selection)

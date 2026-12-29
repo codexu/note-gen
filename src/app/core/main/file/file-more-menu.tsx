@@ -18,6 +18,7 @@ import {
   FileOutput,
   FolderInput,
   LoaderCircle,
+  LocateFixed,
   PackageOpen,
   SortAsc,
   SortDesc,
@@ -47,6 +48,7 @@ import useVectorStore from '@/stores/vector'
 import { getSyncConfiguration } from './file-tree-action-policy'
 import { useSettingsDialogStore } from '@/stores/settings-dialog'
 import useSettingStore from '@/stores/setting'
+import { revealChatNote as revealNoteInFileTree } from '@/lib/chat-ui/reveal-chat-note'
 import { getWritingAssetsFolderName } from '@/lib/writing-assets-path'
 import { filterFileTreeByVisibility } from './file-tree-model'
 import { flattenFileTree } from './file-selection'
@@ -77,6 +79,8 @@ export function FileMoreMenu({
   const supportsManualTransfers = useSettingStore(state => state.primaryBackupMethod !== 'selfHosted')
   const assetsFolderName = getWritingAssetsFolderName(assetsPath)
   const {
+    activeFilePath,
+    openTabs,
     loadFileTree,
     loadRemoteSyncFiles,
     markFileRemote,
@@ -123,6 +127,8 @@ export function FileMoreMenu({
       .map(entry => entry.path)
   ), [assetsFolderName, fileTree, showAssetsFolders, showCloudFiles])
   const hasExpandedVisibleFolders = collapsibleList.some(path => visibleFolderPaths.has(path))
+  const canRevealNote = /\.(md|markdown)$/i.test(activeFilePath)
+    && !openTabs.some(tab => tab.path === activeFilePath && tab.isFolder)
 
   async function ensureSyncConfigured() {
     const sync = await getSyncConfiguration()
@@ -338,6 +344,13 @@ export function FileMoreMenu({
         }}>
           <span>{tOperations('updateLinks')}</span>
           <Switch className="pointer-events-none ml-auto" checked={updateLinks} tabIndex={-1} aria-label={tOperations('updateLinks')} />
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!canRevealNote}
+          onSelect={() => void revealNoteInFileTree(activeFilePath).catch(showError)}
+        >
+          <LocateFixed className="mr-2 size-4" />
+          {tToolbar('revealCurrentNote')}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => hasExpandedVisibleFolders ? collapseAllFolders() : expandAllFolders()}>
           {hasExpandedVisibleFolders

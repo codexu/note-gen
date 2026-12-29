@@ -7030,6 +7030,7 @@
         "newFolder": "New Folder",
         "refresh": "Refresh",
         "toggleFolders": "Toggle Folders",
+        "revealCurrentNote": "Reveal Current Note",
         "expandAll": "Expand All",
         "collapseAll": "Collapse All",
         "expandFolderTree": "Expand",

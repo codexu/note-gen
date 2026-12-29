@@ -7030,6 +7030,7 @@
         "newFolder": "新建文件夹",
         "refresh": "刷新",
         "toggleFolders": "文件夹展开折叠",
+        "revealCurrentNote": "定位当前笔记",
         "expandAll": "全部展开",
         "collapseAll": "全部折叠",
         "expandFolderTree": "展开",

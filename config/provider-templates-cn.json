@@ -178,6 +178,14 @@
       "enabled": true
     },
     {
+      "key": "opencode-go",
+      "title": "OpenCode Go",
+      "baseURL": "https://opencode.ai/inference/go/openai/v1",
+      "apiKeyUrl": "https://opencode.ai/console",
+      "icon": "https://opencode.ai/favicon-96x96-v3.png",
+      "enabled": true
+    },
+    {
       "key": "qiniu",
       "title": "七牛云",
       "baseURL": "https://openai.qiniu.com/v1",

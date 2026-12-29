@@ -5,7 +5,7 @@ import { ReadAloudButton } from '@/components/read-aloud-button'
 import { readingKey, useEditorReadingStore } from '@/stores/editor-reading'
 import { useEditor, EditorContent, type Editor as TipTapReactEditor } from '@tiptap/react'
 import { createUploadPlaceholder, hasPendingEditorUploads, trackEditorRange, type UploadPreview } from './async-editor-operations'
-import { hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
+import { handleMarkdownTripleClick, hasEmptyParagraph, serializeMarkdownSelection } from './markdown-selection'
 import { normalizeTextColor } from './color-marks'
 import { toggleCodeLineStyle } from './code-line-decorations'
 import Image from '@tiptap/extension-image'
@@ -786,6 +786,7 @@ export function TipTapEditor({
   )
   const editor = useEditor({
     immediatelyRender: false,
+    editorProps: { handleTripleClick: handleMarkdownTripleClick },
     extensions: [
       EditorShortcutsExtension.configure({
         getShortcuts: () => editorShortcutsRef.current,

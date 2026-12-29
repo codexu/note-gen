@@ -7037,6 +7037,8 @@
         "sortByName": "按名称排序",
         "sortByCreated": "按创建时间排序",
         "sortByModified": "按修改时间排序",
+        "sortManually": "手动排序（拖拽）",
+        "manualOrderError": "无法在此设备上保存文件顺序。",
         "sortAsc": "升序排列",
         "sortDesc": "降序排列",
         "sort": "排序",

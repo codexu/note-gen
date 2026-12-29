@@ -452,6 +452,11 @@ export function FolderItem({
   }
 
   function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    // The file tree handles drops on the row edges in manual sort mode.
+    if (e.defaultPrevented) {
+      handleDragEnd()
+      return
+    }
     if (operationPending || !item.isLocale || item.isSymlink || isEditing) {
       e.preventDefault()
       e.stopPropagation()

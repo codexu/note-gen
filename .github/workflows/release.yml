@@ -267,6 +267,8 @@ jobs:
       appVersion: ${{ steps.set_output.outputs.appVersion }}
     permissions:
       contents: write
+    # A failed Arm64 build must not hold back the updater files and the mirror.
+    continue-on-error: ${{ matrix.platform == 'windows-11-arm' }}
     strategy:
       fail-fast: false
       matrix:
@@ -296,6 +298,12 @@ jobs:
             # Publish both formats; the legacy updater target continues to use MSI.
             args: '--bundles nsis,msi'
             name: 'windows'
+            bundlePath: |
+              src-tauri/target/release/bundle/nsis/NoteGen_*
+              src-tauri/target/release/bundle/msi/NoteGen_*
+          - platform: 'windows-11-arm'
+            args: '--bundles nsis,msi'
+            name: 'windows-arm64'
             bundlePath: |
               src-tauri/target/release/bundle/nsis/NoteGen_*
               src-tauri/target/release/bundle/msi/NoteGen_*

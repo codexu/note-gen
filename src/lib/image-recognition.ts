@@ -1,5 +1,9 @@
-import { fetchAiDesc, fetchAiDescByImage } from '@/lib/ai/description'
+import { fetchAiDesc, fetchAiDescByImageResult } from '@/lib/ai/description'
 import { getAISettings } from '@/lib/ai/utils'
+import {
+  RECORD_IMAGE_RECOGNITION_PROMPT,
+  resolveImageRecognitionMaxTokens,
+} from '@/lib/image-recognition-budget'
 import ocr from '@/lib/ocr'
 
 export type ImageRecognitionStage = 'vlm' | 'ocr' | 'description'
@@ -21,11 +25,16 @@ interface RecognizeImageOptions {
 
 async function tryRecognizeWithVlm(
   base64: string,
-  prompt?: string,
-  maxTokens?: number
-): Promise<string | null> {
-  const content = await fetchAiDescByImage(base64, prompt, maxTokens)
-  return content?.trim() ? content : null
+  prompt: string,
+  maxTokens: number
+): Promise<{ content: string, truncated: boolean } | null> {
+  const result = await fetchAiDescByImageResult(base64, prompt, maxTokens)
+  const content = result?.content?.trim() ? result.content : null
+  if (!content) return null
+  return {
+    content,
+    truncated: Boolean(result?.truncated),
+  }
 }
 
 async function recognizeWithOcr(
@@ -69,12 +78,28 @@ export async function recognizeImageWithFallback({
     const vlmConfig = base64 ? await getAISettings('imageMethodModel') : undefined
     if (base64 && vlmConfig?.model) {
       onProgress?.('vlm')
-      const content = await tryRecognizeWithVlm(base64, prompt, maxTokens)
+      const vlm = await tryRecognizeWithVlm(
+        base64,
+        prompt || RECORD_IMAGE_RECOGNITION_PROMPT,
+        resolveImageRecognitionMaxTokens(maxTokens, vlmConfig.maxTokens),
+      )
 
-      if (content) {
+      if (vlm && !vlm.truncated) {
         return {
-          content,
-          desc: content,
+          content: vlm.content,
+          desc: vlm.content,
+          method: 'vlm',
+        }
+      }
+
+      if (vlm?.truncated) {
+        const ocrResult = await recognizeWithOcr(imagePath, shouldGenerateDescription, onProgress)
+        if (ocrResult.content.trim()) {
+          return ocrResult
+        }
+        return {
+          content: vlm.content,
+          desc: vlm.content,
           method: 'vlm',
         }
       }

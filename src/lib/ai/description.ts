@@ -38,7 +38,7 @@ ${text}`
  * @param base64 图片的base64编码
  * @returns 描述文本
  */
-export async function analyzeImagesWithVlm(
+export async function analyzeImagesWithVlmResult(
   base64Images: string[],
   prompt = 'Based on the screenshot content, return a description.',
   maxTokens = 120,
@@ -93,7 +93,21 @@ export async function analyzeImagesWithVlm(
       max_tokens: maxTokens,
     }, aiConfig), { signal })
 
-  return completion.choices[0].message.content || ''
+  const choice = completion.choices[0]
+  return {
+    content: choice?.message.content || '',
+    truncated: choice?.finish_reason === 'length',
+  }
+}
+
+export async function analyzeImagesWithVlm(
+  base64Images: string[],
+  prompt = 'Based on the screenshot content, return a description.',
+  maxTokens = 120,
+  signal?: AbortSignal
+) {
+  const result = await analyzeImagesWithVlmResult(base64Images, prompt, maxTokens, signal)
+  return result.content
 }
 
 export async function fetchAiDescByImage(
@@ -104,6 +118,20 @@ export async function fetchAiDescByImage(
 ) {
   try {
     return await analyzeImagesWithVlm([base64], prompt, maxTokens, signal)
+  } catch (error) {
+    await handleAIError(error, false)
+    return null
+  }
+}
+
+export async function fetchAiDescByImageResult(
+  base64: string,
+  prompt = 'Based on the screenshot content, return a description.',
+  maxTokens = 120,
+  signal?: AbortSignal
+) {
+  try {
+    return await analyzeImagesWithVlmResult([base64], prompt, maxTokens, signal)
   } catch (error) {
     await handleAIError(error, false)
     return null

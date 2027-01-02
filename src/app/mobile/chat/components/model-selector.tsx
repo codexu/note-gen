@@ -23,17 +23,18 @@ import { NoteGenModelLabel, noteGenModelDisplayName } from '@/components/notegen
 import {
   changePrimaryChatModel,
   collectGroupedChatModels,
+  findGroupedChatModel,
   type GroupedChatModel,
 } from "@/app/core/main/chat/model-selection"
 
 function ModelListContent({
   groupedByConfig,
-  primaryModel,
+  selectedModel,
   onSelect,
 }: {
   groupedByConfig: Record<string, GroupedChatModel[]>
-  primaryModel?: string
-  onSelect: (modelId: string) => void
+  selectedModel?: GroupedChatModel
+  onSelect: (model: GroupedChatModel) => void
 }) {
   return (
     <div className="space-y-4">
@@ -43,12 +44,12 @@ function ModelListContent({
             {configTitle}
           </div>
           {models.map((item) => {
-            const isSelected = primaryModel === item.model.id
+            const isSelected = selectedModel === item
 
             return (
               <button
                 key={item.model.id}
-                onClick={() => onSelect(item.model.id)}
+                onClick={() => onSelect(item)}
                 className={cn(
                   "w-full flex items-center gap-3 px-3 py-3 text-sm font-medium rounded-lg text-left transition-colors",
                   isSelected ? "bg-accent" : "hover:bg-muted/50"
@@ -80,17 +81,17 @@ export function ModelSelector() {
   const primaryModel = useSettingStore(state => state.primaryModel)
   const aiModelList = useSettingStore(state => state.aiModelList)
   const groupedModels = useMemo(() => collectGroupedChatModels(aiModelList), [aiModelList])
+  const selectedModel = findGroupedChatModel(groupedModels, primaryModel)
   const { loading, agentState } = useChatStore()
   const t = useTranslations('record.chat.input.modelSelect')
   const tTools = useTranslations('record.chat.input.toolsMenu')
 
-  async function modelSelectChangeHandler(modelId: string) {
-    const nextModel = groupedModels.find(item => item.model.id === modelId)
-    const previousModel = groupedModels.find(item => item.model.id === primaryModel)
-    const nextName = noteGenModelDisplayName(nextModel?.model.model || modelId, nextModel?.configKey === 'note-gen-free')
-    const previousName = noteGenModelDisplayName(previousModel?.model.model || primaryModel, previousModel?.configKey === 'note-gen-free')
+  async function modelSelectChangeHandler(nextModel: GroupedChatModel) {
+    if (nextModel === selectedModel) return
+    const nextName = noteGenModelDisplayName(nextModel.model.model, nextModel.configKey === 'note-gen-free')
+    const previousName = noteGenModelDisplayName(selectedModel?.model.model || primaryModel, selectedModel?.configKey === 'note-gen-free')
     const result = await changePrimaryChatModel({
-      modelId,
+      modelId: nextModel.model.id,
       modelName: nextName,
       previousModelName: previousName,
     })
@@ -117,7 +118,6 @@ export function ModelSelector() {
     return acc
   }, {} as Record<string, GroupedChatModel[]>)
 
-  const selectedModel = groupedModels.find((item) => item.model.id === primaryModel)
   const appliesNextTurn = Boolean(
     (loading || agentState.isRunning)
     && agentState.activeModelId
@@ -158,9 +158,9 @@ export function ModelSelector() {
         <div className="mobile-panel-end min-w-0 p-4">
           <ModelListContent
             groupedByConfig={groupedByConfig}
-            primaryModel={primaryModel}
-            onSelect={async (modelId) => {
-              await modelSelectChangeHandler(modelId)
+            selectedModel={selectedModel}
+            onSelect={async (model) => {
+              await modelSelectChangeHandler(model)
               setOpen(false)
             }}
           />

@@ -33,7 +33,10 @@ function pathSegments(path: string): string[] {
 function encodeMarkdownPath(path: string): string {
   return path
     .split('/')
-    .map(segment => segment === '..' || segment === '.' ? segment : encodeURIComponent(segment))
+    // encodeURIComponent keeps parentheses, and an unmatched one ends a Markdown link destination.
+    .map(segment => segment === '..' || segment === '.'
+      ? segment
+      : encodeURIComponent(segment).replace(/\(/g, '%28').replace(/\)/g, '%29'))
     .join('/')
 }
 

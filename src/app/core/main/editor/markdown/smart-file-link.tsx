@@ -242,8 +242,7 @@ export function SmartFileLink({ editor, activeFilePath }: SmartFileLinkProps) {
       if (!current?.wiki || current.cursor !== context.cursor || current.targetText !== context.targetText) return
       const { doc, schema, tr } = editor.state
       const title = suggestion.name.replace(/\.md$/i, '') || suggestion.name
-      const href = suggestion.href.replace(/\(/g, '%28').replace(/\)/g, '%29')
-      const mark = schema.marks.link.create({ href })
+      const mark = schema.marks.link.create({ href: suggestion.href })
       const $cursor = doc.resolve(context.cursor)
       const suffix = $cursor.parent.textBetween($cursor.parentOffset, Math.min($cursor.parent.content.size, $cursor.parentOffset + 2), '', '\ufffc')
       const end = context.cursor + (suffix === ']]' ? 2 : 0)

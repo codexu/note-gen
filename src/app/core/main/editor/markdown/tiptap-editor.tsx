@@ -120,6 +120,7 @@ import {
 import { EditorShortcutsExtension } from './editor-shortcuts-extension'
 import { HeadingFolding, setHeadingsFolded } from './heading-folding'
 import useEditorShortcutStore from '@/stores/editor-shortcut'
+import { useReadingModeShortcut } from './use-reading-mode-shortcut'
 import type { EditorShortcutCommandId } from '@/config/editor-shortcuts'
 import { isAiSuggestionShortcutVisible } from '@/lib/ai-suggestion-shortcut-state'
 import { hasFileManagerDragData } from '@/app/core/main/file/file-dnd'
@@ -622,6 +623,9 @@ export function TipTapEditor({
 
   // 编辑器容器 ref，用于应用字体缩放
   const editorContainerRef = useRef<HTMLDivElement>(null)
+  useReadingModeShortcut(editorContainerRef, readingWorkspacePath, activeFilePath, isSourceView,
+    isActive && !isMobile && !standalone && !isRecordDocument && editingAllowed
+    && !inheritedReadOnly && !agentReviewActive && !agentFileMutationActive)
   const mobileEditorInput = useMobileEditorInput(editorContainerRef, isMobile && isActive && editable)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const scrollContainerId = useId()

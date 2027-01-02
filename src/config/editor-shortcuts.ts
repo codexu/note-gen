@@ -29,6 +29,7 @@ export const editorShortcutDefinitions = [
   { id: 'toggleHeading6', group: 'basic', defaultShortcut: 'Mod+Alt+6' },
   { id: 'openSearch', group: 'basic', defaultShortcut: 'Mod+F' },
   { id: 'openSlashCommand', group: 'basic', defaultShortcut: 'Mod+/' },
+  { id: 'toggleReadingMode', group: 'basic', defaultShortcut: '', suggestedShortcut: 'Mod+Alt+R' },
   { id: 'toggleOutline', group: 'basic', defaultShortcut: 'Shift+Mod+O' },
   { id: 'collapseAllHeadings', group: 'basic', defaultShortcut: 'Mod+Alt+ArrowUp' },
   { id: 'expandAllHeadings', group: 'basic', defaultShortcut: 'Mod+Alt+ArrowDown' },

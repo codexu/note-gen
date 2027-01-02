@@ -563,13 +563,13 @@ export function FileItem({
     }
   }
 
-  function handleEditEnd() {
+  function handleEditEnd(restoreFocus = true) {
     if (renameInProgressRef.current || pendingRenameTarget) return
     renameCancelledRef.current = true
     setIsComposing(false)
     setName(item.name)
     setRenameError(null)
-    focusSidebar?.()
+    if (restoreFocus) focusSidebar?.()
     finishNewEntry(item)
     setIsEditing(false)
   }
@@ -668,7 +668,11 @@ export function FileItem({
                   value={name}
                   aria-invalid={Boolean(renameError)}
                   title={renameError ?? undefined}
-                  onBlur={handleRename}
+                  onBlur={() => {
+                    // Leaving an unchanged failed rename should not retry it or steal focus.
+                    if (item.name && renameError !== null) handleEditEnd(false)
+                    else void handleRename()
+                  }}
                   onChange={handleInputChange}
                   onCompositionStart={handleCompositionStart}
                   onCompositionEnd={handleCompositionEnd}
